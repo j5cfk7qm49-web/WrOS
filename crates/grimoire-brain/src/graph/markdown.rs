@@ -150,6 +150,9 @@ pub struct ExportReport {
     pub edges_rendered: usize,
     pub unresolved_targets: usize,
     pub cycles_broken: usize,
+    /// Set when projection-side unfiled-note discovery failed while root pages
+    /// and caller-supplied unfiled roots were still exported.
+    pub unfiled_discovery_error: Option<String>,
 }
 
 /// Errors that can halt a Markdown export before publication.
@@ -314,6 +317,7 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
         edges_rendered: rendered.stats.edges_rendered,
         unresolved_targets: rendered.stats.unresolved_targets,
         cycles_broken: rendered.stats.cycles_broken,
+        unfiled_discovery_error: rendered.stats.unfiled_discovery_error,
     })
 }
 

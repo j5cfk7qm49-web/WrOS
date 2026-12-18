@@ -44,6 +44,7 @@ pub struct RenderStats {
     pub edges_rendered: usize,
     pub unresolved_targets: usize,
     pub cycles_broken: usize,
+    pub unfiled_discovery_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -115,12 +116,20 @@ pub fn render_revision<R: ReadRevision>(
     }
 
     // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
+    let mut unfiled_discovery_error: Option<String> = None;
     if options.include_unfiled {
         let mut candidate_unfiled = supplement.unfiled_roots.clone();
         let mut seen_unfiled: BTreeSet<NodeId> = candidate_unfiled.iter().copied().collect();
-        for id in read.unfiled_roots()? {
-            if seen_unfiled.insert(id) {
-                candidate_unfiled.push(id);
+        match read.unfiled_roots() {
+            Ok(ids) => {
+                for id in ids {
+                    if seen_unfiled.insert(id) {
+                        candidate_unfiled.push(id);
+                    }
+                }
+            }
+            Err(err) => {
+                unfiled_discovery_error = Some(err.to_string());
             }
         }
         for unfiled_id in candidate_unfiled {
@@ -155,7 +164,10 @@ pub fn render_revision<R: ReadRevision>(
     }
 
     // Pass 2: Render every file using the fixed canonical map.
-    let mut stats = RenderStats::default();
+    let mut stats = RenderStats {
+        unfiled_discovery_error,
+        ..RenderStats::default()
+    };
     let mut expanded: BTreeSet<NodeId> = BTreeSet::new();
     let mut files: Vec<RenderedFile> = Vec::new();
 
@@ -1159,10 +1171,7 @@ fn is_html_block_tag(name: &str) -> bool {
 
 fn is_valid_html_attributes(mut s: &str) -> bool {
     loop {
-        let ws = s
-            .bytes()
-            .take_while(|b| matches!(b, b' ' | b'\t'))
-            .count();
+        let ws = s.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
         s = &s[ws..];
         if s.is_empty() {
             return true;
@@ -1855,10 +1864,10 @@ mod rc36_tests {
             id: NodeId::Builtin(crate::model::Builtin::Book),
             body: "```\na\n```\n\nParagraph\n<span>\n```\nb".to_owned(),
             lifecycle: Lifecycle::Live,
-            created_at: None,
+            tokens: Vec::new(),
         };
         let mut out = String::new();
-        write_root_body(&item, &mut out);
+        write_root_body_continuation(&mut out, item.id, &item);
         assert!(
             out.trim_end().ends_with("```"),
             "unfinished fence after inline <span> in paragraph must be closed: {out:?}"
