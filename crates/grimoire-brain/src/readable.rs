@@ -317,21 +317,25 @@ fn copy_missing_root_body(
     let title: String = db
         .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
         .query_row([key], |row| row.get(0))?;
+    let mut lines = title.lines();
+    let heading = match node {
+        NodeId::Today(date) => date.to_string(),
+        NodeId::Builtin(tag) if title.is_empty() => tag.name().into(),
+        _ => lines.next().unwrap_or("").into(),
+    };
     let rest: Vec<&str> = match node {
         NodeId::Today(_) => title.lines().collect(),
         NodeId::Builtin(_) if title.is_empty() => Vec::new(),
-        _ => {
-            let mut lines = title.lines();
-            let _ = lines.next();
-            lines.collect()
-        }
+        _ => lines.collect(),
     };
+    let prefix = format!("<a id=\"{}\"></a>\n# {heading}\n\n", node.external_id());
     let start = rest
         .iter()
         .position(|line| !line.is_empty())
         .unwrap_or(rest.len());
     if start >= rest.len() {
-        return Ok(false);
+        let existing = dir.read_to_string(copy_name).unwrap_or_default();
+        return Ok(!existing.starts_with(&prefix));
     }
     let mut expected = String::new();
     for line in &rest[start..] {
