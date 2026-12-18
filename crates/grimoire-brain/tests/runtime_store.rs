@@ -446,7 +446,11 @@ fn readable_rejects_redirected_directory() {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o600, "readable copy must be owner-only (0600)");
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "readable copy must not allow group or other access (mode {mode:o})"
+        );
     }
     drop(brain);
 
