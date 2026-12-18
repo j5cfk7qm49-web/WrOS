@@ -95,29 +95,36 @@ pub(crate) fn find_editions(
     let target_folded = target.to_lowercase();
     let limit = usize::from(count.min(120));
     let mut query = db.prepare_cached(&format!(
-        "SELECT e.id,e.data,e.title FROM library_editions AS e JOIN live_notes AS n ON n.node=e.work
+        "SELECT e.id,e.title FROM library_editions AS e JOIN live_notes AS n ON n.node=e.work
          WHERE EXISTS(SELECT 1 FROM note_tags AS t WHERE t.node=e.work
              AND json_extract(t.target,'$.Builtin') IN {SOURCE_KINDS})
          AND instr(lower(e.title||' '||e.author||' '||e.identifiers||' '||n.body),lower(?1))>0
          ORDER BY e.title COLLATE NOCASE,e.creation",
     ))?;
     let mut rows = query.query(params![target])?;
-    let mut matches = Vec::new();
+    let mut exact_ids = Vec::new();
+    let mut other_ids = Vec::new();
     while let Some(row) = rows.next()? {
-        let title: String = row.get(2)?;
-        let exact = title.trim().to_lowercase() == target_folded;
-        matches.push((
-            exact,
-            serde_json::from_str::<EditionKey>(&row.get::<_, String>(0)?)?,
-            serde_json::from_str::<Edition>(&row.get::<_, String>(1)?)?,
-        ));
+        let id_json: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        if title.trim().to_lowercase() == target_folded {
+            if exact_ids.len() < limit {
+                exact_ids.push(id_json);
+            }
+        } else if exact_ids.len() + other_ids.len() < limit {
+            other_ids.push(id_json);
+        }
     }
-    matches.sort_by_key(|(exact, _, _)| !*exact);
-    matches.truncate(limit);
-    Ok(matches
-        .into_iter()
-        .map(|(_, key, edition)| (key, edition))
-        .collect())
+    let mut selected = exact_ids;
+    selected.extend(other_ids);
+    selected.truncate(limit);
+    let mut load = db.prepare_cached("SELECT data FROM library_editions WHERE id=?1")?;
+    let mut result = Vec::with_capacity(selected.len());
+    for id_json in selected {
+        let data: String = load.query_row([&id_json], |row| row.get(0))?;
+        result.push((serde_json::from_str(&id_json)?, serde_json::from_str(&data)?));
+    }
+    Ok(result)
 }
 
 fn fetch_editions(
