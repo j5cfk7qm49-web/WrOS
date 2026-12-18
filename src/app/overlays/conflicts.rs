@@ -661,9 +661,10 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     let whitespace_only = clash.mine.trim().is_empty() && clash.theirs.trim().is_empty();
     let words = if whitespace_only {
+        let show_eol = eol_signature(&clash.mine) != eol_signature(&clash.theirs);
         [
-            vec![(visible_whitespace_label(&clash.mine), true)],
-            vec![(visible_whitespace_label(&clash.theirs), true)],
+            vec![(visible_whitespace_label_with_eol(&clash.mine, show_eol), true)],
+            vec![(visible_whitespace_label_with_eol(&clash.theirs, show_eol), true)],
         ]
     } else {
         marked_words(&clash.mine, &clash.theirs)
@@ -986,21 +987,42 @@ fn restore_without_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn eol_signature(text: &str) -> (usize, usize) {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count().saturating_sub(crlf);
+    (lf, crlf)
+}
+
+#[cfg(test)]
 fn visible_whitespace_label(text: &str) -> String {
+    visible_whitespace_label_with_eol(text, false)
+}
+
+fn visible_whitespace_label_with_eol(text: &str, show_eol: bool) -> String {
     if text.is_empty() {
         return "(empty)".to_owned();
     }
-    let newlines = text.matches('\n').count();
+    let (lf, crlf) = eol_signature(text);
+    let newlines = lf + crlf;
     let spaces = text.chars().filter(|&c| c == ' ').count();
     let tabs = text.chars().filter(|&c| c == '\t').count();
     let mut parts = Vec::new();
     if newlines > 0 {
-        let word = if newlines == 1 {
-            "line break"
+        if show_eol {
+            if lf > 0 {
+                parts.push(format!("{lf} LF"));
+            }
+            if crlf > 0 {
+                parts.push(format!("{crlf} CRLF"));
+            }
         } else {
-            "line breaks"
-        };
-        parts.push(format!("{newlines} {word}"));
+            let word = if newlines == 1 {
+                "line break"
+            } else {
+                "line breaks"
+            };
+            parts.push(format!("{newlines} {word}"));
+        }
     }
     if spaces > 0 {
         let word = if spaces == 1 { "space" } else { "spaces" };
@@ -1057,5 +1079,22 @@ mod whitespace_label_tests {
         assert_eq!(visible_whitespace_label("\n"), "(1 line break)");
         assert_eq!(visible_whitespace_label("\n\n"), "(2 line breaks)");
         assert_eq!(visible_whitespace_label("  \n"), "(1 line break, 2 spaces)");
+    }
+
+    #[test]
+    fn whitespace_labels_distinguish_lf_and_crlf_when_different() {
+        let show = eol_signature("\n\n") != eol_signature("\r\n\r\n");
+        assert!(show);
+        assert_eq!(visible_whitespace_label_with_eol("\n\n", show), "(2 LF)");
+        assert_eq!(
+            visible_whitespace_label_with_eol("\r\n\r\n", show),
+            "(2 CRLF)"
+        );
+        let same = eol_signature("\n\n") != eol_signature("\n\n");
+        assert!(!same);
+        assert_eq!(
+            visible_whitespace_label_with_eol("\n\n", same),
+            "(2 line breaks)"
+        );
     }
 }
