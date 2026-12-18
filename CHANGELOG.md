@@ -71,6 +71,9 @@
   name. Repair uses the saved filename when it is free. Adding the same EPUB
   to its own edition opens it. Blank reflowable files are refused, and blank
   fixed-layout pages still open.
+  If moving an EPUB to its new name is cut short, open the Library in rc36
+  once before going back. rc35 can't open a Library with an unfinished move,
+  and rc36 finishes or undoes it on its own the next time it opens.
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
   laptop. The text console shows captions and image descriptions. Older EPUB 2
