@@ -1209,18 +1209,49 @@ fn verify_backup(
                     Err(error) => return Err(error.into()),
                 }
             };
-            let current = folder.open_file(OsStr::new(name))?;
-            if Inode::of(&current)? != damaged_inode {
+            #[cfg(test)]
+            run_test_hook(&AFTER_REPLACEMENT_STAGED);
+            let remove_staged = || {
                 let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+            };
+            // A failed recheck must not leave the hidden staging link behind.
+            let current = match folder
+                .open_file(OsStr::new(name))
+                .and_then(|current| Inode::of(&current))
+            {
+                Ok(current) => current,
+                Err(error) => {
+                    remove_staged();
+                    return Err(error.into());
+                }
+            };
+            if current != damaged_inode {
+                remove_staged();
                 return Err(OCCUPIED.into());
             }
             if let Err(error) = replace_entry(&kept, &staged_name, &folder, name) {
-                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+                remove_staged();
                 return Err(error.into());
             }
             verify_path(root, &path, media)
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+type TestHook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+#[cfg(test)]
+fn run_test_hook(hook: &'static std::thread::LocalKey<TestHook>) {
+    if let Some(run) = hook.with(|hook| hook.borrow_mut().take()) {
+        run();
     }
 }
 
@@ -1781,6 +1812,38 @@ mod tests {
         let damaged = library.join(format!("{DAMAGED}/{}.0", media.sha256));
         assert_eq!(fs::read(damaged).unwrap(), b"damaged bytes");
         assert!(brain.open_epub(key, &media.sha256).is_ok());
+    }
+
+    #[test]
+    fn cr262_4968535303_a_failed_epub_backup_recheck_leaves_no_staging_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Tide.epub")).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged bytes").unwrap();
+
+        // The damaged backup disappears after the replacement is staged.
+        let gone = backed.clone();
+        AFTER_REPLACEMENT_STAGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::remove_file(&gone).unwrap()));
+        });
+        let staged = stage(&library, &source);
+        assert!(
+            brain
+                .restore_epub(key, &media.sha256, Some(&staged))
+                .is_err()
+        );
+        let staging: Vec<String> = fs::read_dir(library.join(DAMAGED))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".replace."))
+            .collect();
+        assert!(staging.is_empty(), "stale staging links: {staging:?}");
     }
 
     #[test]
