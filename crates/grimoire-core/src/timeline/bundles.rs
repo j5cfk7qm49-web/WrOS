@@ -300,9 +300,8 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
 
 fn has_errno_token(lower: &str, token: &str) -> bool {
     let bytes = lower.as_bytes();
-    let is_path_or_word = |b: u8| {
-        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'\\' | b'_' | b'-' | b'.')
-    };
+    let is_path_or_word =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'\\' | b'_' | b'-' | b'.');
     let mut start = 0;
     while let Some(rel) = lower[start..].find(token) {
         let idx = start + rel;

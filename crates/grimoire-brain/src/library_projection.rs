@@ -122,7 +122,10 @@ pub(crate) fn find_editions(
     let mut result = Vec::with_capacity(selected.len());
     for id_json in selected {
         let data: String = load.query_row([&id_json], |row| row.get(0))?;
-        result.push((serde_json::from_str(&id_json)?, serde_json::from_str(&data)?));
+        result.push((
+            serde_json::from_str(&id_json)?,
+            serde_json::from_str(&data)?,
+        ));
     }
     Ok(result)
 }

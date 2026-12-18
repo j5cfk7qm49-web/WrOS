@@ -1238,7 +1238,10 @@ mod cr264g_fence_tests {
     fn cr264_4976658526_html_blocks_do_not_open_fences() {
         assert_eq!(scan_open_fence(&["<!--", "```", "-->"]), None);
         assert_eq!(scan_open_fence(&["<pre>", "```", "</pre>"]), None);
-        assert_eq!(scan_open_fence(&["<div>", "```", "</div>", "", "after"]), None);
+        assert_eq!(
+            scan_open_fence(&["<div>", "```", "</div>", "", "after"]),
+            None
+        );
         assert_eq!(scan_open_fence(&["```rust", "let x = 1;"]), Some(('`', 3)));
     }
 }

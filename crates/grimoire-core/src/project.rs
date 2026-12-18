@@ -5856,7 +5856,10 @@ fn cr264_4976658566_dir_scan_readable_requires_metadata_access() {
     // Restore permissions before dropping tempdir.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
     if unsafe { libc::geteuid() } != 0 {
-        assert!(!readable_0444, "0444 folder without metadata access must not look recovered");
+        assert!(
+            !readable_0444,
+            "0444 folder without metadata access must not look recovered"
+        );
     }
     assert!(dir_scan_readable(&dir));
 }
