@@ -96,7 +96,7 @@ pub(crate) fn find_editions(
          WHERE EXISTS(SELECT 1 FROM note_tags AS t WHERE t.node=e.work
              AND json_extract(t.target,'$.Builtin') IN {SOURCE_KINDS})
          AND instr(lower(e.title||' '||e.author||' '||e.identifiers||' '||n.body),lower(?1))>0
-         ORDER BY (lower(trim(e.title))=lower(trim(?1))) DESC,e.title COLLATE NOCASE,e.creation LIMIT ?2",
+         ORDER BY (lower(trim(e.title,char(32,9,10,13,11,12,160)))=lower(trim(?1,char(32,9,10,13,11,12,160)))) DESC,e.title COLLATE NOCASE,e.creation LIMIT ?2",
     ))?;
     fetch_editions(&mut query, params![text.trim(), count.min(120)])
 }
@@ -192,4 +192,61 @@ pub(crate) fn works(
         total = u64::try_from(row.get::<_, i64>(8)?)?;
     }
     Ok((works, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Builtin, OpId};
+
+    #[test]
+    fn find_editions_ranks_nbsp_trimmed_exact_title_first() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::projection::create_tables(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS live_notes(node TEXT PRIMARY KEY, body TEXT NOT NULL);",
+        )
+        .unwrap();
+        let make_edition = |title: &str, clock: u64| {
+            let work = NodeId::Note(OpId { clock, device: 1 });
+            let work_json = serde_json::to_string(&work).unwrap();
+            let tag_json = serde_json::to_string(&NodeId::Builtin(Builtin::Book)).unwrap();
+            db.execute(
+                "INSERT INTO live_notes(node, body) VALUES (?1, ?2)",
+                params![&work_json, title],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO note_tags(node, target) VALUES (?1, ?2)",
+                params![&work_json, &tag_json],
+            )
+            .unwrap();
+            let key = EditionKey {
+                work,
+                id: OpId { clock, device: 1 },
+            };
+            let edition = Edition::new(
+                crate::library::bibliography_for_work(Builtin::Book, title, &[]),
+                clock,
+            );
+            db.execute(
+                "INSERT INTO library_editions(id,work,creation,title,author,identifiers,data)
+                 VALUES (?1,?2,?3,?4,'','',?5)",
+                params![
+                    serde_json::to_string(&key).unwrap(),
+                    &work_json,
+                    clock as i64,
+                    title,
+                    serde_json::to_string(&edition).unwrap(),
+                ],
+            )
+            .unwrap();
+        };
+        make_edition("A Ulysses Guide", 1);
+        make_edition("Ulysses\u{00a0}", 2);
+
+        let hits = find_editions(&db, "Ulysses", 1).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1.title(), "Ulysses\u{00a0}");
+    }
 }
