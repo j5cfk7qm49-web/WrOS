@@ -147,8 +147,12 @@ impl ReadableWorker {
             .name("Brain Markdown".into())
             .spawn(move || {
                 let mut first = true;
+                let mut last_dir: Option<(u64, u64)> = None;
                 while work.recv().is_ok() && !stop_worker.load(Ordering::Relaxed) {
-                    if let Err(error) = export(&db, &directory, &stop_worker, first) {
+                    if let Err(error) =
+                        export(&db, &directory, &stop_worker, first, &mut last_dir)
+                    {
+                        first = true;
                         let _ = report.try_send(error.to_string());
                     } else {
                         first = false;
@@ -182,12 +186,29 @@ impl Drop for ReadableWorker {
     }
 }
 
-fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Result<()> {
+fn ensure_dir_unchanged(dir: &ReadableDir, directory: &Path) -> Result<()> {
+    if !dir.matches_path(directory) {
+        return Err(io::Error::other(
+            "Markdown copies directory changed; waiting to retry",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn export(
+    path: &Path,
+    directory: &Path,
+    stop: &AtomicBool,
+    first: bool,
+    last_dir: &mut Option<(u64, u64)>,
+) -> Result<()> {
     let dir = ReadableDir::open_or_create(directory)?;
+    let dir_changed = last_dir.is_some() && *last_dir != dir.identity();
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
-    if first {
+    if first || dir_changed {
         recover_copies(&db, &dir, stop)?;
     }
     let reset: Option<Vec<u8>> = db
@@ -220,21 +241,18 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
                 .query_row([], |row| row.get(0))
                 .optional()?;
             read.commit()?;
-            if !dir.matches_path(directory) {
-                return Err(io::Error::other(
-                    "Markdown copies directory changed; waiting to retry",
-                )
-                .into());
-            }
+            ensure_dir_unchanged(&dir, directory)?;
             if let Some(stamp) = stamp {
                 let version = stamp_text(&stamp);
                 if dir.read_to_string(".version").ok().as_deref() != Some(&version) {
                     dir.write_atomic(".version", version.as_bytes())?;
                 }
+                ensure_dir_unchanged(&dir, directory)?;
             }
             let _: (i64, i64, i64) = db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
+            *last_dir = dir.identity();
             return Ok(());
         };
         let id: NodeId = serde_json::from_str(&page)?;
@@ -245,22 +263,14 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
                 return Ok(());
             }
             read.commit()?;
-            if !dir.matches_path(directory) {
-                return Err(io::Error::other(
-                    "Markdown copies directory changed; waiting to retry",
-                )
-                .into());
-            }
+            ensure_dir_unchanged(&dir, directory)?;
             staged.publish()?;
+            ensure_dir_unchanged(&dir, directory)?;
         } else {
             read.commit()?;
-            if !dir.matches_path(directory) {
-                return Err(io::Error::other(
-                    "Markdown copies directory changed; waiting to retry",
-                )
-                .into());
-            }
+            ensure_dir_unchanged(&dir, directory)?;
             dir.remove_file(&file_name)?;
+            ensure_dir_unchanged(&dir, directory)?;
         }
         db.prepare_cached("DELETE FROM readable_pending WHERE page=?1 AND stamp=?2")?
             .execute(params![page, stamp])?;
@@ -500,6 +510,10 @@ impl ReadableDir {
             fd: dir_fd,
             id: (st.st_dev, st.st_ino),
         })
+    }
+
+    fn identity(&self) -> Option<(u64, u64)> {
+        Some(self.id)
     }
 
     fn matches_path(&self, directory: &Path) -> bool {
@@ -753,6 +767,10 @@ impl ReadableDir {
         Ok(Self {
             path: directory.to_path_buf(),
         })
+    }
+
+    fn identity(&self) -> Option<(u64, u64)> {
+        None
     }
 
     fn matches_path(&self, directory: &Path) -> bool {
@@ -1243,5 +1261,79 @@ mod cr264g_fence_tests {
             None
         );
         assert_eq!(scan_open_fence(&["```rust", "let x = 1;"]), Some(('`', 3)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod cr264h_dir_tests {
+    use super::*;
+
+    #[test]
+    fn cr264_4974106323_recovers_replacement_dir_and_keeps_pending_on_move() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("projection.db");
+        let dir_path = tmp.path().join("readable");
+        let moved_path = tmp.path().join("readable-moved");
+        let db = Connection::open(&db_path).expect("open db");
+        db.execute_batch(
+            "CREATE TABLE view_state(stamp BLOB);
+             CREATE TABLE live_notes(node TEXT PRIMARY KEY, body TEXT NOT NULL);
+             CREATE TABLE live_outline(parent TEXT NOT NULL, node TEXT NOT NULL, position INTEGER NOT NULL);
+             CREATE TABLE note_links(node TEXT NOT NULL, target TEXT NOT NULL);
+             CREATE TABLE note_tags(node TEXT NOT NULL, target TEXT NOT NULL);
+             CREATE TABLE note_fields(node TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL);
+             CREATE TABLE saved_queries(node TEXT NOT NULL, query TEXT NOT NULL);
+             CREATE TABLE readable_reset(stamp BLOB);
+             CREATE TABLE readable_pending(page TEXT PRIMARY KEY, stamp BLOB);",
+        )
+        .expect("schema");
+        let root_id = NodeId::Note(crate::model::OpId {
+            clock: 1,
+            device: 1,
+        });
+        let root_key = serde_json::to_string(&root_id).expect("json");
+        let stamp = vec![1u8, 2, 3, 4];
+        db.execute("INSERT INTO view_state VALUES (?1)", [&stamp])
+            .expect("stamp");
+        db.execute(
+            "INSERT INTO live_notes VALUES (?1, ?2)",
+            params![&root_key, "Root Title\nBody text"],
+        )
+        .expect("note");
+        db.execute(
+            "INSERT INTO live_outline VALUES ('', ?1, 0)",
+            params![&root_key],
+        )
+        .expect("outline");
+        drop(db);
+
+        let stop = AtomicBool::new(false);
+        let mut last_dir = None;
+        // 1. First export creates the file in the original directory.
+        export(&db_path, &dir_path, &stop, true, &mut last_dir).expect("first export");
+        let expected_name = format!("{}.md", root_id.external_id());
+        assert!(dir_path.join(&expected_name).is_file());
+        assert!(last_dir.is_some());
+
+        // 2. Move the directory aside and create an empty replacement.
+        fs::rename(&dir_path, &moved_path).expect("rename");
+        fs::create_dir(&dir_path).expect("recreate");
+
+        // Even with first=false, changed directory identity must trigger recovery.
+        export(&db_path, &dir_path, &stop, false, &mut last_dir).expect("recovery export");
+        assert!(
+            dir_path.join(&expected_name).is_file(),
+            "replacement directory must receive missing copy after move"
+        );
+
+        // 3. After moving the opened directory, ensure_dir_unchanged must fail before ack.
+        let opened = ReadableDir::open_or_create(&dir_path).expect("open dir");
+        let moved2 = tmp.path().join("readable-moved-2");
+        fs::rename(&dir_path, &moved2).expect("rename 2");
+        fs::create_dir(&dir_path).expect("recreate 2");
+        assert!(
+            ensure_dir_unchanged(&opened, &dir_path).is_err(),
+            "moved directory must fail identity check so pending job is not acknowledged"
+        );
     }
 }
