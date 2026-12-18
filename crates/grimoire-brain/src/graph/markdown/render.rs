@@ -514,6 +514,7 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             if first_non_empty.is_some_and(is_code_fence_line) {
                 let mut open_fence: Option<(u8, usize)> = None;
                 let mut open_html: Option<OpenHtmlBlock> = None;
+                let mut in_paragraph = false;
                 for line in lines {
                     let _ = writeln!(out, "{line}");
                     if open_fence.is_none() {
@@ -530,9 +531,10 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
                                     }
                                 }
                             }
+                            in_paragraph = false;
                             continue;
                         }
-                        if let Some(block) = html_block_start(line) {
+                        if let Some(block) = html_block_start(line, in_paragraph) {
                             match block {
                                 OpenHtmlBlock::UntilMarker(end_marker) => {
                                     if !line.to_ascii_lowercase().contains(end_marker) {
@@ -543,10 +545,17 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
                                     open_html = Some(block);
                                 }
                             }
+                            in_paragraph = false;
                             continue;
                         }
                     }
+                    let was_fenced = open_fence.is_some();
                     update_open_fence(&mut open_fence, line);
+                    if was_fenced || open_fence.is_some() || line.trim().is_empty() {
+                        in_paragraph = false;
+                    } else {
+                        in_paragraph = true;
+                    }
                 }
                 if let Some((ch, min_len)) = open_fence {
                     let closing: String = std::iter::repeat_n(ch as char, min_len).collect();
@@ -1239,7 +1248,7 @@ fn is_complete_html_tag_alone(trimmed: &str) -> bool {
     is_valid_html_attributes(before_close)
 }
 
-fn html_block_start(line: &str) -> Option<OpenHtmlBlock> {
+fn html_block_start(line: &str, in_paragraph: bool) -> Option<OpenHtmlBlock> {
     let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
     if leading_spaces > 3 {
         return None;
@@ -1280,7 +1289,7 @@ fn html_block_start(line: &str) -> Option<OpenHtmlBlock> {
             }
         }
     }
-    if is_complete_html_tag_alone(trimmed) {
+    if !in_paragraph && is_complete_html_tag_alone(trimmed) {
         return Some(OpenHtmlBlock::UntilBlankLine);
     }
     None
@@ -1833,6 +1842,26 @@ mod rc36_tests {
         assert!(is_complete_html_tag_alone("<span class=\"note\">"));
         assert!(is_complete_html_tag_alone("</span>"));
         assert!(is_complete_html_tag_alone("<custom-el data-x=1 />"));
-        assert!(html_block_start("<https://example.com>").is_none());
+        assert!(html_block_start("<https://example.com>", false).is_none());
+    }
+
+    #[test]
+    fn cr265_4977214289_type7_html_does_not_interrupt_paragraph() {
+        assert!(html_block_start("<span>", false).is_some());
+        assert!(html_block_start("<span>", true).is_none());
+        assert!(html_block_start("<div>", true).is_some());
+        assert!(html_block_start("<pre>", true).is_some());
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "```\na\n```\n\nParagraph\n<span>\n```\nb".to_owned(),
+            lifecycle: Lifecycle::Live,
+            created_at: None,
+        };
+        let mut out = String::new();
+        write_root_body(&item, &mut out);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after inline <span> in paragraph must be closed: {out:?}"
+        );
     }
 }
