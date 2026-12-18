@@ -504,3 +504,88 @@ fn readable_rejects_redirected_directory() {
         "STALE-DAY-SENTINEL"
     );
 }
+
+#[test]
+fn readable_closes_open_fence_and_repairs_truncated_child() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Brain");
+    let cache = fixture.path().join("cache");
+    let copies = root.join("readable");
+
+    let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::fs::read_to_string(path).is_ok_and(|p| p.contains(needle)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Missing {needle:?} in {path:?}: {:?}. Worker reported {:?}",
+                std::fs::read_to_string(path),
+                brain.readable_error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    let doc = brain
+        .create_note_with_text(Place::default(), "Fence Doc\n\n```rust\nlet x = 1;")
+        .unwrap();
+    brain
+        .create_note_with_text(
+            Place {
+                parent: Some(doc),
+                after: None,
+            },
+            "Nested Child",
+        )
+        .unwrap();
+
+    let doc_path = copies.join(format!("{}.md", doc.external_id()));
+    wait_for(&brain, &doc_path, "Nested Child");
+
+    let md = std::fs::read_to_string(&doc_path).unwrap();
+    assert!(
+        md.contains("let x = 1;\n```\n\n- "),
+        "open fence must be closed before nested child list: {md:?}"
+    );
+
+    // Wait for matching .version and empty pending queue so reopen runs targeted recovery.
+    let version_path = copies.join(".version");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let db = rusqlite::Connection::open(cache.join("live.sqlite")).unwrap();
+        let stamp: Option<Vec<u8>> = db
+            .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
+            .ok();
+        let pending: i64 = db
+            .query_row("SELECT COUNT(*) FROM readable_pending", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or(1);
+        let expected_version =
+            stamp.map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        if pending == 0
+            && expected_version.is_some()
+            && std::fs::read_to_string(&version_path).ok() == expected_version
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker did not write matching .version; error {:?}",
+            brain.readable_error()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(brain);
+
+    // Truncate right after the root body (before the nested child).
+    let truncated = md
+        .split_once("- ")
+        .map(|(head, _)| head.to_owned())
+        .unwrap();
+    std::fs::write(&doc_path, truncated).unwrap();
+
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    assert!(brain.note(doc).unwrap().is_some());
+    wait_for(&brain, &doc_path, "Nested Child");
+}
