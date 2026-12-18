@@ -155,9 +155,6 @@ impl App {
         let reading = self.productivity.snapshot.lifetime(metric, mode, footnotes);
         self.productivity.update(|s| {
             if let Some(old) = s.sprint.take() {
-                if s.sprint_history.len() >= 128 {
-                    bail!("128 sprint results retained; archive explicitly before adding another");
-                }
                 s.sprint_history.push(old);
             }
             let id = s.allocate()?;
