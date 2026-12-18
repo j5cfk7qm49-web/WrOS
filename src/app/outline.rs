@@ -2133,9 +2133,11 @@ impl App {
                 })();
                 match outcome {
                     Ok(Ok(note)) => {
-                        // Switching views clears the message line, so the
-                        // readable-copy note goes after it, beside any notice
-                        // the switch itself left.
+                        // An error from an earlier try must not outlive this
+                        // one; a paired switch keeps the message line as it is.
+                        // The readable-copy note goes after the switch, beside
+                        // any notice the switch itself left.
+                        self.msg.clear();
                         self.switch_desk_view(DeskView::Read);
                         if let Some(note) = note {
                             self.msg = if self.msg.is_empty() {
