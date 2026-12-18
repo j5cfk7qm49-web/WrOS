@@ -892,12 +892,15 @@ impl EdgeState {
                             prior,
                         )
                     } else {
+                        // Scope the inverse write to `target` so concurrent alternatives
+                        // observed by the Undo remain intact.
+                        let target_only = BTreeSet::from([target]);
                         assign_register(
                             &mut record.alternatives.presence,
                             &self.causal,
                             undo_op,
                             inverse,
-                            &empty,
+                            &target_only,
                         )
                     };
                     record.edge.lifecycle = lifecycle(presence_live(&record.alternatives.presence));
@@ -1075,7 +1078,16 @@ impl EdgeState {
                     let undo_prior = if prior.len() > 1 {
                         restore_multiple_versions(&mut state.presence, &self.causal, target, prior)
                     } else {
-                        assign_register(&mut state.presence, &self.causal, undo_op, inverse, &empty)
+                        // Scope the inverse write to `target` so concurrent alternatives
+                        // observed by the Undo remain intact.
+                        let target_only = BTreeSet::from([target]);
+                        assign_register(
+                            &mut state.presence,
+                            &self.causal,
+                            undo_op,
+                            inverse,
+                            &target_only,
+                        )
                     };
                     state.kind.lifecycle = lifecycle(presence_live(&state.presence));
                     self.effects

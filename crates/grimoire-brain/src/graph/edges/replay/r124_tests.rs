@@ -914,6 +914,35 @@ fn undo_link_source_after_removal_replays() {
         "concurrent surviving add must keep legacy link live"
     );
 
+    // 4b. Undoing the delete while observing both delete and surviving add keeps add live.
+    let g_undo_del_bc = gop(9, 2);
+    let c_undo_del_bc = edge_cmd(
+        lib,
+        g_undo_del_bc,
+        &[
+            OperationId::Graph(g_del_bc),
+            OperationId::Legacy(op(8, 3)),
+        ],
+        &[EdgeCommand::Undo {
+            target: OperationId::Graph(g_del_bc),
+            edge: Some(EdgeId::Legacy { from: b, to: c }),
+        }],
+        Vec::new(),
+    );
+    let mut cmd_bc_undo = cmd_bc.clone();
+    cmd_bc_undo.insert(c_undo_del_bc.id, c_undo_del_bc);
+    let hist_bc_undo =
+        History::new(leg_bc.clone(), cmd_bc_undo).expect("undo delete observing add hist");
+    let state_bc_undo =
+        EdgeState::replay_history(&hist_bc_undo).expect("replay undo delete observing add");
+    assert!(
+        state_bc_undo
+            .edge(EdgeId::Legacy { from: b, to: c })
+            .unwrap()
+            .is_live(),
+        "undoing delete while observing concurrent surviving add must keep legacy link live"
+    );
+
     // 5. Fabricated unknown ID still fails with UnknownEdge.
     let g_unknown = gop(12, 1);
     let c_unknown = edge_cmd(
