@@ -80,12 +80,14 @@ struct ConflictReview {
 fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
     let draft_text = prev.editor.text();
     let had_pick = prev.picked_text.is_some() || prev.superseded_pick;
-    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
-        && prev.preferred_cards.is_some()
-        && updated
-            .options
-            .iter()
-            .any(|opt| opt.text == draft_text && opt.preferred_cards == prev.preferred_cards);
+    let picked_pair_present = prev.picked_text.as_deref().is_some_and(|picked| {
+        prev.preferred_cards.is_some()
+            && updated
+                .options
+                .iter()
+                .any(|opt| opt.text == picked && opt.preferred_cards == prev.preferred_cards)
+    });
+    let keep_picked = picked_pair_present && prev.picked_text.as_deref() == Some(draft_text.as_str());
     updated.editor = prev.editor;
     if keep_picked {
         updated.picked_text = prev.picked_text;
@@ -94,7 +96,7 @@ fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
     } else {
         updated.picked_text = None;
         updated.preferred_cards = None;
-        updated.superseded_pick = had_pick;
+        updated.superseded_pick = had_pick && !picked_pair_present;
     }
 }
 
