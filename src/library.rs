@@ -558,13 +558,20 @@ impl Jukebox {
             }
         };
         let budget = download_budget(available, self.limits)?;
+        let mut created = false;
         let copy_res = self.loader.fetch(&track, &mut |reader| {
-            let mut out = std::fs::File::create(&tmp)?;
+            let mut out = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)?;
+            created = true;
             copy_with_budget(reader, &mut out, budget)?;
             Ok(())
         });
         if let Err(err) = copy_res {
-            let _ = std::fs::remove_file(&tmp);
+            if created {
+                let _ = std::fs::remove_file(&tmp);
+            }
             return Err(err);
         }
 
@@ -993,5 +1000,45 @@ mod tests {
         p_ok.play_at(0).unwrap();
         let staged = p_ok.playing_file.as_ref().unwrap();
         assert_eq!(std::fs::metadata(staged).unwrap().len(), 256);
+    }
+
+    #[test]
+    fn cr264_failed_fetch_leaves_existing_staging_path_untouched() {
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        struct FailingLoader;
+        impl TrackLoader for FailingLoader {
+            fn fetch(
+                &self,
+                _track: &TrackRef,
+                _read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                Err(anyhow!("offline before callback"))
+            }
+        }
+        let seq = NEXT_STAGE.load(Ordering::Relaxed);
+        let existing = std::env::temp_dir().join(format!(
+            "grimoire-now-playing-{}-{seq}.audio",
+            std::process::id()
+        ));
+        std::fs::write(&existing, b"keep-me").unwrap();
+
+        let tracks = vec![TrackRef {
+            title: "A".into(),
+            artist: "Artist".into(),
+            duration: 100.0,
+            url: "u://a".into(),
+        }];
+        let sink_state = Arc::new(Mutex::new(SinkState::default()));
+        let mut p = Jukebox::with_test_io(
+            Box::new(Fake(tracks)),
+            Box::new(FailingLoader),
+            Box::new(FakeSink(sink_state)),
+        );
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        let err = p.play_at(0);
+        assert!(err.is_err());
+        let preserved = std::fs::read(&existing).ok();
+        let _ = std::fs::remove_file(&existing);
+        assert_eq!(preserved.as_deref(), Some(b"keep-me".as_slice()));
     }
 }
