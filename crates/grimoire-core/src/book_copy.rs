@@ -372,11 +372,14 @@ struct Entry {
 }
 
 fn is_sync_identity_path(path: &Path) -> bool {
-    let mut parts = path.components().filter_map(|c| c.as_os_str().to_str());
+    let mut parts = path.components();
     matches!(
         (parts.next(), parts.next(), parts.next()),
-        (Some(dir), Some(file), None)
-            if dir.eq_ignore_ascii_case(".grimoire") && file.eq_ignore_ascii_case("sync.json")
+        (
+            Some(std::path::Component::Normal(dir)),
+            Some(std::path::Component::Normal(file)),
+            None
+        ) if dir.eq_ignore_ascii_case(".grimoire") && file.eq_ignore_ascii_case("sync.json")
     )
 }
 
@@ -1188,5 +1191,19 @@ mod tests {
             !dest.join(".Grimoire/SYNC.JSON").exists(),
             "mixed-case .Grimoire/SYNC.JSON must not be copied"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4974097202_does_not_drop_non_utf8_components_for_sync_identity() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let nested = Path::new(".grimoire")
+            .join(OsStr::from_bytes(b"bad\xffdir"))
+            .join("sync.json");
+        assert!(!is_sync_identity_path(&nested));
+        assert!(is_sync_identity_path(Path::new(".Grimoire/SYNC.JSON")));
+        assert!(!is_sync_identity_path(Path::new(".grimoire/sub/sync.json")));
     }
 }
