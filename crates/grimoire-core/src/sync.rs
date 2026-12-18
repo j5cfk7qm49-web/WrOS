@@ -238,6 +238,11 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
             .with_context(|| format!("exchanging rollback file for {}", path.display()));
     }
 
+    // Make the swapped names durable before reporting the rollback, as the
+    // conflict-copy publish does.
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
     let prev =
         fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
     if Fingerprint::of_bytes(&prev) == expected {
