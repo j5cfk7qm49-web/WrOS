@@ -298,6 +298,25 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
     }
 }
 
+fn has_errno_token(lower: &str, token: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let is_path_or_word = |b: u8| {
+        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'\\' | b'_' | b'-' | b'.')
+    };
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let left_ok = idx == 0 || !is_path_or_word(bytes[idx - 1]);
+        let right_ok = end == bytes.len() || !is_path_or_word(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 fn is_io_probe_failure(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     [
@@ -311,12 +330,12 @@ fn is_io_probe_failure(stderr: &str) -> bool {
         "resource temporarily unavailable",
         "too many open files",
         "no space left on device",
-        "eacces",
-        "eperm",
-        "eio",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+        || ["eacces", "eperm", "eio"]
+            .iter()
+            .any(|token| has_errno_token(&lower, token))
 }
 
 /// Whether the local timeline's HEAD or the objects it references are confirmed unreadable.
@@ -1117,4 +1136,20 @@ mod tests {
         assert!(!is_io_probe_failure("fatal: Needed a single revision"));
         assert!(!is_io_probe_failure("broken link from tree to blob"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4976658574_ignores_errno_substring_in_paths() {
+    assert!(!is_io_probe_failure(
+        "error: loose object deadbeef (stored in /tmp/eio/repo.git/objects/de/adbeef) is corrupt"
+    ));
+    assert!(!is_io_probe_failure(
+        "error: object file /home/user/eperm_dir/eacces.git is empty"
+    ));
+    assert!(is_io_probe_failure(
+        "error: loose object deadbeef (stored in /tmp/eio/repo.git/objects/de/adbeef): Permission denied"
+    ));
+    assert!(is_io_probe_failure("fatal: read error (EIO)"));
+    assert!(is_io_probe_failure("fatal: stat failed: EACCES"));
 }
