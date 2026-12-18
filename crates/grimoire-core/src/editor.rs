@@ -1844,12 +1844,12 @@ mod revision_stamp_tests {
 
     #[test]
     fn cr264_4972265687_undo_redo_preserves_later_metadata_edits() {
-        let mut ed = Editor::new("old body");
+        let mut ed = Editor::from_text("old body");
         let a = Some("synopsis: A".to_owned());
         let b = Some("synopsis: B".to_owned());
         let c = Some("synopsis: C".to_owned());
         let d = Some("synopsis: D".to_owned());
-        ed.set_text_with_meta("new body", a.clone(), b);
+        ed.set_text_with_meta("new body", Origin::Restore, (a.clone(), b));
 
         // Writer changes Details from B to C, then undoes and redoes: must recover C.
         assert_eq!(

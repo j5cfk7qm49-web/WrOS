@@ -749,7 +749,7 @@ mod tests {
     }
     #[test]
     fn rc36_maj_c_002() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::Arc;
         let dir = std::env::temp_dir().join(format!("grimoire-sync-race-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let scene_dir = dir.join("manuscript/01-Chapter");

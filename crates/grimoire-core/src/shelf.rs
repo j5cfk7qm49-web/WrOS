@@ -100,6 +100,7 @@ fn default_read_dir(dir: &Path) -> io::Result<Vec<io::Result<fs::DirEntry>>> {
     Ok(fs::read_dir(dir)?.collect())
 }
 
+#[allow(dead_code)]
 fn entries_of(root: &Path) -> Result<Vec<(PathBuf, String, bool)>> {
     entries_of_with(root, &default_read_dir)
 }
