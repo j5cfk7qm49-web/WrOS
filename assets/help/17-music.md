@@ -21,7 +21,7 @@ The same choices are in *Settings › Music*, and *Music source* in the menu pic
 The YouTube Music player isn't an official app. A change on YouTube's side can stop it working until a WrOS update fixes it.
 WrOS rc36 carries a playback fix for one of those changes.
 
-Jellyfin and Plex download each song into temporary space before playing it. If a song is larger than the cache budget or temporary disk space runs low, playback stops. When that happens as a song ends, WrOS waits 30 seconds before trying the next one on its own. You can still pick another song yourself right away.
+Jellyfin and Plex download each song into temporary space before playing it. If a song is larger than the cache budget or temporary disk space runs low, the requested song cannot play; if a song is already playing and has not ended, it keeps going. When that happens as a song ends, WrOS waits 30 seconds before trying the next one on its own. You can still pick another song yourself right away.
 
 From a terminal, `grimoire music-setup <source>` configures a music source. If YouTube Music stops answering after an update (it asks to be paired again now and then), `grimoire music-auth` pairs it again without setting anything else up.
 
