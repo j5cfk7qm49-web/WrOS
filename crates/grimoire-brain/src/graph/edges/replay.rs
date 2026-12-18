@@ -857,7 +857,6 @@ impl EdgeState {
         edge_filter: Option<EdgeId>,
         target_effects: &[AppliedEffect],
     ) {
-        let empty = BTreeSet::new();
         for effect in target_effects {
             if !effect.matches_edge(edge_filter) {
                 continue;

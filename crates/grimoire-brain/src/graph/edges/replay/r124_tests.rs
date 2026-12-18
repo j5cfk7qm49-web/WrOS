@@ -904,7 +904,7 @@ fn undo_link_source_after_removal_replays() {
     leg_bc.insert(e_surviving_bc.id, e_surviving_bc);
     let mut cmd_bc = base_commands.clone();
     cmd_bc.insert(c_del_bc.id, c_del_bc);
-    let hist_bc = History::new(leg_bc, cmd_bc).expect("concurrent surviving hist");
+    let hist_bc = History::new(leg_bc.clone(), cmd_bc.clone()).expect("concurrent surviving hist");
     let state_bc = EdgeState::replay_history(&hist_bc).expect("replay concurrent surviving");
     assert!(
         state_bc

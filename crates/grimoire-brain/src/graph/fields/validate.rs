@@ -999,7 +999,7 @@ mod rc36_tests {
         taxonomy.set_type_parents(live_grand, [retired_mid]);
         taxonomy.retire_type(retired_mid);
 
-        let effective = taxonomy.effective_types(item, &|ty| taxonomy.is_type_live(ty));
+        let effective = taxonomy.effective_types(item);
         assert_eq!(
             effective,
             BTreeSet::from([child, live_grand]),
