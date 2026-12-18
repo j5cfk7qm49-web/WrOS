@@ -144,6 +144,125 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
     Ok(SaveOutcome::Written)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum RollbackOutcome {
+    /// The scene still matched `expected` at the atomic exchange, so the
+    /// earlier text is now back on disk.
+    Restored,
+    /// The scene changed before rollback or atomic exchange is unavailable;
+    /// the live scene was left untouched.
+    Unchanged { on_disk: String },
+    /// An outside edit landed concurrently with the atomic exchange; its
+    /// bytes were preserved at `preserved` rather than lost.
+    ExchangedWithConflict { preserved: PathBuf },
+}
+
+/// Roll back `path` to `text`, expecting `path` to currently hold `expected`.
+/// Unlike [`save_guarded`], this uses an atomic `renameat2(RENAME_EXCHANGE)` on
+/// Linux so an outside edit that lands between the check and the publication
+/// is never overwritten and lost: if the exchanged-out bytes do not match
+/// `expected`, they are preserved beside the scene and
+/// [`RollbackOutcome::ExchangedWithConflict`] is returned. On platforms or
+/// filesystems without atomic exchange, the live scene is left untouched and
+/// [`RollbackOutcome::Unchanged`] is returned.
+pub fn rollback_guarded(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
+    let now = match probe(path) {
+        Probe::Bytes(b) => Some(Fingerprint::of_bytes(&b)),
+        Probe::Missing => None,
+        Probe::Unreadable(e) => {
+            return Err(e).with_context(|| format!("reading {} to check it", path.display()));
+        }
+    };
+    if now != Some(expected) {
+        let on_disk = fs::read_to_string(path).unwrap_or_default();
+        return Ok(RollbackOutcome::Unchanged { on_disk });
+    }
+    rollback_exchange(path, text, expected)
+}
+
+#[cfg(target_os = "linux")]
+fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scene.md".into());
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.grimoire-rollback-{}-{n}", std::process::id()));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("creating rollback temp file {}", tmp.display()))?;
+        f.write_all(text.as_bytes())
+            .with_context(|| format!("writing rollback temp file {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("syncing rollback temp file {}", tmp.display()))?;
+    }
+
+    let from = CString::new(tmp.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    let to = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        let _ = fs::remove_file(&tmp);
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            let on_disk = fs::read_to_string(path).unwrap_or_default();
+            return Ok(RollbackOutcome::Unchanged { on_disk });
+        }
+        return Err(err).with_context(|| format!("exchanging rollback file for {}", path.display()));
+    }
+
+    let prev = fs::read(&tmp)
+        .with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
+    if Fingerprint::of_bytes(&prev) == expected {
+        let _ = fs::remove_file(&tmp);
+        return Ok(RollbackOutcome::Restored);
+    }
+
+    // A concurrent outside write won the race: never delete or overwrite its
+    // bytes. Try to publish them beside the scene as a normal conflict copy;
+    // if that fails, keep `tmp` in place and report its path.
+    let preserved = match std::str::from_utf8(&prev)
+        .ok()
+        .and_then(|s| write_conflict_copy(path, s).ok())
+    {
+        Some(copy_path) => {
+            let _ = fs::remove_file(&tmp);
+            copy_path
+        }
+        None => tmp,
+    };
+    Ok(RollbackOutcome::ExchangedWithConflict { preserved })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rollback_exchange(path: &Path, _text: &str, _expected: Fingerprint) -> Result<RollbackOutcome> {
+    let on_disk = fs::read_to_string(path).unwrap_or_default();
+    Ok(RollbackOutcome::Unchanged { on_disk })
+}
+
 /// Keep the losing version rather than discarding it: write it beside the
 /// scene as "The Crossing (from bazzite, 2026-09-17 15-04).md". A writer can
 /// open both in Grimoire and merge by hand — nothing is ever thrown away for
@@ -908,5 +1027,58 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_guarded_restores_matching_and_skips_changed() {
+        let d = tmp("rollback-guarded");
+        let f = d.join("scene.md");
+        fs::write(&f, "merged\n").unwrap();
+        let merged_fp = Fingerprint::of("merged\n");
+
+        // Matching expected fingerprint restores cleanly.
+        assert_eq!(
+            rollback_guarded(&f, "ours\n", merged_fp).unwrap(),
+            RollbackOutcome::Restored
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+
+        // Mismatched fingerprint leaves the live scene untouched.
+        fs::write(&f, "outside edit\n").unwrap();
+        assert_eq!(
+            rollback_guarded(&f, "ours\n", merged_fp).unwrap(),
+            RollbackOutcome::Unchanged {
+                on_disk: "outside edit\n".into(),
+            }
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), "outside edit\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_exchange_preserves_concurrent_outside_edit() {
+        let d = tmp("rollback-exchange-race");
+        let f = d.join("scene.md");
+        fs::write(&f, "outside edit during race\n").unwrap();
+        let stale_expected = Fingerprint::of("merged\n");
+
+        match rollback_exchange(&f, "ours\n", stale_expected).unwrap() {
+            RollbackOutcome::ExchangedWithConflict { preserved } => {
+                assert_eq!(
+                    fs::read_to_string(&preserved).unwrap(),
+                    "outside edit during race\n"
+                );
+                assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+            }
+            RollbackOutcome::Unchanged { on_disk } => {
+                // Filesystem without RENAME_EXCHANGE must leave live scene intact.
+                assert_eq!(on_disk, "outside edit during race\n");
+                assert_eq!(
+                    fs::read_to_string(&f).unwrap(),
+                    "outside edit during race\n"
+                );
+            }
+            RollbackOutcome::Restored => panic!("stale expected must never report Restored"),
+        }
     }
 }

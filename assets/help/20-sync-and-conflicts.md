@@ -62,7 +62,7 @@ While there are any, the status bar says `⚠ 1 conflict`.
 
 A copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
 
-Merging writes the result straight to the scene and moves the untouched Drive copy to the Trash. If either file changed on disk or saving fails, both files stay as they were. If moving the Drive copy to Trash fails, WrOS tries to restore the scene to its earlier text, so check the reported message instead of assuming both files stayed unchanged.
+Merging writes the result straight to the scene and moves the untouched Drive copy to the Trash. If either file changed on disk or saving fails, both files stay as they were. If moving the Drive copy to Trash fails, WrOS restores the scene using an atomic swap so a newer outside edit is never overwritten. If another change arrives at the same moment, WrOS keeps that edit beside the scene and tells you where to find it, so check the reported message instead of assuming both files stayed unchanged.
 
 One `Ctrl-Z` takes it back. Nothing is ever deleted.
 

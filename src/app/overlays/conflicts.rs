@@ -435,18 +435,28 @@ impl App {
             Ok(to) => to,
             Err(e) => {
                 let merged_fp = grimoire_core::sync::Fingerprint::of(&text);
-                match grimoire_core::sync::save_guarded(&original, &ours, Some(merged_fp)) {
-                    Ok(grimoire_core::sync::SaveOutcome::Written) => {
+                match grimoire_core::sync::rollback_guarded(&original, &ours, merged_fp) {
+                    Ok(grimoire_core::sync::RollbackOutcome::Restored) => {
                         finish_overlay(self, false);
                         self.msg = format!(
                             "left both as they were: couldn't move the Drive copy to Trash ({e})"
                         );
                     }
-                    Ok(grimoire_core::sync::SaveOutcome::Conflict { .. }) => {
+                    Ok(grimoire_core::sync::RollbackOutcome::Unchanged { .. }) => {
                         let _ = self.reload_tree();
                         finish_overlay(self, false);
                         self.msg = format!(
                             "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed on disk so rollback was skipped (earlier version saved in history) — review both files"
+                        );
+                    }
+                    Ok(grimoire_core::sync::RollbackOutcome::ExchangedWithConflict {
+                        preserved,
+                    }) => {
+                        let _ = self.reload_tree();
+                        finish_overlay(self, false);
+                        self.msg = format!(
+                            "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed during rollback — newer edit kept at {} — review both files",
+                            preserved.display()
                         );
                     }
                     Err(rb_err) => {
