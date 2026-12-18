@@ -271,7 +271,7 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
         let Some(repo) = sessions::outside_dir(&root) else {
             return Ok(false);
         };
-        if !repo.try_exists()? || !sessions::claims(&repo, &root) {
+        if !repo.try_exists()? || !sessions::try_claims(&repo, &root)? {
             return Ok(false);
         }
         let head_file = repo.join("HEAD");
@@ -323,8 +323,10 @@ pub fn rebuild(root: &Path, bundles: &[(String, PathBuf)]) -> Result<Option<Stri
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let taken = sessions::outside_dir(root)
-        .is_some_and(|repo| repo.exists() && !sessions::claims(&repo, root));
+    let taken = match sessions::outside_dir(root) {
+        Some(repo) if repo.try_exists()? => !sessions::try_claims(&repo, root)?,
+        _ => false,
+    };
     sessions::assign_id(root, taken)?;
     let repo = sessions::outside_dir(root).context("giving the project an id")?;
     let old = if repo.try_exists()? {

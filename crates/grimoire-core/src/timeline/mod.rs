@@ -50,7 +50,10 @@ pub fn enable(root: &Path) -> Result<()> {
     let repo = match sessions::store(root) {
         Store::Outside(repo) => repo,
         _ => {
-            let taken = sessions::outside_dir(root).is_some_and(|dir| dir.exists());
+            let taken = match sessions::outside_dir(root) {
+                Some(dir) if dir.try_exists()? => !sessions::try_claims(&dir, root)?,
+                _ => false,
+            };
             sessions::assign_id(root, taken)?;
             let repo = sessions::outside_dir(root).context("giving the project an id")?;
             init_repository(root, &repo)?;

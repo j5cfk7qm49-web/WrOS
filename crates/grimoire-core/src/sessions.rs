@@ -180,40 +180,65 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
 /// into the original's history (it gets its own when turned on). A book
 /// that was moved, leaving no original behind, takes its history with it.
 pub(crate) fn claims(dir: &Path, root: &Path) -> bool {
+    try_claims(dir, root).unwrap_or(false)
+}
+
+/// Check whether `dir` is the timeline repository for `root`, distinguishing
+/// an I/O failure (reading/updating the owner marker or probing the original
+/// folder) from a repository that genuinely belongs to another project.
+pub(crate) fn try_claims(dir: &Path, root: &Path) -> Result<bool> {
     let marker = dir.join("grimoire-book");
     let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let Ok(there_raw) = fs::read_to_string(&marker) else {
-        return false;
+    let there_raw = match fs::read_to_string(&marker) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("reading timeline owner marker {}", marker.display()));
+        }
     };
     let there_trimmed = there_raw.trim();
     if there_trimmed.is_empty() {
-        return false;
+        return Ok(false);
     }
     let there = PathBuf::from(there_trimmed);
     if there == here {
-        return true;
+        return Ok(true);
     }
     if fs::canonicalize(&there).is_ok_and(|c| c == here) {
-        return true;
+        return Ok(true);
     }
-    let Ok(Some(here_id)) = read_validated_id(root) else {
-        return false;
+    let here_id = match read_validated_id(root) {
+        Ok(Some(id)) => id,
+        Ok(None) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading project id for {}", root.display()));
+        }
     };
     // Only transfer ownership when we can confirm the original project is gone
-    // (a genuine move). Any probe error or matching normalized ID keeps the
-    // history with the original folder.
+    // (a genuine move). A matching normalized ID keeps the history with the
+    // original folder; probe errors are surfaced so callers never overwrite the id.
     match there.try_exists() {
         Ok(false) => {}
         Ok(true) => match read_validated_id(&there) {
-            Ok(Some(orig_id)) if orig_id == here_id => return false,
+            Ok(Some(orig_id)) if orig_id == here_id => return Ok(false),
             Ok(Some(_)) => {}
-            Ok(None) => return false,
+            Ok(None) => return Ok(false),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return false,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("reading project id for {}", there.display()));
+            }
         },
-        Err(_) => return false,
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("checking original project folder {}", there.display()));
+        }
     }
-    crate::atomic::write_text(&marker, &here.to_string_lossy()).is_ok()
+    crate::atomic::write_text(&marker, &here.to_string_lossy())
+        .with_context(|| format!("updating timeline owner marker {}", marker.display()))?;
+    Ok(true)
 }
 
 /// Whether this book still keeps its history in `.git` inside it.
@@ -2753,5 +2778,21 @@ pub(crate) mod tests {
             self.args.push(p.as_os_str().to_owned());
             self
         }
+    }
+
+    #[test]
+    fn cr264_4972257844_try_claims_reports_unreadable_marker_as_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("project");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        // A directory at the marker path causes read_to_string to fail with EISDIR,
+        // working reliably even when running as root in CI containers.
+        fs::create_dir_all(repo.join("grimoire-book")).unwrap();
+        assert!(
+            try_claims(&repo, &root).is_err(),
+            "unreadable owner marker must return Err rather than Ok(false)"
+        );
     }
 }
