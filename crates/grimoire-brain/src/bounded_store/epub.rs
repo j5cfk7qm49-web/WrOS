@@ -1264,6 +1264,8 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static BEFORE_DETACH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1323,13 +1325,55 @@ fn remove_if_holds_inode(
     if holds_inode(root, path, media, inode)?
         && let Some((source, name)) = parent(root, path, false)?
     {
-        match fs::remove_file(source.fd_path().join(name)) {
-            Ok(()) => source.file.sync_all()?,
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+        remove_checked(root, &source, name, inode)?;
+    }
+    Ok(())
+}
+
+/// Remove `folder/name` only if it is still the checked inode. Removing by
+/// name after a separate check could delete an outside replacement that took
+/// the name in between, so the entry is first detached to a private name with
+/// a no-replace rename and checked there. An entry that turns out not to be
+/// ours goes back to its name, or aside into `.wros-damaged-epub` if the name
+/// was taken again meanwhile. Returns whether the checked inode was removed.
+fn remove_checked(
+    root: &Directory<'_>,
+    folder: &Directory<'_>,
+    name: &str,
+    inode: &Inode,
+) -> Result<bool> {
+    #[cfg(test)]
+    run_test_hook(&BEFORE_DETACH);
+    let mut attempt = 0_u32;
+    let private = loop {
+        let candidate = format!(".wros-detach.{attempt}");
+        match folder.rename(name, folder, &candidate) {
+            Ok(()) => break candidate,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let detached = fs::symlink_metadata(folder.fd_path().join(&private))?;
+    if detached.is_file() && detached.dev() == inode.device && detached.ino() == inode.number {
+        fs::remove_file(folder.fd_path().join(&private))?;
+        folder.file.sync_all()?;
+        return Ok(true);
+    }
+    match folder.rename(&private, folder, name) {
+        Ok(()) => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let kept = root.child(OsStr::new(DAMAGED), true)?;
+    let mut number = 0_u32;
+    loop {
+        match folder.rename(&private, &kept, &format!("{name}.{number}")) {
+            Ok(()) => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(())
 }
 
 fn move_file_with_hook(
@@ -3074,6 +3118,57 @@ mod tests {
         let mut book = EpubReader::open(File::open(&after_path).unwrap()).unwrap();
         assert!(first_readable_spine(&mut book).is_ok());
         let _ = key;
+    }
+
+    #[test]
+    fn cr262_4975348088_a_late_source_replacement_is_never_unlinked() {
+        // Both ways a move removes its old name: after publishing the verified
+        // EPUB, and when the destination already holds it.
+        for published in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let library = temp.path().join("Commonplace");
+            let cache = temp.path().join("cache");
+            let source = fixture(temp.path());
+            let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+            let (_key, media) = imported(&mut brain, &library, &source);
+            let before = "Books/Rao_Mira/Tide.epub";
+            let after = "Books/Lee_Mira/After.epub";
+            let before_path = library.join(before);
+            let after_path = library.join(after);
+            let orig_inode = Inode::of(&File::open(&before_path).unwrap()).unwrap();
+            if published {
+                fs::create_dir_all(after_path.parent().unwrap()).unwrap();
+                fs::hard_link(&before_path, &after_path).unwrap();
+            }
+            let step = Move {
+                media: media.clone(),
+                before: before.into(),
+                after: after.into(),
+                inode: orig_inode.clone(),
+            };
+            let root = Directory::open(&library).unwrap();
+            let swapped = library.join("Books/Rao_Mira/.swap-tmp");
+            let (from, to) = (swapped.clone(), before_path.clone());
+            // Another local operation replaces the old name after the final
+            // inode check and before it is removed.
+            BEFORE_DETACH.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    fs::write(&from, b"late outside replacement").unwrap();
+                    fs::rename(&from, &to).unwrap();
+                }));
+            });
+            move_file(&root, &step, true).unwrap();
+            BEFORE_DETACH.with(|hook| hook.borrow_mut().take());
+            assert!(Inode::of(&File::open(&after_path).unwrap()).unwrap() == orig_inode);
+            assert_eq!(sha256_hex(&after_path), media.sha256);
+            assert_eq!(fs::read(&before_path).unwrap(), b"late outside replacement");
+            let stray = fs::read_dir(library.join("Books/Rao_Mira"))
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with(".wros-detach"))
+                .count();
+            assert_eq!(stray, 0, "no private name is left behind");
+        }
     }
 
     #[test]
