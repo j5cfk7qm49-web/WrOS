@@ -365,7 +365,12 @@ impl App {
             }
         }
 
-        let retire_result: anyhow::Result<std::path::PathBuf> = (|| {
+        enum RetireOutcome {
+            Trashed(std::path::PathBuf),
+            TrashedWithWarning(std::path::PathBuf, String),
+        }
+
+        let retire_result: anyhow::Result<RetireOutcome> = (|| {
             let live_copy = std::fs::read_to_string(&copy)?;
             if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
                 anyhow::bail!("the Drive copy changed on disk before it could be moved");
@@ -396,10 +401,10 @@ impl App {
                                     })
                             })
                     {
-                        anyhow::bail!(
-                            "{err}; the Drive copy was already moved to {}",
-                            moved.display()
-                        );
+                        // The copy physically moved into Trash before a later
+                        // bookkeeping step failed: finish settlement instead of
+                        // rolling back the reviewed merge.
+                        return Ok(RetireOutcome::TrashedWithWarning(moved, err.to_string()));
                     }
                     return Err(err);
                 }
@@ -408,7 +413,7 @@ impl App {
             // rather than settling a version that was never merged.
             match std::fs::read_to_string(&to) {
                 Ok(moved_text) if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp => {
-                    Ok(to)
+                    Ok(RetireOutcome::Trashed(to))
                 }
                 Ok(_) => match restore_without_clobber(&to, &copy) {
                     Ok(()) => {
@@ -431,8 +436,9 @@ impl App {
             }
         })();
 
-        let trashed = match retire_result {
-            Ok(to) => to,
+        let (trashed, retire_warning) = match retire_result {
+            Ok(RetireOutcome::Trashed(to)) => (to, None),
+            Ok(RetireOutcome::TrashedWithWarning(to, warn)) => (to, Some(warn)),
             Err(e) => {
                 let merged_fp = grimoire_core::sync::Fingerprint::of(&text);
                 match grimoire_core::sync::rollback_guarded(&original, &ours, merged_fp) {
@@ -524,7 +530,12 @@ impl App {
         }
         finish_overlay(self, true);
         let m = self.mod_label();
-        self.msg = format!("merged Drive's edits into {title} · {m}Z undoes");
+        self.msg = match retire_warning {
+            Some(warn) => format!(
+                "merged Drive's edits into {title}; Drive copy moved to Trash, but follow-up step failed ({warn}) · {m}Z undoes"
+            ),
+            None => format!("merged Drive's edits into {title} · {m}Z undoes"),
+        };
     }
 
     fn close_beside_of(&mut self, copy: &Path) {
