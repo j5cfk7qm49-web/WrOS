@@ -131,8 +131,11 @@ console shows the caption or description in the reading flow.
 
 In a PDF, [ and ] always turn file pages. With no selection, Left and Right
 turn pages when the page fits the pane width, and pan when zoomed wider than
-the pane. Up and Down scroll within a page. Page Up and Page Down scroll a
-screen when the page is taller than the pane, or turn pages when it fits, and
+the pane. Up and Down scroll within a page. In **Fitted text**, Page Up and Page Down
+scroll only within the current page and do not turn pages, even on a one-line
+page; with no selection, use [ and ] or Left and Right to turn pages. In
+**Original page**, Page Up and Page Down scroll a screen when the page is taller
+than the pane, or turn pages when it fits, and
 Home and End go to the first and last lines. Press g for **Go to page…**, then enter a
 file page number or a PDF page label. Use the arrows and Enter to choose
 between pages that share a label. Press b for **Bookmarks** and Shift-B
