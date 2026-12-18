@@ -1191,6 +1191,9 @@ mod rc36_cr249_035_tests {
 
     #[test]
     fn rc36_cr249_035_duplicate_dialog_returns_pending_outcome() {
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::TempDir::new().unwrap();
         let lib = dir.path().join("library");
         let cache = dir.path().join("cache");

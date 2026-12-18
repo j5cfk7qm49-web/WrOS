@@ -2708,6 +2708,9 @@ mod tests {
 
     #[test]
     fn rc36_cr249_058_local_review_releases_first_staged_copy_before_restaging() {
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::TempDir::new().unwrap();
         let lib = dir.path().join("library");
         let drop_dir = dir.path().join("drop");
