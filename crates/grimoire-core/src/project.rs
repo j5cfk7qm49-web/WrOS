@@ -2098,7 +2098,10 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
 
     // Out of the notebook, into sections.
     let notes = Area::Notes.path(root);
-    for dir in tree_entries(&notes).into_iter().filter(|p| p.is_dir()) {
+    for dir in tree_entries_in(&notes, Some(root))
+        .into_iter()
+        .filter(|p| p.is_dir())
+    {
         let area = match display_title(&dir, None).to_lowercase().as_str() {
             "characters" => Area::Characters,
             "places" => Area::Places,
@@ -2117,7 +2120,7 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
             renames.push((dir.clone(), target));
         } else {
             // Merge what doesn't collide; anything that would is left where it is.
-            for item in tree_entries(&dir) {
+            for item in tree_entries_in(&dir, Some(root)) {
                 let to = target.join(item.file_name().unwrap_or_default());
                 if !to.exists() {
                     fs::rename(&item, &to).with_context(|| format!("moving {}", item.display()))?;
@@ -2174,7 +2177,7 @@ fn keep_page_label(root: &Path) -> Result<Option<String>> {
     if table.contains_key("part_label") {
         return Ok(None);
     }
-    let pages = tree_entries(&Area::Manuscript.path(root))
+    let pages = tree_entries_in(&Area::Manuscript.path(root), Some(root))
         .into_iter()
         .filter(|p| p.is_dir() && is_page_folder(p))
         .count();
@@ -2681,7 +2684,10 @@ pub struct Moved {
 /// hidden — and no conflict copies, which aren't places in the book but
 /// versions of one, and travel with their original (see [`with_copies`]).
 fn tree_entries(dir: &Path) -> Vec<PathBuf> {
-    let root = project_root_of(dir);
+    tree_entries_in(dir, project_root_of(dir))
+}
+
+fn tree_entries_in(dir: &Path, root: Option<&Path>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -2796,7 +2802,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
     // (a note made in another app, say) is numbered first, in the order it
     // shows, so the move has numbers to swap.
     let mut numbering: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let entries = tree_entries(&parent);
+    let entries = tree_entries_in(&parent, Some(root));
     let at = entries
         .iter()
         .position(|p| p == path)
@@ -2828,7 +2834,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         .iter()
         .find(|(f, _)| f == path)
         .map_or(path.to_path_buf(), |(_, t)| t.clone());
-    let siblings = tree_entries(&parent);
+    let siblings = tree_entries_in(&parent, Some(root));
     let pos = siblings
         .iter()
         .position(|p| p == path)
@@ -2874,7 +2880,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
             });
         }
         let grand = parent.parent().context("no folder above")?;
-        let uncles: Vec<PathBuf> = tree_entries(grand)
+        let uncles: Vec<PathBuf> = tree_entries_in(grand, Some(root))
             .into_iter()
             .filter(|p| p.is_dir())
             .collect();
@@ -2904,7 +2910,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
                 .to_string_lossy()
                 .to_string(),
         ));
-        let there = tree_entries(&dest);
+        let there = tree_entries_in(&dest, Some(root));
         let numbers: Vec<(usize, usize)> = there
             .iter()
             .filter_map(|p| split_number(p).map(|(n, w, _)| (n, w)))
@@ -2986,7 +2992,7 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     if great == root {
         return None;
     }
-    let aunts: Vec<PathBuf> = tree_entries(great)
+    let aunts: Vec<PathBuf> = tree_entries_in(great, Some(root))
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
@@ -2996,7 +3002,7 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     } else {
         (at + 1 < aunts.len()).then_some(at + 1)?
     };
-    let kids: Vec<PathBuf> = tree_entries(&aunts[aunt])
+    let kids: Vec<PathBuf> = tree_entries_in(&aunts[aunt], Some(root))
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
@@ -3247,7 +3253,7 @@ pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) 
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest).to_string();
                     // Everything after the original moves down one, so the
                     // copy can stand right after it.
-                    let mut renames: Vec<(PathBuf, PathBuf)> = tree_entries(dir)
+                    let mut renames: Vec<(PathBuf, PathBuf)> = tree_entries_in(dir, Some(root))
                         .into_iter()
                         .filter_map(|p| {
                             let (m, w, r) = split_number(&p)?;
