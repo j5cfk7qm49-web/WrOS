@@ -244,7 +244,7 @@ fn retire_superseded_markers(root: &Path, full_number: u32) {
         .collect();
     // Delete newest-first so an interrupted cleanup leaves older missing
     // markers behind, erring toward another full upload.
-    old.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    old.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
     for (_, refname) in old {
         let _ = git(root, ["update-ref", "-d", refname]).stdout();
     }

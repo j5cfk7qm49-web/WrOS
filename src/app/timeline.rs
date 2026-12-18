@@ -689,7 +689,7 @@ mod tests {
             fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
 
             let repo = sessions::outside_dir(root).unwrap();
-            let id_path = root.join(".grimoire/book-id");
+            let id_path = root.join(".grimoire/project-id");
             let id_before = fs::read_to_string(&id_path).unwrap();
 
             let timeout_fsck = Arc::new(AtomicBool::new(true));
@@ -772,7 +772,7 @@ mod tests {
             assert!(!worker2.last_record_ok());
             assert!(worker2.poll().is_some());
             let repo2 = sessions::outside_dir(&root2).unwrap();
-            let id2_before = fs::read_to_string(root2.join(".grimoire/book-id")).unwrap();
+            let id2_before = fs::read_to_string(root2.join(".grimoire/project-id")).unwrap();
             assert!(!has_damaged_sibling(&repo2));
 
             timeout_fsck.store(false, Ordering::Release);
@@ -791,7 +791,7 @@ mod tests {
                 ["Second in-book.\n", "First in-book.\n"]
             );
             assert_eq!(
-                fs::read_to_string(root2.join(".grimoire/book-id")).unwrap(),
+                fs::read_to_string(root2.join(".grimoire/project-id")).unwrap(),
                 id2_before
             );
             worker2.finish();
