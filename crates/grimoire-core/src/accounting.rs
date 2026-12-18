@@ -984,6 +984,11 @@ impl Ledger {
     /// Finish or roll back an interrupted fold. The caller holds the exclusive
     /// lock, so the fold being recovered cannot still be running elsewhere.
     fn recover_pending_fold(&self, day_path: &Path, day: &str) -> Result<()> {
+        // Recovery removes and moves files inside the day, so the day must be a
+        // real directory under the checked ledger root, as project-open
+        // maintenance requires. A linked day keeps every file; a writer keeps
+        // its queued groups.
+        self.checked_day(day_path, day)?;
         let journal_path = day_path.join(FOLD_JOURNAL);
         let journal = match load_journal(day_path)? {
             None => return Ok(()),
@@ -1048,6 +1053,18 @@ impl Ledger {
         commit_staged(day_path, &journal.folded)?;
         fs::remove_file(&journal_path)?;
         fsync_dir(day_path)?;
+        Ok(())
+    }
+    /// The day directory through the checked store's path rules: no linked or
+    /// special component from the project root to the day's marker.
+    fn checked_day(&self, day_path: &Path, day: &str) -> Result<()> {
+        crate::journal::date(day)?;
+        let marker = PathBuf::from(format!(".grimoire/writingdeck/ledger/{day}/{FOLD_JOURNAL}"));
+        statefile::checked(&self.root, &marker)
+            .context("linked or special ledger day refused; its files were not touched")?;
+        if !fs::symlink_metadata(day_path)?.is_dir() {
+            bail!("linked or special ledger day refused; its files were not touched");
+        }
         Ok(())
     }
     /// `.grimoire/writingdeck/ledger-archive/<day>`, refusing a linked or special
@@ -3385,5 +3402,40 @@ mod tests {
         assert_eq!(r148_added(&l.known, day), 4);
         assert_eq!(fs::read_dir(&day_path).unwrap().count(), 1);
         fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f3_flush_never_recovers_a_fold_through_a_linked_day() {
+        let r = root("r264f3-linked-day");
+        let outside = root("r264f3-linked-day-outside");
+        let day = "2026-10-20";
+        let mut writer = Ledger::load(&r);
+        // An interrupted fold that never moved an original, in a folder outside
+        // the project. Recovery would roll it back by removing files.
+        let (outside_day, _, folded) = r148_crash_fixture(&outside, day);
+        let ledger = r.join(".grimoire/writingdeck/ledger");
+        fs::create_dir_all(&ledger).unwrap();
+        std::os::unix::fs::symlink(&outside_day, ledger.join(day)).unwrap();
+        let before = r148_tree(&outside);
+        let t = time(0, "2026-10-20T10:00:00Z", "UTC");
+        writer
+            .observe(&t, source(), Mode::Drafting, count(), vec![])
+            .unwrap();
+        assert!(writer.flush().is_err(), "a linked day is refused");
+        assert_eq!(writer.pending_count(), 1, "the queued group is kept");
+        assert_eq!(r148_tree(&outside), before, "nothing outside is touched");
+        assert!(outside_day.join(FOLD_JOURNAL).exists());
+        assert!(
+            outside_day
+                .join(format!("{folded}.{FOLD_STAGING_EXT}"))
+                .exists()
+        );
+        // A real day directory still recovers as before.
+        fs::remove_file(ledger.join(day)).unwrap();
+        let (real_day, _, _) = r148_crash_fixture(&r, day);
+        writer.flush().expect("a real day still recovers");
+        assert_eq!(writer.pending_count(), 0);
+        assert!(!real_day.join(FOLD_JOURNAL).exists());
+        fs::remove_dir_all(r).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 }
