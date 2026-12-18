@@ -4846,6 +4846,7 @@ impl App {
         self.checkpoint_before_change(entry);
         let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
+        let front_only = self.editor.text() == body && old_front != front;
         self.project.nodes[idx].front = front.clone();
         self.editor.set_text_with_meta(
             &body,
@@ -4853,6 +4854,10 @@ impl App {
             (old_front, front),
         );
         self.flush();
+        if front_only {
+            self.replace_undoable = false;
+            self.replace_redoable = false;
+        }
         self.mark_changed(idx);
         self.focus = self.editor_focus();
         self.msg = format!("restored · {}Z undoes it", self.mod_label());
