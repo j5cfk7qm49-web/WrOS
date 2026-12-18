@@ -1082,6 +1082,17 @@ fn stage_local_epub(
     .map_err(|error| error.to_string())
 }
 
+/// What the review says when the Library copy it would open has lost its
+/// stored file. The kind comes from the dropped file, so a WAV is never
+/// called a PDF.
+fn missing_stored_file(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Pdf => "The PDF's stored file is missing.",
+        MediaKind::Epub => "The EPUB's stored file is missing.",
+        MediaKind::Audio => "The audio's stored file is missing.",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropReview {
     pub(crate) staged: StagedDrop,
@@ -1522,7 +1533,7 @@ impl App {
                 .ensure_media_available(key, &review.staged.sha256)
                 .map_err(|err| {
                     if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
-                        anyhow::anyhow!("The PDF's stored file is missing.")
+                        anyhow::anyhow!(missing_stored_file(review.staged.kind))
                     } else {
                         anyhow::Error::msg(err)
                     }
@@ -1722,6 +1733,19 @@ mod tests {
         let mut bytes = b"%PDF-1.7\n".to_vec();
         bytes.extend_from_slice(body);
         bytes
+    }
+
+    #[test]
+    fn cr262_4968535332_a_missing_stored_audio_file_is_not_called_a_pdf() {
+        assert_eq!(
+            missing_stored_file(MediaKind::Audio),
+            "The audio's stored file is missing."
+        );
+        assert_eq!(
+            missing_stored_file(MediaKind::Pdf),
+            "The PDF's stored file is missing."
+        );
+        assert!(!missing_stored_file(MediaKind::Epub).contains("PDF"));
     }
 
     #[test]

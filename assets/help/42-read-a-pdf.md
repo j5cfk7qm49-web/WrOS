@@ -38,7 +38,8 @@ You can keep it even if it won't open. If the PDF helper fails or times
 out while reading metadata, WrOS leaves metadata unavailable and lets
 you fill in details and save without pressing **Keep file**.
 If another edition already has the file, you can open that edition or
-attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
+attach a reference to the same copy. If that edition's stored copy is gone,
+opening it tells you the stored file is missing. The original stays in the drop folder. Your copy stays in Commonplace,
 even offline. If you change an edition's title or author, you can check
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
