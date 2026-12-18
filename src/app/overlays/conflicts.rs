@@ -378,17 +378,27 @@ impl App {
                     Ok(to)
                 }
                 Ok(_) => {
-                    if !copy.exists() {
-                        let _ = std::fs::rename(&to, &copy);
+                    match restore_without_clobber(&to, &copy) {
+                        Ok(()) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash"
+                            )
+                        }
+                        Err(_) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
+                                to.display()
+                            )
+                        }
                     }
-                    anyhow::bail!("the Drive copy changed on disk while being moved to Trash")
                 }
-                Err(err) => {
-                    if !copy.exists() {
-                        let _ = std::fs::rename(&to, &copy);
-                    }
-                    Err(err.into())
-                }
+                Err(err) => match restore_without_clobber(&to, &copy) {
+                    Ok(()) => Err(err.into()),
+                    Err(_) => Err(anyhow::anyhow!(
+                        "{err}; moved Drive copy kept at {}",
+                        to.display()
+                    )),
+                },
             }
         })();
 
@@ -934,6 +944,12 @@ pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+fn restore_without_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
 fn visible_whitespace_label(text: &str) -> String {
     if text.is_empty() {
         return "(empty)".to_owned();
@@ -962,6 +978,36 @@ fn visible_whitespace_label(text: &str) -> String {
         "(whitespace)".to_owned()
     } else {
         format!("({})", parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod conflict_restore_tests {
+    use super::*;
+
+    #[test]
+    fn restore_without_clobber_preserves_new_arrival() {
+        let dir = std::env::temp_dir().join(format!(
+            "wros-r264e-noclobber-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trashed = dir.join("trashed.md");
+        let parked = dir.join("parked.md");
+        std::fs::write(&trashed, "old drive").unwrap();
+        std::fs::write(&parked, "new arrival").unwrap();
+
+        assert!(restore_without_clobber(&trashed, &parked).is_err());
+        assert_eq!(std::fs::read_to_string(&parked).unwrap(), "new arrival");
+        assert_eq!(std::fs::read_to_string(&trashed).unwrap(), "old drive");
+
+        std::fs::remove_file(&parked).unwrap();
+        restore_without_clobber(&trashed, &parked).unwrap();
+        assert_eq!(std::fs::read_to_string(&parked).unwrap(), "old drive");
+        assert!(!trashed.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
