@@ -2664,6 +2664,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr249_028_open_selected_pdf_source_clears_stale_pdf_chooser() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
         use grimoire_brain::library::filing::stage_local_media;
         use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -3208,6 +3212,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr258_4954421311_failed_pdf_open_or_reattach_preserves_existing_pdf_reader() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
         use grimoire_brain::library::filing::stage_local_media;
         use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -3384,6 +3392,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr258_4958175119_open_pdf_source_keeps_open_pdf_review() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
         use crate::catalogue::review::stage_local_media;
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};

@@ -2195,6 +2195,10 @@ mod tests {
 
     #[test]
     fn staging_validates_type_magic_bytes_symlinks_and_preserves_extension() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("library");
         let cancel = AtomicBool::new(false);
@@ -2647,6 +2651,10 @@ mod tests {
 
     #[test]
     fn rc36_cr249_059_rejects_text_file_renamed_to_mp3() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("library");
         let cancel = AtomicBool::new(false);

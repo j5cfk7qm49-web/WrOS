@@ -322,6 +322,10 @@ mod tests {
 
     #[test]
     fn preview_and_confirm_pdf_and_audio_correction_renames_filed_paths() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("library");
         let cache = temp.path().join("cache");
@@ -438,6 +442,10 @@ mod tests {
 
     #[test]
     fn finish_staged_media_files_readably_and_detects_duplicates() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("library");
         let cache = temp.path().join("cache");
