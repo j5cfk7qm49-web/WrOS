@@ -121,7 +121,13 @@ pub(crate) fn find_editions(
     let mut load = db.prepare_cached("SELECT data FROM library_editions WHERE id=?1")?;
     let mut result = Vec::with_capacity(selected.len());
     for id_json in selected {
-        let data: String = load.query_row([&id_json], |row| row.get(0))?;
+        // Removed since the title pass (a rebuild between the two reads): skip it.
+        let Some(data) = load
+            .query_row([&id_json], |row| row.get::<_, String>(0))
+            .optional()?
+        else {
+            continue;
+        };
         result.push((
             serde_json::from_str(&id_json)?,
             serde_json::from_str(&data)?,
