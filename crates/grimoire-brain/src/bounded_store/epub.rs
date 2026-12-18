@@ -1390,7 +1390,18 @@ fn move_file_with_hook(
     // Undoing a move that never happened can find an unrelated file at the
     // name it would have moved to. Leave that file alone and keep rolling back.
     let source_file = if forward {
-        verified_inode(root, from, &step.media, &step.inode)?
+        match verified_inode(root, from, &step.media, &step.inode) {
+            // A finished move that kept an outside replacement at the old name:
+            // the verified EPUB is already at its destination. Without it, an
+            // unrelated file at the source is still a conflict.
+            Err(error)
+                if is_unrelated(error.as_ref())
+                    && matches_inode(root, to, &step.media, &step.inode)? =>
+            {
+                None
+            }
+            other => other?,
+        }
     } else {
         holds_inode_file(root, from, &step.media, &step.inode)?
     };
@@ -3169,6 +3180,41 @@ mod tests {
                 .count();
             assert_eq!(stray, 0, "no private name is left behind");
         }
+    }
+
+    #[test]
+    fn cr262_4975348100_committed_replay_accepts_a_kept_source_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (_key, media) = imported(&mut brain, &library, &source);
+        let before = "Books/Rao_Mira/Tide.epub";
+        let after = "Books/Lee_Mira/After.epub";
+        let before_path = library.join(before);
+        let after_path = library.join(after);
+        let orig_inode = Inode::of(&File::open(&before_path).unwrap()).unwrap();
+        let step = Move {
+            media: media.clone(),
+            before: before.into(),
+            after: after.into(),
+            inode: orig_inode.clone(),
+        };
+        let root = Directory::open(&library).unwrap();
+        // A move that finished while keeping an outside file at the old name.
+        fs::create_dir_all(after_path.parent().unwrap()).unwrap();
+        fs::hard_link(&before_path, &after_path).unwrap();
+        fs::remove_file(&before_path).unwrap();
+        fs::write(&before_path, b"outside replacement").unwrap();
+        // Replaying the committed move accepts it and leaves both files alone.
+        move_file(&root, &step, true).unwrap();
+        assert!(Inode::of(&File::open(&after_path).unwrap()).unwrap() == orig_inode);
+        assert_eq!(fs::read(&before_path).unwrap(), b"outside replacement");
+        // Without the verified destination it is still a conflict.
+        fs::remove_file(&after_path).unwrap();
+        assert!(move_file(&root, &step, true).is_err());
+        assert_eq!(fs::read(&before_path).unwrap(), b"outside replacement");
     }
 
     #[test]
