@@ -1167,10 +1167,29 @@ fn read_active_catalog_xmp(
     let (root_ref, offsets) = collect_xref_chain(source, startxref);
     let root_ref = root_ref?;
     let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
-    let (cat_start, cat_end) = parse_pdf_dict_slice(&catalog)?;
-    let Some(meta_ref) = parse_indirect_ref(&catalog[cat_start..cat_end], b"/Metadata") else {
+    let cat_dict = match parse_pdf_dict_slice(&catalog) {
+        Some((cat_start, cat_end)) => &catalog[cat_start..cat_end],
+        None => {
+            // Catalog exceeded the bounded read window; scan its top-level prefix
+            // and avoid falling back to stale raw packets if /Metadata wasn't reached.
+            let pos = find_bytes(&catalog, b"<<")?;
+            &catalog[pos..]
+        }
+    };
+    let Some(val_start) = find_top_level_dict_value(cat_dict, b"/Metadata") else {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     };
+    let Some((obj, i1)) = parse_u64_at(cat_dict, val_start) else {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    };
+    let Some((gen_num, i2)) = parse_u64_at(cat_dict, i1) else {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    };
+    let i3 = skip_pdf_ws(cat_dict, i2);
+    if cat_dict.get(i3) != Some(&b'R') {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    }
+    let meta_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
     let &meta_offset = offsets.get(&meta_ref)?;
     let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
     let (dict_start, dict_end) = parse_pdf_dict_slice(&meta_raw)?;
