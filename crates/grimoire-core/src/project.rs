@@ -3025,9 +3025,6 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
 /// brackets, or non-comment tokens after the closing `]`).
 fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
     let trimmed = rhs.trim_start();
-    if trimmed.contains("\"\"\"") || trimmed.contains("'''") {
-        return None;
-    }
     if !trimmed.starts_with('[') {
         // Not an array literal — refuse rewriting unexpected layouts.
         return None;
@@ -3038,11 +3035,11 @@ fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<us
     let mut escape = false;
     for (offset, line) in lines[start..].iter().enumerate() {
         let slice = if offset == 0 { trimmed } else { *line };
-        if slice.contains("\"\"\"") || slice.contains("'''") {
-            return None;
-        }
         let mut closed = false;
-        for ch in slice.chars() {
+        let bytes = slice.as_bytes();
+        let mut idx = 0;
+        for (bi, ch) in slice.char_indices() {
+            idx = bi;
             if closed {
                 if ch == '#' {
                     break;
@@ -3070,8 +3067,18 @@ fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<us
             }
             match ch {
                 '#' => break,
-                '"' => in_basic = true,
-                '\'' => in_literal = true,
+                '"' => {
+                    if bytes.get(idx..idx + 3) == Some(b"\"\"\"") {
+                        return None;
+                    }
+                    in_basic = true;
+                }
+                '\'' => {
+                    if bytes.get(idx..idx + 3) == Some(b"'''") {
+                        return None;
+                    }
+                    in_literal = true;
+                }
                 '[' => depth += 1,
                 ']' => {
                     depth = depth.checked_sub(1)?;
