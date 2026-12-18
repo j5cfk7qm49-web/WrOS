@@ -284,6 +284,9 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
     }
     let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
     if let Some(limit) = fsck_timeout {
+        if limit.is_zero() {
+            bail!("couldn't verify timeline objects: git fsck didn't finish in time");
+        }
         fsck = fsck.timeout(limit);
     }
     match fsck.probe_outcome()? {
