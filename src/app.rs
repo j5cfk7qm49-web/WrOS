@@ -3359,10 +3359,11 @@ impl App {
         self.overlay = Overlay::None;
         self.switch_desk_view(outline::DeskView::Write);
         let opts = self.find_opts;
-        match self.replace_book_sources(
+        match self.replace_book_sources_inner(
             format!("replace “{query}” with “{with}”"),
             false,
             None,
+            false,
             |editor| editor.replace_matches(query, with, opts),
         ) {
             Ok((total, scenes)) => {
@@ -3385,8 +3386,19 @@ impl App {
         only: Option<&Path>,
         replace: impl Fn(&mut Editor) -> usize,
     ) -> Result<(usize, usize)> {
+        self.replace_book_sources_inner(what, manuscript_only, only, true, replace)
+    }
+
+    fn replace_book_sources_inner(
+        &mut self,
+        what: String,
+        manuscript_only: bool,
+        only: Option<&Path>,
+        save_before: bool,
+        replace: impl Fn(&mut Editor) -> usize,
+    ) -> Result<(usize, usize)> {
         self.flush();
-        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+        if save_before && self.timeline.is_some() && self.project.dirty_count() != 0 {
             self.commit_saves_inner(false);
         }
         let root = self.project.root.clone();
