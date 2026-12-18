@@ -757,8 +757,16 @@ fn render(
         .position(|line| !line.is_empty())
         .unwrap_or(rest.len());
     if start < rest.len() {
+        let mut open_fence: Option<(char, usize)> = None;
         for line in &rest[start..] {
             writeln!(output, "{line}")?;
+            open_fence = next_code_fence_state(open_fence, line);
+        }
+        if let Some((ch, len)) = open_fence {
+            for _ in 0..len {
+                write!(output, "{ch}")?;
+            }
+            writeln!(output)?;
         }
         writeln!(output)?;
     }
@@ -849,4 +857,37 @@ fn write_details(
         )?;
     }
     Ok(())
+}
+
+fn next_code_fence_state(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
+    let leading_spaces = line.bytes().take_while(|b| *b == b' ').count();
+    if leading_spaces > 3 {
+        return open;
+    }
+    let trimmed = &line[leading_spaces..];
+    let mut chars = trimmed.chars();
+    let Some(marker) = chars.next().filter(|c| *c == '`' || *c == '~') else {
+        return open;
+    };
+    let count = 1 + chars.clone().take_while(|c| *c == marker).count();
+    if count < 3 {
+        return open;
+    }
+    let after = &trimmed[count * marker.len_utf8()..];
+    match open {
+        None => {
+            if marker == '`' && after.contains('`') {
+                None
+            } else {
+                Some((marker, count))
+            }
+        }
+        Some((open_char, open_len)) => {
+            if marker == open_char && count >= open_len && after.trim().is_empty() {
+                None
+            } else {
+                open
+            }
+        }
+    }
 }
