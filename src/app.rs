@@ -3541,54 +3541,83 @@ impl App {
             }
         }
 
-        let rollback_texts = |written: &[(&PathBuf, &str, &str)]| {
+        let rollback_texts = |written: &[(&PathBuf, &str, &str)]| -> Vec<String> {
+            let mut unrestored = Vec::new();
             for (p, old, wrote) in written.iter().rev() {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 if fs::read_to_string(p).ok().as_deref() == Some(*wrote) {
-                    let _ = project::write_atomic(p, old);
+                    if project::write_atomic(p, old).is_err() {
+                        unrestored.push(name);
+                    }
+                } else {
+                    unrestored.push(name);
                 }
             }
+            unrestored
         };
 
-        let put_texts = |want_before: bool| -> Result<Vec<(&PathBuf, &str, &str)>> {
-            let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
-            for (path, before, after) in texts {
-                let (expect, write) = if want_before {
-                    (after.as_str(), before.as_str())
-                } else {
-                    (before.as_str(), after.as_str())
-                };
-                let now = match fs::read_to_string(path) {
-                    Ok(text) => text,
-                    Err(e) => {
-                        rollback_texts(&written);
-                        anyhow::bail!(
-                            "couldn't read {}: {e}",
+        let put_texts =
+            |want_before: bool| -> std::result::Result<Vec<(&PathBuf, &str, &str)>, (anyhow::Error, Vec<String>)> {
+                let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
+                for (path, before, after) in texts {
+                    let (expect, write) = if want_before {
+                        (after.as_str(), before.as_str())
+                    } else {
+                        (before.as_str(), after.as_str())
+                    };
+                    let now = match fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            let unrestored = rollback_texts(&written);
+                            let err = anyhow::anyhow!(
+                                "couldn't read {}: {e}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            );
+                            return Err((err, unrestored));
+                        }
+                    };
+                    if now != expect {
+                        let unrestored = rollback_texts(&written);
+                        let err = anyhow::anyhow!(
+                            "{} has changed since",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         );
+                        return Err((err, unrestored));
                     }
-                };
-                if now != expect {
-                    rollback_texts(&written);
-                    anyhow::bail!(
-                        "{} has changed since",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    );
+                    let _ = history::snapshot(&root, path, expect, None);
+                    if let Err(e) = project::write_atomic(path, write) {
+                        let unrestored = rollback_texts(&written);
+                        return Err((e, unrestored));
+                    }
+                    written.push((path, expect, write));
                 }
-                let _ = history::snapshot(&root, path, expect, None);
-                if let Err(e) = project::write_atomic(path, write) {
-                    rollback_texts(&written);
-                    return Err(e);
-                }
-                written.push((path, expect, write));
-            }
-            Ok(written)
-        };
+                Ok(written)
+            };
 
         if back {
-            let written = put_texts(true)?;
+            let written = match put_texts(true) {
+                Ok(written) => written,
+                Err((e, unrestored)) => {
+                    if !unrestored.is_empty() {
+                        let _ = self.reload_tree();
+                        anyhow::bail!(
+                            "{e}; rollback incomplete, couldn't restore: {}",
+                            unrestored.join(", ")
+                        );
+                    }
+                    return Err(e);
+                }
+            };
             if !batch.is_empty() {
                 if let Err(e) = project::apply_moves(&root, &batch, links) {
-                    rollback_texts(&written);
+                    let unrestored = rollback_texts(&written);
+                    if !unrestored.is_empty() {
+                        let _ = self.reload_tree();
+                        anyhow::bail!(
+                            "{e}; rollback incomplete, couldn't restore: {}",
+                            unrestored.join(", ")
+                        );
+                    }
                     return Err(e);
                 }
                 self.close_if_trashed(&batch);
@@ -3598,14 +3627,30 @@ impl App {
             if !batch.is_empty() {
                 project::apply_moves(&root, &batch, links)?;
             }
-            if let Err(e) = put_texts(false) {
+            if let Err((e, mut unrestored)) = put_texts(false) {
                 if !batch.is_empty() {
                     let rev: Vec<(PathBuf, PathBuf)> = batch
                         .iter()
                         .rev()
                         .map(|(f, t)| (t.clone(), f.clone()))
                         .collect();
-                    let _ = project::apply_moves(&root, &rev, links);
+                    if project::apply_moves(&root, &rev, links).is_err() {
+                        for (_, to) in &batch {
+                            unrestored.push(
+                                to.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                }
+                if !unrestored.is_empty() {
+                    let _ = self.reload_tree();
+                    anyhow::bail!(
+                        "{e}; rollback incomplete, couldn't restore: {}",
+                        unrestored.join(", ")
+                    );
                 }
                 return Err(e);
             }
