@@ -985,11 +985,7 @@ pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn retire_pending_entry(
-    pending: &mut Vec<crate::sync_service::Pending>,
-    root: &Path,
-    copy: &Path,
-) {
+fn retire_pending_entry(pending: &mut Vec<crate::sync_service::Pending>, root: &Path, copy: &Path) {
     if copy.exists() {
         // A replacement arrived at the same parked path after Trash took the
         // verified copy: keep the conflict pending for manual settlement, but
@@ -1090,10 +1086,8 @@ mod conflict_restore_tests {
     }
     #[test]
     fn retire_pending_entry_clears_base_when_replacement_exists() {
-        let dir = std::env::temp_dir().join(format!(
-            "wros-r264i-retire-pending-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wros-r264i-retire-pending-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("scene (from drive).md");

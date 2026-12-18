@@ -194,7 +194,10 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "scene.md".into());
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{name}.grimoire-rollback-{}-{n}", std::process::id()));
+    let tmp = dir.join(format!(
+        ".{name}.grimoire-rollback-{}-{n}",
+        std::process::id()
+    ));
     {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -231,11 +234,12 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
             let on_disk = fs::read_to_string(path).unwrap_or_default();
             return Ok(RollbackOutcome::Unchanged { on_disk });
         }
-        return Err(err).with_context(|| format!("exchanging rollback file for {}", path.display()));
+        return Err(err)
+            .with_context(|| format!("exchanging rollback file for {}", path.display()));
     }
 
-    let prev = fs::read(&tmp)
-        .with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
+    let prev =
+        fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
     if Fingerprint::of_bytes(&prev) == expected {
         let _ = fs::remove_file(&tmp);
         return Ok(RollbackOutcome::Restored);
