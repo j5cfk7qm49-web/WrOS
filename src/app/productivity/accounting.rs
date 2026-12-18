@@ -7,10 +7,8 @@ use grimoire_core::{
     measure::{Counts, Mutation, Origin},
     productivity::{self as model, Metric, Snapshot, SprintKind, SprintStatus},
     project::Kind,
-    statefile::Store,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// Every real source editor opts in; App applies disabled/unavailable policy
 /// before routing another input. Programmatic loads never enqueue input.
@@ -353,11 +351,7 @@ impl App {
             s.advance(&now, reading);
         }
         let root = self.project.root.clone();
-        match Store::load(
-            &root,
-            Path::new(".grimoire/writingdeck/productivity.json"),
-            model::Settings::default(),
-        ) {
+        match model::Settings::load(&root) {
             Ok(s) => {
                 let before = serde_json::to_value(&self.productivity.config.sprint).ok();
                 let incoming = serde_json::to_value(&s.value.sprint).ok();
@@ -386,8 +380,11 @@ impl App {
         self.productivity.day = None;
         self.productivity.activity.pause();
         self.capture_productivity();
-        if self.checkpoint_productivity(true) {
+        let checkpointed = self.checkpoint_productivity(true);
+        if checkpointed && self.productivity.ledger.complete {
             self.msg = "Recorded metadata explicitly reloaded/retried; prose never replaced".into();
+        } else if !self.productivity.ledger.complete {
+            self.msg = self.productivity.ledger.warning.clone();
         } else {
             self.msg = self.productivity.warning.clone();
         }

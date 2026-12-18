@@ -16385,3 +16385,100 @@ fn export_commonplace_esc_closes_without_exporting() {
         "Esc in Export Commonplace must not write anything"
     );
 }
+
+fn r148_large_settings(root: &std::path::Path) -> usize {
+    let mut store = grimoire_core::productivity::Settings::load(root).unwrap();
+    store
+        .update(|s| {
+            let calendar = grimoire_core::productivity::Schedule::november(2026)?;
+            let each = serde_json::to_vec_pretty(&calendar)?.len();
+            let count = grimoire_core::statefile::MAX_BYTES / each + 1;
+            s.schedule_history
+                .extend(std::iter::repeat_n(calendar, count));
+            Ok(())
+        })
+        .unwrap();
+    store.value.schedule_history.len()
+}
+fn r148_tree(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(
+        root: &std::path::Path,
+        at: &std::path::Path,
+        out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    ) {
+        for e in fs::read_dir(at).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let p = e.path();
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(&p).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+#[test]
+fn r148_reload_reads_progress_settings_saved_past_1_mib() {
+    let mut d = metric_writer("r148-reload-large", 100, 30);
+    metric_clock(&mut d);
+    let calendars = r148_large_settings(&d.root);
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    assert!(fs::metadata(&file).unwrap().len() as usize > grimoire_core::statefile::MAX_BYTES);
+    d.app.reload_productivity();
+    assert_eq!(d.app.productivity.config.schedule_history.len(), calendars);
+    assert_eq!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+}
+#[test]
+fn r148_reload_does_not_report_success_while_history_is_incomplete() {
+    let mut d = metric_writer("r148-reload-incomplete", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    let ledger = d.root.join(".grimoire/writingdeck/ledger");
+    assert!(ledger.is_dir());
+    // Something the ledger can't account for makes history incomplete.
+    fs::write(ledger.join("stray.json"), b"{}").unwrap();
+    d.app.reload_productivity();
+    assert!(!d.app.productivity.ledger.complete);
+    assert_ne!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+    assert_eq!(d.app.msg, d.app.productivity.ledger.warning);
+}
+#[test]
+fn r148_check_config_accepts_large_settings_and_leaves_files_unchanged() {
+    let mut d = metric_writer("r148-check-config", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    r148_large_settings(&d.root);
+    let day = fs::read_dir(d.root.join(".grimoire/writingdeck/ledger"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // An interrupted fold that never published its marker: the audit reads the
+    // originals in place and must not tidy it up.
+    fs::write(day.join("fold.pending"), b"").unwrap();
+    let before = r148_tree(&d.root);
+    crate::wros_cli::command(
+        vec![
+            "check-config".to_owned(),
+            d.root.to_string_lossy().into_owned(),
+        ]
+        .into_iter(),
+    )
+    .expect("check-config accepts what the app saved");
+    assert_eq!(r148_tree(&d.root), before);
+}

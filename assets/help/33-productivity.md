@@ -50,6 +50,10 @@ Assignments persist by local civil date with creation timezone, stable record re
 
 Accept a measured task before working, use its stated Drafting/Revision mode, then checkpoint real edits with Ctrl-S and press c. Work before acceptance is excluded. Subjective creative/reading tasks use x and stay **SelfReported**, never automatic prose/reading verification. Disabling challenges generates no new assignments and sends no challenge notice.
 
+Your settings in `productivity.json` can grow to 64 MiB. Sprint history and past calendars have no count limit. If you go back to rc35, it can't open settings over 1 MiB. The file stays safe, and rc36 opens it again.
+
+Once the ledger passes 1,024 files or 8 MiB, WrOS folds days before today into fewer files. Folding can combine older recorded groups, so the group count in *Tools › Progress › Edits…* can go down. Your recorded words and active time stay the same, and the original files are kept in `.grimoire/writingdeck/ledger-archive/`. Only one copy of WrOS folds at a time. If a fold can't finish, Edits says the ledger is incomplete and keeps every file. Press `r` to try again. `wros check-config` only reads the ledger and never folds it.
+
 Metadata uses bounded, checked, guarded files under `.grimoire/writingdeck/`. Future/unknown/corrupt/conflicting files are preserved, not overwritten as defaults. Pending operation groups remain in memory on write failure. Normal quit/project switch requests a checkpoint; explicit force quit can lose uncheckpointed metrics or timer intervals, never an excuse to claim they were recorded. This is controlled failure handling, not power-loss, locking/CAS or hostile-filesystem certification.
 
 

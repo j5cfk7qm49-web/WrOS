@@ -79,12 +79,11 @@ pub fn command(mut args: impl Iterator<Item = String>) -> Result<()> {
             let pins = grimoire_core::pins::Store::load(&root)?;
             let journal = grimoire_core::journal::validate_existing(&root)?;
             let workflow = grimoire_core::workflow::Store::load(&root)?;
-            let _productivity = grimoire_core::statefile::Store::load(
-                &root,
-                std::path::Path::new(".grimoire/writingdeck/productivity.json"),
-                grimoire_core::productivity::Settings::default(),
-            )?;
-            let ledger = grimoire_core::accounting::Ledger::load(&root);
+            // The same loader the app saves with, so the audit accepts every
+            // settings file the app can write.
+            let _productivity = grimoire_core::productivity::Settings::load(&root)?;
+            // Read-only: the audit never folds, recovers or archives ledger parts.
+            let ledger = grimoire_core::accounting::Ledger::inspect(&root);
             if !ledger.complete {
                 bail!(
                     "operation ledger unavailable/incomplete: {}; originals retained",
