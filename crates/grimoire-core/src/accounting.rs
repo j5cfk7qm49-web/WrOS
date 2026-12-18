@@ -345,6 +345,15 @@ impl Validate for Part {
 }
 
 pub const FOLD_FILES: usize = 1024;
+/// Operation IDs of parts outside a fold, read once per maintenance pass. The
+/// pass holds the exclusive lock, so a part only changes when the pass itself
+/// folds it; an entry whose size no longer matches is read again. All reads in a
+/// pass share one 64 MiB budget.
+#[derive(Default)]
+struct IdIndex {
+    parts: BTreeMap<(String, String), (u64, Vec<String>)>,
+    read_bytes: usize,
+}
 pub const FOLD_BYTES: usize = 8 * 1024 * 1024;
 const ARCHIVE_DIR: &str = "archive";
 const ARCHIVE_SIBLING_DIR: &str = "ledger-archive";
@@ -822,8 +831,9 @@ impl Ledger {
         }
         if files >= FOLD_FILES || total_bytes >= FOLD_BYTES {
             days.sort();
+            let mut ids = IdIndex::default();
             for (day, signature) in days {
-                if self.fold_day(&root, &day)? {
+                if self.fold_day(&root, &day, &mut ids)? {
                     self.unfoldable.remove(&day);
                     changed.push(day);
                 } else {
@@ -871,8 +881,9 @@ impl Ledger {
         }
         days.sort();
         let mut changed = Vec::new();
+        let mut ids = IdIndex::default();
         for day in days {
-            if self.fold_day(&root, &day)? {
+            if self.fold_day(&root, &day, &mut ids)? {
                 changed.push(day);
             }
         }
@@ -881,7 +892,7 @@ impl Ledger {
         Ok(folded_any)
     }
     /// Fold one day in bounded batches. The caller holds the exclusive lock.
-    fn fold_day(&self, ledger_root: &Path, day: &str) -> Result<bool> {
+    fn fold_day(&self, ledger_root: &Path, day: &str, ids: &mut IdIndex) -> Result<bool> {
         let day_path = ledger_root.join(day);
         if fs::symlink_metadata(day_path.join(FOLD_JOURNAL)).is_ok() {
             self.recover_pending_fold(&day_path, day)?;
@@ -892,7 +903,7 @@ impl Ledger {
         // Every successful batch strictly reduces the day's part count, so this
         // ends; the bound only guards against a directory changing underneath.
         for _ in 0..MAX_SCAN_FILES {
-            if !self.fold_batch(ledger_root, &day_path, day)? {
+            if !self.fold_batch(ledger_root, &day_path, day, ids)? {
                 break;
             }
             folded_any = true;
@@ -901,7 +912,13 @@ impl Ledger {
     }
     /// Fold the first files of a day that fit the scan budgets. Sizes are charged
     /// before any part is read, and again as bytes are read.
-    fn fold_batch(&self, ledger_root: &Path, day_path: &Path, day: &str) -> Result<bool> {
+    fn fold_batch(
+        &self,
+        ledger_root: &Path,
+        day_path: &Path,
+        day: &str,
+        ids: &mut IdIndex,
+    ) -> Result<bool> {
         let mut listed: Vec<(String, u64)> = Vec::new();
         for file in fs::read_dir(day_path)? {
             let file = file?;
@@ -960,7 +977,7 @@ impl Ledger {
         }
         // Folding renames every ID in the batch, so a duplicate elsewhere must be
         // found now; afterwards nothing would show the conflict.
-        self.check_ids_outside_batch(ledger_root, day, &originals, &seen_ids)?;
+        self.check_ids_outside_batch(ledger_root, day, &originals, &seen_ids, ids)?;
         // Choose a unique session prefix for the folded parts that doesn't collide
         // with any existing file in the day directory or archive.
         let fold_session = unique_fold_session(ledger_root, day_path, day);
@@ -973,11 +990,14 @@ impl Ledger {
         // Check the archive destination before anything is written or moved.
         let archive_day = self.checked_archive_day(day)?;
         // Step 1: Write all folded parts to fresh staging files (.json.fold) and fsync them.
+        let mut published = Vec::new();
         for (name, part) in &parts {
             part.validate()?;
             let bytes = serde_json::to_vec_pretty(part)?;
             let staging = day_path.join(format!("{name}.{FOLD_STAGING_EXT}"));
             write_new_synced(&staging, &bytes)?;
+            let part_ids = part.entries.iter().map(|e| e.id.clone()).collect();
+            published.push((name.clone(), bytes.len() as u64, part_ids));
         }
         fsync_dir(day_path)?;
         // Step 2: Publish the complete fold journal atomically (written and synced
@@ -1007,6 +1027,11 @@ impl Ledger {
         // Step 5: Remove the pending journal marker.
         fs::remove_file(&journal_path)?;
         fsync_dir(day_path)?;
+        // The pass's index learns the committed parts without reading them back;
+        // the archived originals are no longer listed, so they are never asked.
+        for (name, len, part_ids) in published {
+            ids.parts.insert((day.to_owned(), name), (len, part_ids));
+        }
         Ok(true)
     }
     /// Finish or roll back an interrupted fold. The caller holds the exclusive
@@ -1139,9 +1164,9 @@ impl Ledger {
         day: &str,
         batch: &[String],
         ids: &BTreeSet<String>,
+        index: &mut IdIndex,
     ) -> Result<()> {
         let batch: BTreeSet<&str> = batch.iter().map(String::as_str).collect();
-        let mut read_bytes = 0usize;
         for dir in fs::read_dir(ledger_root)? {
             let dir = dir?;
             let other = dir.file_name().to_string_lossy().to_string();
@@ -1174,19 +1199,31 @@ impl Ledger {
                 {
                     continue;
                 }
-                let relative =
-                    PathBuf::from(format!(".grimoire/writingdeck/ledger/{other}/{fname}"));
-                let bytes = statefile::read(&self.root, &relative)?
-                    .context("ledger part disappeared while folding")?;
-                read_bytes += bytes.len();
-                if read_bytes > MAX_SCAN_BYTES {
-                    bail!(
-                        "operation IDs outside the fold could not be checked within the 64 MiB budget; originals preserved"
-                    );
+                let key = (other.clone(), fname.clone());
+                let len = file.metadata()?.len();
+                if index.parts.get(&key).is_none_or(|(known, _)| *known != len) {
+                    let relative =
+                        PathBuf::from(format!(".grimoire/writingdeck/ledger/{other}/{fname}"));
+                    let bytes = statefile::read(&self.root, &relative)?
+                        .context("ledger part disappeared while folding")?;
+                    #[cfg(test)]
+                    tests::outside_part_read();
+                    index.read_bytes = index.read_bytes.saturating_add(bytes.len());
+                    if index.read_bytes > MAX_SCAN_BYTES {
+                        bail!(
+                            "operation IDs outside the fold could not be checked within the 64 MiB budget; originals preserved"
+                        );
+                    }
+                    let part: Part = serde_json::from_slice(&bytes).context(
+                        "ledger part outside the fold is unreadable; originals preserved",
+                    )?;
+                    let part_ids = part.entries.into_iter().map(|e| e.id).collect();
+                    index
+                        .parts
+                        .insert(key.clone(), (bytes.len() as u64, part_ids));
                 }
-                let part: Part = serde_json::from_slice(&bytes)
-                    .context("ledger part outside the fold is unreadable; originals preserved")?;
-                if part.entries.iter().any(|e| ids.contains(&e.id)) {
+                let (_, part_ids) = &index.parts[&key];
+                if part_ids.iter().any(|id| ids.contains(id)) {
                     bail!("ledger dates or IDs conflict; no total guessed; originals preserved");
                 }
             }
@@ -1869,6 +1906,13 @@ mod tests {
     thread_local! {
         static MAINTENANCE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
             const { std::cell::RefCell::new(None) };
+    }
+    thread_local! {
+        static OUTSIDE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    /// Counts parts read to check operation IDs outside a fold.
+    pub(super) fn outside_part_read() {
+        OUTSIDE_READS.with(|c| c.set(c.get() + 1));
     }
     /// Called by `flush` right after its non-blocking attempt at maintenance.
     pub(super) fn maintenance_attempted() {
@@ -3345,6 +3389,34 @@ mod tests {
         l.reload();
         assert!(!l.complete);
         assert!(l.warning.contains("conflict"), "{}", l.warning);
+        fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f3_one_maintenance_pass_reads_each_outside_part_once() {
+        let r = root("r264f3-id-index");
+        // Four past days, each with one part from the same two sessions, so every
+        // day's batch shares session prefixes with every other day.
+        let days = ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"];
+        for (i, day) in days.iter().enumerate() {
+            let n = i as u32 + 1;
+            for session in ["sa", "sb"] {
+                let mut entry = r148_entry(session, day, 1);
+                entry.id = format!("{session}-{n}");
+                write_part_file(&r, day, session, n, vec![entry]);
+            }
+        }
+        let mut l = Ledger::load(&r);
+        assert!(l.complete, "{}", l.warning);
+        OUTSIDE_READS.with(|c| c.set(0));
+        assert!(l.fold_old_parts("2026-10-25").unwrap());
+        // The first day reads the other three days' six parts; later days reuse
+        // them. Reading per batch took 6 + 4 + 2 = 12.
+        assert_eq!(OUTSIDE_READS.with(std::cell::Cell::get), 6);
+        l.reload();
+        assert!(l.complete, "{}", l.warning);
+        for day in days {
+            assert_eq!(r148_added(&l.known, day), 2);
+        }
         fs::remove_dir_all(r).unwrap();
     }
     #[test]
