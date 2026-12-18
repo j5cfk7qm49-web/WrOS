@@ -147,7 +147,7 @@ impl App {
             } else if *cancelling {
                 "Markdown export is cancelling…".into()
             } else {
-                "Markdown export is already running · Esc to cancel.".into()
+                "Markdown export is already running · Esc in Outline to cancel.".into()
             };
             return;
         }
@@ -474,7 +474,7 @@ impl App {
             rx,
             cancelling: false,
         });
-        self.msg = "Exporting Markdown… · Esc to cancel.".into();
+        self.msg = "Exporting Markdown… · Esc in Outline to cancel.".into();
     }
 }
 
@@ -566,7 +566,7 @@ mod r129_tests {
             rx,
             cancelling: false,
         });
-        app.msg = "Exporting Markdown… · Esc to cancel.".into();
+        app.msg = "Exporting Markdown… · Esc in Outline to cancel.".into();
 
         app.poll_brain_markdown_export();
         assert_eq!(app.msg, "Finishing Markdown export…");
@@ -726,5 +726,33 @@ mod r129_tests {
             state.paste("should-not-leak"),
             "ConfirmReplace must consume paste events so they do not fall through"
         );
+    }
+
+    #[test]
+    fn rc36_cr253_020() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let cancel = CancelHandle::default();
+        let committing = Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = mpsc::channel();
+        app.commonplace.markdown_export = Some(MarkdownExportState::Running {
+            destination: dir.path().to_path_buf(),
+            cancel: cancel.clone(),
+            committing,
+            rx,
+            cancelling: false,
+        });
+        app.open_brain_markdown_export();
+        assert_eq!(
+            app.msg,
+            "Markdown export is already running · Esc in Outline to cancel."
+        );
+        let handled =
+            app.on_brain_markdown_export_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(handled);
+        assert!(cancel.is_cancelled());
+        assert_eq!(app.msg, "Cancelling Markdown export…");
     }
 }
