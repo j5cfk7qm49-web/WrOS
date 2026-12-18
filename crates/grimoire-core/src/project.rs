@@ -1378,6 +1378,7 @@ fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
     canon_target.starts_with(&canon_root) && fs::metadata(&canon_target).is_ok_and(|m| m.is_file())
 }
 
+#[cfg(test)]
 fn project_root_of(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|a| {
         a.join("book.toml").is_file() || a.join("manuscript").is_dir() || a.join("notes").is_dir()
@@ -2683,6 +2684,7 @@ pub struct Moved {
 /// What the tree orders in a folder: subfolders and `.md` files, nothing
 /// hidden — and no conflict copies, which aren't places in the book but
 /// versions of one, and travel with their original (see [`with_copies`]).
+#[cfg(test)]
 fn tree_entries(dir: &Path) -> Vec<PathBuf> {
     tree_entries_in(dir, project_root_of(dir))
 }
@@ -3017,13 +3019,6 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     }
 }
 
-/// Save the order of the tree's sections in novel.toml, as one
-/// `sections = [...]` line; every other line of the file stays as it was.
-/// Scan a TOML RHS starting at `rhs` across `lines[start..]` to find the
-/// inclusive end line index of a single-line or multiline `[...]` array.
-/// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
-/// brackets, or non-comment tokens after the closing `]`).
-
 /// Track TOML multiline string delimiters (`"""` or `'''`) across lines,
 /// ignoring comment text and respecting escapes inside basic strings.
 fn next_multiline_delim(line: &str, current: Option<&'static str>) -> Option<&'static str> {
@@ -3086,6 +3081,10 @@ fn next_multiline_delim(line: &str, current: Option<&'static str>) -> Option<&'s
     delim
 }
 
+/// Scan a TOML RHS starting at `rhs` across `lines[start..]` to find the
+/// inclusive end line index of a single-line or multiline `[...]` array.
+/// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
+/// brackets, or non-comment tokens after the closing `]`).
 fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
     let trimmed = rhs.trim_start();
     if !trimmed.starts_with('[') {
@@ -3100,9 +3099,7 @@ fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<us
         let slice = if offset == 0 { trimmed } else { *line };
         let mut closed = false;
         let bytes = slice.as_bytes();
-        let mut idx = 0;
-        for (bi, ch) in slice.char_indices() {
-            idx = bi;
+        for (idx, ch) in slice.char_indices() {
             if closed {
                 if ch == '#' {
                     break;
@@ -3162,6 +3159,8 @@ fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<us
     None
 }
 
+/// Save the order of the tree's sections in novel.toml, as one
+/// `sections = [...]` line; every other line of the file stays as it was.
 pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let path = project_files::path(root, FileKind::Settings);
     let fname = path.file_name().unwrap_or_default().to_string_lossy();
