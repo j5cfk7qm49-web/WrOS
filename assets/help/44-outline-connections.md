@@ -14,7 +14,8 @@ points at this note and `→` one that goes from it.
 
 - `Enter` opens the other note. If that note was deleted or is still on its way
   from another device, `Enter` shows why and how to get it back instead. A
-  deleted note can be brought back with `Ctrl-Z` on the device that deleted it.
+  deleted note can be brought back with `Ctrl-Z` on the device that deleted it,
+  as long as deleting it is still your last undoable placement change.
   A note only shows as on its way when the note itself is still coming. Missing
   for any other reason, it shows as missing. Its ID stays on the connection, so
   nothing is lost.

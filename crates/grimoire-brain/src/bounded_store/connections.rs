@@ -428,7 +428,7 @@ fn connection_row(edge: &DirectedEdge, direction: Direction) -> OutlineConnectio
 fn recovery_message(path: &RecoveryPath) -> String {
     match path {
         RecoveryPath::RestoreItem { .. } => {
-            "Deleted. Restore it with Ctrl-Z where it was deleted".to_owned()
+            "Deleted. Restore it with Ctrl-Z where it was deleted, while it is still your last placement change".to_owned()
         }
         RecoveryPath::AwaitDependencies { .. } => {
             "Waiting for changes from another device to arrive".to_owned()
@@ -518,5 +518,9 @@ mod cr265_tests {
         });
         assert!(!msg.contains("Unfiled"), "unexpected Unfiled in: {msg}");
         assert!(msg.contains("Ctrl-Z"), "missing Ctrl-Z in: {msg}");
+        assert!(
+            msg.contains("last placement change"),
+            "missing undo limit qualifier in: {msg}"
+        );
     }
 }
