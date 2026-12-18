@@ -344,7 +344,7 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     if non_audio_major {
         return false;
     }
-    if matches!(major, b"M4A " | b"M4B " | b"M4P ") {
+    if matches!(major, b"M4A " | b"M4B " | b"M4P " | b"isom" | b"iso2" | b"mp41" | b"mp42") {
         return true;
     }
     let box_size = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
@@ -356,7 +356,7 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     let mut has_audio_brand = false;
     if end >= 20 {
         for brand in buf[16..end].as_chunks::<4>().0 {
-            if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
+            if matches!(brand, b"M4A " | b"M4B " | b"M4P " | b"isom" | b"iso2" | b"mp41" | b"mp42") {
                 has_audio_brand = true;
                 break;
             }
