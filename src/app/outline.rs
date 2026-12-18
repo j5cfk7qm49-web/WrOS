@@ -2117,9 +2117,9 @@ impl App {
                                 return Ok(Err(notice));
                             }
                             let mut next = self.commonplace.read.pdf.empty_like();
-                            next.open_for_reattach(store, pending, &file)?;
+                            let note = next.open_for_reattach(store, pending, &file)?;
                             self.commonplace.read.pdf = next;
-                            Ok(Ok(None))
+                            Ok(Ok(note))
                         }
                         (false, Some(_)) => Ok(Err(
                             "Unresolved source: the edition's PDF bytes changed. Press Shift-R to choose a new page and reattach."
@@ -2133,8 +2133,17 @@ impl App {
                 })();
                 match outcome {
                     Ok(Ok(note)) => {
-                        self.msg = note.unwrap_or_default().into();
+                        // Switching views clears the message line, so the
+                        // readable-copy note goes after it, beside any notice
+                        // the switch itself left.
                         self.switch_desk_view(DeskView::Read);
+                        if let Some(note) = note {
+                            self.msg = if self.msg.is_empty() {
+                                note.into()
+                            } else {
+                                format!("{} · {note}", self.msg)
+                            };
+                        }
                     }
                     Ok(Err(notice)) => self.msg = notice,
                     Err(error) => self.msg = format!("Could not open PDF source · {error}"),
@@ -3314,6 +3323,94 @@ mod tests {
             app.pdf_book_open(),
             "a failed PDF reattach must preserve the previously open PDF reader/capture"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cr262_4975348106_and_4975348115_open_source_keeps_the_readable_copy_notice() {
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport, READABLE_COPY_DIFFERS};
+        use grimoire_brain::library::filing::stage_local_media;
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        // reattach false: Open source on a current reference; true: the
+        // reference's bytes changed and Shift-R reattaches to the edition's PDF.
+        for reattach in [false, true] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut app = test_app(dir.path());
+            app.switch_desk_view(DeskView::Outline);
+            let date = app.commonplace.outline.as_ref().unwrap().date;
+            let valid_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+            let pdf = dir.path().join("good.pdf");
+            std::fs::write(&pdf, valid_pdf).unwrap();
+            let library = dir.path().join("Commonplace");
+            let staged = stage_local_media(
+                &library,
+                dir.path(),
+                &pdf,
+                &AtomicBool::new(false),
+                |_, _| {},
+            )
+            .unwrap();
+            {
+                let store = app.commonplace.open_store().unwrap();
+                let edition = Edition::new(
+                    bibliography_for_work(grimoire_brain::model::Builtin::Book, "Good Book", &[]),
+                    0,
+                );
+                let MediaImport::Saved { key, media, .. } = store
+                    .import_media_staged(MediaDestination::New(edition), &staged, false)
+                    .unwrap()
+                else {
+                    panic!("expected a saved PDF");
+                };
+                drop(staged);
+                // A separate readable copy with other bytes; the saved file is intact.
+                let readable = store
+                    .media_attachments(key)
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|a| a.filed_path)
+                    .expect("a readable copy under Books");
+                let readable = library.join(readable);
+                std::fs::remove_file(&readable).unwrap();
+                std::fs::write(&readable, b"%PDF-1.4\n% a different readable copy\n").unwrap();
+                let hash = if reattach {
+                    "0".repeat(64)
+                } else {
+                    media.sha256.clone()
+                };
+                let reference = sample_pdf_reference(key, &hash);
+                let today = store.ensure_today(date).unwrap();
+                let body = compose_note_body("Captured", &reference).unwrap();
+                store
+                    .create_note_with_text(
+                        Place {
+                            parent: Some(today),
+                            after: None,
+                        },
+                        &body,
+                    )
+                    .unwrap();
+            }
+            {
+                let (Some(store), Some(outline)) =
+                    (&mut app.commonplace.store, &mut app.commonplace.outline)
+                else {
+                    panic!("store and outline");
+                };
+                let loc = outline.location.clone();
+                outline.load(store, loc).unwrap();
+            }
+            app.open_selected_pdf_source(reattach);
+            assert_eq!(app.desk_view, DeskView::Read, "{}", app.msg);
+            assert!(
+                app.msg.contains(READABLE_COPY_DIFFERS),
+                "reattach {reattach}: {:?}",
+                app.msg
+            );
+        }
     }
 
     #[test]

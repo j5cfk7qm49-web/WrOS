@@ -156,12 +156,12 @@ impl ReadPdf {
         store: &mut PagedBrain,
         reattach: capture::ReattachPending,
         file: &Media,
-    ) -> anyhow::Result<()> {
-        self.open(store, reattach.old_reference.target.edition, file)?;
+    ) -> anyhow::Result<Option<&'static str>> {
+        let note = self.open(store, reattach.old_reference.target.edition, file)?;
         if let Some(book) = &mut self.book {
             book.reattach = Some(reattach);
         }
-        Ok(())
+        Ok(note)
     }
 
     pub(in crate::app) fn refresh_marks(&mut self, store: &mut PagedBrain) {
