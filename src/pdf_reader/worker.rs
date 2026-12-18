@@ -1077,9 +1077,11 @@ fn skip_pdf_value(bytes: &[u8], start: usize) -> usize {
                 }
                 match bytes[idx] {
                     b'(' => idx = skip_pdf_literal_string(bytes, idx),
-                    b'<' if bytes.get(idx + 1) != Some(&b'<') => {
-                        idx = skip_pdf_hex_string(bytes, idx);
+                    // A nested dictionary is one whole value, strings and all.
+                    b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                        idx = skip_pdf_value(bytes, idx);
                     }
+                    b'<' => idx = skip_pdf_hex_string(bytes, idx),
                     b'[' => {
                         depth += 1;
                         idx += 1;
@@ -1935,6 +1937,51 @@ mod tests {
             parsed.doi.as_deref(),
             Some("10.1000/from-the-catalog"),
             "the catalogue's own /Metadata wins over one written inside a string"
+        );
+    }
+
+    #[test]
+    fn cr261_4975941299_catalog_metadata_survives_a_dictionary_inside_an_array() {
+        let wrong = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/from-the-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let right = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/from-the-catalog</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(
+            b"1 0 obj\n<< /Type /Catalog /Extra [<< /Note (>]) /Metadata 3 0 R >>] /Metadata 2 0 R >>\nendobj\n",
+        );
+        let mut offsets = Vec::new();
+        for (num, xmp) in [(2, right), (3, wrong)] {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(
+                format!(
+                    "{num} 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                    xmp.len()
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{o1:010} 00000 n \n{:010} 00000 n \n{:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets[0], offsets[1]
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/from-the-catalog"),
+            "a dictionary inside an array is skipped whole, strings and all"
         );
     }
 
