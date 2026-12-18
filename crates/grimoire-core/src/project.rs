@@ -2476,6 +2476,10 @@ fn is_safe_rel_path(path: &Path) -> bool {
 }
 
 fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+    check_ancestors(root, dir, label, false)
+}
+
+fn check_ancestors(root: &Path, dir: &Path, label: &str, allow_non_dir: bool) -> Result<()> {
     let rel = dir
         .strip_prefix(root)
         .with_context(|| format!("that {label} path isn't inside the project"))?;
@@ -2490,6 +2494,9 @@ fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
                 anyhow::bail!("won't restore through linked folder {}", cur.display());
             }
             Ok(meta) if !meta.is_dir() => {
+                if allow_non_dir {
+                    break;
+                }
                 anyhow::bail!("{} is not a folder", cur.display());
             }
             Ok(_) => {}
@@ -2579,7 +2586,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     let mut wanted = trashed_from_checked(root, trashed)?
         .unwrap_or_else(|| root.join("manuscript").join(&original_name));
     let wanted_parent = wanted.parent().context("nowhere to put it back")?;
-    reject_linked_ancestors(root, wanted_parent, "restore")?;
+    check_ancestors(root, wanted_parent, "restore", !top)?;
     let mut note = None;
     // From inside a deleted folder whose old home is gone: rather than
     // building a folder nobody asked for, the top of its section, in view.
