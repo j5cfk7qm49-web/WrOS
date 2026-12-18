@@ -837,7 +837,30 @@ impl Project {
         for (_, path, stub) in entries {
             if stub {
                 out.push(self.placeholder(&path, depth, area, Unavailable::icloud(), None));
-            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.nodes[at]
+                            .disk
+                            .unavailable
+                            .get_or_insert_with(|| Unavailable::from_io(&e));
+                        if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                            out.push(self.placeholder(
+                                &path,
+                                depth,
+                                area,
+                                Unavailable::from_io(&e),
+                                None,
+                            ));
+                        }
+                    }
+                    continue;
+                }
+            };
+            if meta.is_dir() {
                 let idx = self.push(Node {
                     kind: Kind::Container,
                     area,
@@ -870,8 +893,8 @@ impl Project {
                 self.nodes[idx].children = kids;
                 out.push(idx);
             } else if path.extension().and_then(|s| s.to_str()) == Some("md")
-                && (fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-                    || allowed_symlink_md(&path, &self.root))
+                && (meta.is_file()
+                    || (meta.file_type().is_symlink() && allowed_symlink_md(&path, &self.root)))
             {
                 let copy = path
                     .file_stem()
@@ -5674,5 +5697,25 @@ sections = [\"nested-keep\"]
         assert!(listed.contains(&alias));
         assert!(tree_entries(&notes_in).contains(&alias));
         fs::remove_dir_all(&root_in).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4974106389_blocks_export_when_chapter_lists_but_cannot_stat_scene() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let ch = root.join("manuscript/01-Ch");
+        fs::create_dir_all(&ch).unwrap();
+        fs::write(ch.join("Scene.md"), "Words.").unwrap();
+        fs::set_permissions(&ch, fs::Permissions::from_mode(0o444)).unwrap();
+        let p = Project::load(root).unwrap();
+        let res = p.ensure_whole();
+        let _ = fs::set_permissions(&ch, fs::Permissions::from_mode(0o755));
+        assert!(res.is_err(), "expected ensure_whole to block export when Scene.md cannot be statted");
     }
 }
