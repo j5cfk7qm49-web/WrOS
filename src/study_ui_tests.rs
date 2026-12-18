@@ -480,7 +480,8 @@ fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
     h.d.key(KeyCode::Char('t'));
     // Press Shift-C to open Make card…
     h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
-    assert!(h.d.shows("Estuary :: tidal {{mouth}}"));
+    // CR252-004: a quoted `::` is kept literal in the prefilled prompt.
+    assert!(h.d.shows("Estuary : : tidal {{mouth}}"));
     assert!(h.d.shows("card"));
 
     // Type an answer and save with Enter.
