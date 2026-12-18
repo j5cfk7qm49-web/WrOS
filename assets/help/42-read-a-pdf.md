@@ -94,8 +94,11 @@ a timeout status and keeps every match from the pages it finished.
 ## Select and copy text
 
 Press v to place the reading caret on the current page. Use the arrows,
-Home and End to move it (End places a visible caret cell at the end of
-the row), and hold Shift with an arrow to select text.
+Home and End to move it, and hold Shift with an arrow to select text.
+End puts the caret just after the last letter of its row, so Home then
+takes you back to the start of that same row. Moving right past the last
+letter goes to the start of the next row instead, and Home works from
+there.
 Selections stay on one page. You can also drag across words on the
 original page. Press Ctrl-C or y to copy.
 Copy keeps visible line-end hyphens and joins the broken word. Press Esc
@@ -138,7 +141,8 @@ or your note looks like card syntax.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page
-and selection, or Shift-E to edit the displayed details without moving the
+and selection. The saved highlight comes back selected and scrolled into
+view, even far down a long page. Or press Shift-E to edit the displayed details without moving the
 link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
