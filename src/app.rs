@@ -4752,7 +4752,8 @@ impl App {
         }
     }
 
-    fn fix_name(&mut self, variant: &str, name: &str) {
+    /// Correct a name everywhere; false when the replacement was cancelled.
+    fn fix_name(&mut self, variant: &str, name: &str) -> bool {
         match self.replace_book_sources(
             format!("fix “{variant}” to “{name}”"),
             true,
@@ -4765,9 +4766,11 @@ impl App {
                     "{variant} → {name} in {total} place{} · {m}Z takes it back",
                     if total == 1 { "" } else { "s" }
                 );
+                true
             }
             Err(e) => {
                 self.msg = format!("replace cancelled: {e}");
+                false
             }
         }
     }

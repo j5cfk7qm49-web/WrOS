@@ -3236,6 +3236,45 @@ fn name_fixes_can_be_undone_across_open_and_closed_scenes() {
 }
 
 #[test]
+fn cr264_4974106422_a_cancelled_name_fix_keeps_its_row() {
+    use grimoire_core::search::{Drift, Name};
+    let root = book("name-fix-cancelled", true);
+    let first = first_scene(&root);
+    let second = first.with_file_name("02-Second.md");
+    fs::write(&first, "Wrenn's coat was wet.").unwrap();
+    fs::write(&second, "Wrenn left before dawn.").unwrap();
+    // A file where the second scene's history folder goes stops the fix.
+    let blocker = root
+        .join(".grimoire/history")
+        .join(second.strip_prefix(&root).unwrap().with_extension(""));
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    fs::write(&blocker, "blocker").unwrap();
+    let mut d = Desk::open(root, 120, 35);
+    d.app.focus = Focus::Editor;
+    d.app.overlay = Overlay::Names {
+        drifts: vec![Drift {
+            variant: "Wrenn".into(),
+            name: Name {
+                name: "Wren".into(),
+                section: "Characters".into(),
+            },
+            hits: vec![],
+        }],
+        sel: 0,
+    };
+    d.key(KeyCode::Char('f'));
+    assert!(d.app.msg.contains("replace cancelled"), "{}", d.app.msg);
+    let Overlay::Names { drifts, sel } = &d.app.overlay else {
+        panic!("Check names closed after a cancelled fix");
+    };
+    assert_eq!((drifts.len(), *sel), (1, 0));
+    assert_eq!(
+        fs::read_to_string(&second).unwrap().trim(),
+        "Wrenn left before dawn."
+    );
+}
+
+#[test]
 fn name_and_session_lists_keep_a_far_selection_on_screen() {
     use grimoire_core::search::{Drift, Name};
     use grimoire_core::sessions::{Change, ChangeKind, Session};
