@@ -6,7 +6,7 @@ Alan asked for Duet to fix round 148's CodeRabbit findings in place on PR 264 (h
 
 **What done looks like:** each finding below is fixed with a test that fails without the fix, or answered with the reason it doesn't hold. fmt, clippy (`-D warnings`) and `cargo test --workspace` pass. A writer-visible change updates `assets/help` in the same commit (casual, warm, plain, short sentences, no em dashes, menu paths with `›`). No force-push.
 
-**The one owner question inside this:** raising the settings, pins and Spark limits means a file the new release saves can be one rc35 won't fully open after a rollback (see the last architecture finding). That's a saved-format compatibility change, which needs Alan's yes. Either keep the stores readable by rc35 (for example, keep the old caps), or ask Alan before keeping the bigger limits.
+**Owner decision (Alan, 2026-12-17):** keep the bigger settings, pins and Spark limits. Alan is OK with a file saved under the new limits not fully opening in rc35 after a rollback. So the last architecture finding (rollback) needs no code change. Answer it on the PR with Alan's decision. Per AGENTS.md, add a line to `CHANGELOG.md` saying plainly what rc35 can't read: productivity settings over 1 MiB, and pin or scratchpad counts above rc35's caps.
 
 ## Architecture findings (CodeRabbit, whole-PR)
 
