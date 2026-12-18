@@ -246,7 +246,7 @@ fn split_trailing_eol<'a>(
     let (m_head, m_tail) = split(mine);
     let (t_head, t_tail) = split(theirs);
     let any_tail = !b_tail.is_empty() || !m_tail.is_empty() || !t_tail.is_empty();
-    let any_head_missing = b_head.is_empty() && m_head.is_empty() && t_head.is_empty();
+    let any_head_missing = b_head.is_empty() || m_head.is_empty() || t_head.is_empty();
     (any_tail && !any_head_missing).then_some((b_head, b_tail, m_head, m_tail, t_head, t_tail))
 }
 
@@ -566,4 +566,26 @@ mod tests {
         assert_eq!(assemble(&pieces, &[Choice::Mine]), "P1 mine\n\nExtra\n\nP2");
         assert_eq!(assemble(&pieces, &[Choice::Theirs]), "P1 theirs\nP2");
     }
+}
+
+#[test]
+fn cr264_4976658556_keeps_final_newline_when_one_side_deletes_paragraph() {
+    let pieces = three_way("A\n\nB\n", "A\n\n", "A\n\nB edited\n");
+    assert_eq!(
+        pieces,
+        vec![
+            Piece::Same("A".into()),
+            Piece::Same("\n\n".into()),
+            Piece::Clash(Clash {
+                mine: String::new(),
+                theirs: "B edited\n".into(),
+            }),
+        ]
+    );
+    // Independent EOF newline edit still merges cleanly when all heads exist.
+    let eol_pieces = three_way("A", "A.", "A\n");
+    assert_eq!(
+        eol_pieces,
+        vec![Piece::Same("A.".into()), Piece::Same("\n".into())]
+    );
 }
