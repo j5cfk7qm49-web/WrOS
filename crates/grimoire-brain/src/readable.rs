@@ -343,7 +343,10 @@ fn copy_missing_root_body(
         expected.push('\n');
     }
     let existing = dir.read_to_string(copy_name).unwrap_or_default();
-    Ok(!existing.contains(&expected))
+    let Some(after) = existing.strip_prefix(&prefix) else {
+        return Ok(true);
+    };
+    Ok(!after.starts_with(&expected))
 }
 
 fn is_page(db: &Connection, key: &str) -> Result<bool> {
