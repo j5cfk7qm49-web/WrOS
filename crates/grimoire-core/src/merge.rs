@@ -216,6 +216,36 @@ fn segments(text: &str) -> Vec<String> {
     out
 }
 
+fn split_trailing_eol<'a>(
+    base: &'a [String],
+    mine: &'a [String],
+    theirs: &'a [String],
+) -> Option<(
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+)> {
+    let split = |side: &'a [String]| -> (&'a [String], &'a [String]) {
+        if let Some(last) = side.last()
+            && !last.is_empty()
+            && last.bytes().all(|b| b == b'\r' || b == b'\n')
+        {
+            (&side[..side.len() - 1], &side[side.len() - 1..])
+        } else {
+            (side, &[])
+        }
+    };
+    let (b_head, b_tail) = split(base);
+    let (m_head, m_tail) = split(mine);
+    let (t_head, t_tail) = split(theirs);
+    let any_tail = !b_tail.is_empty() || !m_tail.is_empty() || !t_tail.is_empty();
+    let any_head_missing = b_head.is_empty() && m_head.is_empty() && t_head.is_empty();
+    (any_tail && !any_head_missing).then_some((b_head, b_tail, m_head, m_tail, t_head, t_tail))
+}
+
 /// Settle one stretch between segments all three versions share.
 fn resolve(base: &[String], mine: &[String], theirs: &[String], pieces: &mut Vec<Piece>) {
     let take = |side: &[String], pieces: &mut Vec<Piece>| {
@@ -230,6 +260,12 @@ fn resolve(base: &[String], mine: &[String], theirs: &[String], pieces: &mut Vec
         for i in 0..base.len() {
             resolve(&base[i..=i], &mine[i..=i], &theirs[i..=i], pieces);
         }
+    } else if let Some((b_head, b_tail, m_head, m_tail, t_head, t_tail)) =
+        split_trailing_eol(base, mine, theirs)
+    {
+        // Merge an optional EOF newline independently of the final paragraph.
+        resolve(b_head, m_head, t_head, pieces);
+        resolve(b_tail, m_tail, t_tail, pieces);
     } else {
         pieces.push(Piece::Clash(Clash {
             mine: mine.concat(),
@@ -488,5 +524,12 @@ mod tests {
             assemble(&cb_pieces, &[Choice::Both]),
             "A\r\n\r\nB mine\r\n\r\nB theirs\r\n"
         );
+    }
+
+    #[test]
+    fn cr264_4972265693_merges_eof_newline_independently_of_last_paragraph() {
+        let pieces = three_way("A", "A.", "A\n");
+        assert_eq!(clashes(&pieces), 0);
+        assert_eq!(assemble(&pieces, &[]), "A.\n");
     }
 }
