@@ -1035,7 +1035,12 @@ mod tests {
 
     #[test]
     fn rollback_guarded_restores_matching_and_skips_changed() {
-        let d = tmp("rollback-guarded");
+        let d = std::env::temp_dir().join(format!(
+            "wros-r264i-rollback-guarded-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
         let f = d.join("scene.md");
         fs::write(&f, "merged\n").unwrap();
         let merged_fp = Fingerprint::of("merged\n");
@@ -1061,7 +1066,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rollback_exchange_preserves_concurrent_outside_edit() {
-        let d = tmp("rollback-exchange-race");
+        let d = std::env::temp_dir().join(format!(
+            "wros-r264i-rollback-exchange-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
         let f = d.join("scene.md");
         fs::write(&f, "outside edit during race\n").unwrap();
         let stale_expected = Fingerprint::of("merged\n");
