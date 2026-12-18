@@ -1485,7 +1485,7 @@ impl Git {
         if out.success {
             Ok(Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()))
         } else {
-            Ok(Err(summary(&out.stderr)))
+            Ok(Err(out.stderr))
         }
     }
 

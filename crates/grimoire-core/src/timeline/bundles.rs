@@ -279,11 +279,8 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
             return Ok(true);
         }
     }
-    if let Err(diag) = git(&root, ["rev-parse", "--verify", "HEAD^{commit}"]).probe_outcome()? {
-        if is_io_probe_failure(&diag) {
-            bail!("couldn't verify timeline HEAD: {diag}");
-        }
-        return Ok(true);
+    if let Err(stderr) = git(&root, ["rev-parse", "--verify", "HEAD^{commit}"]).probe_outcome()? {
+        return classify_probe_error("couldn't verify timeline HEAD", &stderr);
     }
     let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
     if let Some(limit) = fsck_timeout {
@@ -291,11 +288,19 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
     }
     match fsck.probe_outcome()? {
         Ok(_) => Ok(false),
-        Err(diag) if is_io_probe_failure(&diag) => {
-            bail!("couldn't verify timeline objects: {diag}");
-        }
-        Err(_) => Ok(true),
+        Err(stderr) => classify_probe_error("couldn't verify timeline objects", &stderr),
     }
+}
+
+fn classify_probe_error(context: &str, stderr: &str) -> Result<bool> {
+    if let Some(line) = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && is_io_probe_failure(line))
+    {
+        bail!("{context}: {line}");
+    }
+    Ok(true)
 }
 
 fn has_errno_token(lower: &str, token: &str) -> bool {
@@ -1151,4 +1156,29 @@ fn cr264_4976658574_ignores_errno_substring_in_paths() {
     ));
     assert!(is_io_probe_failure("fatal: read error (EIO)"));
     assert!(is_io_probe_failure("fatal: stat failed: EACCES"));
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4974097226_classifies_full_stderr_for_rev_parse_and_fsck() {
+    let stderr = "error: unable to read sha1 file of abc: Permission denied\nfatal: loose object abc is corrupt\n";
+    let head_err = classify_probe_error("couldn't verify timeline HEAD", stderr)
+        .expect_err("rev-parse permission error alongside fatal corrupt must be Err");
+    assert!(
+        head_err.to_string().contains("Permission denied"),
+        "unexpected error: {head_err}"
+    );
+    let fsck_err = classify_probe_error("couldn't verify timeline objects", stderr)
+        .expect_err("fsck permission error alongside fatal corrupt must be Err");
+    assert!(
+        fsck_err.to_string().contains("Permission denied"),
+        "unexpected error: {fsck_err}"
+    );
+    assert!(
+        classify_probe_error(
+            "couldn't verify timeline objects",
+            "fatal: loose object abc is corrupt\n"
+        )
+        .expect("genuine corruption is Ok(true)")
+    );
 }
