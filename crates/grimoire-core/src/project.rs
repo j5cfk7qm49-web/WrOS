@@ -3023,6 +3023,69 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
 /// inclusive end line index of a single-line or multiline `[...]` array.
 /// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
 /// brackets, or non-comment tokens after the closing `]`).
+
+/// Track TOML multiline string delimiters (`"""` or `'''`) across lines,
+/// ignoring comment text and respecting escapes inside basic strings.
+fn next_multiline_delim(line: &str, current: Option<&'static str>) -> Option<&'static str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut delim = current;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    while i < bytes.len() {
+        if let Some(d) = delim {
+            if d == "\"\"\"" && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(d.as_bytes()) {
+                delim = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_basic {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_basic = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_literal {
+            if bytes[i] == b'\'' {
+                in_literal = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            break;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            delim = Some("\"\"\"");
+            i += 3;
+        } else if bytes[i..].starts_with(b"'''") {
+            delim = Some("'''");
+            i += 3;
+        } else if bytes[i] == b'"' {
+            in_basic = true;
+            i += 1;
+        } else if bytes[i] == b'\'' {
+            in_literal = true;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    delim
+}
+
 fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
     let trimmed = rhs.trim_start();
     if !trimmed.starts_with('[') {
@@ -3138,11 +3201,13 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let mut out = String::new();
     let mut done = false;
     let mut in_table = false;
+    let mut multiline_delim: Option<&'static str> = None;
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i];
         let trimmed = l.trim_start();
-        if !in_table && trimmed.starts_with('[') {
+        let started_in_multiline = multiline_delim.is_some();
+        if !started_in_multiline && !in_table && trimmed.starts_with('[') {
             if !done {
                 out.push_str(&line);
                 out.push_str("\n\n");
@@ -3150,7 +3215,8 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
             }
             in_table = true;
         }
-        if !in_table
+        if !started_in_multiline
+            && !in_table
             && let Some((key, rhs)) = l.split_once('=')
             && key.trim() == "sections"
         {
@@ -3168,6 +3234,7 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
             i = end + 1;
             continue;
         }
+        multiline_delim = next_multiline_delim(l, multiline_delim);
         out.push_str(l);
         out.push('\n');
         i += 1;
