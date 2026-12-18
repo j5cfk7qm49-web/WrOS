@@ -808,6 +808,18 @@ fn parse_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
     None
 }
 
+/// Like [`parse_indirect_ref`], but only for `key` among the dictionary's own
+/// keys, never a `/key` that a string or nested value happens to contain.
+fn parse_top_level_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
+    let at = find_top_level_dict_value(dict, key)?;
+    let (obj, i1) = parse_u64_at(dict, at)?;
+    let (gen_num, i2) = parse_u64_at(dict, i1)?;
+    let i3 = skip_pdf_ws(dict, i2);
+    (dict.get(i3) == Some(&b'R'))
+        .then(|| Some((u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?)))
+        .flatten()
+}
+
 fn parse_prev_offset(dict: &[u8]) -> Option<u64> {
     let pos = find_bytes(dict, b"/Prev")?;
     let (offset, _) = parse_u64_at(dict, pos + 5)?;
@@ -1168,7 +1180,8 @@ fn read_active_catalog_xmp(
     let root_ref = root_ref?;
     let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
     let (cat_start, cat_end) = parse_pdf_dict_slice(&catalog)?;
-    let Some(meta_ref) = parse_indirect_ref(&catalog[cat_start..cat_end], b"/Metadata") else {
+    let Some(meta_ref) = parse_top_level_indirect_ref(&catalog[cat_start..cat_end], b"/Metadata")
+    else {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     };
     let &meta_offset = offsets.get(&meta_ref)?;
@@ -1877,6 +1890,51 @@ mod tests {
             parsed.doi.as_deref(),
             Some("10.1000/after-endobj-note"),
             "catalog /Note containing endobj must not hide /Metadata"
+        );
+    }
+
+    #[test]
+    fn cr261_4967621065_catalog_metadata_ignores_a_reference_inside_a_string() {
+        let wrong = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/from-the-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let right = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/from-the-catalog</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(
+            b"1 0 obj\n<< /Type /Catalog /Note (contains endobj /Metadata 3 0 R) /Metadata 2 0 R >>\nendobj\n",
+        );
+        let mut offsets = Vec::new();
+        for (num, xmp) in [(2, right), (3, wrong)] {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(
+                format!(
+                    "{num} 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                    xmp.len()
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{o1:010} 00000 n \n{:010} 00000 n \n{:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets[0], offsets[1]
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/from-the-catalog"),
+            "the catalogue's own /Metadata wins over one written inside a string"
         );
     }
 
