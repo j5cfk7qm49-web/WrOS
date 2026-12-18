@@ -425,7 +425,7 @@ fn connection_row(edge: &DirectedEdge, direction: Direction) -> OutlineConnectio
     }
 }
 
-fn recovery_message(path: RecoveryPath) -> String {
+fn recovery_message(path: &RecoveryPath) -> String {
     match path {
         RecoveryPath::RestoreItem { .. } => {
             "Deleted. Restore it with Ctrl-Z where it was deleted".to_owned()
@@ -510,7 +510,7 @@ mod cr265_tests {
 
     #[test]
     fn cr265_4974617478_deleted_recovery_omits_unfiled() {
-        let msg = recovery_message(RecoveryPath::RestoreItem {
+        let msg = recovery_message(&RecoveryPath::RestoreItem {
             item: NodeId::Note(OpId {
                 clock: 1,
                 device: 1,
