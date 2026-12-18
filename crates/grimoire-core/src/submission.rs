@@ -464,8 +464,13 @@ fn has_ambiguous_multiline_header(text: &str) -> bool {
                     continue;
                 }
                 if bytes[i..].starts_with(d.as_bytes()) {
+                    let quote = d.as_bytes()[0];
+                    let mut n = 0;
+                    while i < bytes.len() && bytes[i] == quote && n < 5 {
+                        i += 1;
+                        n += 1;
+                    }
                     delim = None;
-                    i += 3;
                     continue;
                 }
                 i += 1;
@@ -890,5 +895,17 @@ title = \"After MLA\"
 
             std::fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[test]
+    fn cr264_4974106412_handles_four_and_five_quote_multiline_endings() {
+        let basic = "notes = [\"\"\"a\"\"\"\", \"\"\"b\"\"\"]\n[other]\nkeep = true\n";
+        assert!(!has_ambiguous_multiline_header(basic));
+        let five = "notes = [\"\"\"a\"\"\"\"\", \"\"\"b\"\"\"]\n[other]\nkeep = true\n";
+        assert!(!has_ambiguous_multiline_header(five));
+        let literal = "notes = ['''a'''', '''b''']\n[other]\nkeep = true\n";
+        assert!(!has_ambiguous_multiline_header(literal));
+        let real = "notes = \"\"\"\n[fake]\n\"\"\"\n";
+        assert!(has_ambiguous_multiline_header(real));
     }
 }
