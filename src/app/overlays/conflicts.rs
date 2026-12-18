@@ -395,32 +395,47 @@ impl App {
         let trashed = match retire_result {
             Ok(to) => to,
             Err(e) => {
-                let rolled_back = matches!(
-                    grimoire_core::sync::save_guarded(
-                        &original,
-                        &ours,
-                        Some(grimoire_core::sync::Fingerprint::of(&text)),
-                    ),
-                    Ok(grimoire_core::sync::SaveOutcome::Written)
-                );
-                if rolled_back {
-                    finish_overlay(self, false);
-                    self.msg = format!(
-                        "left both as they were: couldn't move the Drive copy to Trash ({e})"
-                    );
-                    return;
+                let merged_fp = grimoire_core::sync::Fingerprint::of(&text);
+                match grimoire_core::sync::save_guarded(&original, &ours, Some(merged_fp)) {
+                    Ok(grimoire_core::sync::SaveOutcome::Written) => {
+                        finish_overlay(self, false);
+                        self.msg = format!(
+                            "left both as they were: couldn't move the Drive copy to Trash ({e})"
+                        );
+                    }
+                    Ok(grimoire_core::sync::SaveOutcome::Conflict { .. }) => {
+                        let _ = self.reload_tree();
+                        finish_overlay(self, false);
+                        self.msg = format!(
+                            "couldn't move the Drive copy to Trash ({e}), and {title} changed on disk before rollback — review both files"
+                        );
+                    }
+                    Err(rb_err) => {
+                        let still_merged =
+                            std::fs::read_to_string(&original).ok().is_some_and(|live| {
+                                grimoire_core::sync::Fingerprint::of(&live) == merged_fp
+                            });
+                        if still_merged {
+                            self.record(TreeStep::Settled {
+                                what: format!("merge Drive's edits into {title}"),
+                                moves: Vec::new(),
+                                texts: vec![(original.clone(), ours, text)],
+                                links: false,
+                            });
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "merged {title}, but couldn't move the Drive copy to Trash ({e}) or roll back ({rb_err}); copy kept beside scene"
+                            );
+                        } else {
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "couldn't move the Drive copy to Trash ({e}) or roll back {title} ({rb_err}); check both files"
+                            );
+                        }
+                    }
                 }
-                self.record(TreeStep::Settled {
-                    what: format!("merge Drive's edits into {title}"),
-                    moves: Vec::new(),
-                    texts: vec![(original.clone(), ours, text)],
-                    links: false,
-                });
-                let _ = self.reload_tree();
-                finish_overlay(self, false);
-                self.msg = format!(
-                    "merged {title}, but couldn't move the Drive copy to Trash ({e}); copy kept beside scene"
-                );
                 return;
             }
         };
