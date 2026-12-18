@@ -1677,7 +1677,7 @@ pub fn set_front_list(front: Option<&str>, key: &str, items: &[String]) -> Strin
 }
 
 /// `01-the-archive.md` -> `The Archive`, unless frontmatter names it.
-fn display_title(path: &Path, front: Option<&str>) -> String {
+pub fn display_title(path: &Path, front: Option<&str>) -> String {
     if let Some(f) = front
         && let Some(t) = front_get(f, "title")
     {
@@ -5859,4 +5859,20 @@ fn cr264_4976658566_dir_scan_readable_requires_metadata_access() {
         assert!(!readable_0444, "0444 folder without metadata access must not look recovered");
     }
     assert!(dir_scan_readable(&dir));
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4976658579_display_title_rejoins_number_hyphens() {
+    assert_eq!(
+        display_title(Path::new("07-Chapter-Twenty-Seven.md"), None),
+        "Chapter Twenty-Seven"
+    );
+    assert_eq!(
+        display_title(
+            Path::new("07-Chapter-Twenty-Seven.md"),
+            Some("title: Custom Title\n")
+        ),
+        "Custom Title"
+    );
 }
