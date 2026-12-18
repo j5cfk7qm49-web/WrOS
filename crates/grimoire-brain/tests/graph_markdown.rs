@@ -1019,6 +1019,16 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
                 EdgeKind::Plain,
                 None,
             ),
+            edge_change(
+                EdgeId::Legacy {
+                    from: idx_page,
+                    to: con_page,
+                },
+                idx_page,
+                con_page,
+                EdgeKind::Plain,
+                None,
+            ),
             FactChange::Field(
                 url_field,
                 Some(FieldDefinition {
@@ -1160,6 +1170,14 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
         "Link: [Unfiled target note](unfiled.md#{})",
         anchor_id(unfiled)
     )));
+    assert!(
+        idx_md.contains(&format!(
+            "Link: [CON]({}.md#{})",
+            con_page.external_id(),
+            anchor_id(con_page)
+        )),
+        "second page of outgoing links must be rendered: {idx_md}"
+    );
     assert!(idx_md.contains("Digest: sha256:abababab"));
     assert!(idx_md.contains("Legacy Date: spring 2026 [diagnostics: Unparseable]"));
 

@@ -1,5 +1,6 @@
-//! Shared contracts for the Brain outliner. The existing Outline stays on v1
-//! until the graph replay, index and Go back release checks are complete.
+//! Shared contracts for the Brain outliner. Each library stays on v1 reads and
+//! moves until its first graph command is published (`graph_active()` returns
+//! `true`), after which the Outline reads placements from graph replay.
 
 use std::cmp::Ordering;
 
