@@ -98,28 +98,40 @@ fn is_safe_recovery_file(root: &Path, file: &Path) -> bool {
 /// Remove a recovery copy only if every directory below `root` is a real
 /// directory and the leaf is a regular file (never following a link or
 /// replaced directory).
-fn remove_safe_recovery_file(root: &Path, file: &Path) {
+fn try_remove_safe_recovery_file(root: &Path, file: &Path) -> io::Result<()> {
     let base = dir(root);
-    let Ok(rel_under_base) = file.strip_prefix(&base) else {
-        return;
-    };
+    let rel_under_base = file
+        .strip_prefix(&base)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "outside recovery folder"))?;
     if rel_under_base.as_os_str().is_empty()
         || !rel_under_base
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
     {
-        return;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe recovery file path",
+        ));
     }
     #[cfg(unix)]
     {
-        let _ = remove_safe_unix(root, file);
+        remove_safe_unix(root, file)
     }
     #[cfg(not(unix))]
     {
         if is_safe_recovery_file(root, file) {
-            let _ = fs::remove_file(file);
+            fs::remove_file(file)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsafe recovery file path",
+            ))
         }
     }
+}
+
+fn remove_safe_recovery_file(root: &Path, file: &Path) {
+    let _ = try_remove_safe_recovery_file(root, file);
 }
 
 #[cfg(unix)]
@@ -143,11 +155,15 @@ fn remove_safe_unix(root: &Path, file: &Path) -> io::Result<()> {
     };
     let root_c = CString::new(root.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    #[cfg(target_os = "linux")]
+    let dir_open_mode = libc::O_PATH;
+    #[cfg(not(target_os = "linux"))]
+    let dir_open_mode = libc::O_RDONLY;
     // SAFETY: valid NUL-terminated path, checked for < 0 before wrapping in OwnedFd.
     let mut dir_fd = unsafe {
         let fd = libc::open(
             root_c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            dir_open_mode | libc::O_DIRECTORY | libc::O_CLOEXEC,
         );
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -163,7 +179,7 @@ fn remove_safe_unix(root: &Path, file: &Path) -> io::Result<()> {
             let fd = libc::openat(
                 dir_fd.as_raw_fd(),
                 part_c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                dir_open_mode | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             );
             if fd < 0 {
                 return Err(io::Error::last_os_error());
@@ -384,7 +400,13 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
     project::note_trash_origin(root, &target, &item.scene);
-    remove_safe_recovery_file(root, &item.file);
+    try_remove_safe_recovery_file(root, &item.file).with_context(|| {
+        format!(
+            "kept in Trash at {}, but couldn't remove the recovery copy {}",
+            target.display(),
+            item.file.display()
+        )
+    })?;
     Ok(target)
 }
 
