@@ -509,7 +509,10 @@ impl Ledger {
                         self.recover_pending_fold(&day_path, day)?;
                     }
                 }
-                self.retire_writers(&marked);
+                // Writers stay as they are. Below, a writer moves to a new part
+                // only when recovery archived its own part unchanged
+                // (`writer_retired`); a part recovery left in place keeps the
+                // store's check for edits made outside this writer.
             }
         }
         // Share the ledger with other readers and writers, never with a fold or
@@ -3437,5 +3440,45 @@ mod tests {
         assert!(!real_day.join(FOLD_JOURNAL).exists());
         fs::remove_dir_all(r).unwrap();
         fs::remove_dir_all(outside).unwrap();
+    }
+    #[test]
+    fn r264f3_flush_recovery_keeps_the_external_edit_check_for_parts_left_in_place() {
+        let r = root("r264f3-writer-kept");
+        let day = "2026-10-20";
+        let mut writer = Ledger::load(&r);
+        let t = time(0, "2026-10-20T10:00:00Z", "UTC");
+        writer
+            .observe(&t, source(), Mode::Drafting, count(), vec![])
+            .unwrap();
+        writer.flush().unwrap();
+        let own = r.join(format!(
+            ".grimoire/writingdeck/ledger/{day}/{}-000001.json",
+            writer.session
+        ));
+        // An interrupted fold of three other parts that recovery rolls back,
+        // leaving the writer's own part where it is.
+        let (day_path, _, _) = r148_crash_fixture(&r, day);
+        // Something outside this writer changes its part.
+        let mut part: Part = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+        part.entries[0].counts.added = 99;
+        fs::write(&own, serde_json::to_vec_pretty(&part).unwrap()).unwrap();
+        let edited = fs::read(&own).unwrap();
+        let t = time(1, "2026-10-20T10:05:00Z", "UTC");
+        writer
+            .observe(&t, source(), Mode::Revision, count(), vec![])
+            .unwrap();
+        assert!(
+            writer.flush().is_err(),
+            "an outside edit to a part recovery kept is still a conflict"
+        );
+        assert!(!day_path.join(FOLD_JOURNAL).exists(), "the fold was recovered");
+        assert_eq!(writer.pending_count(), 1, "the group is kept");
+        assert_eq!(fs::read(&own).unwrap(), edited);
+        assert_eq!(
+            fs::read_dir(&day_path).unwrap().count(),
+            4,
+            "no new part was started to get around the conflict"
+        );
+        fs::remove_dir_all(r).unwrap();
     }
 }
