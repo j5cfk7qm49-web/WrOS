@@ -243,7 +243,9 @@ impl ReadRevision for SqliteRead {
                  ORDER BY i.id_key ASC",
             )
             .map_err(sql_err)?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql_err)?;
         let mut type_stmt = self
             .conn
             .prepare_cached("SELECT 1 FROM graph_types WHERE id_key = ?1 AND live = 1 LIMIT 1")

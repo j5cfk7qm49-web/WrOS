@@ -919,10 +919,7 @@ fn undo_link_source_after_removal_replays() {
     let c_undo_del_bc = edge_cmd(
         lib,
         g_undo_del_bc,
-        &[
-            OperationId::Graph(g_del_bc),
-            OperationId::Legacy(op(8, 3)),
-        ],
+        &[OperationId::Graph(g_del_bc), OperationId::Legacy(op(8, 3))],
         &[EdgeCommand::Undo {
             target: OperationId::Graph(g_del_bc),
             edge: Some(EdgeId::Legacy { from: b, to: c }),
