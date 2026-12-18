@@ -787,7 +787,9 @@ mod tests {
                 while guard.0 < 2 && !guard.1 {
                     let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
                     else {
-                        break;
+                        // Without both writers here the race never ran: fail
+                        // rather than let one publish alone and pass.
+                        panic!("rendezvous timed out before both writers reached the pick");
                     };
                     let (g, _) = self
                         .cv
