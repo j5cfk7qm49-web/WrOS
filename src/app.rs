@@ -4881,14 +4881,29 @@ impl App {
             self.refuse_read_only(idx);
             return;
         }
-        // Snapshot only the document that was actually opened and checked.
+        let entry = Entry::BeforeRestoring(self.project.nodes[idx].title.clone());
+        self.checkpoint_before_change(entry);
+        // Revalidate after any save inside checkpoint_before_change has settled,
+        // then snapshot the exact scene about to be replaced.
+        let Some(idx) = self.project.nodes.iter().position(|n| n.path == scene) else {
+            self.msg = "restore cancelled: the scene is no longer in the project".into();
+            return;
+        };
+        if self.open != Some(idx) {
+            self.msg =
+                "restore cancelled: the intended document is no longer open; no buffer replaced"
+                    .into();
+            return;
+        }
+        if self.project.nodes[idx].read_only || self.project.nodes[idx].never_read() {
+            self.refuse_read_only(idx);
+            return;
+        }
         if let Err(e) = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None)
         {
             self.msg = format!("restore cancelled: couldn't save a history copy first ({e})");
             return;
         }
-        let entry = Entry::BeforeRestoring(self.project.nodes[idx].title.clone());
-        self.checkpoint_before_change(entry);
         let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
         let front_only = self.editor.text() == body && old_front != front;
