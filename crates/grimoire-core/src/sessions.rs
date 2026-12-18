@@ -219,9 +219,10 @@ pub(crate) fn try_claims(dir: &Path, root: &Path) -> Result<bool> {
     // Only transfer ownership when we can confirm the original project is gone
     // (a genuine move). A matching normalized ID keeps the history with the
     // original folder; probe errors are surfaced so callers never overwrite the id.
-    match there.try_exists() {
-        Ok(false) => {}
-        Ok(true) => match read_validated_id(&there) {
+    match fs::metadata(&there) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(meta) if !meta.is_dir() => {}
+        Ok(_) => match read_validated_id(&there) {
             Ok(Some(orig_id)) if orig_id == here_id => return Ok(false),
             Ok(Some(_)) => {}
             Ok(None) => return Ok(false),
@@ -2806,5 +2807,20 @@ pub(crate) mod tests {
             try_claims(&repo, &root).is_err(),
             "unreadable owner marker must return Err rather than Ok(false)"
         );
+    }
+
+    #[test]
+    fn cr264_4974097222_transfers_claim_when_old_path_becomes_regular_file() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo.git");
+        let old_path = d.path().join("old-novel");
+        let new_path = d.path().join("new-novel");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(&old_path, "not a directory").unwrap();
+        fs::create_dir_all(new_path.join(".grimoire")).unwrap();
+        let id = "11111111-2222-3333-4444-555555555555";
+        fs::write(new_path.join(".grimoire/project-id"), id).unwrap();
+        fs::write(repo.join(OWNER), old_path.to_string_lossy().as_bytes()).unwrap();
+        assert!(try_claims(&repo, &new_path).unwrap());
     }
 }
