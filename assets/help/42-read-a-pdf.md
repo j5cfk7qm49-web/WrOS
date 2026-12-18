@@ -155,6 +155,11 @@ If the filed copy under `Books/` has changed but the copy in `files/` is
 fine, the PDF still opens from `files/`. WrOS tells you the readable copy
 differs and leaves it as it is.
 
+If both copies are gone, Read says the PDF's stored file is missing and
+opens nothing. In Outline, **Open source** says the source is unresolved
+and leaves your note and quote as they are. Bring the PDF back from your
+Commonplace backup, then try again.
+
 If a selection crosses too many separate text pieces, WrOS shows the
 highlight limit and asks for a shorter passage.
 
