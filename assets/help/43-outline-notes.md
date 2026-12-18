@@ -94,7 +94,10 @@ answer, write `front ::` and put each answer line in a child note.
   aside for this session so you can keep studying other ready cards. Press `S`
   again to bring back set-aside conflicts that match your current filter, or
   clear or change the filter with `F` to reach the others. A blank no-cards
-  option can be saved directly. Then press `Enter` or `Ctrl-S` to save. If
+  option can be saved directly. If every saved version has no cards, saving
+  edited conflict text keeps the item card-free, even if the text uses card
+  syntax. To turn it into a card later, use **Make card…** (`Shift-C` or
+  **Edit › Make card…**). Then press `Enter` or `Ctrl-S` to save. If
   newer versions arrive while the list is open and you return to Study or
   press `Enter` or `Ctrl-S`, Study reloads them instead of saving over them,
   keeping your draft
