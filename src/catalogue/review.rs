@@ -1554,6 +1554,22 @@ pub fn apply_record(
         if form.field(kind).source == FieldSource::Edited {
             continue;
         }
+        if kind == FieldKind::Isbn
+            && let Some(local) = query::isbn(&form.isbn.value)
+        {
+            let matches_any = record
+                .get("ISBN")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|item| same_isbn(item, &local))
+                });
+            if matches_any {
+                continue;
+            }
+        }
         let is_blank = form.field(kind).is_blank();
         let may_fill = overwrite_untyped || is_blank;
         if !may_fill {
