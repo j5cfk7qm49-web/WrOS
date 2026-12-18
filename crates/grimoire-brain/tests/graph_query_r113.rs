@@ -291,9 +291,9 @@ mod sqlite_r113 {
             stamp.clone(),
         )
         .expect("sqlite db");
-        let pinned = db.open_pinned_readonly().expect("pinned");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
         let sqlite = run_sqlite_query(
-            pinned.connection(),
+            pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &saved,
@@ -398,9 +398,9 @@ mod sqlite_r113 {
             stamp.clone(),
         )
         .expect("sqlite db");
-        let pinned = db.open_pinned_readonly().expect("pinned");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
         let out = run_sqlite_query(
-            pinned.connection(),
+            pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &saved,

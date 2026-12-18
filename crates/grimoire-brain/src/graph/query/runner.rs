@@ -126,16 +126,17 @@ pub struct RunStats {
 pub struct CompleteQueryRun {
     pub request_id: RequestId,
     pub stamp: ReadStamp,
+    pub offset: usize,
     pub page: QueryPage,
     pub stats: RunStats,
 }
 
 impl CompleteQueryRun {
-    /// True only when the query completed AND was not truncated by `limits.rows`
-    /// and has no remaining pages, making it safe to drive a Study session or
-    /// batch action without missing items.
+    /// True only when the query completed from offset zero AND was not
+    /// truncated by `limits.rows` and has no remaining pages, making it safe
+    /// to drive a Study session or batch action without missing items.
     pub fn is_authoritative_full_set(&self) -> bool {
-        !self.page.truncated && self.page.page.next.is_none()
+        self.offset == 0 && !self.page.truncated && self.page.page.next.is_none()
     }
 
     /// Authoritative rows from this completed page.
@@ -339,6 +340,7 @@ pub fn run_reference_query(
             Ok(RunOutcome::Complete(CompleteQueryRun {
                 request_id: req.request_id,
                 stamp: stamp.clone(),
+                offset,
                 page: QueryPage {
                     page: Page { rows, next },
                     truncated: page_truncated,
@@ -384,6 +386,12 @@ impl PinnedSqliteQueryDb {
         store: &ReferenceStore,
         stamp: ReadStamp,
     ) -> Result<Self, ProjectionError> {
+        if db_path.exists() {
+            return Err(ProjectionError::Index(format!(
+                "Seeded query database path already exists: {}",
+                db_path.display()
+            )));
+        }
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -462,6 +470,11 @@ impl PinnedSqliteRead {
         &self.conn
     }
 
+    /// Mutable access, needed to install the query progress handler.
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn stamp(&self) -> &ReadStamp {
         &self.stamp
     }
@@ -484,7 +497,7 @@ impl Drop for PinnedSqliteRead {
 /// temp-space budgets, and row caps.
 #[cfg(feature = "runtime")]
 pub fn run_sqlite_query(
-    conn: &Connection,
+    conn: &mut Connection,
     stamp: &ReadStamp,
     req: RunRequest<'_>,
 ) -> Result<RunOutcome, ProjectionError> {
@@ -530,6 +543,34 @@ pub fn run_sqlite_query(
     configure_connection_budgets(conn, config)?;
 
     let abort_flag = Arc::new(AtomicU8::new(ABORT_NONE));
+    let progress_ops = config.progress_interval_ops.max(1);
+    let progress_cancel = cancel.clone();
+    let progress_abort = Arc::clone(&abort_flag);
+    conn.progress_handler(
+        progress_ops,
+        Some(move || {
+            if progress_cancel.is_cancelled() {
+                let _ = progress_abort.compare_exchange(
+                    ABORT_NONE,
+                    ABORT_CANCELLED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                true
+            } else if Instant::now() >= deadline {
+                let _ = progress_abort.compare_exchange(
+                    ABORT_NONE,
+                    ABORT_WALL_TIME,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                true
+            } else {
+                false
+            }
+        }),
+    )
+    .map_err(sql_err)?;
     let watchdog = SqliteInterruptWatchdog::start(
         conn.get_interrupt_handle(),
         cancel.clone(),
@@ -557,6 +598,7 @@ pub fn run_sqlite_query(
     // Always stop the interrupt watchdog and drop all private temp tables before
     // returning, even on cancellation, timeout, or budget exhaustion.
     watchdog.stop();
+    let _ = conn.progress_handler(0, None::<fn() -> bool>);
     for drop_sql in cleanup_ddls.iter().rev() {
         let _ = conn.execute_batch(drop_sql);
     }
@@ -584,6 +626,7 @@ pub fn run_sqlite_query(
             Ok(RunOutcome::Complete(CompleteQueryRun {
                 request_id,
                 stamp: stamp.clone(),
+                offset,
                 page: QueryPage {
                     page: Page { rows, next },
                     truncated,
@@ -840,13 +883,14 @@ fn execute_staged_plan(
             .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
     }
 
-    // Create private temp tables and indexes for all rules.
+    // Register cleanup before creating each rule's temp objects so a partial
+    // failure (e.g. table created, index fails) still drops the table.
     for spec in &staged.rule_tables {
+        cleanup_ddls.extend(spec.drop_ddl.iter().cloned());
         for ddl in &spec.create_ddl {
             conn.execute_batch(ddl)
                 .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
         }
-        cleanup_ddls.extend(spec.drop_ddl.iter().cloned());
     }
 
     // Check scratch space after DDL creation.
@@ -1311,7 +1355,7 @@ impl QueryCoordinator {
         let revision = stamp.revision.clone();
         thread::spawn(move || {
             let res = (|| -> Result<RunOutcome, ProjectionError> {
-                let conn = Connection::open_with_flags(
+                let mut conn = Connection::open_with_flags(
                     &db_path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
@@ -1331,7 +1375,7 @@ impl QueryCoordinator {
                 conn.busy_timeout(Duration::from_secs(2)).map_err(sql_err)?;
                 conn.execute_batch("BEGIN DEFERRED;").map_err(sql_err)?;
                 let outcome = run_sqlite_query(
-                    &conn,
+                    &mut conn,
                     &stamp,
                     RunRequest {
                         saved: &saved,
@@ -1421,5 +1465,163 @@ impl QueryCoordinator {
                 Err(_) => return None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rc36_r158b_tests {
+    use super::*;
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_049() {
+        let mut conn = Connection::open_in_memory().expect("open sqlite");
+        let saved = crate::graph::query::SavedDefinition::from(crate::schema::SavedQuery::Text(
+            "alpha".to_string(),
+        ));
+        let checked =
+            crate::graph::query::check_definition(&saved, Limits::default()).expect("check legacy");
+        let stamp = ReadStamp {
+            revision: Revision {
+                library: crate::graph::LibraryId(1),
+                frontier: std::collections::BTreeSet::new(),
+                schema: 1,
+            },
+            status: crate::graph::projection::IndexStatus::Current,
+        };
+        let cancel = CancelHandle::default();
+        let config = RunnerConfig {
+            progress_interval_ops: 1,
+            ..RunnerConfig::default()
+        };
+        conn.execute_batch(QUERY_SCHEMA_SQL).expect("schema");
+        let outcome = run_sqlite_query(
+            &mut conn,
+            &stamp,
+            RunRequest {
+                request_id: RequestId(1),
+                saved: &saved,
+                checked: &checked,
+                config,
+                cursor: None,
+                cancel: &cancel,
+            },
+        )
+        .expect("run sqlite query");
+        assert!(matches!(outcome, RunOutcome::Complete(_)));
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_051() {
+        let conn = Connection::open_in_memory().expect("open sqlite");
+        let staged = StagedRulePlan {
+            needs_tag_under: false,
+            needs_effective_type: false,
+            rule_tables: vec![crate::graph::query::rules::RuleTableSpec {
+                rule_name: "r".to_string(),
+                table_name: "temp._r_0".to_string(),
+                delta_table_name: "temp._d_0".to_string(),
+                next_table_name: "temp._n_0".to_string(),
+                needs_delta_tables: false,
+                column_count: 1,
+                create_ddl: vec![
+                    "CREATE TEMP TABLE temp._r_0 (c0 TEXT)".to_string(),
+                    "THIS IS INVALID INDEX SQL".to_string(),
+                ],
+                drop_ddl: vec!["DROP TABLE IF EXISTS temp._r_0".to_string()],
+            }],
+            strata: Vec::new(),
+            final_query: crate::graph::query::sql::CompiledSql {
+                sql: "SELECT 1".to_string(),
+                params: Vec::new(),
+                columns: Vec::new(),
+                preserves_legacy_order: false,
+            },
+            columns: Vec::new(),
+        };
+        let mut cleanup_ddls = Vec::new();
+        let cancel = CancelHandle::default();
+        let res = execute_staged_plan(
+            &conn,
+            &staged,
+            RunnerConfig::default(),
+            &cancel,
+            Instant::now() + Duration::from_secs(5),
+            &mut cleanup_ddls,
+        );
+        assert!(res.is_err(), "invalid second DDL must fail");
+        assert!(
+            cleanup_ddls.iter().any(|sql| sql.contains("_r_0")),
+            "cleanup must be registered before second DDL fails: {cleanup_ddls:?}"
+        );
+        for drop_sql in cleanup_ddls.iter().rev() {
+            conn.execute_batch(drop_sql).expect("cleanup must succeed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::projection::IndexStatus;
+
+    #[test]
+    fn rc36_cr250_047() {
+        let make_run = |offset: usize, next: Option<Cursor>| CompleteQueryRun {
+            request_id: RequestId(1),
+            stamp: ReadStamp {
+                revision: Revision {
+                    library: crate::graph::LibraryId(1),
+                    frontier: std::collections::BTreeSet::new(),
+                    schema: 1,
+                },
+                status: IndexStatus::Current,
+            },
+            offset,
+            page: QueryPage {
+                page: Page {
+                    rows: Vec::new(),
+                    next,
+                },
+                truncated: false,
+            },
+            stats: RunStats {
+                rounds: 1,
+                staged_candidates: 0,
+                scratch_bytes: 0,
+                elapsed: Duration::ZERO,
+            },
+        };
+
+        assert!(make_run(0, None).is_authoritative_full_set());
+        assert!(!make_run(2, None).is_authoritative_full_set());
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_048() {
+        let path =
+            std::env::temp_dir().join(format!("wros-rc36-cr250-048-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let stamp = ReadStamp {
+            revision: Revision {
+                library: crate::graph::LibraryId(1),
+                frontier: std::collections::BTreeSet::new(),
+                schema: 1,
+            },
+            status: IndexStatus::Current,
+        };
+        let store = ReferenceStore::default();
+        if let Err(err) = PinnedSqliteQueryDb::create_from_reference(&path, &store, stamp.clone()) {
+            panic!("first seed should succeed: {err:?}");
+        }
+        assert!(
+            PinnedSqliteQueryDb::create_from_reference(&path, &store, stamp).is_err(),
+            "reusing seeded db path must fail"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }
