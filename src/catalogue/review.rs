@@ -343,16 +343,59 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     } else {
         buf.len()
     };
-    let mut has_audio_brand = false;
-    if end >= 20 {
-        for brand in buf[16..end].as_chunks::<4>().0 {
-            if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
-                has_audio_brand = true;
-                break;
-            }
-        }
+    let compatible: &[[u8; 4]] = if end >= 20 {
+        buf[16..end].as_chunks::<4>().0
+    } else {
+        &[]
+    };
+    if compatible
+        .iter()
+        .any(|brand| matches!(brand, b"M4A " | b"M4B " | b"M4P "))
+    {
+        return true;
     }
-    has_audio_brand
+    // A generic ISO major (what many tools write for AAC audio) names no
+    // audio brand. Accept it unless a compatible brand says the file holds
+    // video or a picture.
+    let generic_major = matches!(
+        major,
+        b"isom"
+            | b"iso2"
+            | b"iso3"
+            | b"iso4"
+            | b"iso5"
+            | b"iso6"
+            | b"iso7"
+            | b"iso8"
+            | b"iso9"
+            | b"mp41"
+            | b"mp42"
+            | b"dash"
+    );
+    generic_major
+        && !compatible.iter().any(|brand| {
+            matches!(
+                brand,
+                b"avc1"
+                    | b"avc2"
+                    | b"avc3"
+                    | b"hvc1"
+                    | b"hev1"
+                    | b"av01"
+                    | b"M4V "
+                    | b"M4VH"
+                    | b"M4VP"
+                    | b"qt  "
+                    | b"heic"
+                    | b"heix"
+                    | b"hevc"
+                    | b"avif"
+                    | b"avis"
+                    | b"mif1"
+                    | b"msf1"
+                    | b"jp2 "
+            )
+        })
 }
 
 fn ogg_first_page_payload(buf: &[u8]) -> Option<&[u8]> {
@@ -3090,6 +3133,54 @@ mod tests {
             unverified_open: false,
         };
         assert!(!post_open.requires_keep_confirmation());
+    }
+
+    #[test]
+    fn cr261_4967621038_generic_brand_m4a_imports_but_video_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            validate_audio_header(&File::open(&path).unwrap(), name)
+        };
+        // What an mp4 muxer writes for AAC audio: generic major, no audio brand.
+        assert!(
+            check(
+                "talk.m4a",
+                b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41"
+            )
+            .is_ok()
+        );
+        assert!(
+            check(
+                "book.m4b",
+                b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+            )
+            .is_ok()
+        );
+        // A video named .m4a still fails.
+        assert!(
+            check(
+                "clip.m4a",
+                b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
+            )
+            .is_err()
+        );
+        assert!(
+            check(
+                "clip.m4b",
+                b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00M4V mp42"
+            )
+            .is_err()
+        );
+        // Picture majors still fail, whatever the compatible brands say.
+        assert!(
+            check(
+                "photo.m4a",
+                b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00isommp41"
+            )
+            .is_err()
+        );
     }
 
     #[test]
