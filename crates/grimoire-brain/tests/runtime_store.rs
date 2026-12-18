@@ -387,6 +387,15 @@ fn readable_rejects_redirected_directory() {
         }
     };
     wait_for(&brain, &copies.join(&live_name), "Original body.");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(copies.join(&live_name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "readable copy must be owner-only (0600)");
+    }
     drop(brain);
 
     let stale_day = outside.join("d-2026-12-01.md");

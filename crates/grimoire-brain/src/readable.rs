@@ -523,7 +523,7 @@ impl ReadableDir {
                 self.fd.as_raw_fd(),
                 c_tmp.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o666,
+                0o600,
             )
         };
         if raw < 0 {
