@@ -3247,6 +3247,7 @@ dependencies = [
  "grimoire-core",
  "libc",
  "loro",
+ "pulldown-cmark",
  "rusqlite",
  "serde",
  "serde_json",
