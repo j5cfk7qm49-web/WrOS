@@ -510,13 +510,11 @@ fn render_subtree<R: ReadRevision>(
 
 fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
     let mut lines = item.body.lines();
+    let mut body = String::new();
     match id {
         NodeId::Today(_) => {
             for line in lines {
-                let _ = writeln!(out, "{line}");
-            }
-            if !item.body.is_empty() {
-                out.push('\n');
+                let _ = writeln!(body, "{line}");
             }
         }
         _ => {
@@ -524,73 +522,31 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             // the external ID instead, so keep the entire body intact.
             let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
             if first_non_empty.is_some_and(is_code_fence_line) {
-                let mut open_fence: Option<(u8, usize)> = None;
-                let mut open_html: Option<OpenHtmlBlock> = None;
-                let mut in_paragraph = false;
                 for line in lines {
-                    let _ = writeln!(out, "{line}");
-                    if open_fence.is_none() {
-                        if let Some(block) = open_html {
-                            match block {
-                                OpenHtmlBlock::UntilMarker(end_marker) => {
-                                    if line.to_ascii_lowercase().contains(end_marker) {
-                                        open_html = None;
-                                    }
-                                }
-                                OpenHtmlBlock::UntilBlankLine => {
-                                    if line.trim().is_empty() {
-                                        open_html = None;
-                                    }
-                                }
-                            }
-                            in_paragraph = false;
-                            continue;
+                    let _ = writeln!(body, "{line}");
+                }
+            } else {
+                // Skip the first non-empty line already used as the `# Heading`.
+                let mut skipped_heading = false;
+                for line in &mut lines {
+                    if !skipped_heading {
+                        if !line.trim().is_empty() {
+                            skipped_heading = true;
                         }
-                        if let Some(block) = html_block_start(line, in_paragraph) {
-                            match block {
-                                OpenHtmlBlock::UntilMarker(end_marker) => {
-                                    if !line.to_ascii_lowercase().contains(end_marker) {
-                                        open_html = Some(block);
-                                    }
-                                }
-                                OpenHtmlBlock::UntilBlankLine => {
-                                    open_html = Some(block);
-                                }
-                            }
-                            in_paragraph = false;
-                            continue;
-                        }
+                        continue;
                     }
-                    let was_fenced = open_fence.is_some();
-                    update_open_fence(&mut open_fence, line);
-                    in_paragraph = !(was_fenced || open_fence.is_some() || line.trim().is_empty());
+                    let _ = writeln!(body, "{line}");
                 }
-                if let Some((ch, min_len)) = open_fence {
-                    let closing: String = std::iter::repeat_n(ch as char, min_len).collect();
-                    let _ = writeln!(out, "{closing}");
-                }
-                if !item.body.is_empty() {
-                    out.push('\n');
-                }
-                return;
-            }
-            // Skip the first non-empty line already used as the `# Heading`.
-            let mut skipped_heading = false;
-            let mut wrote_any = false;
-            for line in &mut lines {
-                if !skipped_heading {
-                    if !line.trim().is_empty() {
-                        skipped_heading = true;
-                    }
-                    continue;
-                }
-                let _ = writeln!(out, "{line}");
-                wrote_any = true;
-            }
-            if wrote_any {
-                out.push('\n');
             }
         }
+    }
+    if !body.is_empty() {
+        out.push_str(&body);
+        if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
+            let _ = writeln!(out, "{closing}");
+        }
+        out.push('
+');
     }
 }
 
@@ -1071,233 +1027,6 @@ fn code_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
         return None;
     }
     Some((ch, count, &trimmed[count..]))
-}
-
-fn update_open_fence(open_fence: &mut Option<(u8, usize)>, line: &str) {
-    let Some((ch, count, rest)) = code_fence_prefix(line) else {
-        return;
-    };
-    match *open_fence {
-        None => {
-            if ch != b'`' || !rest.contains('`') {
-                *open_fence = Some((ch, count));
-            }
-        }
-        Some((open_ch, min_len)) => {
-            if ch == open_ch && count >= min_len && rest.trim().is_empty() {
-                *open_fence = None;
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum OpenHtmlBlock {
-    UntilMarker(&'static str),
-    UntilBlankLine,
-}
-
-fn is_html_block_tag(name: &str) -> bool {
-    matches!(
-        name,
-        "address"
-            | "article"
-            | "aside"
-            | "base"
-            | "basefont"
-            | "blockquote"
-            | "body"
-            | "caption"
-            | "center"
-            | "col"
-            | "colgroup"
-            | "dd"
-            | "details"
-            | "dialog"
-            | "dir"
-            | "div"
-            | "dl"
-            | "dt"
-            | "fieldset"
-            | "figcaption"
-            | "figure"
-            | "footer"
-            | "form"
-            | "frame"
-            | "frameset"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "head"
-            | "header"
-            | "hr"
-            | "html"
-            | "iframe"
-            | "legend"
-            | "li"
-            | "link"
-            | "main"
-            | "menu"
-            | "menuitem"
-            | "nav"
-            | "noframes"
-            | "ol"
-            | "optgroup"
-            | "option"
-            | "p"
-            | "param"
-            | "search"
-            | "section"
-            | "summary"
-            | "table"
-            | "tbody"
-            | "td"
-            | "tfoot"
-            | "th"
-            | "thead"
-            | "title"
-            | "tr"
-            | "track"
-            | "ul"
-    )
-}
-
-fn is_valid_html_attributes(mut s: &str) -> bool {
-    loop {
-        let ws = s.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
-        s = &s[ws..];
-        if s.is_empty() {
-            return true;
-        }
-        // Must be separated from the tag name or previous attribute by whitespace.
-        if ws == 0 {
-            return false;
-        }
-        // Attribute name: starts with ASCII letter, '_', or ':'.
-        let bytes = s.as_bytes();
-        if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_' || bytes[0] == b':') {
-            return false;
-        }
-        let name_len = bytes
-            .iter()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(**b, b'_' | b'.' | b':' | b'-'))
-            .count();
-        s = &s[name_len..];
-        // Optional whitespace, '=', whitespace, value.
-        let after_name = s.trim_start_matches([' ', '\t']);
-        let Some(after_eq) = after_name.strip_prefix('=') else {
-            continue;
-        };
-        let val = after_eq.trim_start_matches([' ', '\t']);
-        if val.is_empty() {
-            return false;
-        }
-        match val.as_bytes()[0] {
-            b'"' => {
-                let Some(end) = val[1..].find('"') else {
-                    return false;
-                };
-                s = &val[1 + end + 1..];
-            }
-            b'\'' => {
-                let Some(end) = val[1..].find('\'') else {
-                    return false;
-                };
-                s = &val[1 + end + 1..];
-            }
-            _ => {
-                let vlen = val
-                    .bytes()
-                    .take_while(|b| {
-                        !matches!(
-                            b,
-                            b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'=' | b'<' | b'>' | b'`'
-                        )
-                    })
-                    .count();
-                if vlen == 0 {
-                    return false;
-                }
-                s = &val[vlen..];
-            }
-        }
-    }
-}
-
-fn is_complete_html_tag_alone(trimmed: &str) -> bool {
-    let Some(inner) = trimmed.strip_prefix('<') else {
-        return false;
-    };
-    let (closing, rest) = match inner.strip_prefix('/') {
-        Some(r) => (true, r),
-        None => (false, inner),
-    };
-    let name_len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
-        .count();
-    if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
-        return false;
-    }
-    let after_name = rest[name_len..].trim_end_matches([' ', '\t']);
-    if closing {
-        return after_name.trim_start_matches([' ', '\t']) == ">";
-    }
-    let Some(before_close) = after_name.strip_suffix('>') else {
-        return false;
-    };
-    let before_close = before_close.strip_suffix('/').unwrap_or(before_close);
-    is_valid_html_attributes(before_close)
-}
-
-fn html_block_start(line: &str, in_paragraph: bool) -> Option<OpenHtmlBlock> {
-    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
-        return None;
-    }
-    let trimmed = &line[leading_spaces..];
-    if trimmed.starts_with("<!--") {
-        return Some(OpenHtmlBlock::UntilMarker("-->"));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for (tag, end) in [
-        ("<pre", "</pre>"),
-        ("<script", "</script>"),
-        ("<style", "</style>"),
-        ("<textarea", "</textarea>"),
-    ] {
-        if let Some(rest) = lower.strip_prefix(tag)
-            && (rest.is_empty()
-                || rest.starts_with('>')
-                || rest.starts_with(|c: char| c.is_ascii_whitespace()))
-        {
-            return Some(OpenHtmlBlock::UntilMarker(end));
-        }
-    }
-    if let Some(after_lt) = lower.strip_prefix('<') {
-        let after_slash = after_lt.strip_prefix('/').unwrap_or(after_lt);
-        let name_len = after_slash
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric())
-            .count();
-        if name_len > 0 && is_html_block_tag(&after_slash[..name_len]) {
-            let rest = &after_slash[name_len..];
-            if rest.is_empty()
-                || rest.starts_with('>')
-                || rest.starts_with("/>")
-                || rest.starts_with(|c: char| c.is_ascii_whitespace())
-            {
-                return Some(OpenHtmlBlock::UntilBlankLine);
-            }
-        }
-    }
-    if !in_paragraph && is_complete_html_tag_alone(trimmed) {
-        return Some(OpenHtmlBlock::UntilBlankLine);
-    }
-    None
 }
 
 fn is_code_fence_line(line: &str) -> bool {
@@ -1841,21 +1570,22 @@ mod rc36_tests {
 
     #[test]
     fn cr265_4977214282_autolink_does_not_start_html_block() {
-        assert!(!is_complete_html_tag_alone("<https://example.com>"));
-        assert!(!is_complete_html_tag_alone("<user@example.com>"));
-        assert!(is_complete_html_tag_alone("<span>"));
-        assert!(is_complete_html_tag_alone("<span class=\"note\">"));
-        assert!(is_complete_html_tag_alone("</span>"));
-        assert!(is_complete_html_tag_alone("<custom-el data-x=1 />"));
-        assert!(html_block_start("<https://example.com>", false).is_none());
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "```\na\n```\n<https://example.com>\n```\nb".to_owned(),
+            lifecycle: Lifecycle::Live,
+            tokens: Vec::new(),
+        };
+        let mut out = String::new();
+        write_root_body_continuation(&mut out, item.id, &item);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after autolink must be closed: {out:?}"
+        );
     }
 
     #[test]
     fn cr265_4977214289_type7_html_does_not_interrupt_paragraph() {
-        assert!(html_block_start("<span>", false).is_some());
-        assert!(html_block_start("<span>", true).is_none());
-        assert!(html_block_start("<div>", true).is_some());
-        assert!(html_block_start("<pre>", true).is_some());
         let item = Item {
             id: NodeId::Builtin(crate::model::Builtin::Book),
             body: "```\na\n```\n\nParagraph\n<span>\n```\nb".to_owned(),
@@ -1867,6 +1597,22 @@ mod rc36_tests {
         assert!(
             out.trim_end().ends_with("```"),
             "unfinished fence after inline <span> in paragraph must be closed: {out:?}"
+        );
+    }
+
+    #[test]
+    fn cr265_4978737487_title_first_body_closes_unfinished_fence() {
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "Note Title\n\n```rust\nlet x = 1;".to_owned(),
+            lifecycle: Lifecycle::Live,
+            tokens: Vec::new(),
+        };
+        let mut out = String::new();
+        write_root_body_continuation(&mut out, item.id, &item);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after a title line must be closed: {out:?}"
         );
     }
 }
