@@ -10,7 +10,9 @@ To attach a local PDF, choose an edition, press M and enter the full path.
 
 Put a PDF, EPUB or audio file in `~/Documents/Library Drop` or in
 `WrOS/Library Drop` on Google Drive. In Library, choose **File › Review drops…**.
-Press r to refresh or n and p to change pages. WrOS checks the top level
+Press r to refresh, n and p (or Page Up and Page Down when another page
+exists) to change pages, or click a visible file or review action to select it
+before pressing Enter. WrOS checks the top level
 of each folder. If two Drive files share a name, rename one and refresh.
 
 Press Enter on a file to check a copy. For a PDF or audio file, choose

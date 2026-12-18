@@ -155,8 +155,9 @@ highlight, a to add a Brain note, q to quote or c to cite a page. With no
 results or with a selection, n also adds a note. Ctrl-H toggles line-end
 hyphens in a capture. Use Shift-H in a quote preview.
 
-In **File › Review drops…**, r refreshes, n and p change pages and Enter
-reviews a copy. When reviewing a PDF or audio drop, e edits a field, Tab
+In **File › Review drops…**, r refreshes, n and p (or Page Up and Page Down
+when another page exists) change pages, clicking a visible file or review
+action selects it, and Enter confirms or reviews it. When reviewing a PDF or audio drop, e edits a field, Tab
 changes its source, l previews a lookup and c shows candidates. Press k to
 keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops
 open the separate EPUB review, where e edits a field and Enter confirms the
