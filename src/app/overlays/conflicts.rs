@@ -460,12 +460,15 @@ impl App {
             texts: vec![(original.clone(), ours, text)],
             links: false,
         });
-        self.deck
-            .shell
-            .backup
-            .sync
-            .pending
-            .retain(|p| root.join(&p.parked) != copy);
+        // Only clear the pending conflict if no new copy arrived at the same parked path.
+        if !copy.exists() {
+            self.deck
+                .shell
+                .backup
+                .sync
+                .pending
+                .retain(|p| root.join(&p.parked) != copy);
+        }
 
         if let Err(e) = self.reload_tree() {
             finish_overlay(self, false);
