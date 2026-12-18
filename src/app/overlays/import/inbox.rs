@@ -2211,10 +2211,41 @@ mod tests {
         );
     }
 
+    // Paging rescans the real Library Drop under HOME, so these tests run in a child
+    // process with a private HOME instead of changing this process's environment.
+    fn private_home(name: &str) -> bool {
+        if std::env::var_os("WROS_INBOX_TEST_HOME").is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("app::overlays::import::inbox::tests::{name}"),
+                "--nocapture",
+            ])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("WROS_INBOX_TEST_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
     #[test]
     fn rc36_cr249_056() {
+        if !private_home("rc36_cr249_056") {
+            return;
+        }
         let dir = tempfile::TempDir::new().unwrap();
-        let inbox_dir = dir.path().join("inbox");
+        let inbox_dir = local_drop_dir();
         fs::create_dir_all(&inbox_dir).unwrap();
         for i in 1..=51 {
             fs::write(inbox_dir.join(format!("book-{i:02}.pdf")), b"%PDF-1.4").unwrap();
@@ -2225,13 +2256,13 @@ mod tests {
         };
         let mut app = App::new(project).unwrap();
         let state = DropInboxState {
-            local_dir: inbox_dir,
+            local_dir: inbox_dir.clone(),
             local_notice: None,
             local_entries: (0..DROP_PAGE_SIZE)
                 .map(|i| DropEntry {
                     source: DropSource::Local,
                     name: format!("book-{i:02}.pdf"),
-                    path: dir.path().join("inbox").join(format!("book-{i:02}.pdf")),
+                    path: inbox_dir.join(format!("book-{i:02}.pdf")),
                     kind: DropKind::Pdf,
                     size: 8,
                     status: DropStatus::Ready,
@@ -2276,9 +2307,15 @@ mod tests {
 
     #[test]
     fn rc36_cr249_057() {
+        if !private_home("rc36_cr249_057") {
+            return;
+        }
         let dir = tempfile::TempDir::new().unwrap();
-        let inbox_dir = dir.path().join("inbox");
+        let inbox_dir = local_drop_dir();
         fs::create_dir_all(&inbox_dir).unwrap();
+        for i in 1..=51 {
+            fs::write(inbox_dir.join(format!("book-{i:02}.pdf")), b"%PDF-1.4").unwrap();
+        }
         grimoire_core::project::scaffold(dir.path()).unwrap();
         let project = grimoire_core::project::Project::load(dir.path()).unwrap();
         let mut app = App::new(project).unwrap();
@@ -2439,6 +2476,9 @@ mod tests {
             }),
             drive: None,
         };
+        // A receipt only counts while its hashed Library copy still exists.
+        fs::create_dir_all(dir.path().join("files")).unwrap();
+        fs::write(dir.path().join("files").join(&sha), b"%PDF-1.4").unwrap();
         let mut store = ReceiptStore::default();
         store.record(&original, &sha);
         assert!(store.match_entry(&original, dir.path()).is_some());

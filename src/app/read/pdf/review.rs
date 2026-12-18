@@ -1232,6 +1232,8 @@ trailer<<>>
                 false,
             )
             .unwrap();
+        // The first staged copy holds the staging lock until it is released.
+        drop(first);
         let mut second = crate::catalogue::review::stage_local_media(
             &lib,
             &pdf,
