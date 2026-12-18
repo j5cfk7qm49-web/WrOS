@@ -505,8 +505,18 @@ impl Ledger {
             {
                 for day in &marked {
                     let day_path = dir.join(day);
-                    if fs::symlink_metadata(day_path.join(FOLD_JOURNAL)).is_ok() {
-                        self.recover_pending_fold(&day_path, day)?;
+                    if fs::symlink_metadata(day_path.join(FOLD_JOURNAL)).is_ok()
+                        && let Err(e) = self.recover_pending_fold(&day_path, day)
+                    {
+                        // The day can't be read as a whole until recovery
+                        // succeeds, so the totals cached earlier are no longer
+                        // complete. A later checkpoint rereads them.
+                        self.complete = false;
+                        self.warning =
+                            format!("Ledger unavailable/incomplete: {e:#}; originals preserved");
+                        return Err(e.context(format!(
+                            "an unfinished ledger fold on {day} could not be finished; pending groups retained"
+                        )));
                     }
                 }
                 // Writers stay as they are. Below, a writer moves to a new part

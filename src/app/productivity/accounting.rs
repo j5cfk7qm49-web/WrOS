@@ -185,6 +185,9 @@ impl App {
         if let Err(e) = self.productivity.ledger.flush() {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
+            // A recovery that failed inside the save marks history incomplete;
+            // show that now instead of the last complete totals.
+            self.refresh_productivity_snapshot();
             return false;
         }
         // The save above stands either way. Maintenance that fails, even after

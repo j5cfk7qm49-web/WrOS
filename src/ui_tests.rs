@@ -16566,3 +16566,76 @@ fn r264f2_a_fold_that_fails_at_a_checkpoint_marks_history_incomplete() {
     );
     assert!(d.app.productivity.snapshot.complete);
 }
+
+/// A day's interrupted fold of two empty parts that stopped after archiving the
+/// first; `staged` says whether its replacement survived.
+fn r264f3_interrupted_fold(root: &std::path::Path, day: &str, staged: bool) -> PathBuf {
+    let day_path = root.join(format!(".grimoire/writingdeck/ledger/{day}"));
+    let archive = root.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
+    fs::create_dir_all(&day_path).unwrap();
+    fs::create_dir_all(&archive).unwrap();
+    for s in ["sx1", "sx2"] {
+        fs::write(
+            day_path.join(format!("{s}-000001.json")),
+            format!(r#"{{"version":1,"session":"{s}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    fs::write(
+        day_path.join("fold.pending"),
+        r#"{"originals":["sx1-000001.json","sx2-000001.json"],"folded":["fx-000001.json"]}"#,
+    )
+    .unwrap();
+    fs::rename(
+        day_path.join("sx1-000001.json"),
+        archive.join("sx1-000001.json"),
+    )
+    .unwrap();
+    if staged {
+        r264f3_stage_replacement(&day_path);
+    }
+    day_path
+}
+fn r264f3_stage_replacement(day_path: &std::path::Path) {
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        r#"{"version":1,"session":"fx","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+}
+#[test]
+fn r264f3_a_recovery_that_fails_while_saving_marks_history_incomplete() {
+    let mut d = metric_writer("r264f3-flush-recovery", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.snapshot.complete);
+    // Today's fold stopped after archiving a part, and its replacement is gone.
+    let day_path = r264f3_interrupted_fold(&d.root, "2026-10-25", false);
+    d.typed("second ");
+    assert!(
+        !d.app.checkpoint_productivity(true),
+        "the new group is not saved"
+    );
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(!d.app.productivity.snapshot.complete);
+    assert!(
+        d.app.productivity.summary.contains("unavailable"),
+        "{}",
+        d.app.productivity.summary
+    );
+    // Retrying while the replacement is still missing stays incomplete.
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once recovery can finish, the next checkpoint saves and rereads history.
+    r264f3_stage_replacement(&day_path);
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
