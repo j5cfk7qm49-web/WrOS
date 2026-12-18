@@ -357,7 +357,7 @@ impl PagedBrain {
         let owner = self.epub_owner(&media.sha256, true)?;
         if let Some((_, owner)) = &owner {
             let path = filing(owner, &media.sha256).ok_or("Invalid EPUB filing")?;
-            let existing = match verify_path(&root, path, media)? {
+            let mut existing = match verify_path(&root, path, media)? {
                 Some(existing) => existing,
                 None if backup.is_some() => {
                     // A restore brings back the verified backup but not the
@@ -379,8 +379,12 @@ impl PagedBrain {
                 // (an occupied or mismatched backup already failed above).
                 // Rebuild the backup link under the publication lock before
                 // continuing to the duplicate dialog.
+                #[cfg(test)]
+                run_before_backup_relink();
                 let _guard = self.journal.lock_library_publication()?;
-                let existing = verify_path(&root, path, media)?
+                // Compare the backup with the readable file it is rebuilt
+                // from, even if the readable name changed while we waited.
+                existing = verify_path(&root, path, media)?
                     .ok_or("Find the missing EPUB again before sharing it")?;
                 let (folder, name) = parent(&root, &stored, true)?.ok_or("Missing EPUB folder")?;
                 folder.link(&existing, name)?;
@@ -925,6 +929,19 @@ fn first_readable_spine(book: &mut EpubReader<File>) -> Result<()> {
         }
     }
     Err(last.ok_or("The EPUB has no readable chapters")?.into())
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_BACKUP_RELINK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_before_backup_relink() {
+    if let Some(hook) = BEFORE_BACKUP_RELINK.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
 }
 
 fn filing<'a>(edition: &'a Edition, hash: &str) -> Option<&'a str> {
@@ -1980,6 +1997,44 @@ mod tests {
             b"someone else"
         );
         assert!(!library.join(INTENT).exists());
+    }
+
+    #[test]
+    fn cr262_4968535242_backup_is_compared_with_the_readable_file_it_was_rebuilt_from() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let edition = brain.edition(key).unwrap().unwrap();
+        let readable = library.join(filing(&edition, &media.sha256).unwrap());
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(&backup).unwrap();
+
+        // While the import waits for the publication lock, the readable EPUB
+        // is replaced with a byte-identical copy (a new inode).
+        let (swap_path, swap_source) = (readable.clone(), source.clone());
+        BEFORE_BACKUP_RELINK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&swap_path).unwrap();
+                fs::copy(&swap_source, &swap_path).unwrap();
+            }));
+        });
+        let outcome = brain.import_epub(
+            EpubDestination::Existing(key),
+            &stage(&library, &source),
+            false,
+        );
+        assert!(
+            outcome.is_ok(),
+            "the rebuilt backup links the readable file it was checked against: {:?}",
+            outcome.err()
+        );
+        assert_eq!(
+            fs::metadata(&backup).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
+        );
     }
 
     #[test]
