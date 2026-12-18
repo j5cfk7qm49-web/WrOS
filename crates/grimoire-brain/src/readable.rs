@@ -314,9 +314,13 @@ fn copy_missing_root_body(
     dir: &ReadableDir,
     copy_name: &str,
 ) -> Result<bool> {
-    let title: String = db
+    let Some(title): Option<String> = db
         .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
-        .query_row([key], |row| row.get(0))?;
+        .query_row([key], |row| row.get(0))
+        .optional()?
+    else {
+        return Ok(false);
+    };
     let mut lines = title.lines();
     let heading = match node {
         NodeId::Today(date) => date.to_string(),
