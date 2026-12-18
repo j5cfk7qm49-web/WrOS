@@ -1946,6 +1946,9 @@ mod tests {
         let raw = b"1 0 obj\n% << fake >>\n<< /Type /Catalog /Metadata 2 0 R";
         let pos = find_pdf_dict_start(raw).unwrap();
         assert!(raw[pos..].starts_with(b"<< /Type /Catalog"));
-        assert_eq!(find_top_level_dict_value(&raw[pos..], b"/Metadata"), Some(b"<< /Type /Catalog /Metadata ".len()));
+        assert_eq!(
+            find_top_level_dict_value(&raw[pos..], b"/Metadata"),
+            Some(b"<< /Type /Catalog /Metadata ".len())
+        );
     }
 }

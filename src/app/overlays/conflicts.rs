@@ -410,21 +410,17 @@ impl App {
                 Ok(moved_text) if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp => {
                     Ok(to)
                 }
-                Ok(_) => {
-                    match restore_without_clobber(&to, &copy) {
-                        Ok(()) => {
-                            anyhow::bail!(
-                                "the Drive copy changed on disk while being moved to Trash"
-                            )
-                        }
-                        Err(_) => {
-                            anyhow::bail!(
-                                "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
-                                to.display()
-                            )
-                        }
+                Ok(_) => match restore_without_clobber(&to, &copy) {
+                    Ok(()) => {
+                        anyhow::bail!("the Drive copy changed on disk while being moved to Trash")
                     }
-                }
+                    Err(_) => {
+                        anyhow::bail!(
+                            "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
+                            to.display()
+                        )
+                    }
+                },
                 Err(err) => match restore_without_clobber(&to, &copy) {
                     Ok(()) => Err(err.into()),
                     Err(_) => Err(anyhow::anyhow!(
@@ -663,8 +659,14 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let words = if whitespace_only {
         let show_eol = eol_signature(&clash.mine) != eol_signature(&clash.theirs);
         [
-            vec![(visible_whitespace_label_with_eol(&clash.mine, show_eol), true)],
-            vec![(visible_whitespace_label_with_eol(&clash.theirs, show_eol), true)],
+            vec![(
+                visible_whitespace_label_with_eol(&clash.mine, show_eol),
+                true,
+            )],
+            vec![(
+                visible_whitespace_label_with_eol(&clash.theirs, show_eol),
+                true,
+            )],
         ]
     } else {
         marked_words(&clash.mine, &clash.theirs)
@@ -1045,10 +1047,7 @@ mod conflict_restore_tests {
 
     #[test]
     fn restore_without_clobber_preserves_new_arrival() {
-        let dir = std::env::temp_dir().join(format!(
-            "wros-r264e-noclobber-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("wros-r264e-noclobber-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let trashed = dir.join("trashed.md");

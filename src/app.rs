@@ -2119,32 +2119,34 @@ impl App {
                 .meta("compile")
                 .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "no" | "0"))
                 .unwrap_or(true);
-        node.title = node
-            .meta("title")
-            .unwrap_or_else(|| {
-                let stem = node
-                    .path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let stripped = stem
-                    .char_indices()
-                    .find(|(_, c)| !c.is_ascii_digit() && *c != '-' && *c != '_' && *c != ' ')
-                    .map(|(i, _)| &stem[i..])
-                    .unwrap_or(&stem);
-                let words: Vec<String> = stripped
-                    .split(['-', '_', ' '])
-                    .filter(|w| !w.is_empty())
-                    .map(|w| {
-                        let mut c = w.chars();
-                        match c.next() {
-                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                            None => String::new(),
-                        }
-                    })
-                    .collect();
-                if words.is_empty() { stem } else { words.join(" ") }
-            });
+        node.title = node.meta("title").unwrap_or_else(|| {
+            let stem = node
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let stripped = stem
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_digit() && *c != '-' && *c != '_' && *c != ' ')
+                .map(|(i, _)| &stem[i..])
+                .unwrap_or(&stem);
+            let words: Vec<String> = stripped
+                .split(['-', '_', ' '])
+                .filter(|w| !w.is_empty())
+                .map(|w| {
+                    let mut c = w.chars();
+                    match c.next() {
+                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect();
+            if words.is_empty() {
+                stem
+            } else {
+                words.join(" ")
+            }
+        });
     }
 
     pub fn undo(&mut self) {
