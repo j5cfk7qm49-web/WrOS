@@ -245,25 +245,57 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
     }
     let prev =
         fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
+    // Never delete or copy-then-delete the exchanged-out inode: an outside
+    // writer may still hold an open descriptor to it. Move the inode itself
+    // under a no-clobber conflict-copy name beside the scene.
+    let preserved = preserve_exchanged_inode(&tmp, path);
     if Fingerprint::of_bytes(&prev) == expected {
-        let _ = fs::remove_file(&tmp);
+        let _ = preserved;
         return Ok(RollbackOutcome::Restored);
     }
 
-    // A concurrent outside write won the race: never delete or overwrite its
-    // bytes. Try to publish them beside the scene as a normal conflict copy;
-    // if that fails, keep `tmp` in place and report its path.
-    let preserved = match std::str::from_utf8(&prev)
-        .ok()
-        .and_then(|s| write_conflict_copy(path, s).ok())
-    {
-        Some(copy_path) => {
-            let _ = fs::remove_file(&tmp);
-            copy_path
-        }
-        None => tmp,
-    };
     Ok(RollbackOutcome::ExchangedWithConflict { preserved })
+}
+
+#[cfg(target_os = "linux")]
+fn preserve_exchanged_inode(tmp: &Path, scene: &Path) -> PathBuf {
+    let dir = scene.parent().unwrap_or(Path::new("."));
+    let stem = scene
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "scene".into());
+    let ext = scene
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_else(|| "md".into());
+    let machine = crate::resume::machine_name();
+    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    let base = format!("{stem} (from {machine}, {when})");
+    let mut n = 1usize;
+    while n < 1000 {
+        let name = if n == 1 {
+            format!("{base}.{ext}")
+        } else {
+            format!("{base} {n}.{ext}")
+        };
+        let dest = dir.join(name);
+        match publish_no_clobber(tmp, &dest) {
+            Ok(()) => {
+                if let Ok(d) = fs::File::open(dir) {
+                    let _ = d.sync_all();
+                }
+                return dest;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+            }
+            Err(_) => {
+                // Keep the exchanged inode at `tmp` rather than deleting it.
+                return tmp.to_path_buf();
+            }
+        }
+    }
+    tmp.to_path_buf()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1079,10 +1111,17 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let f = d.join("scene.md");
         fs::write(&f, "outside edit during race\n").unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let orig_ino = fs::metadata(&f).unwrap().ino();
         let stale_expected = Fingerprint::of("merged\n");
 
         match rollback_exchange(&f, "ours\n", stale_expected).unwrap() {
             RollbackOutcome::ExchangedWithConflict { preserved } => {
+                assert_eq!(
+                    fs::metadata(&preserved).unwrap().ino(),
+                    orig_ino,
+                    "exchanged-out inode must be preserved directly, not copied"
+                );
                 assert_eq!(
                     fs::read_to_string(&preserved).unwrap(),
                     "outside edit during race\n"
