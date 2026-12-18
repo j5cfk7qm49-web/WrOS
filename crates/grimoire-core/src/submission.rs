@@ -526,10 +526,27 @@ fn verify_only_keys_changed(old: &str, new: &str, name: &str, allowed: &[&str]) 
         before.remove(*key);
         after.remove(*key);
     }
-    if before != after {
+    if !toml_tables_eq(&before, &after) {
         bail!("saving would change unrelated settings in {name}, so it wasn't changed");
     }
     Ok(())
+}
+
+fn toml_tables_eq(a: &toml::Table, b: &toml::Table) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.get(k).is_some_and(|w| toml_values_eq(v, w)))
+}
+
+fn toml_values_eq(a: &toml::Value, b: &toml::Value) -> bool {
+    match (a, b) {
+        (toml::Value::Float(x), toml::Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (toml::Value::Array(x), toml::Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(u, v)| toml_values_eq(u, v))
+        }
+        (toml::Value::Table(x), toml::Value::Table(y)) => toml_tables_eq(x, y),
+        _ => a == b,
+    }
 }
 
 /// Replace `[name]` (its header and every line up to the next table or array
