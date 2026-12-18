@@ -40,7 +40,10 @@ mod study;
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
 #[cfg(target_os = "linux")]
-pub use filing::{FiledAttachment, FilingPaths, MISSING_ATTACHMENT, MediaDestination, MediaImport};
+pub use filing::{
+    FiledAttachment, FilingPaths, MISSING_ATTACHMENT, MediaDestination, MediaImport,
+    READABLE_COPY_DIFFERS,
+};
 
 pub use crate::epub_reference::IndexedEpubReference as EpubReferenceRow;
 pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;

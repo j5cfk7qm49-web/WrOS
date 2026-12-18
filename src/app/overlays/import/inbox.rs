@@ -1538,7 +1538,7 @@ impl App {
                         anyhow::Error::msg(err)
                     }
                 })
-                .and_then(|()| self.commonplace.read.select_filed_edition(store, key))
+                .and_then(|_| self.commonplace.read.select_filed_edition(store, key))
             {
                 Ok(()) => {
                     self.overlay = Overlay::None;

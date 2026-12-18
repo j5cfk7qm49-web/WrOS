@@ -2045,7 +2045,7 @@ impl App {
                 reference,
                 ..
             } => {
-                let outcome = (|| -> anyhow::Result<Result<(), String>> {
+                let outcome = (|| -> anyhow::Result<Result<Option<&'static str>, String>> {
                     self.commonplace.open_store()?;
                     let store = self
                         .commonplace
@@ -2066,19 +2066,22 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
-                        if let Err(err) = store.ensure_media_available(
+                        let note = match store.ensure_media_available(
                             reference.target.edition,
                             &reference.target.media_sha256,
                         ) {
-                            if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT
+                            Ok(note) => note,
+                            Err(err)
+                                if err.to_string()
+                                    == grimoire_brain::bounded_store::MISSING_ATTACHMENT =>
                             {
                                 return Ok(Err(
                                     "Unresolved source: the stored PDF file is missing. Your note and quote are intact."
                                         .into(),
                                 ));
                             }
-                            return Err(anyhow::Error::msg(err));
-                        }
+                            Err(err) => return Err(anyhow::Error::msg(err)),
+                        };
                         let root = store.library_root().map_err(anyhow::Error::msg)?;
                         if !root
                             .join("files")
@@ -2096,7 +2099,7 @@ impl App {
                         let mut next = self.commonplace.read.pdf.empty_like();
                         next.open_at_source(store, &reference)?;
                         self.commonplace.read.pdf = next;
-                        return Ok(Ok(()));
+                        return Ok(Ok(note));
                     }
                     let alternate = edition
                         .files
@@ -2116,7 +2119,7 @@ impl App {
                             let mut next = self.commonplace.read.pdf.empty_like();
                             next.open_for_reattach(store, pending, &file)?;
                             self.commonplace.read.pdf = next;
-                            Ok(Ok(()))
+                            Ok(Ok(None))
                         }
                         (false, Some(_)) => Ok(Err(
                             "Unresolved source: the edition's PDF bytes changed. Press Shift-R to choose a new page and reattach."
@@ -2129,8 +2132,8 @@ impl App {
                     }
                 })();
                 match outcome {
-                    Ok(Ok(())) => {
-                        self.msg.clear();
+                    Ok(Ok(note)) => {
+                        self.msg = note.unwrap_or_default().into();
                         self.switch_desk_view(DeskView::Read);
                     }
                     Ok(Err(notice)) => self.msg = notice,

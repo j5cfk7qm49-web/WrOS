@@ -356,24 +356,25 @@ impl ReadPdf {
         store: &mut PagedBrain,
         edition: EditionKey,
         file: &Media,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<&'static str>> {
         let edition_key = edition;
         let edition = store.edition(edition_key).map_err(anyhow::Error::msg)?;
         let media = edition
             .and_then(|edition| edition.files.into_iter().find(|media| media == file))
             .context("This PDF is no longer attached")?;
-        if let Err(err) = store.ensure_media_available(edition_key, &media.sha256) {
-            if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+        let note = match store.ensure_media_available(edition_key, &media.sha256) {
+            Ok(note) => note,
+            Err(err) if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT => {
                 anyhow::bail!("The PDF's stored file is missing.");
             }
-            return Err(anyhow::Error::msg(err));
-        }
+            Err(err) => return Err(anyhow::Error::msg(err)),
+        };
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
         self.book = Some(Reader::open(root, edition_key, media, &data)?);
-        Ok(())
+        Ok(note)
     }
 
     pub(super) fn draw(
@@ -845,10 +846,11 @@ impl App {
     }
 }
 
-fn open_notice(result: anyhow::Result<()>) -> String {
-    result
-        .err()
-        .map_or_else(String::new, |error| format!("Could not open PDF · {error}"))
+fn open_notice(result: anyhow::Result<Option<&'static str>>) -> String {
+    match result {
+        Ok(note) => note.unwrap_or_default().into(),
+        Err(error) => format!("Could not open PDF · {error}"),
+    }
 }
 
 enum ReaderAction {

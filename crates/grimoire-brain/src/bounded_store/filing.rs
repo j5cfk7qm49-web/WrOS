@@ -30,6 +30,9 @@ const DAMAGED: &str = ".wros-damaged-media";
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "A Library path is occupied by an unrelated file";
 pub const MISSING_ATTACHMENT: &str = "The stored attachment is missing";
+/// A filed PDF or audio file whose readable copy has the wrong size still
+/// opens from its verified `files/` copy. The readable copy is left alone.
+pub const READABLE_COPY_DIFFERS: &str = "The readable copy under Books or Audio differs from the saved file. WrOS opened the saved copy and left the readable one as it is.";
 
 #[derive(Clone)]
 pub enum MediaDestination {
@@ -203,10 +206,16 @@ impl PagedBrain {
 
     /// Ensure both the readable link (if filed) and the `files/<sha256>`
     /// compatibility link exist before opening a PDF through the background
-    /// worker. Intact links are not hashed on the desk thread: content
-    /// verification runs in the cancellable open path, while any missing link
-    /// is verified before a repair link is published.
-    pub fn ensure_media_available(&mut self, key: EditionKey, hash: &str) -> Result<()> {
+    /// worker. Existing links are never hashed on the desk thread: the worker
+    /// verifies `files/<sha256>` in its cancellable open, and only a missing
+    /// link is verified before a repair link is published, so a repair never
+    /// points at damaged bytes. A readable copy of the wrong size is reported
+    /// with [`READABLE_COPY_DIFFERS`] while the reader opens the backup.
+    pub fn ensure_media_available(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<Option<&'static str>> {
         self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
@@ -242,20 +251,24 @@ impl PagedBrain {
                     }
                 }
                 (Some(backup_file), Some(filed_file)) => {
-                    if Inode::of(&backup_file)? != Inode::of(&filed_file)? {
-                        verify_path(&root, &backup, &attachment.media)?
-                            .ok_or(MISSING_ATTACHMENT)?;
-                        verify_path(&root, filed, &attachment.media)?.ok_or(MISSING_ATTACHMENT)?;
-                    } else if backup_file.metadata()?.len() != attachment.media.size {
+                    if backup_file.metadata()?.len() != attachment.media.size {
                         return Err(Directory::DIFFERS.into());
+                    }
+                    if Inode::of(&backup_file)? != Inode::of(&filed_file)?
+                        && filed_file.metadata()?.len() != attachment.media.size
+                    {
+                        return Ok(Some(READABLE_COPY_DIFFERS));
                     }
                 }
                 (None, None) => return Err(MISSING_ATTACHMENT.into()),
             }
         } else {
-            verify_path(&root, &backup, &attachment.media)?.ok_or(MISSING_ATTACHMENT)?;
+            let backup_file = backup_file.ok_or(MISSING_ATTACHMENT)?;
+            if backup_file.metadata()?.len() != attachment.media.size {
+                return Err(Directory::DIFFERS.into());
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn restore_media(
@@ -2734,9 +2747,15 @@ mod tests {
         let wrong_same_size = vec![b'X'; media.size as usize];
         fs::remove_file(&backup).unwrap();
         fs::write(&backup, &wrong_same_size).unwrap();
+        // The desk thread no longer hashes it; the reader's cancellable open
+        // verifies files/<sha256> and refuses the wrong bytes.
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
         assert!(
-            brain.ensure_media_available(key, &media.sha256).is_err(),
-            "ensure_media_available must reject a regular file with wrong bytes at files/<sha256>"
+            crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_err(),
+            "the reader must reject a regular file with wrong bytes at files/<sha256>"
         );
 
         // (b) Legacy unfiled PDF: replacing files/<sha256> with wrong bytes must fail.
@@ -2753,11 +2772,15 @@ mod tests {
         let wrong_legacy = vec![b'Y'; legacy_media.size as usize];
         fs::remove_file(&legacy_backup).unwrap();
         fs::write(&legacy_backup, &wrong_legacy).unwrap();
-        assert!(
+        assert_eq!(
             brain
                 .ensure_media_available(legacy_key, &legacy_media.sha256)
-                .is_err(),
-            "ensure_media_available must reject a legacy backup with wrong bytes"
+                .unwrap(),
+            None
+        );
+        assert!(
+            crate::library::open_hashed_media(&library, &legacy_media, u64::MAX, || false).is_err(),
+            "the reader must reject a legacy backup with wrong bytes"
         );
     }
 
@@ -2797,15 +2820,106 @@ mod tests {
 ",
         )
         .unwrap();
-        assert!(
-            brain.ensure_media_available(key, &media.sha256).is_err(),
-            "ensure_media_available must reject a replaced readable PDF with different bytes"
+        // The reader opens the verified backup and reports the readable copy.
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            Some(READABLE_COPY_DIFFERS)
         );
 
         // A distinct-inode copy with matching bytes verifies cleanly.
         fs::remove_file(&readable).unwrap();
         fs::copy(&pdf, &readable).unwrap();
         brain.ensure_media_available(key, &media.sha256).unwrap();
+    }
+
+    #[test]
+    fn cr262_4968535275_intact_legacy_and_separate_copies_are_not_hashed_on_the_desk() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let legacy_pdf = write_pdf(temp.path(), "Legacy.pdf", "legacy pdf payload");
+        let legacy_media = import_media(&library, &legacy_pdf).unwrap();
+        let mut legacy = edition_with_author("Legacy", "Rao", 2024);
+        legacy.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain
+                .ensure_media_available(legacy_key, &legacy_media.sha256)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            verify_hash_count(),
+            0,
+            "a legacy PDF is hashed only by the reader"
+        );
+
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "filed pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        // Two intact copies with separate inodes.
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
+        assert_eq!(
+            verify_hash_count(),
+            0,
+            "separate intact copies are not read on the desk"
+        );
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+    }
+
+    #[test]
+    fn cr262_4968535290_a_damaged_readable_copy_still_opens_the_verified_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        let damaged = b"%PDF-1.7\n%a different and longer readable copy\n%%EOF\n";
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, damaged).unwrap();
+
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            Some(READABLE_COPY_DIFFERS),
+            "the mismatch is reported without refusing to open"
+        );
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        assert_eq!(
+            fs::read(&readable).unwrap(),
+            damaged,
+            "the readable copy is left alone"
+        );
     }
 
     #[test]

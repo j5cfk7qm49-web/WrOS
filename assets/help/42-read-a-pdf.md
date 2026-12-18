@@ -151,6 +151,10 @@ If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
 recovers the missing link from that filed copy and opens the PDF.
 
+If the filed copy under `Books/` has changed but the copy in `files/` is
+fine, the PDF still opens from `files/`. WrOS tells you the readable copy
+differs and leaves it as it is.
+
 If a selection crosses too many separate text pieces, WrOS shows the
 highlight limit and asks for a shorter passage.
 
