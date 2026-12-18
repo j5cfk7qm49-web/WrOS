@@ -1,6 +1,6 @@
 # Duet: CodeRabbit's re-review of PR 261 (catalogue review and PDF reader), round 2
 
-Your PR 261 fixes (8048fd1e) passed our full local check (the 27 failures in your run were all setup-only) and CodeRabbit resolved 7 of 8 threads. Its re-review found 1 inline and 1 review-body minor, 2 architecture findings, and kept the M4A thread open. Fix them in place on `neon/sweep-r145-dev`, same rules as last time: new commits, no force-push, no merge, no CodeRabbit tags, no PR comments. One commit per fix (`Fix CR261-<comment id>: <what>`), a test that fails without it, help in the same commit. Stop and report any saved-format change.
+Your PR 261 fixes (8048fd1e) passed our full local check (the 27 failures in your run were all setup-only) and CodeRabbit resolved 7 of 8 threads. Its re-review found 1 inline minor and 3 review-body minors, 2 architecture findings, and kept the M4A thread open. Fix them in place on `neon/sweep-r145-dev`, same rules as last time: new commits, no force-push, no merge, no CodeRabbit tags, no PR comments. One commit per fix (`Fix CR261-<comment id>: <what>`), a test that fails without it, help in the same commit. Stop and report any saved-format change.
 
 ## Still open: 4967621038, generic-brand M4A versus MP4 video
 
@@ -57,10 +57,10 @@ Based on learnings, a change to “A key” must update “24-every-key.md, and 
 
 Source: Learnings
 
-Commit as `Fix CR261-review-end-caret: …`.
+Commit as `Fix CR261-review-key-reference: …`.
 ### Review body: Clarify that the credential warning covers authority userinfo.
 
 assets/help/18-compile.md, lines 35–37 · Functional Correctness · Minor · Low value
 WrOS still sends query parameters such as ?username=alice&password=[REDACTED]. The current example shows credentials before @, but “a user name or password in it” can suggest broader protection. State explicitly that the rejection covers credentials before @, not credentials in query parameters.
 
-Commit as `Fix CR261-review-end-caret: …`.
+Commit as `Fix CR261-review-credential-help: …`.
