@@ -513,19 +513,35 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
             if first_non_empty.is_some_and(is_code_fence_line) {
                 let mut open_fence: Option<(u8, usize)> = None;
-                let mut open_html_end: Option<&'static str> = None;
+                let mut open_html: Option<OpenHtmlBlock> = None;
                 for line in lines {
                     let _ = writeln!(out, "{line}");
                     if open_fence.is_none() {
-                        if let Some(end_marker) = open_html_end {
-                            if line.to_ascii_lowercase().contains(end_marker) {
-                                open_html_end = None;
+                        if let Some(block) = open_html {
+                            match block {
+                                OpenHtmlBlock::UntilMarker(end_marker) => {
+                                    if line.to_ascii_lowercase().contains(end_marker) {
+                                        open_html = None;
+                                    }
+                                }
+                                OpenHtmlBlock::UntilBlankLine => {
+                                    if line.trim().is_empty() {
+                                        open_html = None;
+                                    }
+                                }
                             }
                             continue;
                         }
-                        if let Some(end_marker) = html_raw_block_start(line) {
-                            if !line.to_ascii_lowercase().contains(end_marker) {
-                                open_html_end = Some(end_marker);
+                        if let Some(block) = html_block_start(line) {
+                            match block {
+                                OpenHtmlBlock::UntilMarker(end_marker) => {
+                                    if !line.to_ascii_lowercase().contains(end_marker) {
+                                        open_html = Some(block);
+                                    }
+                                }
+                                OpenHtmlBlock::UntilBlankLine => {
+                                    open_html = Some(block);
+                                }
                             }
                             continue;
                         }
@@ -1058,14 +1074,114 @@ fn update_open_fence(open_fence: &mut Option<(u8, usize)>, line: &str) {
     }
 }
 
-fn html_raw_block_start(line: &str) -> Option<&'static str> {
+#[derive(Clone, Copy)]
+enum OpenHtmlBlock {
+    UntilMarker(&'static str),
+    UntilBlankLine,
+}
+
+fn is_html_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "base"
+            | "basefont"
+            | "blockquote"
+            | "body"
+            | "caption"
+            | "center"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "frame"
+            | "frameset"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hr"
+            | "html"
+            | "iframe"
+            | "legend"
+            | "li"
+            | "link"
+            | "main"
+            | "menu"
+            | "menuitem"
+            | "nav"
+            | "noframes"
+            | "ol"
+            | "optgroup"
+            | "option"
+            | "p"
+            | "param"
+            | "search"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "title"
+            | "tr"
+            | "track"
+            | "ul"
+    )
+}
+
+fn is_complete_html_tag_alone(trimmed: &str) -> bool {
+    let Some(inner) = trimmed.strip_prefix('<') else {
+        return false;
+    };
+    let (closing, rest) = match inner.strip_prefix('/') {
+        Some(r) => (true, r),
+        None => (false, inner),
+    };
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let after_name = rest[name_len..].trim_end();
+    if closing {
+        return after_name == ">";
+    }
+    let Some(before_close) = after_name.strip_suffix('>') else {
+        return false;
+    };
+    let before_close = before_close.strip_suffix('/').unwrap_or(before_close);
+    !before_close.contains('<') && !before_close.contains('>')
+}
+
+fn html_block_start(line: &str) -> Option<OpenHtmlBlock> {
     let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
     if leading_spaces > 3 {
         return None;
     }
     let trimmed = &line[leading_spaces..];
     if trimmed.starts_with("<!--") {
-        return Some("-->");
+        return Some(OpenHtmlBlock::UntilMarker("-->"));
     }
     let lower = trimmed.to_ascii_lowercase();
     for (tag, end) in [
@@ -1079,8 +1195,28 @@ fn html_raw_block_start(line: &str) -> Option<&'static str> {
                 || rest.starts_with('>')
                 || rest.starts_with(|c: char| c.is_ascii_whitespace()))
         {
-            return Some(end);
+            return Some(OpenHtmlBlock::UntilMarker(end));
         }
+    }
+    if let Some(after_lt) = lower.strip_prefix('<') {
+        let after_slash = after_lt.strip_prefix('/').unwrap_or(after_lt);
+        let name_len = after_slash
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        if name_len > 0 && is_html_block_tag(&after_slash[..name_len]) {
+            let rest = &after_slash[name_len..];
+            if rest.is_empty()
+                || rest.starts_with('>')
+                || rest.starts_with("/>")
+                || rest.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                return Some(OpenHtmlBlock::UntilBlankLine);
+            }
+        }
+    }
+    if is_complete_html_tag_alone(trimmed) {
+        return Some(OpenHtmlBlock::UntilBlankLine);
     }
     None
 }
@@ -1439,6 +1575,49 @@ mod rc36_tests {
         assert!(
             root_file.contents.contains("Child note"),
             "child bullet must stay rendered after </pre>:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4974617498_ignores_literal_fence_inside_html_div_block() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;\n```\n\n<div>\n```\n</div>\n\nAfter";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("After\n```"),
+            "literal fence inside <div> must not append a stray closing fence:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("Child note"),
+            "child bullet must stay rendered outside code:\n{}",
             root_file.contents
         );
     }
