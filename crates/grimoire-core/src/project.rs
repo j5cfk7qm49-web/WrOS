@@ -816,7 +816,9 @@ impl Project {
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
-            if e.file_type().is_ok_and(|t| t.is_symlink()) && !allowed_symlink_md(&path, &self.root)
+            if e.file_type().is_ok_and(|t| t.is_symlink())
+                && !allowed_symlink_md(&path, &self.root)
+                && !trashed_md_alias(area, &path, &self.root)
             {
                 continue;
             }
@@ -892,6 +894,22 @@ impl Project {
                 let kids = self.scan(idx, &path, depth + 1, area)?;
                 self.nodes[idx].children = kids;
                 out.push(idx);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("md")
+                && meta.file_type().is_symlink()
+                && !allowed_symlink_md(&path, &self.root)
+                && trashed_md_alias(area, &path, &self.root)
+            {
+                out.push(self.placeholder(
+                    &path,
+                    depth,
+                    area,
+                    Unavailable {
+                        reason: "This linked Markdown alias can't be read while it is in the Trash; restore it to reopen it.".into(),
+                        icloud: false,
+                        permission: false,
+                    },
+                    None,
+                ));
             } else if path.extension().and_then(|s| s.to_str()) == Some("md")
                 && (meta.is_file()
                     || (meta.file_type().is_symlink() && allowed_symlink_md(&path, &self.root)))
@@ -1398,6 +1416,13 @@ fn dir_scan_readable(path: &Path) -> bool {
 /// them (hidden names skipped).
 /// True if `path` is a symlink resolving to a regular file inside `root`.
 /// Linked folders and unresolvable or out-of-project targets return false.
+
+fn trashed_md_alias(area: Area, path: &Path, root: &Path) -> bool {
+    area == Area::Trash
+        && path.extension().and_then(|s| s.to_str()) == Some("md")
+        && trashed_from(root, path).is_some()
+}
+
 fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
     if path.extension().and_then(|s| s.to_str()) != Some("md") {
         return false;
@@ -1434,7 +1459,10 @@ fn list_tree(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<PathB
             out.insert(path.clone());
             list_tree(&path, root, out);
         } else if (ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md"))
-            || (ft.is_symlink() && allowed_symlink_md(&path, root))
+            || (ft.is_symlink()
+                && (allowed_symlink_md(&path, root)
+                    || (path.starts_with(trash_dir(root))
+                        && trashed_md_alias(Area::Trash, &path, root))))
         {
             out.insert(path);
         }
@@ -5732,5 +5760,30 @@ sections = [\"nested-keep\"]
         let d = tempfile::tempdir().unwrap();
         assert!(dir_scan_readable(d.path()));
         assert!(!dir_scan_readable(&d.path().join("missing")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4974097216_keeps_deleted_relative_md_alias_visible_in_trash() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let scene = root.join("manuscript/Scene.md");
+        fs::write(&scene, "Words.").unwrap();
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let alias = notes.join("Alias.md");
+        std::os::unix::fs::symlink("../manuscript/Scene.md", &alias).unwrap();
+        let gone = trash(root, &alias).unwrap();
+        let p = Project::load(root).unwrap();
+        let row = p
+            .nodes
+            .iter()
+            .find(|n| n.path == gone)
+            .expect("trashed relative alias should stay visible in Trash");
+        assert!(row.disk.unavailable.is_some());
+        let restored = restore(root, &gone).unwrap();
+        assert_eq!(restored, alias);
+        assert!(restored.symlink_metadata().unwrap().file_type().is_symlink());
     }
 }
