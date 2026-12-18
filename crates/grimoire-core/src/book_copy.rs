@@ -1172,6 +1172,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("Source");
         let dest = dir.path().join("Dest");
+        crate::project::scaffold(&source).unwrap();
         put(&source, "scene.md", "hello");
         put(&source, ".grimoire/Sync.json", r#"{"project_id":"usb"}"#);
         put(&source, ".Grimoire/SYNC.JSON", r#"{"project_id":"usb2"}"#);
