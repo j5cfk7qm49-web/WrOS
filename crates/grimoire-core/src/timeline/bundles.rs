@@ -1104,9 +1104,15 @@ mod tests {
 
     #[test]
     fn cr264_4974097226_distinguishes_io_probe_errors_from_missing_objects() {
-        assert!(is_io_probe_failure("fatal: unable to open loose object: Permission denied"));
-        assert!(is_io_probe_failure("error: failed to read object: Input/output error"));
-        assert!(is_io_probe_failure("fatal: cannot open .git/objects/pack/pack-abc.pack"));
+        assert!(is_io_probe_failure(
+            "fatal: unable to open loose object: Permission denied"
+        ));
+        assert!(is_io_probe_failure(
+            "error: failed to read object: Input/output error"
+        ));
+        assert!(is_io_probe_failure(
+            "fatal: cannot open .git/objects/pack/pack-abc.pack"
+        ));
         assert!(!is_io_probe_failure("missing blob 0123456789abcdef"));
         assert!(!is_io_probe_failure("fatal: Needed a single revision"));
         assert!(!is_io_probe_failure("broken link from tree to blob"));

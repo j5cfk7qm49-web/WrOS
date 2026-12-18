@@ -561,16 +561,9 @@ mod tests {
         // Interior stretch before shared "P2" with differing segment lengths:
         // mine adds a paragraph keeping "\n\n", theirs replaces the separator
         // with "\n" (or drops it). Taking Mine must keep "\n\n" before P2.
-        let pieces = three_way(
-            "P1\n\nP2",
-            "P1 mine\n\nExtra\n\nP2",
-            "P1 theirs\nP2",
-        );
+        let pieces = three_way("P1\n\nP2", "P1 mine\n\nExtra\n\nP2", "P1 theirs\nP2");
         assert_eq!(clashes(&pieces), 1);
-        assert_eq!(
-            assemble(&pieces, &[Choice::Mine]),
-            "P1 mine\n\nExtra\n\nP2"
-        );
+        assert_eq!(assemble(&pieces, &[Choice::Mine]), "P1 mine\n\nExtra\n\nP2");
         assert_eq!(assemble(&pieces, &[Choice::Theirs]), "P1 theirs\nP2");
     }
 }

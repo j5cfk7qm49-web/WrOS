@@ -346,8 +346,8 @@ where
 }
 
 fn canonical_or_ancestor(path: &Path) -> Result<PathBuf> {
-    let mut cur = std::path::absolute(path)
-        .with_context(|| format!("checking {}", path.display()))?;
+    let mut cur =
+        std::path::absolute(path).with_context(|| format!("checking {}", path.display()))?;
     let mut suffix = Vec::new();
     while !cur.exists() {
         let Some(name) = cur.file_name() else {
@@ -1205,7 +1205,10 @@ mod tests {
     fn cr264_4974106402_canonical_or_ancestor_absolutizes_relative_nonexistent_path() {
         let rel = Path::new("nonexistent-copies-dir-cr264");
         let resolved = canonical_or_ancestor(rel).unwrap();
-        assert!(resolved.is_absolute(), "expected absolute path, got {resolved:?}");
+        assert!(
+            resolved.is_absolute(),
+            "expected absolute path, got {resolved:?}"
+        );
         assert!(resolved.ends_with(rel));
     }
 }

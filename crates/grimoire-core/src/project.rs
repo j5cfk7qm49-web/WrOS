@@ -1404,7 +1404,6 @@ impl Project {
     }
 }
 
-
 fn dir_scan_readable(path: &Path) -> bool {
     let Ok(rd) = fs::read_dir(path) else {
         return false;
@@ -3320,7 +3319,6 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     }
     write_atomic(&path, &out)
 }
-
 
 fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
     a.len() == b.len()
@@ -5774,7 +5772,10 @@ sections = [\"nested-keep\"]
         let p = Project::load(root).unwrap();
         let res = p.ensure_whole();
         let _ = fs::set_permissions(&ch, fs::Permissions::from_mode(0o755));
-        assert!(res.is_err(), "expected ensure_whole to block export when Scene.md cannot be statted");
+        assert!(
+            res.is_err(),
+            "expected ensure_whole to block export when Scene.md cannot be statted"
+        );
     }
 
     #[test]
@@ -5806,7 +5807,13 @@ sections = [\"nested-keep\"]
         assert!(row.disk.unavailable.is_some());
         let restored = restore(root, &gone).unwrap();
         assert_eq!(restored, alias);
-        assert!(restored.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(
+            restored
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]
@@ -5819,7 +5826,8 @@ sections = [\"nested-keep\"]
         contents.push_str("\ncustom = nan\n");
         fs::write(&cfg, contents).unwrap();
         let mut p = Project::load(root).unwrap();
-        p.set_section_order(vec![Area::Notes, Area::Manuscript]).unwrap();
+        p.set_section_order(vec![Area::Notes, Area::Manuscript])
+            .unwrap();
         let after = fs::read_to_string(&cfg).unwrap();
         assert!(after.contains("custom = nan"));
     }
