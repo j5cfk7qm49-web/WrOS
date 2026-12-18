@@ -950,6 +950,15 @@ impl App {
                             let path = free_destination(&documents, &incoming.name);
                             if drive {
                                 book_copy::rename_new(source, &path)?;
+                                if let Some(parent) = path.parent() {
+                                    fs::File::open(parent)
+                                        .and_then(|dir| dir.sync_all())
+                                        .map_err(|e| {
+                                            anyhow::anyhow!(
+                                                "project was moved into place, but publication could not be confirmed: {e}"
+                                            )
+                                        })?;
+                                }
                             } else {
                                 book_copy::copy_book_without_sync_identity(
                                     source,
