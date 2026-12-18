@@ -593,7 +593,7 @@ impl Jukebox {
 
     pub fn toggle(&mut self) -> Result<()> {
         self.ensure_queue()?;
-        if !self.started {
+        if !self.started || self.ensure_sink()?.empty() {
             let i = self.idx;
             return self.load(i);
         }
@@ -622,7 +622,7 @@ impl Jukebox {
     /// Position in seconds, whether it's playing, and whether the track ended.
     pub fn progress(&mut self) -> (f64, bool, bool) {
         match &self.sink {
-            Some(s) => (s.position(), !s.is_paused(), s.empty()),
+            Some(s) => (s.position(), !s.is_paused() && !s.empty(), s.empty()),
             None => (0.0, false, false),
         }
     }
@@ -1040,5 +1040,47 @@ mod tests {
         let preserved = std::fs::read(&existing).ok();
         let _ = std::fs::remove_file(&existing);
         assert_eq!(preserved.as_deref(), Some(b"keep-me".as_slice()));
+    }
+
+    #[test]
+    fn cr264_empty_sink_reports_stopped_and_toggle_reloads() {
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let tracks = vec![TrackRef {
+            title: "A".into(),
+            artist: "Artist".into(),
+            duration: 100.0,
+            url: "u://a".into(),
+        }];
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut responses = HashMap::new();
+        responses.insert("u://a".to_string(), Ok(b"TRACK_A_BYTES".to_vec()));
+        let sink_state = Arc::new(Mutex::new(SinkState::default()));
+        let mut p = Jukebox::with_test_io(
+            Box::new(Fake(tracks)),
+            Box::new(ScriptedLoader {
+                calls: Arc::clone(&calls),
+                responses,
+            }),
+            Box::new(FakeSink(Arc::clone(&sink_state))),
+        );
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        p.play_at(0).unwrap();
+        assert!(p.progress().1, "loaded non-empty sink should report playing");
+
+        sink_state.lock().unwrap().empty = true;
+        assert!(
+            !p.progress().1,
+            "empty sink must report stopped, not playing"
+        );
+        assert!(p.progress().2);
+
+        calls.lock().unwrap().clear();
+        p.toggle().unwrap();
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["u://a"],
+            "toggle on an empty sink must reload the current track"
+        );
+        assert!(p.progress().1);
     }
 }
