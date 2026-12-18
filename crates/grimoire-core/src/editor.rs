@@ -392,7 +392,9 @@ impl Editor {
         meta: (Option<String>, Option<String>),
     ) {
         self.set_text_as(text, origin);
-        if let Some(last) = self.hist.undo.last_mut() {
+        if meta.0 != meta.1
+            && let Some(last) = self.hist.undo.last_mut()
+        {
             last.meta = Some(meta);
         }
     }
@@ -1864,5 +1866,24 @@ mod revision_stamp_tests {
             ed.undo_step_with_meta(Some(Some("synopsis: C".to_owned()))),
             Some(Some(d))
         );
+    }
+
+    #[test]
+    fn cr264_4974106368_body_only_restore_does_not_attach_unchanged_meta() {
+        let mut ed = Editor::from_text("before");
+        ed.set_text_with_meta(
+            "after",
+            Origin::Programmatic,
+            (Some("A".into()), Some("A".into())),
+        );
+        assert_eq!(ed.undo(), Some(None));
+        assert_eq!(ed.text(), "before");
+
+        ed.set_text_with_meta(
+            "after2",
+            Origin::Programmatic,
+            (Some("A".into()), Some("B".into())),
+        );
+        assert_eq!(ed.undo(), Some(Some(Some("A".into()))));
     }
 }
