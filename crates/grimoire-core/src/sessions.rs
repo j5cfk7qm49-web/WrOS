@@ -2818,8 +2818,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&repo).unwrap();
         fs::write(&old_path, "not a directory").unwrap();
         fs::create_dir_all(&new_path).unwrap();
-        let id = assign_id(&new_path, false).unwrap();
-        let _ = id;
+        assign_id(&new_path, false).unwrap();
         fs::write(
             repo.join("grimoire-book"),
             old_path.to_string_lossy().as_bytes(),

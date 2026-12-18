@@ -1412,15 +1412,14 @@ fn dir_scan_readable(path: &Path) -> bool {
 
 /// Every folder and `.md` file under `dir`, as [`Project::load`] would read
 /// them (hidden names skipped).
-/// True if `path` is a symlink resolving to a regular file inside `root`.
-/// Linked folders and unresolvable or out-of-project targets return false.
-
 fn trashed_md_alias(area: Area, path: &Path, root: &Path) -> bool {
     area == Area::Trash
         && path.extension().and_then(|s| s.to_str()) == Some("md")
         && trashed_from(root, path).is_some()
 }
 
+/// True if `path` is a symlink resolving to a regular file inside `root`.
+/// Linked folders and unresolvable or out-of-project targets return false.
 fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
     if path.extension().and_then(|s| s.to_str()) != Some("md") {
         return false;
