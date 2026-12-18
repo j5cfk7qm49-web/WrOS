@@ -16521,3 +16521,43 @@ fn r148_check_config_accepts_large_settings_and_leaves_files_unchanged() {
     .expect("check-config accepts what the app saved");
     assert_eq!(r148_tree(&d.root), before);
 }
+#[test]
+fn r264f2_a_fold_that_fails_at_a_checkpoint_marks_history_incomplete() {
+    let mut d = metric_writer("r264f2-checkpoint-fold", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    assert!(d.app.productivity.ledger.complete);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    assert!(
+        d.app.checkpoint_productivity(true),
+        "the save itself succeeded"
+    );
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(
+        d.app.productivity.ledger.warning.contains("incomplete"),
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once the fold can finish, the next checkpoint reads history again.
+    fs::remove_file(&archive).unwrap();
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
