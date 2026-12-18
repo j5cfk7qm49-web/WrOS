@@ -143,7 +143,9 @@ between **Original page** and **Fitted text**. Press + or = to zoom in, - to
 zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
 Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
-and Esc to clear a selection before leaving the PDF.
+and Esc to clear a selection before leaving the PDF. While you select, Home
+and End move the caret along its row instead. End stops just after the
+row's last letter, and Home then goes back to the start of that same row.
 
 Press Ctrl-F for **Find in book…** and Enter to search or open a result.
 With no selection, n and Shift-N step through results. Press h to save a

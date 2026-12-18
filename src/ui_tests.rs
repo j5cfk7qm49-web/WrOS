@@ -16209,3 +16209,17 @@ fn export_commonplace_esc_closes_without_exporting() {
         "Esc in Export Commonplace must not write anything"
     );
 }
+
+#[test]
+fn cr261_review_key_reference_lists_home_and_end_while_selecting_in_a_pdf() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    let flat = keys.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("While you select, Home and End move the caret along its row instead."),
+        "{flat}"
+    );
+    assert!(
+        flat.contains("Home then goes back to the start of that same row"),
+        "{flat}"
+    );
+}
