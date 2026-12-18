@@ -499,15 +499,7 @@ impl App {
             texts: vec![(original.clone(), ours, text)],
             links: false,
         });
-        // Only clear the pending conflict if no new copy arrived at the same parked path.
-        if !copy.exists() {
-            self.deck
-                .shell
-                .backup
-                .sync
-                .pending
-                .retain(|p| root.join(&p.parked) != copy);
-        }
+        retire_pending_entry(&mut self.deck.shell.backup.sync.pending, &root, &copy);
 
         if let Err(e) = self.reload_tree() {
             finish_overlay(self, false);
@@ -993,6 +985,26 @@ pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+fn retire_pending_entry(
+    pending: &mut Vec<crate::sync_service::Pending>,
+    root: &Path,
+    copy: &Path,
+) {
+    if copy.exists() {
+        // A replacement arrived at the same parked path after Trash took the
+        // verified copy: keep the conflict pending for manual settlement, but
+        // clear the stale merge base so neither manual nor automatic merge can
+        // reuse the earlier copy's base.
+        for p in pending.iter_mut() {
+            if root.join(&p.parked) == copy {
+                p.merge_base = None;
+            }
+        }
+    } else {
+        pending.retain(|p| root.join(&p.parked) != copy);
+    }
+}
+
 fn restore_without_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::hard_link(from, to)?;
     let _ = std::fs::remove_file(from);
@@ -1073,6 +1085,35 @@ mod conflict_restore_tests {
         restore_without_clobber(&trashed, &parked).unwrap();
         assert_eq!(std::fs::read_to_string(&parked).unwrap(), "old drive");
         assert!(!trashed.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn retire_pending_entry_clears_base_when_replacement_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "wros-r264i-retire-pending-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("scene (from drive).md");
+        std::fs::write(&copy, "replacement copy").unwrap();
+
+        let mut pending = vec![crate::sync_service::Pending {
+            path: "scene.md".into(),
+            parked: "scene (from drive).md".into(),
+            merge_base: Some(dir.join("old-base.md").to_string_lossy().into_owned()),
+        }];
+
+        // Replacement exists at the same parked path: keep entry, clear merge_base.
+        retire_pending_entry(&mut pending, &dir, &copy);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].merge_base, None);
+
+        // No replacement at the parked path: drop the entry completely.
+        std::fs::remove_file(&copy).unwrap();
+        retire_pending_entry(&mut pending, &dir, &copy);
+        assert!(pending.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
