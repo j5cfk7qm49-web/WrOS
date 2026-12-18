@@ -31,8 +31,10 @@ The View menu also offers Swap with next view and Equalise views.
 
 In a PDF, [ and ] always turn file pages. With no selection, Left/Right pan
 when the zoomed page overflows horizontally and turn pages when it fits the
-pane width. Up/Down scroll within the page; Page Up/Page Down scroll when the
-page overflows vertically and turn pages when it fits. Press g for **Go to
+pane width. Up/Down scroll within the page. In **Fitted text**, Page Up/Page Down only
+scroll rows, even on a short page; use Left/Right or [ and ] to turn pages. In
+**Original page**, Page Up/Page Down scroll when the page overflows vertically
+and turn pages when it fits. Press g for **Go to
 page…**, b for **Bookmarks**, or Shift-B to save the current page. F1 opens
 the PDF help. On the graphical desk, o switches views, + and - zoom, and 0
 fits the page. Use [ and ] at any zoom. Ctrl-F searches and n and Shift-N step through
