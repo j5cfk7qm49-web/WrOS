@@ -52,7 +52,7 @@ Handoff timestamps, an App-context token, source stamp and optional position are
 
 ## Metadata, preservation and boundaries
 
-`.grimoire/writingdeck/workflow.json` is bounded schema v1: at most 1 MiB and 256 scratch references. It contains only IDs, paths, lifecycle, selection, promotion receipts and handoff provenance/settings. Unknown fields at every level, future/corrupt state, external conflicts and failing I/O are rejected/preserved. Updates clone, validate and guarded-save before publishing the new state. A reader with unavailable metadata says **unavailable**, not that originals are absent. Ordinary Markdown remains authoritative.
+`.grimoire/writingdeck/workflow.json` is bounded schema v1: at most 64 MiB, with no scratch reference count cap. It contains only IDs, paths, lifecycle, selection, promotion receipts and handoff provenance/settings. Unknown fields at every level, future/corrupt state, external conflicts and failing I/O are rejected/preserved. Updates clone, validate and guarded-save before publishing the new state. A reader with unavailable metadata says **unavailable**, not that originals are absent. Ordinary Markdown remains authoritative.
 
 Creating originals uses exclusive creation. Metadata precedes note creation/promotion, so later failure may retain an unavailable reserved reference or a Prepared snapshot; this is deliberate, not a cleanup that deletes originals. Starter originals have the analogous explicit-retention rule described in [WORKSPACES](WORKSPACES.md).
 
