@@ -1312,6 +1312,7 @@ impl EdgeReplayStepper {
                         *cursor = Some(id);
                         units += 1;
                         if history.legacy_pending.contains(&id) {
+                            on_unit(units);
                             continue;
                         }
                         let op_id = OperationId::Legacy(id);
@@ -1327,6 +1328,7 @@ impl EdgeReplayStepper {
                             && matches!(role, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)
                         {
                             // Canonical meaning lives in the graph command; skip mirrors.
+                            on_unit(units);
                             continue;
                         }
                         if self.undone_legacy.contains(&id) {
@@ -1355,6 +1357,7 @@ impl EdgeReplayStepper {
                                 }
                                 _ => {}
                             }
+                            on_unit(units);
                             continue;
                         }
                         match &edit.change {
@@ -1402,6 +1405,7 @@ impl EdgeReplayStepper {
                         *cursor = Some(id);
                         units += 1;
                         if history.graph_pending.contains(&id) {
+                            on_unit(units);
                             continue;
                         }
                         let op_id = OperationId::Graph(id);

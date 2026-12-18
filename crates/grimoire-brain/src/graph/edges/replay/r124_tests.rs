@@ -1033,3 +1033,54 @@ fn rc36_cr255_001() {
         );
     }
 }
+
+#[test]
+fn cr265_4972635416_unit_hook_fires_on_skipped_first_record() {
+    let n1 = NodeId::Note(op(1, 1));
+    let n2 = NodeId::Note(op(2, 1));
+    // op(1, 1) depends on missing op(99, 1) so History marks it legacy_pending
+    // and ScanLegacy skips it via `continue` on the very first charged unit.
+    let pending_edit = edit(
+        op(1, 1),
+        &[op(99, 1)],
+        Change::SetLink {
+            node: n1,
+            target: n2,
+            present: true,
+        },
+    );
+    let live_edit = edit(
+        op(2, 1),
+        &[],
+        Change::SetLink {
+            node: n1,
+            target: n2,
+            present: true,
+        },
+    );
+    let legacy = BTreeMap::from([(pending_edit.id, pending_edit), (live_edit.id, live_edit)]);
+    let history = History::new(legacy, BTreeMap::new()).expect("history");
+    assert!(history.legacy_pending.contains(&op(1, 1)));
+
+    let mut stepper = EdgeReplayStepper::new();
+    let no_cancel = CancelHandle::default();
+    while stepper.stage_name() != "ScanLegacy" {
+        let status = stepper
+            .step(Some(&history), 1, &no_cancel)
+            .expect("advance to ScanLegacy");
+        assert!(matches!(status, StepStatus::More { .. }));
+    }
+
+    let cancel = CancelHandle::default();
+    let status = stepper
+        .step_with_unit_hook(Some(&history), 4, &cancel, |charged| {
+            if charged == 1 {
+                cancel.cancel();
+            }
+        })
+        .expect("mid-step cancel must not return Err");
+    assert!(
+        matches!(status, StepStatus::More { units: 1 }),
+        "expected hook to cancel at unit 1 on skipped pending record, got {status:?}"
+    );
+}
