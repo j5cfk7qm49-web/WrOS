@@ -33,10 +33,13 @@ Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
 address or type it and press Enter. If the address has a user name or
-password in it (`https://name:secret@…`), take that part out first. WrOS won't
-send it, and says so. Use `↑` and `↓` to select a row, or press
-`→` on a catalogue book to see its editions. Press Enter to pick the source.
-You can also search from the top of **Add a source** to fill in the form.
+password before the @ (`https://name:secret@…`), take that part out first.
+WrOS won't send it, and says so. That check only covers the part before the
+@. A user name or password later in the address, such as
+`?username=…&password=…`, is sent as typed, so take those out too. Use `↑`
+and `↓` to select a row, or press `→` on a catalogue book to see its
+editions. Press Enter to pick the source. You can also search from the top
+of **Add a source** to fill in the form.
 
 The page step shows the source's Works Cited entry under its key. Press `e`
 to edit the source details. Saving takes you back to the page step, where you
