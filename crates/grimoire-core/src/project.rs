@@ -5820,7 +5820,7 @@ sections = [\"nested-keep\"]
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         scaffold(root).unwrap();
-        let cfg = root.join("novel.toml");
+        let cfg = project_files::path(root, FileKind::Settings);
         let mut contents = fs::read_to_string(&cfg).unwrap();
         contents.push_str("\ncustom = nan\n");
         fs::write(&cfg, contents).unwrap();
