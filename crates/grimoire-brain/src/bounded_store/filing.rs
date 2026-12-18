@@ -1463,7 +1463,9 @@ fn verify_backup(
             }
             // The staged name now holds whatever `files/<sha256>` held at the
             // swap. Anything other than the damaged copy already kept aside was
-            // written by someone else in the meantime: keep it too.
+            // written by someone else in the meantime: keep it too. Only then is
+            // the staged name ours to remove, and only then are the folders
+            // synced, so a failing sync can't cost the displaced file its bytes.
             let displaced = kept.open_file(OsStr::new(&staged_name))?;
             if Inode::of(&displaced)? != damaged_inode {
                 let mut number = 0_u32;
@@ -1477,7 +1479,8 @@ fn verify_backup(
                 }
             }
             remove_staged();
-            kept.file.sync_all()?;
+            sync_after_swap(&folder, 0)?;
+            sync_after_swap(&kept, 1)?;
             verify_path(root, &path, media)
         }
         other => other,
@@ -1490,6 +1493,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static FAIL_SYNC_AFTER_SWAP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1525,8 +1529,21 @@ fn exchange_entries(
     {
         return Err(io::Error::last_os_error());
     }
-    target.file.sync_all()?;
-    source.file.sync_all()
+    // The caller syncs both folders once the displaced entry is safe.
+    Ok(())
+}
+
+/// Sync a folder after a backup swap. Tests can make sync `which` (0: the
+/// backup's folder, 1: the folder of kept copies) fail once.
+fn sync_after_swap(folder: &Directory<'_>, which: u8) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC_AFTER_SWAP.with(|fail| fail.get() == Some(which)) {
+        FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
+        return Err(io::Error::other("injected folder sync failure"));
+    }
+    #[cfg(not(test))]
+    let _ = which;
+    folder.file.sync_all()
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -3219,6 +3236,55 @@ mod tests {
             kept.iter().any(|bytes| bytes == b"written during the swap"),
             "the displaced file must be kept"
         );
+    }
+
+    #[test]
+    fn cr262_4981782584_a_failed_sync_after_the_backup_swap_keeps_the_displaced_file() {
+        // Each of the two folder syncs after the swap fails once in turn.
+        for which in [0_u8, 1] {
+            let temp = tempfile::tempdir().unwrap();
+            let library = temp.path().join("Commonplace");
+            let cache = temp.path().join("cache");
+            let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+            let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+            let staged = stage(&library, &pdf);
+            let (key, media, _) = saved(
+                brain
+                    .import_media_staged(
+                        MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                        &staged,
+                        false,
+                    )
+                    .unwrap(),
+            );
+            drop(staged);
+            let backup = library.join(backup_path(&media.sha256));
+            fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+            fs::remove_file(&backup).unwrap();
+            fs::write(&backup, b"corrupted").unwrap();
+            // Another process replaces files/<sha256> after the recheck, and a
+            // folder sync fails once the swap has happened.
+            let late = backup.clone();
+            BEFORE_BACKUP_SWAP.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    fs::remove_file(&late).unwrap();
+                    fs::write(&late, b"written during the swap").unwrap();
+                }));
+            });
+            FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(Some(which)));
+            let replacement = stage(&library, &pdf);
+            let result = brain.restore_media(key, &media.sha256, Some(&replacement));
+            FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
+            assert!(result.is_err(), "sync {which}: the failed sync is reported");
+            let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect();
+            assert!(
+                kept.iter().any(|bytes| bytes == b"written during the swap"),
+                "sync {which}: the displaced file must be kept"
+            );
+        }
     }
 
     #[test]
