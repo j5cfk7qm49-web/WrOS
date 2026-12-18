@@ -108,21 +108,24 @@ impl TaxonomyView for StaticTaxonomy {
             return BTreeSet::new();
         }
         let mut resolved = BTreeSet::new();
+        let mut visited = BTreeSet::new();
         let mut stack: Vec<TypeId> = self
             .item_types
             .get(&item)
             .into_iter()
             .flatten()
             .copied()
-            .filter(|ty| is_live(*ty))
             .collect();
         while let Some(ty) = stack.pop() {
-            if !resolved.insert(ty) {
+            if !visited.insert(ty) {
                 continue;
+            }
+            if is_live(ty) {
+                resolved.insert(ty);
             }
             if let Some(parents) = self.type_parents.get(&ty) {
                 for &parent in parents {
-                    if is_live(parent) && !resolved.contains(&parent) {
+                    if !visited.contains(&parent) {
                         stack.push(parent);
                     }
                 }
@@ -967,5 +970,40 @@ mod rc36_tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(labels[2].disambiguated, colliding_name);
+    }
+
+    #[test]
+    fn cr265_4972635428_live_ancestor_reachable_through_retired_type() {
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let child = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        }));
+        let retired_mid = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 3,
+            device: 1,
+        }));
+        let live_grand = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 4,
+            device: 1,
+        }));
+
+        let mut taxonomy = StaticTaxonomy::default();
+        taxonomy.set_effective_types(item, [child]);
+        taxonomy.set_type_parents(child, [retired_mid]);
+        taxonomy.set_type_parents(retired_mid, [live_grand]);
+        // Cycle through retired node must still terminate cleanly.
+        taxonomy.set_type_parents(live_grand, [retired_mid]);
+        taxonomy.retire_type(retired_mid);
+
+        let effective = taxonomy.effective_types(item, &|ty| taxonomy.is_type_live(ty));
+        assert_eq!(
+            effective,
+            BTreeSet::from([child, live_grand]),
+            "live grandparent must remain reachable through retired parent"
+        );
     }
 }
