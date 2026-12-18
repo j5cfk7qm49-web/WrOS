@@ -211,6 +211,7 @@ fn export(
         .query_row("SELECT stamp FROM readable_reset", [], |row| row.get(0))
         .optional()?;
     if let Some(reset) = reset {
+        ensure_dir_unchanged(&dir, directory)?;
         for name in dir.list_names()? {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -220,9 +221,11 @@ fn export(
                 .and_then(|stem| stem.parse::<NodeId>().ok())
                 && !is_page(&db, &serde_json::to_string(&id)?)?
             {
+                ensure_dir_unchanged(&dir, directory)?;
                 dir.remove_file(&name)?;
             }
         }
+        ensure_dir_unchanged(&dir, directory)?;
         db.execute("DELETE FROM readable_reset WHERE stamp=?1", [reset])?;
     }
     while !stop.load(Ordering::Relaxed) {
