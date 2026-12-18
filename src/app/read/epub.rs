@@ -530,7 +530,14 @@ impl App {
             return None;
         }
         let block = grimoire_core::epub::reading::block_text(&model.blocks[start.block_index]);
-        let selected = block.get(start.byte_offset..end.byte_offset)?.to_string();
+        // The caret sits on the last selected character, as in a saved capture.
+        use grimoire_core::unicode_segmentation::UnicodeSegmentation;
+        let end_byte = block
+            .get(end.byte_offset..)?
+            .graphemes(true)
+            .next()
+            .map_or(end.byte_offset, |last| end.byte_offset + last.len());
+        let selected = block.get(start.byte_offset..end_byte)?.to_string();
         Some((block, selected))
     }
 
