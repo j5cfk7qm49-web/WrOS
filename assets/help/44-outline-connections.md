@@ -12,13 +12,16 @@ Choose a note and press `c` for **Connections** (or *Edit › Connections*). It
 lists every link and relationship the note has, both ways: `←` marks one that
 points at this note and `→` one that goes from it.
 
-- `Enter` opens the other note. If that note was deleted or hasn't arrived
-  from another device yet, `Enter` shows why and how to get it back instead.
-  Its ID stays on the connection, so nothing is lost.
+- `Enter` opens the other note. If that note was deleted or is still on its way
+  from another device, `Enter` shows why and how to get it back instead. Only a
+  pending creation marks a note as waiting to arrive; a missing note with some
+  other pending edit stays marked missing. Its ID stays on the connection, so
+  nothing is lost.
 - `I` shows the relationship's details: both notes, why you added it, and,
   if two devices changed it at once, both versions.
 - `A` adds a relationship. `Delete` takes one connection away and leaves the
-  notes and any other connections between them alone. `Ctrl-Z` brings it back.
+  notes and any other connections between them alone. `Ctrl-Z` brings it back
+  while keeping concurrent changes made on another device.
 - `@` still adds a plain link from the list, as before.
 
 If a card draft or a PDF or EPUB source editor is open, Connections waits
