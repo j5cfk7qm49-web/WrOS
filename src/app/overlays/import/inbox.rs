@@ -2254,7 +2254,16 @@ mod tests {
             grimoire_core::project::scaffold(dir.path()).unwrap();
             grimoire_core::project::Project::load(dir.path()).unwrap()
         };
-        let mut app = App::new(project).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: Theme::default(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         let state = DropInboxState {
             local_dir: inbox_dir.clone(),
             local_notice: None,
@@ -2318,7 +2327,16 @@ mod tests {
         }
         grimoire_core::project::scaffold(dir.path()).unwrap();
         let project = grimoire_core::project::Project::load(dir.path()).unwrap();
-        let mut app = App::new(project).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: Theme::default(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
 
         // Simulate 51 local files (offsets 0, 50) and 101 Drive files (offsets 0, 50, 100).
         let state = DropInboxState {
@@ -2509,7 +2527,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         grimoire_core::project::scaffold(dir.path()).unwrap();
         let project = grimoire_core::project::Project::load(dir.path()).unwrap();
-        let mut app = App::new(project).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: Theme::default(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         let entry = DropEntry {
             source: DropSource::Local,
             path: dir.path().join("book.pdf"),
@@ -2612,7 +2639,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         grimoire_core::project::scaffold(dir.path()).unwrap();
         let project = grimoire_core::project::Project::load(dir.path()).unwrap();
-        let mut app = App::new(project).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: Theme::default(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         let mk = |name: &str| DropEntry {
             source: DropSource::Local,
             path: dir.path().join(name),
