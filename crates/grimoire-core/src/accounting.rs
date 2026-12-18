@@ -534,6 +534,10 @@ impl Ledger {
                 // (`writer_retired`); a part recovery left in place keeps the
                 // store's check for edits made outside this writer.
             }
+            #[cfg(test)]
+            if !marked.is_empty() {
+                tests::maintenance_attempted();
+            }
         }
         // Share the ledger with other readers and writers, never with a fold or
         // recovery that is moving parts of a day this writer may append to.
@@ -1862,6 +1866,24 @@ impl Totals {
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        static MAINTENANCE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    /// Called by `flush` right after its non-blocking attempt at maintenance.
+    pub(super) fn maintenance_attempted() {
+        MAINTENANCE_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
+    fn on_maintenance_attempt(f: impl FnMut() + 'static) {
+        MAINTENANCE_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+    fn clear_maintenance_hook() {
+        MAINTENANCE_HOOK.with(|h| *h.borrow_mut() = None);
+    }
     use super::*;
     fn time(mono: u64, utc: &str, zone: &str) -> Moment {
         let z: Tz = zone.parse().unwrap();
@@ -3267,21 +3289,28 @@ mod tests {
         // While another process still owns maintenance (and then stops without
         // finishing), the writer keeps its group instead of appending to a part
         // recovery is about to replace.
+        // The owner keeps maintenance until the writer's non-blocking attempt
+        // has run, then lets go while the writer waits for its shared lock.
         let ledger = r.join(".grimoire/writingdeck/ledger");
         let (held, wait) = std::sync::mpsc::channel();
+        let (tried, release) = std::sync::mpsc::channel::<()>();
         let owner = std::thread::spawn(move || {
             let lock = DirLock::acquire(&ledger, true, false).unwrap().unwrap();
             held.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
+            release.recv().unwrap();
             drop(lock);
         });
         wait.recv().unwrap();
+        on_maintenance_attempt(move || {
+            let _ = tried.send(());
+        });
         let t = time(1, "2026-10-20T10:05:00Z", "UTC");
         writer
             .observe(&t, source(), Mode::Revision, count(), vec![])
             .unwrap();
         let refused = writer.flush();
         owner.join().unwrap();
+        clear_maintenance_hook();
         assert!(refused.is_err(), "nothing may be saved into a folding day");
         assert_eq!(writer.pending_count(), 1, "the group is retained");
         assert_eq!(fs::read(day_path.join(&own)).unwrap(), own_before);
