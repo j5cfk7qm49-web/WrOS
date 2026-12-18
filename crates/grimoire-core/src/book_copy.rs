@@ -371,6 +371,15 @@ struct Entry {
     directory: bool,
 }
 
+fn is_sync_identity_path(path: &Path) -> bool {
+    let mut parts = path.components().filter_map(|c| c.as_os_str().to_str());
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(dir), Some(file), None)
+            if dir.eq_ignore_ascii_case(".grimoire") && file.eq_ignore_ascii_case("sync.json")
+    )
+}
+
 fn collect(
     root: &Path,
     skip_state: bool,
@@ -395,7 +404,7 @@ fn collect(
             if skip_state && path == Path::new(".grimoire") {
                 continue;
             }
-            if skip_sync_identity && path == Path::new(".grimoire/sync.json") {
+            if skip_sync_identity && is_sync_identity_path(&path) {
                 continue;
             }
             let kind = entry
@@ -1155,6 +1164,27 @@ mod tests {
         assert_eq!(
             fs::read_to_string(saved.join(".grimoire/sync.json")).unwrap(),
             r#"{"project_id":"local"}"#
+        );
+    }
+
+    #[test]
+    fn cr264_4972250503_identity_free_copy_skips_mixed_case_sync_json() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("Source");
+        let dest = dir.path().join("Dest");
+        put(&source, "scene.md", "hello");
+        put(&source, ".grimoire/Sync.json", r#"{"project_id":"usb"}"#);
+        put(&source, ".Grimoire/SYNC.JSON", r#"{"project_id":"usb2"}"#);
+        copy_book_without_sync_identity(&source, &dest, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert!(dest.join("scene.md").is_file());
+        assert!(
+            !dest.join(".grimoire/Sync.json").exists(),
+            "mixed-case .grimoire/Sync.json must not be copied"
+        );
+        assert!(
+            !dest.join(".Grimoire/SYNC.JSON").exists(),
+            "mixed-case .Grimoire/SYNC.JSON must not be copied"
         );
     }
 }
