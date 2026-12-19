@@ -16898,7 +16898,21 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
 }
 #[test]
 fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
-    let mut d = metric_writer("cr264-sprint-restart", 100, 30);
+    check_sprint_reopen(false);
+}
+
+#[test]
+fn complete_history_at_startup_settles_a_sprint_before_the_first_edit() {
+    check_sprint_reopen(true);
+}
+
+fn check_sprint_reopen(ready: bool) {
+    let tag = if ready {
+        "sprint-ready"
+    } else {
+        "cr264-sprint-restart"
+    };
+    let mut d = metric_writer(tag, 100, 30);
     let clock = metric_clock(&mut d);
     d.typed("first ");
     d.ctrl('s');
@@ -16920,7 +16934,9 @@ fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
     metric_advance(&clock, 1000);
     assert!(d.app.checkpoint_productivity(true));
     assert!(d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
-    // WrOS closes and opens again while history still can't catch up.
+    if ready {
+        fs::remove_file(&archive).unwrap();
+    }
     let reopened = {
         let setup = Setup {
             music: music::Config::default(),
@@ -16935,6 +16951,15 @@ fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
     d.app = reopened;
     d.app.overlay = Overlay::None;
     let clock = metric_clock(&mut d);
+    if ready {
+        assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        d.app.paste("paused ");
+        assert!(d.app.checkpoint_productivity(true));
+        let s = d.app.productivity.sprint.as_ref().unwrap();
+        assert_eq!(s.progress, 2);
+        assert!(!s.metrics_incomplete && !s.held_unsettled);
+        return;
+    }
     metric_advance(&clock, 1000);
     assert!(d.app.checkpoint_productivity(true));
     let s = d.app.productivity.sprint.as_ref().unwrap();
@@ -16952,6 +16977,21 @@ fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
             .unwrap()
             .effective_paused()
     );
+    d.key(KeyCode::Char('b'));
+    metric_field(&mut d, "1");
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .break_timer
+            .is_none()
+    );
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('x'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
     // Once history is back, the two words count, and the sprint resumes.
     fs::remove_file(&archive).unwrap();
     metric_advance(&clock, 1000);

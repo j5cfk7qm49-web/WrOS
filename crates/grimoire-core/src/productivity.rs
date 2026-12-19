@@ -591,6 +591,13 @@ impl Sprint {
         reading: Reading,
         minutes: u64,
     ) -> Result<()> {
+        if self.held_unsettled
+            || (self.is_measured() && !self.effective_paused() && reading == Reading::Held)
+        {
+            bail!(
+                "history is still catching up; wait for the pending words before starting a break"
+            );
+        }
         if self.kind == SprintKind::Break
             || self.break_timer.is_some()
             || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
@@ -638,6 +645,11 @@ impl Sprint {
         if self.break_timer.is_some() {
             let _ = self.skip_break(now);
         }
+        // Direct callers must not leave an unresolvable interval in history.
+        if self.held_unsettled {
+            self.metrics_incomplete = true;
+            self.held_unsettled = false;
+        }
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
     }
@@ -655,14 +667,13 @@ impl Sprint {
     /// whether anything changed.
     pub fn settle_held(&mut self, reading: Reading, session_wrote: bool) -> bool {
         if !self.held_unsettled
-            || self.break_timer.is_some()
             || self.anchor_ms.is_some()
             || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
         {
             return false;
         }
         match reading {
-            Reading::Held => return false,
+            Reading::Held if !session_wrote => return false,
             Reading::Complete(r) if !session_wrote => {
                 let gained = self.segment_start.map_or(0, |b| r.saturating_sub(b));
                 self.progress = self.progress.saturating_add(gained);
@@ -671,7 +682,8 @@ impl Sprint {
                     self.status = SprintStatus::Completed;
                 }
             }
-            Reading::Complete(_) | Reading::Lost => self.metrics_incomplete = true,
+            // Persist ambiguity now. A later restart has a fresh ledger session.
+            Reading::Held | Reading::Complete(_) | Reading::Lost => self.metrics_incomplete = true,
         }
         self.held_unsettled = false;
         true
@@ -1362,6 +1374,17 @@ mod tests {
         assert!(back.settle_held(Reading::Complete(109), true));
         assert_eq!(back.progress, 0);
         assert!(back.metrics_incomplete && !back.held_unsettled);
+        let mut back = reopened(&s);
+        assert!(
+            back.start_break_reading(2, &now(200), Reading::Held, 5)
+                .is_err()
+        );
+        assert!(back.settle_held(Reading::Held, true));
+        let mut again: Sprint =
+            serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert!(!again.settle_held(Reading::Complete(115), false));
+        assert!(again.metrics_incomplete && !again.held_unsettled);
+        assert_eq!(again.progress, 0);
         // A sprint with nothing held saves without the field.
         let plain = Sprint::new(2, SprintKind::Words, 10, &now(0), Some(0), false).unwrap();
         assert!(

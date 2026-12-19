@@ -232,7 +232,13 @@ impl App {
             s.advance_reading(&now, reading);
             // A sprint saved while history was catching up counts those
             // words once a complete reading comes back after a restart.
-            s.settle_held(reading, session_wrote);
+            if s.settle_held(reading, session_wrote)
+                && s.status == SprintStatus::Completed
+                && s.break_timer.is_some()
+            {
+                // Earlier checkpoints could contain a break over pending work.
+                let _ = s.skip_break(&now);
+            }
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();
