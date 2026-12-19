@@ -445,7 +445,7 @@ impl App {
                     Ok(grimoire_core::sync::RollbackOutcome::Restored) => {
                         finish_overlay(self, false);
                         self.msg = format!(
-                            "left both as they were: couldn't move the Drive copy to Trash ({e})"
+                            "put {title} back and kept the merged text in a copy beside it: couldn't move the Drive copy to Trash ({e})"
                         );
                     }
                     Ok(grimoire_core::sync::RollbackOutcome::Unchanged { on_disk }) => {

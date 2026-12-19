@@ -4502,10 +4502,19 @@ fn merge_preserves_both_inputs_through_undo() {
         "failed automatic merge must keep pending for retry"
     );
     assert!(
-        auto_d.app.msg.contains("left both as they were"),
+        auto_d.app.msg.contains("kept the merged text in a copy"),
         "unexpected message: {}",
         auto_d.app.msg
     );
+    // The exchanged-out merge is kept under a conflict-copy name, never deleted.
+    let kept_merge = fs::read_dir(auto_scene.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path != &auto_scene && fs::read_to_string(path).ok().as_deref() == Some(auto_merged)
+        });
+    let kept_merge = kept_merge.expect("the merged text is kept beside the scene");
+    fs::remove_file(&kept_merge).unwrap();
 
     fs::remove_file(&trash_path).unwrap();
     auto_d
