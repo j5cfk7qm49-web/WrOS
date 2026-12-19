@@ -1,6 +1,6 @@
 //! Publish EPUBs and edition updates under the Commonplace writer and backup locks.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -645,14 +645,33 @@ impl PagedBrain {
     /// version of an edition carries its filing. That is what tells a
     /// restored EPUB whose filing was stripped from a legacy one that only
     /// ever had `files/<sha256>`.
-    fn epub_was_filed(&self, hash: &str) -> Result<bool> {
+    fn epub_was_filed(&mut self, hash: &str) -> Result<bool> {
+        let version = self.version_id().ok_or("Cannot read the Library history")?;
+        if let Some((stamp, hashes)) = &self.epub_history
+            && *stamp == version
+        {
+            return Ok(hashes.contains(hash));
+        }
         let history = self.journal.graph_history()?;
-        Ok(history.legacy.values().any(|edit| match &edit.change {
-            Change::CreateWork { edition, .. } | Change::PutEdition { edition, .. } => {
-                filing(edition, hash).is_some()
+        let mut hashes = HashSet::new();
+        for edit in history.legacy.values() {
+            if let Change::CreateWork { edition, .. } | Change::PutEdition { edition, .. } =
+                &edit.change
+                && let Some(map) = edition
+                    .bibliography
+                    .get(EPUB_FILING_FIELD)
+                    .and_then(Value::as_object)
+            {
+                hashes.extend(
+                    map.iter()
+                        .filter(|(_, path)| path.is_string())
+                        .map(|(key, _)| key.clone()),
+                );
             }
-            _ => false,
-        }))
+        }
+        let filed = hashes.contains(hash);
+        self.epub_history = Some((version, hashes));
+        Ok(filed)
     }
 
     fn epub_owner(&self, hash: &str, filed_only: bool) -> Result<Option<(EditionKey, Edition)>> {
@@ -1194,6 +1213,11 @@ fn verify_backup(
     replacement: Option<&File>,
 ) -> Result<Option<File>> {
     let path = backup_path(hash);
+    // Validate the fingerprint before using it in a staging name.
+    let _ = parent(root, &path, false)?;
+    if let Some(kept) = optional_dir(root, DAMAGED)? {
+        super::retry_repair_link(&kept, hash)?;
+    }
     match verify_path(root, &path, media) {
         Err(error) if error.to_string() == Directory::DIFFERS => {
             let Some(replacement) = replacement else {
@@ -1215,20 +1239,11 @@ fn verify_backup(
                     Err(error) => return Err(error.into()),
                 }
             }
-            let mut attempt = 0_u32;
-            let staged_name = loop {
-                let candidate = format!(".{name}.replace.{attempt}");
-                match kept.link(replacement, &candidate) {
-                    Ok(()) => break candidate,
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
-                    Err(error) => return Err(error.into()),
-                }
-            };
+            let staged_name = format!(".{name}.replace.pending");
+            kept.link(replacement, &staged_name)?;
             #[cfg(test)]
             run_test_hook(&AFTER_REPLACEMENT_STAGED);
-            let remove_staged = || {
-                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
-            };
+            let remove_staged = || super::remove_repair_link(&kept, &staged_name);
             // A failed recheck must not leave the hidden staging link behind.
             let current = match folder
                 .open_file(OsStr::new(name))
@@ -1236,18 +1251,18 @@ fn verify_backup(
             {
                 Ok(current) => current,
                 Err(error) => {
-                    remove_staged();
+                    remove_staged()?;
                     return Err(error.into());
                 }
             };
             if current != damaged_inode {
-                remove_staged();
+                remove_staged()?;
                 return Err(OCCUPIED.into());
             }
             #[cfg(test)]
             run_test_hook(&BEFORE_BACKUP_SWAP);
             if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
-                remove_staged();
+                remove_staged()?;
                 return Err(error.into());
             }
             // The staged name now holds whatever `files/<sha256>` held at the
@@ -1267,7 +1282,7 @@ fn verify_backup(
                     }
                 }
             }
-            remove_staged();
+            remove_staged()?;
             sync_after_swap(&folder, 0)?;
             sync_after_swap(&kept, 1)?;
             verify_path(root, &path, media)
@@ -1379,16 +1394,12 @@ fn remove_checked(
 ) -> Result<bool> {
     #[cfg(test)]
     run_test_hook(&BEFORE_DETACH);
-    let mut attempt = 0_u32;
-    let private = loop {
-        let candidate = format!("{DETACH_PREFIX}{attempt}");
-        match folder.rename_unsynced(name, folder, &candidate) {
-            Ok(()) => break candidate,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let private = detach_name(name, inode);
+    match folder.rename_unsynced(name, folder, &private) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
     let removed = settle_detached(root, folder, &private, name, inode)?;
     sync_after_detach(folder)?;
     Ok(removed)
@@ -1438,58 +1449,46 @@ fn sync_after_detach(folder: &Directory<'_>) -> io::Result<()> {
     folder.file.sync_all()
 }
 
-/// A checked removal that stopped before settling its entry leaves it under a
-/// private name the intent doesn't record. Once the moves have been finished
-/// (`committed`) or rolled back, remove such an entry if it is a moved EPUB's
-/// own inode and that inode is at its resulting name; set anything else aside
-/// into `.wros-damaged-epub`, never deleting it.
+// Reconstruct only the private names belonging to this intent. A sibling
+// with the same prefix may be unrelated.
+fn detach_name(name: &str, inode: &Inode) -> String {
+    format!(
+        "{DETACH_PREFIX}{}.{}.{:x}",
+        inode.device,
+        inode.number,
+        Sha256::digest(name.as_bytes())
+    )
+}
+
 fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bool) -> Result<()> {
-    let mut settled = Vec::new();
-    for step in &intent.moves {
-        let kept_path = if committed { &step.after } else { &step.before };
-        if matches_inode(root, kept_path, &step.media, &step.inode)? {
-            settled.push(&step.inode);
-        }
-    }
-    let mut folders = BTreeSet::new();
-    for step in &intent.moves {
-        for path in [&step.before, &step.after] {
-            if let Some((folder, name)) = path.rsplit_once('/') {
-                folders.insert((folder.to_owned(), name.to_owned()));
-            }
-        }
-    }
-    let mut seen = BTreeSet::new();
-    for (folder_path, name) in folders {
-        if !seen.insert(folder_path.clone()) {
-            continue;
-        }
-        let Some((folder, _)) = parent(root, &format!("{folder_path}/{name}"), false)? else {
-            continue;
+    let settle = |path: &str, inode: &Inode| -> Result<()> {
+        let Some((folder, name)) = parent(root, path, false)? else {
+            return Ok(());
         };
-        let leftovers: Vec<String> = fs::read_dir(folder.fd_path())?
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|entry| entry.starts_with(DETACH_PREFIX))
-            .collect();
-        if leftovers.is_empty() {
-            continue;
-        }
-        for private in leftovers {
-            let detached = fs::symlink_metadata(folder.fd_path().join(&private))?;
-            let ours = detached.is_file()
-                && settled
-                    .iter()
-                    .any(|inode| detached.dev() == inode.device && detached.ino() == inode.number);
-            if ours {
+        let private = detach_name(name, inode);
+        match fs::symlink_metadata(folder.fd_path().join(&private)) {
+            Ok(meta)
+                if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number =>
+            {
                 fs::remove_file(folder.fd_path().join(&private))?;
-            } else {
-                // Which name it was detached from isn't recorded; label it
-                // with a name from its folder.
-                set_aside(root, &folder, &private, &name)?;
             }
+            Ok(_) => set_aside(root, &folder, &private, name)?,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
         }
         sync_after_detach(&folder)?;
+        Ok(())
+    };
+    for step in &intent.moves {
+        let kept = if committed { &step.after } else { &step.before };
+        require_inode(root, kept, &step.media, &step.inode)?;
+        settle(&step.before, &step.inode)?;
+        settle(&step.after, &step.inode)?;
+    }
+    if !committed {
+        for link in &intent.links {
+            settle(&link.path, &link.inode)?;
+        }
     }
     Ok(())
 }
@@ -1544,7 +1543,16 @@ fn move_file_with_hook(
     } else {
         holds_inode_file(root, from, &step.media, &step.inode)?
     };
-    let at_target = matches_inode(root, to, &step.media, &step.inode)?;
+    let at_target = match matches_inode(root, to, &step.media, &step.inode) {
+        Err(error) if !forward && source_file.is_some() && is_unrelated(error.as_ref()) => {
+            // Restore the catalogue name only after securing the verified source.
+            let (folder, name) = parent(root, to, false)?.ok_or("Missing EPUB folder")?;
+            set_aside(root, &folder, name, name)?;
+            folder.file.sync_all()?;
+            false
+        }
+        result => result?,
+    };
     before_publish();
     match (source_file, at_target) {
         (None, true) => Ok(()),
@@ -2252,6 +2260,7 @@ mod tests {
         // A symlink also counts as an unrelated occupant, even if it points
         // to the EPUB still at its original name.
         move_file(&root, &intent.moves[0], true).unwrap();
+        fs::write(library.join(&intent.moves[0].before), b"outside").unwrap();
         let occupied = library.join(&intent.moves[1].after);
         fs::remove_file(&occupied).unwrap();
         std::os::unix::fs::symlink("Two.epub", &occupied).unwrap();
@@ -2260,6 +2269,10 @@ mod tests {
         assert!(library.join(&intent.moves[0].before).is_file());
         assert!(!library.join(&intent.moves[0].after).exists());
         assert_eq!(fs::read_link(occupied).unwrap(), Path::new("Two.epub"));
+        assert_eq!(
+            fs::read(library.join(DAMAGED).join("One.epub.0")).unwrap(),
+            b"outside"
+        );
         assert!(!library.join(INTENT).exists());
     }
 
@@ -2326,6 +2339,9 @@ mod tests {
         let backup = backup_path(&staged.media().sha256);
         let (folder, name) = parent(&root, &backup, true).unwrap().unwrap();
         folder.link(&staged.file, name).unwrap();
+        // Keep a link outside the library so the same inode can be published
+        // again for the interrupted rollback below.
+        fs::hard_link(library.join(&backup), temp.path().join("source.epub")).unwrap();
         fs::create_dir_all(library.join("Books/Rao_Mira")).unwrap();
         fs::write(library.join("Books/Rao_Mira/Tide.epub"), b"someone else").unwrap();
         let links = [backup.as_str(), "Books/Rao_Mira/Tide.epub"]
@@ -2346,6 +2362,14 @@ mod tests {
         write_intent(&root, &intent).unwrap();
         brain.reconcile_epub(&root, &intent).unwrap();
         assert!(!library.join(&backup).exists());
+        folder.link(&staged.file, name).unwrap();
+        let private = folder
+            .fd_path()
+            .join(detach_name(name, &intent.links[0].inode));
+        fs::rename(library.join(&backup), &private).unwrap();
+        write_intent(&root, &intent).unwrap();
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert!(!private.exists());
         assert_eq!(
             fs::read(library.join("Books/Rao_Mira/Tide.epub")).unwrap(),
             b"someone else"
@@ -2406,6 +2430,13 @@ mod tests {
         let before = brain.edition(key).unwrap().unwrap();
 
         assert!(brain.open_epub(key, &legacy.sha256).is_ok());
+        assert!(!brain.epub_was_filed(&legacy.sha256).unwrap());
+        let stamp = brain.epub_history.as_ref().unwrap().0.clone();
+        brain
+            .create_work(Place::default(), edition("Another", "Rao"))
+            .unwrap();
+        assert!(!brain.epub_was_filed(&legacy.sha256).unwrap());
+        assert_ne!(stamp, brain.epub_history.as_ref().unwrap().0);
         assert_eq!(
             brain.epub_attachments(key).unwrap()[0].filed_path,
             None,
@@ -2457,6 +2488,7 @@ mod tests {
             .unwrap();
         brain.record_media(key, legacy.clone()).unwrap();
         assert!(brain.open_epub(key, &legacy.sha256).is_ok());
+        assert!(!brain.epub_was_filed(&legacy.sha256).unwrap());
         saved(
             brain
                 .import_epub(
@@ -2466,6 +2498,7 @@ mod tests {
                 )
                 .unwrap(),
         );
+        assert!(brain.epub_was_filed(&legacy.sha256).unwrap());
         assert!(brain.epub_attachments(key).unwrap()[0].filed_path.is_some());
     }
 
@@ -3421,12 +3454,24 @@ mod tests {
         let after_path = library.join(after);
         let orig_inode = Inode::of(&File::open(&before_path).unwrap()).unwrap();
         // A move published its destination, detached the old name and stopped;
-        // an outside file was also left detached in the same folder.
+        // an outside file was also left detached at the other end.
         fs::create_dir_all(after_path.parent().unwrap()).unwrap();
         fs::hard_link(&before_path, &after_path).unwrap();
         let folder = library.join("Books/Rao_Mira");
-        fs::rename(&before_path, folder.join(format!("{DETACH_PREFIX}0"))).unwrap();
-        fs::write(folder.join(format!("{DETACH_PREFIX}1")), b"outside work").unwrap();
+        fs::rename(
+            &before_path,
+            folder.join(detach_name("Tide.epub", &orig_inode)),
+        )
+        .unwrap();
+        fs::write(
+            after_path
+                .parent()
+                .unwrap()
+                .join(detach_name("After.epub", &orig_inode)),
+            b"outside work",
+        )
+        .unwrap();
+        fs::write(folder.join(format!("{DETACH_PREFIX}1")), b"unrelated").unwrap();
         let intent = Intent {
             key,
             before: None,
@@ -3446,7 +3491,11 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with(DETACH_PREFIX))
             .count();
-        assert_eq!(stray, 0, "no private name is left behind");
+        assert_eq!(stray, 1);
+        assert_eq!(
+            fs::read(folder.join(format!("{DETACH_PREFIX}1"))).unwrap(),
+            b"unrelated"
+        );
         assert!(Inode::of(&File::open(&after_path).unwrap()).unwrap() == orig_inode);
         let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
             .unwrap()

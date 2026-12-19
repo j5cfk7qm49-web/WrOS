@@ -373,7 +373,8 @@ impl ReadPdf {
             Some(_) => None,
             None => store
                 .readable_copy_to_check(edition_key, &media.sha256)
-                .map_err(anyhow::Error::msg)?,
+                .ok()
+                .flatten(),
         };
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();

@@ -157,10 +157,10 @@ If the backup link in `files/` is missing while the filed copy under
 recovers the missing link from that filed copy and opens the PDF.
 
 If the filed copy under `Books/` has changed but the copy in `files/` is
-fine, the PDF still opens from `files/`. WrOS tells you the readable copy
-differs and leaves it as it is. When both copies are the same size, WrOS
-compares them while you read, so the note can arrive a moment after the
-PDF opens.
+fine, the PDF still opens from `files/`. WrOS leaves the readable copy
+alone and tells you if its size differs. For copies of the same size,
+**Read** in Library compares them in the background, so a notice can
+arrive after the PDF opens. **Open source** skips that comparison.
 
 If both copies are gone, Read says the PDF's stored file is missing and
 opens nothing. In Outline, **Open source** says the source is unresolved

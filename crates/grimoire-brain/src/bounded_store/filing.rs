@@ -32,7 +32,7 @@ const OCCUPIED: &str = "A Library path is occupied by an unrelated file";
 pub const MISSING_ATTACHMENT: &str = "The stored attachment is missing";
 /// A filed PDF or audio file whose readable copy has the wrong size still
 /// opens from its verified `files/` copy. The readable copy is left alone.
-pub const READABLE_COPY_DIFFERS: &str = "The readable copy under Books or Audio differs from the saved file. WrOS opened the saved copy and left the readable one as it is.";
+pub const READABLE_COPY_DIFFERS: &str = "The readable copy under Books or Audio differs from the saved file. WrOS left the readable copy unchanged.";
 
 #[derive(Clone)]
 pub enum MediaDestination {
@@ -1374,8 +1374,17 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
 }
 
 fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+    Ok(held_file(root, path, media, inode)?.is_some())
+}
+
+fn held_file(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    inode: &Inode,
+) -> Result<Option<File>> {
     let Some((folder, name)) = parent(root, path, false)? else {
-        return Ok(false);
+        return Ok(None);
     };
     match fs::symlink_metadata(folder.fd_path().join(name)) {
         Ok(metadata)
@@ -1383,15 +1392,17 @@ fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -
                 || metadata.dev() != inode.device
                 || metadata.ino() != inode.number =>
         {
-            return Ok(false);
+            return Ok(None);
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
-    match matches_inode(root, path, media, inode) {
-        Err(error) if is_unrelated(error.as_ref()) => Ok(false),
-        other => other,
+    match verify_path(root, path, media) {
+        Ok(Some(file)) if Inode::of(&file)? == *inode => Ok(Some(file)),
+        Ok(_) => Ok(None),
+        Err(error) if is_unrelated(error.as_ref()) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1407,6 +1418,11 @@ fn verify_backup(
     replacement: Option<&File>,
 ) -> Result<Option<File>> {
     let path = backup_path(hash);
+    // Validate the fingerprint before using it in a staging name.
+    let _ = parent(root, &path, false)?;
+    if let Some(kept) = optional_dir(root, DAMAGED)? {
+        super::retry_repair_link(&kept, hash)?;
+    }
     match verify_path(root, &path, media) {
         Err(error) if error.to_string() == Directory::DIFFERS => {
             let Some(replacement) = replacement else {
@@ -1426,20 +1442,11 @@ fn verify_backup(
                     Err(error) => return Err(error.into()),
                 }
             }
-            let mut attempt = 0_u32;
-            let staged_name = loop {
-                let candidate = format!(".{name}.replace.{attempt}");
-                match kept.link(replacement, &candidate) {
-                    Ok(()) => break candidate,
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
-                    Err(error) => return Err(error.into()),
-                }
-            };
+            let staged_name = format!(".{name}.replace.pending");
+            kept.link(replacement, &staged_name)?;
             #[cfg(test)]
             run_test_hook(&AFTER_REPLACEMENT_STAGED);
-            let remove_staged = || {
-                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
-            };
+            let remove_staged = || super::remove_repair_link(&kept, &staged_name);
             // A failed recheck must not leave the hidden staging link behind.
             let current = match folder
                 .open_file(OsStr::new(name))
@@ -1447,18 +1454,18 @@ fn verify_backup(
             {
                 Ok(current) => current,
                 Err(error) => {
-                    remove_staged();
+                    remove_staged()?;
                     return Err(error.into());
                 }
             };
             if current != damaged_inode {
-                remove_staged();
+                remove_staged()?;
                 return Err(OCCUPIED.into());
             }
             #[cfg(test)]
             run_test_hook(&BEFORE_BACKUP_SWAP);
             if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
-                remove_staged();
+                remove_staged()?;
                 return Err(error.into());
             }
             // The staged name now holds whatever `files/<sha256>` held at the
@@ -1478,7 +1485,7 @@ fn verify_backup(
                     }
                 }
             }
-            remove_staged();
+            remove_staged()?;
             sync_after_swap(&folder, 0)?;
             sync_after_swap(&kept, 1)?;
             verify_path(root, &path, media)
@@ -1559,22 +1566,87 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     } else {
         (&step.after, &step.before)
     };
-    let at_source = if forward {
-        matches_inode(root, from, &step.media, &step.inode)?
-    } else {
-        holds_inode(root, from, &step.media, &step.inode)?
-    };
-    let at_target = matches_inode(root, to, &step.media, &step.inode)?;
-    match (at_source, at_target) {
-        (false, true) => Ok(()),
-        (true, false) => {
-            let (source, before) = parent(root, from, false)?.ok_or("Missing Library folder")?;
-            let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
-            source.rename(before, &destination, after)?;
-            Ok(())
+    let source = held_file(root, from, &step.media, &step.inode)?;
+    match matches_inode(root, to, &step.media, &step.inode) {
+        Ok(true) => {}
+        Err(error) if !forward && source.is_some() && is_unrelated(error.as_ref()) => {
+            let (folder, name) = parent(root, to, false)?.ok_or("Missing Library folder")?;
+            keep_replacement(root, &folder, name, &step.media.sha256)?;
+            folder.link(source.as_ref().ok_or(OCCUPIED)?, name)?;
         }
-        _ => Err("A Library rename conflicts with an outside change in Commonplace".into()),
+        Err(error) => return Err(error),
+        Ok(false) => {
+            let file = source.as_ref().ok_or(OCCUPIED)?;
+            let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
+            destination.link(file, after)?;
+        }
     }
+    require_inode(root, to, &step.media, &step.inode)?;
+    for path in [from, to] {
+        if let Some((folder, name)) = parent(root, path, false)? {
+            let private = media_detach(name, &step.inode);
+            settle_media_detach(root, &folder, &private, name, step)?;
+            if path == from && holds_inode(root, from, &step.media, &step.inode)? {
+                folder.rename_unsynced(name, &folder, &private)?;
+                settle_media_detach(root, &folder, &private, name, step)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn media_detach(name: &str, inode: &Inode) -> String {
+    format!(
+        ".wros-media-detach.{}.{}.{:x}",
+        inode.device,
+        inode.number,
+        Sha256::digest(name.as_bytes())
+    )
+}
+
+fn keep_replacement(
+    root: &Directory<'_>,
+    folder: &Directory<'_>,
+    name: &str,
+    hash: &str,
+) -> Result<()> {
+    let kept = root.child(OsStr::new(DAMAGED), true)?;
+    for n in 0_u32.. {
+        match folder.rename(name, &kept, &format!("{hash}.{n}")) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            result => return Ok(result?),
+        }
+    }
+    unreachable!()
+}
+
+fn settle_media_detach(
+    root: &Directory<'_>,
+    folder: &Directory<'_>,
+    private: &str,
+    name: &str,
+    step: &Move,
+) -> Result<()> {
+    let path = folder.fd_path().join(private);
+    match fs::symlink_metadata(&path) {
+        Ok(meta)
+            if meta.is_file()
+                && meta.dev() == step.inode.device
+                && meta.ino() == step.inode.number =>
+        {
+            fs::remove_file(path)?
+        }
+        Ok(_) => match folder.rename_unsynced(private, folder, name) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                keep_replacement(root, folder, private, &step.media.sha256)?
+            }
+            result => result?,
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    folder.file.sync_all()?;
+    Ok(())
 }
 
 fn fingerprint(edition: &Edition) -> Result<String> {
@@ -1708,6 +1780,41 @@ mod tests {
             } => (key, media, already_attached),
             MediaImport::Duplicate { .. } => panic!("expected saved media"),
         }
+    }
+
+    #[test]
+    fn media_move_replays_both_links_and_preserves_a_late_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "scan.pdf", "sample");
+        let staged = stage(&library, &pdf);
+        let root = Directory::open(&library).unwrap();
+        let step = Move {
+            before: "Books/Rao/Old.pdf".into(),
+            after: "Books/Rao/New.pdf".into(),
+            media: staged.media().clone(),
+            inode: Inode::of(&staged.file).unwrap(),
+        };
+        let (folder, name) = parent(&root, &step.before, true).unwrap().unwrap();
+        folder.link(&staged.file, name).unwrap();
+        folder.link(&staged.file, "New.pdf").unwrap();
+        move_file(&root, &step, false).unwrap();
+        assert!(!library.join(&step.after).exists());
+        move_file(&root, &step, true).unwrap();
+        fs::write(library.join(&step.before), b"outside").unwrap();
+        move_file(&root, &step, true).unwrap();
+        assert_eq!(fs::read(library.join(&step.before)).unwrap(), b"outside");
+        move_file(&root, &step, false).unwrap();
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        let kept = library.join(DAMAGED);
+        let aside = kept.join(format!("{}.0", step.media.sha256));
+        assert_eq!(fs::read(&aside).unwrap(), b"outside");
+        let private = kept.join(format!(".{}.replace.pending", step.media.sha256));
+        fs::hard_link(&aside, &private).unwrap();
+        verify_backup(&root, &step.media.sha256, &step.media, None).unwrap();
+        assert!(!private.exists());
+        assert_eq!(fs::read(aside).unwrap(), b"outside");
     }
 
     #[test]

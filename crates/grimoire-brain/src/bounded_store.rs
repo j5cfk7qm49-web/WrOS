@@ -82,8 +82,57 @@ pub struct PagedBrain {
     readable: Option<ReadableWorker>,
     readable_started: bool,
     graph: Option<placements::GraphCache>,
+    #[cfg(target_os = "linux")]
+    epub_history: Option<(String, std::collections::HashSet<String>)>,
     #[cfg(feature = "qualification")]
     view_file: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+fn remove_repair_link(
+    kept: &crate::library::epub::Directory<'_>,
+    name: &str,
+) -> std::io::Result<()> {
+    match std::fs::remove_file(kept.fd_path().join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// After an interrupted exchange the staging name may hold the only copy
+// of an outside replacement. Preserve it before retrying cleanup.
+#[cfg(target_os = "linux")]
+fn retry_repair_link(
+    kept: &crate::library::epub::Directory<'_>,
+    hash: &str,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let name = format!(".{hash}.replace.pending");
+    let pending = match std::fs::symlink_metadata(kept.fd_path().join(&name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in std::fs::read_dir(kept.fd_path())? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("{hash}."))
+        {
+            let saved = std::fs::symlink_metadata(entry.path())?;
+            if saved.dev() == pending.dev() && saved.ino() == pending.ino() {
+                remove_repair_link(kept, &name)?;
+                return kept.file.sync_all();
+            }
+        }
+    }
+    for n in 0_u32.. {
+        match kept.rename(&name, kept, &format!("{hash}.{n}")) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => return result,
+        }
+    }
+    unreachable!()
 }
 
 impl PagedBrain {
@@ -126,6 +175,8 @@ impl PagedBrain {
             readable: None,
             readable_started: false,
             graph: None,
+            #[cfg(target_os = "linux")]
+            epub_history: None,
             #[cfg(feature = "qualification")]
             view_file: view_file.to_owned(),
         })
