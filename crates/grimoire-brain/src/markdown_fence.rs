@@ -1,12 +1,27 @@
 //! CommonMark fenced code block detection backed by `pulldown-cmark`.
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The closing fence to append so `body` does not end inside an open fenced
 /// code block, or `None` when it doesn't. CommonMark rules via `pulldown-cmark`.
+///
+/// Only a fence outside any block quote or list item counts: one inside a
+/// container closes with the container, and a fence appended at the left
+/// margin would instead open a new block that swallows what follows.
 pub(crate) fn unclosed_fence(body: &str) -> Option<String> {
     let mut last_unclosed: Option<String> = None;
+    let mut containers = 0usize;
     for (event, range) in Parser::new_ext(body, Options::empty()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::Item) => containers += 1,
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) => {
+                containers = containers.saturating_sub(1);
+            }
+            _ => {}
+        }
+        if containers > 0 {
+            continue;
+        }
         if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) = event {
             if range.end != body.len() {
                 continue;
@@ -77,11 +92,11 @@ mod tests {
 
     #[test]
     fn unclosed_fences_return_matching_closing_fence() {
-        assert_eq!(unclosed_fence("```rust\nlet x = 1;").as_deref(), Some("```"));
         assert_eq!(
-            unclosed_fence("````\n```\nnested").as_deref(),
-            Some("````")
+            unclosed_fence("```rust\nlet x = 1;").as_deref(),
+            Some("```")
         );
+        assert_eq!(unclosed_fence("````\n```\nnested").as_deref(), Some("````"));
         assert_eq!(unclosed_fence("~~~~\ntilde").as_deref(), Some("~~~~"));
         assert_eq!(unclosed_fence("```").as_deref(), Some("```"));
     }
@@ -132,6 +147,17 @@ mod tests {
     fn cr264_4979578289_malformed_tag_does_not_suppress_fence_repair() {
         assert_eq!(
             unclosed_fence("<x a=\"b\"c>\n```\ncode").as_deref(),
+            Some("```")
+        );
+    }
+
+    #[test]
+    fn a_fence_inside_a_block_quote_or_list_item_is_left_to_its_container() {
+        assert_eq!(unclosed_fence("> ```\n> a\n"), None);
+        assert_eq!(unclosed_fence("- ```\n  a\n"), None);
+        assert_eq!(unclosed_fence("```\na\n```\n\n> ```\n> b\n"), None);
+        assert_eq!(
+            unclosed_fence("> quoted\n\n```\ncode").as_deref(),
             Some("```")
         );
     }
