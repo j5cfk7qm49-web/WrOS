@@ -5,7 +5,7 @@ use chrono::{Datelike, Duration as CivilDuration, Months};
 use grimoire_core::{
     accounting::Mode as WorkMode,
     challenges::{Category, Evidence},
-    productivity::{Schedule, SprintKind},
+    productivity::{Reading, Schedule, SprintKind},
 };
 use std::collections::BTreeSet;
 
@@ -244,7 +244,9 @@ impl App {
                             let schedule = Schedule::november(year)?;
                             let start = grimoire_core::journal::date(&schedule.start)?;
                             self.productivity.update(|s| {
-                                if let Some(old)=s.schedule.take(){if s.schedule_history.len()>=120{bail!("120 earlier calendars retained; archive explicitly before replacing");}s.schedule_history.push(old);}
+                                if let Some(old) = s.schedule.take() {
+                                    s.schedule_history.push(old);
+                                }
                                 s.schedule = Some(schedule);
                                 Ok(())
                             })?;
@@ -333,6 +335,9 @@ impl App {
                             sprint.mode,
                             sprint.include_footnotes,
                         );
+                        // Pause and stop keep the baseline while history is
+                        // only temporarily incomplete; resume needs a reading.
+                        let held = self.sprint_reading();
                         if key == Key::Char('p')
                             && self
                                 .productivity
@@ -345,19 +350,40 @@ impl App {
                                 "enable operation tracking before resuming a no-editing experiment"
                             );
                         }
+                        // Words written before a pause or stop can only be
+                        // settled from a complete reading. While history is
+                        // catching up, a running word count waits rather
+                        // than drop them. Timers and breaks count time, and
+                        // a paused sprint has nothing left to settle.
+                        let settles = matches!(key, Key::Char('x') | Key::Char('p'))
+                            && self.productivity.sprint.as_ref().is_some_and(|s| {
+                                s.break_timer.is_none()
+                                    && matches!(
+                                        s.kind,
+                                        SprintKind::Words
+                                            | SprintKind::Revision
+                                            | SprintKind::Challenge
+                                    )
+                                    && !s.effective_paused()
+                            });
+                        if settles && held == Reading::Held {
+                            bail!(
+                                "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try again in a moment"
+                            );
+                        }
                         let sprint = self
                             .productivity
                             .sprint
                             .as_mut()
                             .context("Current sprint unavailable")?;
                         if key == Key::Char('x') {
-                            sprint.stop(&now, reading);
+                            sprint.stop_reading(&now, held);
                         } else if key == Key::Char('k') {
                             sprint.skip_break(&now)?;
                         } else if sprint.effective_paused() {
                             sprint.resume(&now, reading)?;
                         } else {
-                            sprint.pause(&now, reading);
+                            sprint.pause_reading(&now, held);
                         }
                         self.productivity.activity.pause();
                         self.productivity.update(|_| Ok(()))?;

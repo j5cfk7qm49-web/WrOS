@@ -80,6 +80,15 @@ impl App {
             {
                 "read-an-epub"
             }
+            // An open Commonplace Markdown export prompt opens Outline notes help.
+            Overlay::None if self.commonplace.markdown_export_modal_open() => "outline-notes",
+            // An open EPUB note edit form on Outline opens EPUB help.
+            #[cfg(target_os = "linux")]
+            Overlay::None
+                if self.outline_actions_available() && self.commonplace.epub_edit_open() =>
+            {
+                "read-an-epub"
+            }
             // A connections, schema or query panel has its own topic.
             Overlay::None if self.outline_panel_open() => "outline-connections",
             // The Outline and Study share the Outline notes topic.

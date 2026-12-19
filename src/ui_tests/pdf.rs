@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub(super) static PDF_UI_TEST: Mutex<()> = Mutex::new(());
+pub(super) static PDF_UI_TEST: &Mutex<()> = &crate::pdf_reader::PDF_TEST_LOCK;
 
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::library::{Edition, bibliography_for_work};

@@ -479,7 +479,6 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     desk.key(KeyCode::Enter);
     wait_for_msg_or_screen(&mut desk, "candidate");
 
-    let baseline_refs = Arc::strong_count(&fetch);
     // Open candidates list (C)
     desk.key(KeyCode::Char('c'));
     desk.draw();
@@ -535,16 +534,9 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     finished_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("Open Library author fetch should finish");
-    let wait_start = std::time::Instant::now();
-    while Arc::strong_count(&fetch) > baseline_refs && wait_start.elapsed() < Duration::from_secs(2)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(
-        Arc::strong_count(&fetch),
-        baseline_refs,
-        "stale Open Library resolver thread should finish and send before ticking"
-    );
+    desk.app
+        .wait_retired_review_resolves(Duration::from_secs(2))
+        .expect("stale Open Library resolver thread should finish and send before ticking");
     desk.app.tick_deck();
     desk.draw();
     assert!(

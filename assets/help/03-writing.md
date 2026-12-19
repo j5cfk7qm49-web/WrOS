@@ -36,6 +36,8 @@ In the file, italics are `*stars*` and bold is `**double stars**`, the way Markd
 
 A scene is saved two seconds after you stop typing. The status bar shows `○ saving` while a change waits and a brief `✓ saved` once it's written. If a save ever fails, the words go to recovery and WrOS keeps trying.
 
+Before restoring an earlier version or replacing across the project, WrOS saves a history copy first. If it can't save that copy, it cancels the change and leaves your scenes untouched.
+
 ## Useful while writing
 
 - `Ctrl-D` focus mode: just the prose.

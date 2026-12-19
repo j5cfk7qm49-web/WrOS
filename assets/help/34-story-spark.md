@@ -20,7 +20,7 @@ Recent component IDs are avoided across twelve results. If that exhausts the poo
 
 Daily needs a verified IANA timezone. Its local civil date, original zone, corpus version, filters, seed and component IDs are frozen. Reopening after reboot, DST changes or travel on the same date restores that result. Rerolling it creates a separate exploration; it does not replace the day. A newer corpus never silently regenerates old daily results or favorites; unavailable historical components are reported while references survive.
 
-Metadata contains references, settings and receipts, not copied manuscript prose. Unknown/corrupt/future/conflicting state is preserved; it is not reset over favorites. History retains 128 results, favorites 64, dismissals 128 and export receipts 256. Fixed daily/assignment files are separate; no indefinite archive or power-cut transaction is claimed.
+Metadata contains references, settings and receipts, not copied manuscript prose. Unknown/corrupt/future/conflicting state is preserved; it is not reset over favorites. History keeps 128 results, favorites 64, and dismissals 128. Export receipts have no count cap; the Spark state file is capped at 64 MiB. Fixed daily/assignment files are separate; no indefinite archive or power-cut transaction is claimed.
 
 ## Explicit result actions
 
