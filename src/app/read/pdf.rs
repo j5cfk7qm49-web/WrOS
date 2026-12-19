@@ -116,11 +116,11 @@ impl ReadPdf {
         }
     }
 
-    pub(super) fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+    pub(super) fn poll(&mut self, store: &mut PagedBrain, visible: bool) -> Option<String> {
         if let Some(review) = &mut self.review {
             return review.poll(store);
         }
-        self.book.as_mut()?.poll(store)
+        self.book.as_mut()?.poll_visible(store, visible)
     }
 
     pub(in crate::app) fn open_at_source(
@@ -141,7 +141,7 @@ impl ReadPdf {
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        let mut reader = Reader::open(root, reference.target.edition, media, &data)?;
+        let mut reader = Reader::open(root, reference.target.edition, media, None, &data)?;
         reader.pending_restore = Some(capture::PendingRestore {
             reference: reference.clone(),
         });
@@ -156,12 +156,12 @@ impl ReadPdf {
         store: &mut PagedBrain,
         reattach: capture::ReattachPending,
         file: &Media,
-    ) -> anyhow::Result<()> {
-        self.open(store, reattach.old_reference.target.edition, file)?;
+    ) -> anyhow::Result<Option<&'static str>> {
+        let note = self.open(store, reattach.old_reference.target.edition, file)?;
         if let Some(book) = &mut self.book {
             book.reattach = Some(reattach);
         }
-        Ok(())
+        Ok(note)
     }
 
     pub(in crate::app) fn refresh_marks(&mut self, store: &mut PagedBrain) {
@@ -322,6 +322,7 @@ impl ReadPdf {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,
@@ -356,21 +357,32 @@ impl ReadPdf {
         store: &mut PagedBrain,
         edition: EditionKey,
         file: &Media,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<&'static str>> {
         let edition_key = edition;
         let edition = store.edition(edition_key).map_err(anyhow::Error::msg)?;
         let media = edition
             .and_then(|edition| edition.files.into_iter().find(|media| media == file))
             .context("This PDF is no longer attached")?;
-        store
-            .ensure_media_available(edition_key, &media.sha256)
-            .map_err(anyhow::Error::msg)?;
+        let note = match store.ensure_media_available(edition_key, &media.sha256) {
+            Ok(note) => note,
+            Err(err) if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT => {
+                anyhow::bail!("The PDF's stored file is missing.");
+            }
+            Err(err) => return Err(anyhow::Error::msg(err)),
+        };
+        let readable = match note {
+            Some(_) => None,
+            None => store
+                .readable_copy_to_check(edition_key, &media.sha256)
+                .ok()
+                .flatten(),
+        };
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        self.book = Some(Reader::open(root, edition_key, media, &data)?);
-        Ok(())
+        self.book = Some(Reader::open(root, edition_key, media, readable, &data)?);
+        Ok(note)
     }
 
     pub(super) fn draw(
@@ -842,10 +854,11 @@ impl App {
     }
 }
 
-fn open_notice(result: anyhow::Result<()>) -> String {
-    result
-        .err()
-        .map_or_else(String::new, |error| format!("Could not open PDF · {error}"))
+fn open_notice(result: anyhow::Result<Option<&'static str>>) -> String {
+    match result {
+        Ok(note) => note.unwrap_or_default().into(),
+        Err(error) => format!("Could not open PDF · {error}"),
+    }
 }
 
 enum ReaderAction {
@@ -876,6 +889,7 @@ struct Reader {
     marks: Vec<IndexedPdfReference>,
     pending_restore: Option<capture::PendingRestore>,
     reattach: Option<capture::ReattachPending>,
+    pending_copy_notice: Option<&'static str>,
     restored_notice: Option<String>,
     restored_quote: Option<String>,
     scan: Option<Arc<AtomicBool>>,
@@ -908,11 +922,17 @@ enum Panel {
 }
 
 impl Reader {
-    fn open(root: PathBuf, edition: EditionKey, media: Media, data: &Path) -> anyhow::Result<Self> {
+    fn open(
+        root: PathBuf,
+        edition: EditionKey,
+        media: Media,
+        readable: Option<String>,
+        data: &Path,
+    ) -> anyhow::Result<Self> {
         let path = Record::path(data, &media.sha256).context("Invalid stored PDF identity")?;
         let record = Record::load(&path, media.sha256.clone());
         let title = media.name.clone();
-        let worker = Some(Worker::start(root, media.clone())?);
+        let worker = Some(Worker::start(root, media.clone(), readable)?);
         let view_mode = record.graphical_view.unwrap_or(ViewMode::Original);
         Ok(Self {
             edition,
@@ -932,6 +952,7 @@ impl Reader {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,
@@ -1163,6 +1184,14 @@ impl Reader {
         self.jump_to_hit(next);
     }
 
+    fn poll_visible(&mut self, store: &mut PagedBrain, visible: bool) -> Option<String> {
+        let notice = self.poll(store);
+        if visible && notice.is_none() && self.error.is_none() {
+            return self.pending_copy_notice.take().map(String::from);
+        }
+        notice
+    }
+
     fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
         if self.marks_page != Some(self.target) && self.count.is_some() {
             self.refresh_marks(store);
@@ -1357,6 +1386,7 @@ impl Reader {
                     self.fail_worker(error);
                     break;
                 }
+                Event::Notice(message) => self.pending_copy_notice = Some(message),
             }
         }
         self.flush_pending_jobs();
@@ -2373,6 +2403,33 @@ mod tests {
     }
 
     #[test]
+    fn cr262_4968535290_a_background_notice_reaches_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .unwrap();
+        let (mut reader, _jobs, events) = reader_with_mock_worker(dir.path(), edition);
+        events
+            .send(Event::Notice(
+                grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
+            ))
+            .unwrap();
+        assert_eq!(reader.poll_visible(&mut store, false), None);
+        assert!(reader.pending_copy_notice.is_some());
+        assert_eq!(
+            reader.poll_visible(&mut store, true).as_deref(),
+            Some(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS)
+        );
+        assert_eq!(reader.poll_visible(&mut store, true), None);
+    }
+
+    #[test]
     fn cr261_review_end_caret_stays_in_a_one_row_pane() {
         let dir = tempfile::tempdir().unwrap();
         let mut store =
@@ -2468,6 +2525,7 @@ mod tests {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,

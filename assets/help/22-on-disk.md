@@ -56,9 +56,20 @@ EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
 Go back to rc35 can still use the attachment. Readable filenames can be
-restored from those verified bytes. If that second name holds damaged bytes,
+restored from those verified bytes. Opening a book does this by itself
+when its readable file is simply gone, for example after restoring a
+backup without `Books/`. If the book also lost its record of that name,
+WrOS files it again and picks a free name beside a taken one. If a
+different file sits at the recorded name, opening says so and leaves that
+file alone. **Find the EPUB again…** then puts the book back under a free
+name. An EPUB added before readable filenames existed stays
+under its `files/` name when you open it. Add it again to give it a
+readable name. If that second name holds damaged bytes,
 choosing the original EPUB again repairs it, and the damaged copy is kept in
 `.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If renaming a book was cut short just as another file took its old name,
+check the old name first. If WrOS had to put the book back there or
+found the other file under a temporary name, look in `.wros-damaged-epub/`.
 If both names are missing, choosing the original restores them when they
 are free. If the two names point to separate copies, move the readable
 copy aside and try the repair again.
@@ -78,6 +89,8 @@ author, title, year, or label previews the updated filenames before saving.
 Earlier hash-only PDF and audio attachments still open as before and can be
 filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
+If a PDF or audio rename was interrupted and another file took the old
+name, check that name and then `.wros-damaged-media/` for the other file.
 
 If a PDF's `files/` backup link goes missing while its filed copy in
 `Books/<Author>/<Title>.pdf` is still intact, opening the source recreates

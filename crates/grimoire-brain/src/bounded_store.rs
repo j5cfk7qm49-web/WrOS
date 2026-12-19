@@ -40,7 +40,10 @@ mod study;
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
 #[cfg(target_os = "linux")]
-pub use filing::{FiledAttachment, FilingPaths, MediaDestination, MediaImport};
+pub use filing::{
+    FiledAttachment, FilingPaths, MISSING_ATTACHMENT, MediaDestination, MediaImport,
+    READABLE_COPY_DIFFERS,
+};
 
 pub use crate::epub_reference::IndexedEpubReference as EpubReferenceRow;
 pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
@@ -79,8 +82,68 @@ pub struct PagedBrain {
     readable: Option<ReadableWorker>,
     readable_started: bool,
     graph: Option<placements::GraphCache>,
+    #[cfg(target_os = "linux")]
+    epub_history: Option<(String, std::collections::HashSet<String>)>,
     #[cfg(feature = "qualification")]
     view_file: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+fn remove_repair_link(
+    kept: &crate::library::epub::Directory<'_>,
+    name: &str,
+) -> std::io::Result<()> {
+    match std::fs::remove_file(kept.fd_path().join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// After an interrupted exchange the staging name may hold the only copy
+// of an outside replacement. Preserve it before retrying cleanup.
+#[cfg(target_os = "linux")]
+fn retry_repair_link(
+    root: &crate::library::epub::Directory<'_>,
+    kept: &crate::library::epub::Directory<'_>,
+    hash: &str,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let name = format!(".{hash}.replace.pending");
+    let pending = match std::fs::symlink_metadata(kept.fd_path().join(&name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    // Even if the replacement now verifies, the exchange may not have
+    // reached disk. Keep the staging name until both sides are durable.
+    match root.child(std::ffi::OsStr::new("files"), false) {
+        Ok(files) => files.file.sync_all()?,
+        // A restore can omit the whole directory. Preserve the displaced
+        // entry and let normal backup verification report the missing copy.
+        Err(e) if e.kind() == ErrorKind::NotFound => root.file.sync_all()?,
+        Err(e) => return Err(e),
+    }
+    kept.file.sync_all()?;
+    for entry in std::fs::read_dir(kept.fd_path())? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("{hash}."))
+        {
+            let saved = std::fs::symlink_metadata(entry.path())?;
+            if saved.dev() == pending.dev() && saved.ino() == pending.ino() {
+                remove_repair_link(kept, &name)?;
+                return kept.file.sync_all();
+            }
+        }
+    }
+    for n in 0_u32.. {
+        match kept.rename(&name, kept, &format!("{hash}.{n}")) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => return result,
+        }
+    }
+    unreachable!()
 }
 
 impl PagedBrain {
@@ -102,8 +165,43 @@ impl PagedBrain {
         brain.recover_epub_publication()?;
         #[cfg(target_os = "linux")]
         brain.recover_media_publication()?;
+        #[cfg(target_os = "linux")]
+        brain.recover_repair_links(library)?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recover_repair_links(&self, library: &Path) -> Result<()> {
+        let root = crate::library::epub::Directory::open(library)?;
+        for folder in [epub::DAMAGED, filing::DAMAGED] {
+            // Never follow a substitute link or treat a regular file as a
+            // recovery directory. Neither can contain a local marker.
+            match fs::symlink_metadata(root.fd_path().join(folder)) {
+                Ok(meta) if !meta.is_dir() => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
+            let kept = match root.child(std::ffi::OsStr::new(folder), false) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            for entry in fs::read_dir(kept.fd_path())? {
+                let name = entry?.file_name();
+                if let Some(hash) = name
+                    .to_str()
+                    .and_then(|n| n.strip_prefix('.'))
+                    .and_then(|n| n.strip_suffix(".replace.pending"))
+                    && hash.len() == 64
+                    && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    let _guard = self.journal.lock_library_publication()?;
+                    retry_repair_link(&root, &kept, hash)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
@@ -123,6 +221,8 @@ impl PagedBrain {
             readable: None,
             readable_started: false,
             graph: None,
+            #[cfg(target_os = "linux")]
+            epub_history: None,
             #[cfg(feature = "qualification")]
             view_file: view_file.to_owned(),
         })

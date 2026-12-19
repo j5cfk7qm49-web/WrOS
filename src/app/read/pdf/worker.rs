@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use grimoire_brain::library::{Media, open_hashed_media};
+use grimoire_brain::library::{Media, open_hashed_media, readable_copy_matches};
 
 use crate::pdf_reader::{
     Error, Failure, FittedText, Glyph, MAX_FILE_BYTES, MAX_SEARCH_HITS, PageFacts, PageTextLayer,
@@ -47,6 +47,8 @@ pub(super) enum Event {
         failed_pages: u32,
     },
     Failed(String),
+    /// Something to tell the reader that does not stop the PDF opening.
+    Notice(&'static str),
 }
 
 pub(super) struct Worker {
@@ -99,10 +101,30 @@ impl ActiveSearch {
 }
 
 impl Worker {
-    pub fn start(root: PathBuf, media: Media) -> std::io::Result<Self> {
+    /// Opens `media` from its backup under `root`. When `readable` names a
+    /// separate readable copy of the right size, a second background thread
+    /// hashes it and sends [`Event::Notice`] if its bytes differ, so a damaged
+    /// copy is reported without hashing on the desk thread or delaying pages.
+    pub fn start(root: PathBuf, media: Media, readable: Option<String>) -> std::io::Result<Self> {
         let (jobs, requests) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
         let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
+        if let Some(path) = readable {
+            let (root, media, replies) = (root.clone(), media.clone(), replies.clone());
+            let stop = Arc::clone(&closed);
+            std::thread::Builder::new()
+                .name("PDF readable copy check".into())
+                .spawn(move || {
+                    let cancelled = || stop.load(Ordering::Relaxed);
+                    if let Ok(false) = readable_copy_matches(&root, &path, &media, cancelled)
+                        && !stop.load(Ordering::Relaxed)
+                    {
+                        let _ = replies.send(Event::Notice(
+                            grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
+                        ));
+                    }
+                })?;
+        }
         let stop = Arc::clone(&closed);
         std::thread::Builder::new()
             .name("PDF reader".into())

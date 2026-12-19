@@ -2,10 +2,11 @@
 //! recovery for PDF, audio, and mixed-format Library editions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::ffi::{CString, OsStr};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirEntryExt, MetadataExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use grimoire_core::epub_names::{self, AuthorName, collision_key};
@@ -25,9 +26,13 @@ use crate::library::{
 };
 
 const INTENT: &str = ".wros-media-publication-v1";
-const DAMAGED: &str = ".wros-damaged-media";
+pub(super) const DAMAGED: &str = ".wros-damaged-media";
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "A Library path is occupied by an unrelated file";
+pub const MISSING_ATTACHMENT: &str = "The stored attachment is missing";
+/// A filed PDF or audio file whose readable copy has the wrong size still
+/// opens from its verified `files/` copy. The readable copy is left alone.
+pub const READABLE_COPY_DIFFERS: &str = "The readable copy under Books or Audio differs from the saved file. WrOS left the readable copy unchanged.";
 
 #[derive(Clone)]
 pub enum MediaDestination {
@@ -158,6 +163,7 @@ impl PagedBrain {
         hash: &str,
         cancelled: impl Fn() -> bool,
     ) -> Result<File> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -173,13 +179,13 @@ impl PagedBrain {
             None if path != backup => {
                 let _guard = self.journal.lock_library_publication()?;
                 let file = verify_path_until(&root, &backup, &attachment.media, &cancelled)?
-                    .ok_or("The stored attachment is missing")?;
+                    .ok_or(MISSING_ATTACHMENT)?;
                 let (folder, name) =
                     parent(&root, path, true)?.ok_or("Missing Library media folder")?;
                 folder.link(&file, name)?;
                 file
             }
-            None => return Err("The stored attachment is missing".into()),
+            None => return Err(MISSING_ATTACHMENT.into()),
         };
         if attachment.filed_path.is_none()
             && attachment.media.kind != MediaKind::Epub
@@ -200,10 +206,17 @@ impl PagedBrain {
 
     /// Ensure both the readable link (if filed) and the `files/<sha256>`
     /// compatibility link exist before opening a PDF through the background
-    /// worker. Intact links are not hashed on the desk thread: content
-    /// verification runs in the cancellable open path, while any missing link
-    /// is verified before a repair link is published.
-    pub fn ensure_media_available(&mut self, key: EditionKey, hash: &str) -> Result<()> {
+    /// worker. Existing links are never hashed on the desk thread: the worker
+    /// verifies `files/<sha256>` in its cancellable open, and only a missing
+    /// link is verified before a repair link is published, so a repair never
+    /// points at damaged bytes. A readable copy of the wrong size is reported
+    /// with [`READABLE_COPY_DIFFERS`] while the reader opens the backup.
+    pub fn ensure_media_available(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<Option<&'static str>> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -213,34 +226,80 @@ impl PagedBrain {
         let root_path = self.library_root()?.to_owned();
         let root = Directory::open(&root_path)?;
         let backup = backup_path(hash);
-        let has_backup = open_existing(&root, &backup)?.is_some();
+        let backup_file = open_existing(&root, &backup)?;
         if let Some(filed) = attachment.filed_path.as_deref() {
-            let has_filed = open_existing(&root, filed)?.is_some();
-            match (has_backup, has_filed) {
-                (false, true) => {
+            let filed_file = open_existing(&root, filed)?;
+            match (backup_file, filed_file) {
+                (None, Some(_)) => {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
+                            .ok_or(MISSING_ATTACHMENT)?;
                         let (folder, name) =
                             parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
                         folder.link(&readable, name)?;
                     }
                 }
-                (true, false) => {
+                (Some(_), None) => {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
+                            .ok_or(MISSING_ATTACHMENT)?;
                         let (folder, name) =
                             parent(&root, filed, true)?.ok_or("Missing Library media folder")?;
                         folder.link(&stored, name)?;
                     }
                 }
-                _ => {}
+                (Some(backup_file), Some(filed_file)) => {
+                    if backup_file.metadata()?.len() != attachment.media.size {
+                        return Err(Directory::DIFFERS.into());
+                    }
+                    if Inode::of(&backup_file)? != Inode::of(&filed_file)?
+                        && filed_file.metadata()?.len() != attachment.media.size
+                    {
+                        return Ok(Some(READABLE_COPY_DIFFERS));
+                    }
+                }
+                (None, None) => return Err(MISSING_ATTACHMENT.into()),
+            }
+        } else {
+            let backup_file = backup_file.ok_or(MISSING_ATTACHMENT)?;
+            if backup_file.metadata()?.len() != attachment.media.size {
+                return Err(Directory::DIFFERS.into());
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The readable copy that background work should still compare with the
+    /// saved file. A separate copy may have changed size since preflight;
+    /// the worker reports that mismatch too. Nothing is hashed here.
+    pub fn readable_copy_to_check(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<Option<String>> {
+        let Some(attachment) = self
+            .media_attachments(key)?
+            .into_iter()
+            .find(|attachment| attachment.media.sha256 == hash)
+        else {
+            return Ok(None);
+        };
+        let Some(filed) = attachment.filed_path else {
+            return Ok(None);
+        };
+        let root = Directory::open(self.library_root()?)?;
+        let (Some(backup), Some(readable)) = (
+            open_existing(&root, &backup_path(hash))?,
+            open_existing(&root, &filed)?,
+        ) else {
+            return Ok(None);
+        };
+        if Inode::of(&backup)? == Inode::of(&readable)? {
+            return Ok(None);
+        }
+        Ok(Some(filed))
     }
 
     pub fn restore_media(
@@ -249,6 +308,7 @@ impl PagedBrain {
         hash: &str,
         replacement: Option<&StagedMedia>,
     ) -> Result<()> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -266,9 +326,16 @@ impl PagedBrain {
         else {
             let root = Directory::open(self.library_root()?)?;
             let path = backup_path(hash);
-            if verify_backup(&root, hash, &attachment.media, replacement)?.is_none() {
+            let _guard = self.journal.lock_library_publication()?;
+            if verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|staged| &staged.file),
+            )?
+            .is_none()
+            {
                 let file = &replacement.ok_or("Locate the original file")?.file;
-                let _guard = self.journal.lock_library_publication()?;
                 let (folder, name) =
                     parent(&root, &path, true)?.ok_or("Missing Library files folder")?;
                 folder.link(file, name)?;
@@ -279,34 +346,37 @@ impl PagedBrain {
         let root = Directory::open(&root_path)?;
         let path = attachment.filed_path.ok_or("Missing filing path")?;
         let backed = backup_path(hash);
-        let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
-        let readable = match &backup {
-            Some(backup_file) => {
-                verify_same_inode_or_path(&root, &path, &attachment.media, backup_file)
-            }
-            None => verify_path(&root, &path, &attachment.media),
-        };
+        let guard = self.journal.lock_library_publication()?;
+        let readable = verify_path(&root, &path, &attachment.media);
         if let Ok(Some(existing)) = readable {
+            let backup = verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|_| &existing),
+            )?;
             if let Some(backup) = &backup {
                 if Inode::of(&existing)? != Inode::of(backup)? {
                     return Err("The readable file and its backup are separate files. Move the readable copy aside, then try restoring again.".into());
                 }
             } else {
-                let _guard = self.journal.lock_library_publication()?;
-                let existing =
-                    verify_path(&root, &path, &attachment.media)?.ok_or("Missing readable file")?;
                 let (folder, name) =
                     parent(&root, &backed, true)?.ok_or("Missing Library files folder")?;
                 folder.link(&existing, name)?;
             }
             return Ok(());
         }
+        let backup = verify_backup(
+            &root,
+            hash,
+            &attachment.media,
+            replacement.map(|staged| &staged.file),
+        )?;
         let file = backup
             .as_ref()
             .or_else(|| replacement.map(|staged| &staged.file))
             .ok_or("Locate the original file")?;
         if matches!(readable, Ok(None)) {
-            let _guard = self.journal.lock_library_publication()?;
             if backup.is_none() {
                 let (folder, name) =
                     parent(&root, &backed, true)?.ok_or("Missing Library files folder")?;
@@ -346,7 +416,7 @@ impl PagedBrain {
             key: owner,
             edition,
         })?;
-        self.publish_media(
+        self.publish_media_with_guard(
             &root,
             Intent {
                 key: owner,
@@ -357,6 +427,7 @@ impl PagedBrain {
             },
             edit,
             Some(file),
+            &guard,
         )
     }
 
@@ -377,6 +448,7 @@ impl PagedBrain {
         #[cfg(test)] stop_at: Option<PublishCheckpoint>,
         #[cfg(not(test))] _stop_at: Option<()>,
     ) -> Result<MediaImport> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         self.refresh_view()?;
         let media = &staged.media;
@@ -619,6 +691,7 @@ impl PagedBrain {
         updated: &Edition,
         offer_legacy: bool,
     ) -> Result<FilingPaths> {
+        let version = Some(fingerprint(current)?);
         let details_changed = current.title() != updated.title()
             || filing_details(current) != filing_details(updated);
         let has_filed = current.bibliography.contains_key(EPUB_FILING_FIELD)
@@ -630,7 +703,7 @@ impl PagedBrain {
                 .any(|media| is_legacy_filing_candidate(current, media));
         if (!has_filed || !details_changed) && !has_legacy_candidate {
             return Ok(FilingPaths {
-                version: None,
+                version,
                 links: Vec::new(),
                 moves: Vec::new(),
             });
@@ -683,11 +756,6 @@ impl PagedBrain {
                 });
             }
         }
-        let version = if links.is_empty() && moves.is_empty() {
-            None
-        } else {
-            Some(fingerprint(current)?)
-        };
         Ok(FilingPaths {
             version,
             links,
@@ -801,16 +869,55 @@ impl PagedBrain {
         source: Option<&File>,
     ) -> Result<()> {
         let guard = self.journal.lock_library_publication()?;
+        self.publish_media_with_guard(root, intent, edit, source, &guard)
+    }
+
+    fn publish_media_with_guard(
+        &mut self,
+        root: &Directory<'_>,
+        mut intent: Intent,
+        edit: Edit,
+        source: Option<&File>,
+        guard: &crate::storage::LibraryPublication,
+    ) -> Result<()> {
         write_intent(root, &intent)?;
         let result = (|| -> Result<()> {
-            for link in &intent.links {
-                link_entry(root, link, source)?;
+            let mut rehydrated: Option<File> = None;
+            for index in 0..intent.links.len() {
+                let active = rehydrated.as_ref().or(source);
+                match link_entry(root, &intent.links[index], active) {
+                    Ok(()) => {}
+                    Err(error)
+                        if index == 0
+                            && rehydrated.is_none()
+                            && error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|err| err.kind() == ErrorKind::NotFound)
+                            && let Some(src) = source
+                            && src.metadata()?.nlink() == 0 =>
+                    {
+                        // A prior rollback unlinked the O_TMPFILE's only link,
+                        // clearing I_LINKABLE so linkat returns ENOENT. Clone
+                        // the still-open verified descriptor into a fresh
+                        // O_TMPFILE and update the intent before linking.
+                        let fresh = rehydrate_unlinked_source(root, src, &intent.links[0].media)?;
+                        let fresh_inode = Inode::of(&fresh)?;
+                        for link in &mut intent.links {
+                            link.inode = fresh_inode.clone();
+                        }
+                        clear_intent(root)?;
+                        write_intent(root, &intent)?;
+                        rehydrated = Some(fresh);
+                        link_entry(root, &intent.links[0], rehydrated.as_ref())?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             for step in &intent.moves {
                 move_file(root, step, true)?;
             }
             let before = self.projection_stamp();
-            let update = self.journal.append_with_publication(edit.clone(), &guard)?;
+            let update = self.journal.append_with_publication(edit.clone(), guard)?;
             if !update.is_empty() {
                 let _ = self.advance_projection(&before, &edit);
             }
@@ -956,6 +1063,41 @@ impl PagedBrain {
         sync(&root.file)?;
         clear_intent(root)
     }
+}
+
+fn rehydrate_unlinked_source(root: &Directory<'_>, source: &File, media: &Media) -> Result<File> {
+    crate::library::epub::ensure_space(&root.file, media.size)?;
+    let mut stage = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(root.fd_path())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut offset = 0u64;
+    loop {
+        let n = source.read_at(&mut buf, offset)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        hasher.update(chunk);
+        stage.write_all(chunk)?;
+        offset = offset.saturating_add(n as u64);
+        if offset > media.size {
+            return Err(Directory::DIFFERS.into());
+        }
+    }
+    let hash = format!("{:x}", hasher.finalize());
+    if offset != media.size || hash != media.sha256 {
+        return Err(Directory::DIFFERS.into());
+    }
+    stage.set_permissions(fs::Permissions::from_mode(0o444))?;
+    stage.sync_all()?;
+    Ok(File::open(
+        Path::new("/proc/self/fd").join(stage.as_raw_fd().to_string()),
+    )?)
 }
 
 fn link_entry(root: &Directory<'_>, link: &Link, source: Option<&File>) -> Result<()> {
@@ -1217,6 +1359,20 @@ fn verify_path_until(
     }
 }
 
+// None means absent. A symlink is an occupant, never a path to follow.
+fn name_holds(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<Option<bool>> {
+    let Some((folder, name)) = parent(root, path, false)? else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(folder.fd_path().join(name)) {
+        Ok(meta) => Ok(Some(
+            meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number,
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     let Some(file) = verify_path(root, path, media)? else {
         return Ok(false);
@@ -1228,24 +1384,23 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
 }
 
 fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
-    let Some((folder, name)) = parent(root, path, false)? else {
-        return Ok(false);
-    };
-    match fs::symlink_metadata(folder.fd_path().join(name)) {
-        Ok(metadata)
-            if !metadata.is_file()
-                || metadata.dev() != inode.device
-                || metadata.ino() != inode.number =>
-        {
-            return Ok(false);
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
+    Ok(held_file(root, path, media, inode)?.is_some())
+}
+
+fn held_file(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    inode: &Inode,
+) -> Result<Option<File>> {
+    if name_holds(root, path, inode)? != Some(true) {
+        return Ok(None);
     }
-    match matches_inode(root, path, media, inode) {
-        Err(error) if is_unrelated(error.as_ref()) => Ok(false),
-        other => other,
+    match verify_path(root, path, media) {
+        Ok(Some(file)) if Inode::of(&file)? == *inode => Ok(Some(file)),
+        Ok(_) => Ok(None),
+        Err(error) if is_unrelated(error.as_ref()) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1258,26 +1413,143 @@ fn verify_backup(
     root: &Directory<'_>,
     hash: &str,
     media: &Media,
-    replacement: Option<&StagedMedia>,
+    replacement: Option<&File>,
 ) -> Result<Option<File>> {
     let path = backup_path(hash);
+    // Validate the fingerprint before using it in a staging name.
+    let _ = parent(root, &path, false)?;
+    if let Some(kept) = optional_dir(root, DAMAGED)? {
+        super::retry_repair_link(root, &kept, hash)?;
+    }
     match verify_path(root, &path, media) {
-        Err(error) if replacement.is_some() && error.to_string() == Directory::DIFFERS => {
+        Err(error) if error.to_string() == Directory::DIFFERS => {
+            let Some(replacement) = replacement else {
+                return Err(error);
+            };
             let (folder, name) =
                 parent(root, &path, false)?.ok_or("Missing Library files folder")?;
+            let damaged = folder.open_file(OsStr::new(name))?;
+            let damaged_inode = Inode::of(&damaged)?;
             let kept = root.child(OsStr::new(DAMAGED), true)?;
             let mut number = 0_u32;
             loop {
                 let aside = format!("{name}.{number}");
-                match folder.rename(name, &kept, &aside) {
-                    Ok(()) => return Ok(None),
+                match kept.link(&damaged, &aside) {
+                    Ok(()) => break,
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
                     Err(error) => return Err(error.into()),
                 }
             }
+            let staged_name = format!(".{name}.replace.pending");
+            kept.link(replacement, &staged_name)?;
+            #[cfg(test)]
+            run_test_hook(&AFTER_REPLACEMENT_STAGED);
+            let remove_staged = || super::remove_repair_link(&kept, &staged_name);
+            // A failed recheck must not leave the hidden staging link behind.
+            let current = match folder
+                .open_file(OsStr::new(name))
+                .and_then(|current| Inode::of(&current))
+            {
+                Ok(current) => current,
+                Err(error) => {
+                    remove_staged()?;
+                    return Err(error.into());
+                }
+            };
+            if current != damaged_inode {
+                remove_staged()?;
+                return Err(OCCUPIED.into());
+            }
+            #[cfg(test)]
+            run_test_hook(&BEFORE_BACKUP_SWAP);
+            if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
+                remove_staged()?;
+                return Err(error.into());
+            }
+            // The staged name now holds whatever `files/<sha256>` held at the
+            // swap. Anything other than the damaged copy already kept aside was
+            // written by someone else in the meantime: keep it too. Only then is
+            // the staged name ours to remove, and only then are the folders
+            // synced, so a failing sync can't cost the displaced file its bytes.
+            let displaced = kept.open_file(OsStr::new(&staged_name))?;
+            if Inode::of(&displaced)? != damaged_inode {
+                let mut number = 0_u32;
+                loop {
+                    let aside = format!("{name}.{number}");
+                    match kept.link(&displaced, &aside) {
+                        Ok(()) => break,
+                        Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            sync_after_swap(&folder, 0)?;
+            sync_after_swap(&kept, 1)?;
+            remove_staged()?;
+            kept.file.sync_all()?;
+            verify_path(root, &path, media)
         }
         other => other,
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static FAIL_SYNC_AFTER_SWAP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+type TestHook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+#[cfg(test)]
+fn run_test_hook(hook: &'static std::thread::LocalKey<TestHook>) {
+    if let Some(run) = hook.with(|hook| hook.borrow_mut().take()) {
+        run();
+    }
+}
+
+fn exchange_entries(
+    source: &Directory<'_>,
+    before: &str,
+    target: &Directory<'_>,
+    after: &str,
+) -> io::Result<()> {
+    let before = CString::new(before.as_bytes())?;
+    let after = CString::new(after.as_bytes())?;
+    // Atomically swap the staged replacement with the backup entry, so no
+    // concurrent reader or backup sees a missing `files/<sha256>` entry and
+    // the displaced entry survives under the staged name.
+    if unsafe {
+        libc::renameat2(
+            source.file.as_raw_fd(),
+            before.as_ptr(),
+            target.file.as_raw_fd(),
+            after.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // The caller syncs both folders once the displaced entry is safe.
+    Ok(())
+}
+
+/// Sync a folder after a backup swap. Tests can make sync `which` (0: the
+/// backup's folder, 1: the folder of kept copies) fail once.
+fn sync_after_swap(folder: &Directory<'_>, which: u8) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC_AFTER_SWAP.with(|fail| fail.get() == Some(which)) {
+        FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
+        return Err(io::Error::other("injected folder sync failure"));
+    }
+    #[cfg(not(test))]
+    let _ = which;
+    folder.file.sync_all()
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -1293,22 +1565,95 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     } else {
         (&step.after, &step.before)
     };
-    let at_source = if forward {
-        matches_inode(root, from, &step.media, &step.inode)?
-    } else {
-        holds_inode(root, from, &step.media, &step.inode)?
-    };
-    let at_target = matches_inode(root, to, &step.media, &step.inode)?;
-    match (at_source, at_target) {
-        (false, true) => Ok(()),
-        (true, false) => {
-            let (source, before) = parent(root, from, false)?.ok_or("Missing Library folder")?;
-            let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
-            source.rename(before, &destination, after)?;
-            Ok(())
+    let source = held_file(root, from, &step.media, &step.inode)?;
+    // With a verified descriptor in hand only the directory entries need
+    // checking. Without it, replay must verify the contents at the target.
+    let at_target = if source.is_some() {
+        match name_holds(root, to, &step.inode)? {
+            Some(false) if !forward => {
+                let (folder, name) = parent(root, to, false)?.ok_or("Missing Library folder")?;
+                keep_replacement(root, &folder, name, &step.media.sha256)?;
+                false
+            }
+            Some(false) => return Err(OCCUPIED.into()),
+            other => other.unwrap_or(false),
         }
-        _ => Err("A Library rename conflicts with an outside change in Commonplace".into()),
+    } else {
+        matches_inode(root, to, &step.media, &step.inode)?
+    };
+    if !at_target {
+        let file = source.as_ref().ok_or(OCCUPIED)?;
+        let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
+        destination.link(file, after)?;
+        if name_holds(root, to, &step.inode)? != Some(true) {
+            return Err(OCCUPIED.into());
+        }
     }
+    for path in [from, to] {
+        if let Some((folder, name)) = parent(root, path, false)? {
+            let private = media_detach(name, &step.inode);
+            settle_media_detach(root, &folder, &private, name, step)?;
+            if path == from && name_holds(root, from, &step.inode)? == Some(true) {
+                folder.rename_unsynced(name, &folder, &private)?;
+                settle_media_detach(root, &folder, &private, name, step)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn media_detach(name: &str, inode: &Inode) -> String {
+    format!(
+        ".wros-media-detach.{}.{}.{:x}",
+        inode.device,
+        inode.number,
+        Sha256::digest(name.as_bytes())
+    )
+}
+
+fn keep_replacement(
+    root: &Directory<'_>,
+    folder: &Directory<'_>,
+    name: &str,
+    hash: &str,
+) -> Result<()> {
+    let kept = root.child(OsStr::new(DAMAGED), true)?;
+    for n in 0_u32.. {
+        match folder.rename(name, &kept, &format!("{hash}.{n}")) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            result => return Ok(result?),
+        }
+    }
+    unreachable!()
+}
+
+fn settle_media_detach(
+    root: &Directory<'_>,
+    folder: &Directory<'_>,
+    private: &str,
+    name: &str,
+    step: &Move,
+) -> Result<()> {
+    let path = folder.fd_path().join(private);
+    match fs::symlink_metadata(&path) {
+        Ok(meta)
+            if meta.is_file()
+                && meta.dev() == step.inode.device
+                && meta.ino() == step.inode.number =>
+        {
+            fs::remove_file(path)?
+        }
+        Ok(_) => match folder.rename_unsynced(private, folder, name) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                keep_replacement(root, folder, private, &step.media.sha256)?
+            }
+            result => result?,
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    folder.file.sync_all()?;
+    Ok(())
 }
 
 fn fingerprint(edition: &Edition) -> Result<String> {
@@ -1442,6 +1787,48 @@ mod tests {
             } => (key, media, already_attached),
             MediaImport::Duplicate { .. } => panic!("expected saved media"),
         }
+    }
+
+    #[test]
+    fn media_move_replays_both_links_and_preserves_a_late_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "scan.pdf", "sample");
+        let staged = stage(&library, &pdf);
+        let root = Directory::open(&library).unwrap();
+        let step = Move {
+            before: "Books/Rao/Old.pdf".into(),
+            after: "Books/Rao/New.pdf".into(),
+            media: staged.media().clone(),
+            inode: Inode::of(&staged.file).unwrap(),
+        };
+        let (folder, name) = parent(&root, &step.before, true).unwrap().unwrap();
+        folder.link(&staged.file, name).unwrap();
+        folder.link(&staged.file, "New.pdf").unwrap();
+        move_file(&root, &step, false).unwrap();
+        assert!(!library.join(&step.after).exists());
+        move_file(&root, &step, true).unwrap();
+        fs::write(library.join(&step.before), b"outside").unwrap();
+        move_file(&root, &step, true).unwrap();
+        assert_eq!(fs::read(library.join(&step.before)).unwrap(), b"outside");
+        move_file(&root, &step, false).unwrap();
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        let kept = library.join(DAMAGED);
+        move_file(&root, &step, true).unwrap();
+        std::os::unix::fs::symlink("missing", library.join(&step.before)).unwrap();
+        move_file(&root, &step, false).unwrap();
+        assert_eq!(
+            fs::read_link(kept.join(format!("{}.1", step.media.sha256))).unwrap(),
+            Path::new("missing")
+        );
+        let aside = kept.join(format!("{}.0", step.media.sha256));
+        assert_eq!(fs::read(&aside).unwrap(), b"outside");
+        let private = kept.join(format!(".{}.replace.pending", step.media.sha256));
+        fs::hard_link(&aside, &private).unwrap();
+        verify_backup(&root, &step.media.sha256, &step.media, None).unwrap();
+        assert!(!private.exists());
+        assert_eq!(fs::read(aside).unwrap(), b"outside");
     }
 
     #[test]
@@ -1805,6 +2192,71 @@ mod tests {
                 .unwrap()
                 .ino()
         );
+    }
+
+    #[test]
+    fn cr262_arch_an_epub_edit_settles_a_pending_pdf_publication_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let epub = write_epub(temp.path(), "Pending");
+        let pdf = write_pdf(temp.path(), "pending.pdf", "pending-pdf");
+        let staged_epub = stage_local(
+            &library,
+            epub.parent().unwrap(),
+            &epub,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let key = match brain
+            .import_epub(
+                EpubDestination::New(edition_with_author("Pending", "Rao", 2024)),
+                &staged_epub,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            EpubImport::Duplicate { .. } => panic!("unexpected duplicate"),
+        };
+        drop(staged_epub);
+
+        // The PDF attach commits, but its recovery record is left behind.
+        let staged_pdf = stage(&library, &pdf);
+        let media = staged_pdf.media().clone();
+        assert!(
+            brain
+                .import_media_staged_inner(
+                    MediaDestination::Existing(key),
+                    &staged_pdf,
+                    false,
+                    Some(PublishCheckpoint::Journal),
+                )
+                .is_err()
+        );
+        drop(staged_pdf);
+        assert!(library.join(INTENT).is_file());
+
+        // An EPUB-only edit of the same edition settles that record first.
+        let mut renamed = brain.edition(key).unwrap().unwrap();
+        renamed
+            .bibliography
+            .insert("title".into(), json!("Settled"));
+        let paths = brain.preview_epub_edition(key, &renamed).unwrap();
+        brain.confirm_epub_edition(key, renamed, paths).unwrap();
+        assert!(!library.join(INTENT).exists());
+        drop(brain);
+
+        let mut reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert_eq!(
+            reopened
+                .edition_with_media(&media.sha256, MediaKind::Pdf)
+                .unwrap(),
+            Some(key)
+        );
+        assert!(library.join("Books/Rao_Mira/Pending.pdf").is_file());
     }
 
     #[test]
@@ -2304,5 +2756,809 @@ mod tests {
             .insert("publisher".into(), json!("Small Press"));
         let preview2 = brain.preview_edition_filing(key2, &corrected2).unwrap();
         assert!(!preview2.is_empty());
+    }
+
+    #[test]
+    fn media_repair_never_exposes_missing_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF repair under competing shared publication lock.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original pdf bytes");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(&readable).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged pdf bytes").unwrap();
+
+        let staged = stage(&library, &pdf);
+        let publish_lock = File::open(library.join("store/publish.lock")).unwrap();
+        publish_lock.lock_shared().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let hash = media.sha256.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = brain.restore_media(key, &hash, Some(&staged));
+            (brain, result)
+        });
+        started_rx.recv().unwrap();
+
+        let damaged = library.join(format!("{DAMAGED}/{}.0", media.sha256));
+        let mut saw_missing = false;
+        let mut saw_quarantined = false;
+        for _ in 0..30 {
+            if !backed.exists() {
+                saw_missing = true;
+            }
+            if damaged.exists() {
+                saw_quarantined = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(publish_lock);
+
+        let (mut brain, result) = handle.join().unwrap();
+        result.unwrap();
+        assert!(
+            !saw_missing,
+            "filed PDF backup vanished while backup held the shared publication lock"
+        );
+        assert!(
+            !saw_quarantined,
+            "filed PDF backup was quarantined before acquiring the publication lock"
+        );
+        assert_eq!(fs::read(&damaged).unwrap(), b"damaged pdf bytes");
+        assert_eq!(fs::read(&backed).unwrap(), fs::read(&pdf).unwrap());
+        assert_eq!(
+            fs::metadata(&backed).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
+        );
+
+        // (b) Legacy (unfiled) audio repair under competing shared publication lock.
+        let audio = write_audio(temp.path(), "note.wav", b"RIFF0000WAVEfmt original audio");
+        let legacy_media = import_media(&library, &audio).unwrap();
+        let mut legacy_ed = edition_with_author("Field Note", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        let legacy_backed = library.join(backup_path(&legacy_media.sha256));
+        fs::remove_file(&legacy_backed).unwrap();
+        fs::write(&legacy_backed, b"damaged audio bytes").unwrap();
+
+        let staged_audio = stage(&library, &audio);
+        let publish_lock = File::open(library.join("store/publish.lock")).unwrap();
+        publish_lock.lock_shared().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let audio_hash = legacy_media.sha256.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = brain.restore_media(legacy_key, &audio_hash, Some(&staged_audio));
+            (brain, result)
+        });
+        started_rx.recv().unwrap();
+
+        let legacy_damaged = library.join(format!("{DAMAGED}/{}.0", legacy_media.sha256));
+        let mut legacy_missing = false;
+        let mut legacy_quarantined = false;
+        for _ in 0..30 {
+            if !legacy_backed.exists() {
+                legacy_missing = true;
+            }
+            if legacy_damaged.exists() {
+                legacy_quarantined = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(publish_lock);
+
+        let (brain, result) = handle.join().unwrap();
+        result.unwrap();
+        assert!(
+            !legacy_missing,
+            "legacy audio backup vanished while backup held the shared publication lock"
+        );
+        assert!(
+            !legacy_quarantined,
+            "legacy audio backup was quarantined before acquiring the publication lock"
+        );
+        assert_eq!(fs::read(&legacy_damaged).unwrap(), b"damaged audio bytes");
+        assert_eq!(fs::read(&legacy_backed).unwrap(), fs::read(&audio).unwrap());
+
+        drop(brain);
+        let mut reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(
+            reopened
+                .open_filed_media(key, &media.sha256, || false)
+                .is_ok()
+        );
+        assert!(
+            reopened
+                .open_filed_media(legacy_key, &legacy_media.sha256, || false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn empty_filing_preview_rejects_intervening_attachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let key = brain
+            .create_work(
+                Place::default(),
+                edition_with_author("Archive", "Rao", 2024),
+            )
+            .unwrap();
+
+        // Preview a metadata-only publisher edit before any PDF is attached.
+        let mut stale_edit = brain.edition(key).unwrap().unwrap();
+        stale_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let stale_preview = brain.preview_edition_filing(key, &stale_edit).unwrap();
+        assert!(stale_preview.is_empty());
+
+        // Intervening import attaches a filed PDF to the same edition.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "pdf payload");
+        let staged = stage(&library, &pdf);
+        let (_, media, _) = saved(
+            brain
+                .import_media_staged(MediaDestination::Existing(key), &staged, false)
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Confirming the stale empty preview must fail without dropping the new attachment.
+        assert!(
+            brain
+                .confirm_edition_filing(key, stale_edit, stale_preview)
+                .is_err(),
+            "stale empty filing preview must be rejected after an intervening PDF attachment"
+        );
+
+        // Reopen and verify the attachment is still intact and readable.
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let attachments = brain.media_attachments(key).unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].media.sha256, media.sha256);
+        assert!(attachments[0].filed_path.is_some());
+        assert!(brain.open_filed_media(key, &media.sha256, || false).is_ok());
+
+        // A fresh preview on the current edition succeeds and keeps the attachment.
+        let mut fresh_edit = brain.edition(key).unwrap().unwrap();
+        fresh_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let fresh_preview = brain.preview_edition_filing(key, &fresh_edit).unwrap();
+        assert!(fresh_preview.is_empty());
+        brain
+            .confirm_edition_filing(key, fresh_edit, fresh_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("North Press"))
+        );
+        assert_eq!(brain.media_attachments(key).unwrap().len(), 1);
+
+        // Repeat for a metadata-only intervening change on the filed edition.
+        let mut stale_meta = brain.edition(key).unwrap().unwrap();
+        stale_meta
+            .bibliography
+            .insert("publisher".into(), json!("West Press"));
+        let stale_meta_preview = brain.preview_edition_filing(key, &stale_meta).unwrap();
+        assert!(stale_meta_preview.is_empty());
+
+        let mut intervening = brain.edition(key).unwrap().unwrap();
+        intervening
+            .bibliography
+            .insert("publisher".into(), json!("South Press"));
+        let intervening_preview = brain.preview_edition_filing(key, &intervening).unwrap();
+        brain
+            .confirm_edition_filing(key, intervening, intervening_preview)
+            .unwrap();
+
+        assert!(
+            brain
+                .confirm_edition_filing(key, stale_meta, stale_meta_preview)
+                .is_err(),
+            "stale empty filing preview must be rejected after an intervening metadata edit"
+        );
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("South Press"))
+        );
+
+        let mut final_edit = brain.edition(key).unwrap().unwrap();
+        final_edit
+            .bibliography
+            .insert("publisher".into(), json!("East Press"));
+        let final_preview = brain.preview_edition_filing(key, &final_edit).unwrap();
+        brain
+            .confirm_edition_filing(key, final_edit, final_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("East Press"))
+        );
+        assert!(brain.open_filed_media(key, &media.sha256, || false).is_ok());
+    }
+
+    #[test]
+    fn rc36_cr249_064() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF: replacing files/<sha256> with wrong bytes must fail.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+
+        let backup = library.join(backup_path(&media.sha256));
+        let wrong_same_size = vec![b'X'; media.size as usize];
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, &wrong_same_size).unwrap();
+        // The desk thread no longer hashes it; the reader's cancellable open
+        // verifies files/<sha256> and refuses the wrong bytes.
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
+        assert!(
+            crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_err(),
+            "the reader must reject a regular file with wrong bytes at files/<sha256>"
+        );
+
+        // (b) Legacy unfiled PDF: replacing files/<sha256> with wrong bytes must fail.
+        let pdf2 = write_pdf(temp.path(), "Legacy.pdf", "legacy pdf payload");
+        let legacy_media = import_media(&library, &pdf2).unwrap();
+        let mut legacy_ed = edition_with_author("Legacy", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        brain
+            .ensure_media_available(legacy_key, &legacy_media.sha256)
+            .unwrap();
+
+        let legacy_backup = library.join(backup_path(&legacy_media.sha256));
+        let wrong_legacy = vec![b'Y'; legacy_media.size as usize];
+        fs::remove_file(&legacy_backup).unwrap();
+        fs::write(&legacy_backup, &wrong_legacy).unwrap();
+        assert_eq!(
+            brain
+                .ensure_media_available(legacy_key, &legacy_media.sha256)
+                .unwrap(),
+            None
+        );
+        assert!(
+            crate::library::open_hashed_media(&library, &legacy_media, u64::MAX, || false).is_err(),
+            "the reader must reject a legacy backup with wrong bytes"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_065() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Same inode: does not hash on the desk thread.
+        reset_verify_hashes();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+        assert_eq!(verify_hash_count(), 0);
+
+        // Replace Books/.../Archive.pdf with different bytes while leaving files/<sha256> intact.
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&readable).unwrap();
+        fs::write(
+            &readable,
+            b"%PDF-1.7
+%tampered readable copy
+%%EOF
+",
+        )
+        .unwrap();
+        // The reader opens the verified backup and reports the readable copy.
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            Some(READABLE_COPY_DIFFERS)
+        );
+
+        // A distinct-inode copy with matching bytes verifies cleanly.
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+    }
+
+    #[test]
+    fn cr262_4968535275_intact_legacy_and_separate_copies_are_not_hashed_on_the_desk() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let legacy_pdf = write_pdf(temp.path(), "Legacy.pdf", "legacy pdf payload");
+        let legacy_media = import_media(&library, &legacy_pdf).unwrap();
+        let mut legacy = edition_with_author("Legacy", "Rao", 2024);
+        legacy.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain
+                .ensure_media_available(legacy_key, &legacy_media.sha256)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            verify_hash_count(),
+            0,
+            "a legacy PDF is hashed only by the reader"
+        );
+
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "filed pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        // Two intact copies with separate inodes.
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
+        assert_eq!(
+            verify_hash_count(),
+            0,
+            "separate intact copies are not read on the desk"
+        );
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cr262_4968535290_a_same_size_damaged_readable_copy_is_checked_in_background() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        // One shared inode needs no background check.
+        assert_eq!(
+            brain.readable_copy_to_check(key, &media.sha256).unwrap(),
+            None
+        );
+
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        // The separate file can shrink after preflight but before the lookup.
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, b"x").unwrap();
+        let path = brain
+            .readable_copy_to_check(key, &media.sha256)
+            .unwrap()
+            .unwrap();
+        assert!(!crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
+        // Same length, different bytes: the size check cannot see it.
+        let mut damaged = fs::read(&pdf).unwrap();
+        let last = damaged.len() - 2;
+        damaged[last] ^= 0x20;
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, &damaged).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
+        let path = brain
+            .readable_copy_to_check(key, &media.sha256)
+            .unwrap()
+            .expect("a separate readable copy of the right size is checked in background");
+        assert_eq!(verify_hash_count(), 0, "nothing is hashed on the desk");
+        assert!(!crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        assert_eq!(
+            fs::read(&readable).unwrap(),
+            damaged,
+            "the readable copy is left alone"
+        );
+
+        // An intact separate copy matches.
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        assert!(crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
+    }
+
+    #[test]
+    fn cr262_4968535290_a_damaged_readable_copy_still_opens_the_verified_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        let damaged = b"%PDF-1.7\n%a different and longer readable copy\n%%EOF\n";
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, damaged).unwrap();
+
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            Some(READABLE_COPY_DIFFERS),
+            "the mismatch is reported without refusing to open"
+        );
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        assert_eq!(
+            fs::read(&readable).unwrap(),
+            damaged,
+            "the readable copy is left alone"
+        );
+    }
+
+    #[test]
+    fn cr262_4968535303_a_failed_backup_recheck_leaves_no_staging_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, b"corrupted").unwrap();
+
+        // The damaged backup disappears after the replacement is staged.
+        let gone = backup.clone();
+        AFTER_REPLACEMENT_STAGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::remove_file(&gone).unwrap()));
+        });
+        let replacement = stage(&library, &pdf);
+        assert!(
+            brain
+                .restore_media(key, &media.sha256, Some(&replacement))
+                .is_err()
+        );
+        let staging: Vec<String> = fs::read_dir(library.join(DAMAGED))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".replace."))
+            .collect();
+        assert!(staging.is_empty(), "stale staging links: {staging:?}");
+    }
+
+    #[test]
+    fn cr262_4968535315_a_file_written_during_the_backup_swap_is_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, b"corrupted").unwrap();
+
+        // Another process replaces files/<sha256> after the recheck.
+        let late = backup.clone();
+        BEFORE_BACKUP_SWAP.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&late).unwrap();
+                fs::write(&late, b"written during the swap").unwrap();
+            }));
+        });
+        let replacement = stage(&library, &pdf);
+        brain
+            .restore_media(key, &media.sha256, Some(&replacement))
+            .unwrap();
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        // The repaired backup holds the original, and the late file is kept.
+        let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(
+            kept.iter().any(|bytes| bytes == b"written during the swap"),
+            "the displaced file must be kept"
+        );
+    }
+
+    #[test]
+    fn cr262_4981782584_a_failed_sync_after_the_backup_swap_keeps_the_displaced_file() {
+        // Each of the two folder syncs after the swap fails once in turn.
+        for which in [0_u8, 1] {
+            let temp = tempfile::tempdir().unwrap();
+            let library = temp.path().join("Commonplace");
+            let cache = temp.path().join("cache");
+            let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+            let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+            let staged = stage(&library, &pdf);
+            let (key, media, _) = saved(
+                brain
+                    .import_media_staged(
+                        MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                        &staged,
+                        false,
+                    )
+                    .unwrap(),
+            );
+            drop(staged);
+            let backup = library.join(backup_path(&media.sha256));
+            fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+            fs::remove_file(&backup).unwrap();
+            fs::write(&backup, b"corrupted").unwrap();
+            // Another process replaces files/<sha256> after the recheck, and a
+            // folder sync fails once the swap has happened.
+            let late = backup.clone();
+            BEFORE_BACKUP_SWAP.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    fs::remove_file(&late).unwrap();
+                    fs::write(&late, b"written during the swap").unwrap();
+                }));
+            });
+            FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(Some(which)));
+            let replacement = stage(&library, &pdf);
+            let result = brain.restore_media(key, &media.sha256, Some(&replacement));
+            FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
+            assert!(result.is_err(), "sync {which}: the failed sync is reported");
+            let pending = library
+                .join(DAMAGED)
+                .join(format!(".{}.replace.pending", media.sha256));
+            assert!(pending.exists());
+            drop(brain);
+            let _reopened = PagedBrain::open_library(&library, &cache).unwrap();
+            assert!(!pending.exists());
+            let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect();
+            assert!(
+                kept.iter().any(|bytes| bytes == b"written during the swap"),
+                "sync {which}: the displaced file must be kept"
+            );
+        }
+    }
+
+    #[test]
+    fn rc36_cr249_022() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF: removing both readable and backup links must return an error.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "missing both copies");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+        fs::remove_file(library.join(backup_path(&media.sha256))).unwrap();
+        let err = brain
+            .ensure_media_available(key, &media.sha256)
+            .expect_err("ensure_media_available must fail when neither copy exists");
+        assert!(
+            err.to_string().to_lowercase().contains("missing"),
+            "expected missing-attachment error, got: {err}"
+        );
+
+        // (b) Legacy unfiled PDF: removing the backup link must return an error.
+        let pdf2 = write_pdf(temp.path(), "Legacy.pdf", "missing legacy copy");
+        let legacy_media = import_media(&library, &pdf2).unwrap();
+        let mut legacy_ed = edition_with_author("Legacy", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        fs::remove_file(library.join(backup_path(&legacy_media.sha256))).unwrap();
+        let err = brain
+            .ensure_media_available(legacy_key, &legacy_media.sha256)
+            .expect_err("ensure_media_available must fail when legacy backup is missing");
+        assert!(
+            err.to_string().to_lowercase().contains("missing"),
+            "expected missing-attachment error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_024() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let pdf = write_pdf(
+            temp.path(),
+            "Archive.pdf",
+            "staged payload for rollback retry",
+        );
+        let staged = stage(&library, &pdf);
+        let media = staged.media().clone();
+
+        // Simulate a file taking the planned readable path after planning:
+        // the hash link succeeds, then the readable link fails with EEXIST,
+        // and rollback removes the hash link (the O_TMPFILE's only link).
+        let occupant = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::create_dir_all(occupant.parent().unwrap()).unwrap();
+        fs::write(&occupant, b"appeared after planning").unwrap();
+
+        let root = Directory::open(&library).unwrap();
+        let saved_backup = backup_path(&media.sha256);
+        let planned_filed = "Books/Rao_Mira/Archive.pdf";
+        let mut ed = edition_with_author("Archive", "Rao", 2024);
+        set_filing(&mut ed, &media, planned_filed);
+        ed.files.push(media.clone());
+        let after = fingerprint(&ed).unwrap();
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: ed,
+            })
+            .unwrap();
+        let key = EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        };
+        let links = [saved_backup.as_str(), planned_filed]
+            .into_iter()
+            .map(|p| Link {
+                media: media.clone(),
+                path: p.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key,
+            before: None,
+            after,
+            links,
+            moves: Vec::new(),
+        };
+        assert!(
+            brain
+                .publish_media(&root, intent, edit, Some(&staged.file))
+                .is_err()
+        );
+        assert!(!library.join(&saved_backup).exists());
+        assert!(!library.join(INTENT).exists());
+        assert_eq!(fs::read(&occupant).unwrap(), b"appeared after planning");
+
+        // Pressing Save again with the same staged descriptor must succeed
+        // using a free readable filename.
+        let (retry_key, retry_media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .expect("retrying import with the same staged copy after rollback must succeed"),
+        );
+        drop(staged);
+
+        assert_eq!(retry_media.sha256, media.sha256);
+        let attachments = brain.media_attachments(retry_key).unwrap();
+        let refiled = attachments[0].filed_path.as_deref().unwrap();
+        assert_ne!(refiled, planned_filed);
+        assert_eq!(fs::read(&occupant).unwrap(), b"appeared after planning");
+        assert_eq!(
+            fs::metadata(library.join(refiled)).unwrap().ino(),
+            fs::metadata(library.join(&saved_backup)).unwrap().ino()
+        );
+        assert!(
+            brain
+                .open_filed_media(retry_key, &media.sha256, || false)
+                .is_ok()
+        );
     }
 }

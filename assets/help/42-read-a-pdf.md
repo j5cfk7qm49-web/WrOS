@@ -45,7 +45,8 @@ it, so press k for **Keep file** before you save. If the helper opened
 the file but stopped while reading its details, the details stay empty
 and you can fill them in and save without **Keep file**.
 If another edition already has the file, you can open that edition or
-attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
+attach a reference to the same copy. If that edition's stored copy is gone,
+opening it tells you the stored file is missing. The original stays in the drop folder. Your copy stays in Commonplace,
 even offline. If you change an edition's title or author, you can check
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
@@ -160,6 +161,17 @@ the open PDF until the save works.
 If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
 recovers the missing link from that filed copy and opens the PDF.
+
+If the filed copy under `Books/` has changed but the copy in `files/` is
+fine, the PDF still opens from `files/`. WrOS leaves the readable copy
+alone and tells you if its size differs. For copies of the same size,
+**Read** in Library compares them in the background, so a notice can
+arrive after the PDF opens. **Open source** skips that comparison.
+
+If both copies are gone, Read says the PDF's stored file is missing and
+opens nothing. In Outline, **Open source** says the source is unresolved
+and leaves your note and quote as they are. Bring the PDF back from your
+Commonplace backup, then try again.
 
 If a selection crosses too many separate text pieces, WrOS shows the
 highlight limit and asks for a shorter passage.

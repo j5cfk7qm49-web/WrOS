@@ -402,6 +402,38 @@ pub fn open_hashed_media(
     Ok(file)
 }
 
+/// Whether a separate readable copy (`Books/...` or `Audio/...` relative to the
+/// Library) holds exactly the attachment's bytes. Never follows a link, reads at
+/// most one byte past the expected size, and stops when `cancelled` says so, so
+/// it belongs in background work rather than on the desk thread.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn readable_copy_matches(
+    library: &std::path::Path,
+    path: &str,
+    media: &Media,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<bool> {
+    use std::ffi::OsStr;
+    use std::io::Read;
+
+    let (folders, name) = path.rsplit_once('/').ok_or("Invalid readable copy path")?;
+    if !matches!(folders.split('/').next(), Some("Books" | "Audio")) {
+        return Err("Invalid readable copy path".into());
+    }
+    let root = epub::Directory::open(library)?;
+    let folder = root.walk(std::path::Path::new(folders))?;
+    let mut file = folder.open_file(OsStr::new(name))?;
+    if file.metadata()?.len() != media.size {
+        return Ok(false);
+    }
+    let (digest, size) = hash_media_until(
+        &mut (&mut file).take(media.size.saturating_add(1)),
+        std::io::sink(),
+        cancelled,
+    )?;
+    Ok(digest == media.sha256 && size == media.size)
+}
+
 #[cfg(feature = "runtime")]
 fn verify_media(target: &std::path::Path, media: &Media) -> crate::projection::Result<()> {
     let metadata = target.symlink_metadata()?;
