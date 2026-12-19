@@ -173,7 +173,7 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
             end: Some(position(chapter, last)),
         };
     }
-    match unique_match(chapter, span) {
+    match unique_match(chapter, span, &locator.start.element) {
         Some((first, last)) => Resolution::Recovered {
             start: position(chapter, first),
             end: position(chapter, last),
@@ -224,7 +224,11 @@ fn direct_points(chapter: &ChapterStream, place: &EpubPlace) -> Vec<SpanPoint> {
 
 /// Every occurrence of the exact words with their context, overlaps
 /// included; `None` unless there is exactly one.
-fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, SpanPoint)> {
+fn unique_match(
+    chapter: &ChapterStream,
+    span: &EpubSpan,
+    saved_element: &[u32],
+) -> Option<(SpanPoint, SpanPoint)> {
     let texts: Vec<String> = chapter.blocks.iter().map(block_text).collect();
     let mut joined = String::new();
     let mut starts = Vec::with_capacity(texts.len());
@@ -266,6 +270,12 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
         let BlockKind::Figure(fig) = &block.kind else {
             continue;
         };
+        // Only a highlight saved on this figure's description can recover to
+        // it. Paragraph and caption highlights, older ones included, were
+        // saved on another element, so they never land on a description.
+        if block.anchor.element_path != saved_element {
+            continue;
+        }
         let Some(desc) = figure_description(fig) else {
             continue;
         };
@@ -1338,6 +1348,21 @@ mod tests {
             Resolution::Recovered { start: found, .. } => assert_eq!(found.block_index, 0),
             other => panic!("the paragraph should be recovered, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cr260_arch_a_text_highlight_never_recovers_to_a_description() {
+        let words = "Harbour at dawn.";
+        let book = chapter(&format!("<p>{words}</p><p>Other.</p>"));
+        let start = at(&book, 0, "Harbour");
+        let end = at(&book, 0, ".");
+        let (locator, _) = capture_span(&book, &start, &end).expect("capture paragraph");
+        // The paragraph is gone; only a figure description holds the words.
+        let mut moved = chapter(&format!(
+            r#"<p>Other.</p><figure id="f1"><img src="h.png" alt="{words}"/><figcaption>Plate</figcaption></figure>"#
+        ));
+        moved.version = book.version.saturating_add(1);
+        assert_eq!(resolve(&moved, &locator), Resolution::Unresolved);
     }
 
     #[test]

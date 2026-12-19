@@ -209,9 +209,8 @@ impl App {
                 reset(tks);
             }
             Key::Backspace if *sel == how_much => {
-                if sample.1.ends_with(UNTOUCHED_SAMPLE_MARK) {
-                    sample.1.pop();
-                }
+                // The untouched mark is one char, so one pop removes it (and
+                // keeps the suggested number) or else the last character.
                 sample.1.pop();
                 reset(tks);
             }
@@ -957,6 +956,29 @@ mod tests {
         let mut app = App::new(project).unwrap();
         app.open_export_ready();
         (dir, app)
+    }
+
+    #[test]
+    fn cr260_backspace_on_an_untouched_number_keeps_it_and_typing_appends() {
+        let (_dir, mut app) = make_app(1, false);
+        if let Overlay::Export { sel, .. } = &mut app.overlay {
+            *sel = FORMATS + 1;
+        }
+        app.on_export_key(Key::Right);
+        let shown = |app: &App| match &app.overlay {
+            Overlay::Export { sample, .. } => sample.1.trim_end_matches('\0').to_string(),
+            _ => panic!("expected export overlay"),
+        };
+        let default = shown(&app);
+        assert!(!default.is_empty());
+        app.on_export_key(Key::Backspace);
+        assert_eq!(shown(&app), default, "one Backspace only marks it changed");
+        app.on_export_key(Key::Char('5'));
+        assert_eq!(
+            shown(&app),
+            format!("{default}5"),
+            "typing then goes on the end"
+        );
     }
 
     #[test]
