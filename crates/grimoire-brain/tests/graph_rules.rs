@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use grimoire_brain::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
@@ -992,9 +992,10 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
 
     let mut coord = QueryCoordinator::new();
 
-    // 1. Submitting a dense traversal must return immediately (never block input).
-    let t0 = Instant::now();
-    let req1 = coord.submit_reference(
+    // 1. Submitting a dense traversal must return without waiting for the worker.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let req1 = coord.submit_reference_with_barrier(
         Arc::clone(&dense_store),
         stamp_v1.clone(),
         slow_saved.clone(),
@@ -1007,12 +1008,18 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
             },
             ..RunnerConfig::default()
         },
-    );
-    assert!(
-        t0.elapsed() < Duration::from_millis(100),
-        "submit must not block the caller thread"
+        started_tx,
+        release_rx,
     );
     assert_eq!(coord.active_request_id(), Some(req1));
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker should start while submit already returned");
+    assert!(
+        coord.poll(&stamp_v1.revision).is_none(),
+        "request must not finish while worker is held at the barrier"
+    );
+    let _ = release_tx.send(());
 
     // 2. Submitting a new fast search cancels req1 and discards req1's late result.
     let req2 = coord.submit_reference(
@@ -1194,7 +1201,7 @@ mod sqlite_runtime_tests {
         let db_path = dir.path().join("query-test.sqlite");
         let db = PinnedSqliteQueryDb::create_from_reference(&db_path, &f.store, stamp.clone())
             .expect("create sqlite query db");
-        let pinned = db.open_pinned_readonly().expect("open readonly snapshot");
+        let mut pinned = db.open_pinned_readonly().expect("open readonly snapshot");
 
         // Read-only guarantee: main tables cannot be mutated on the pinned connection.
         assert!(
@@ -1252,7 +1259,7 @@ mod sqlite_runtime_tests {
             )
             .expect("ref run");
             let sql_out = run_sqlite_query(
-                pinned.connection(),
+                pinned.connection_mut(),
                 &stamp,
                 RunRequest {
                     saved: &saved,
@@ -1283,7 +1290,7 @@ mod sqlite_runtime_tests {
         let dense_db =
             PinnedSqliteQueryDb::create_from_reference(&dense_path, &dense_store, stamp.clone())
                 .expect("create dense db");
-        let dense_pinned = dense_db.open_pinned_readonly().expect("open dense");
+        let mut dense_pinned = dense_db.open_pinned_readonly().expect("open dense");
         let (dense_saved, dense_checked) = parse_and_check(
             "rule reach(?x, ?y) :- edge(_, ?x, @supports, ?y).\n\
              rule reach(?x, ?z) :- reach(?x, ?y), edge(_, ?y, @supports, ?z).\n\
@@ -1293,7 +1300,7 @@ mod sqlite_runtime_tests {
         );
 
         let cand_out = run_sqlite_query(
-            dense_pinned.connection(),
+            dense_pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &dense_saved,
@@ -1317,7 +1324,7 @@ mod sqlite_runtime_tests {
         );
 
         let scratch_out = run_sqlite_query(
-            dense_pinned.connection(),
+            dense_pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &dense_saved,

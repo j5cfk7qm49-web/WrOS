@@ -376,7 +376,12 @@ impl PagedBrain {
             .history
             .v1_snapshot()
             .map_err(|error| format!("The Brain could not read its links: {error:?}"))?;
-        let mut directory = EndpointDirectory::from_legacy_snapshot(&snapshot);
+        // Only edits that create an item make it pending; a pending SetLink or a
+        // creation whose target differs from its edit ID must not be mistaken.
+        let mut directory = EndpointDirectory::from_legacy_snapshot_and_edits(
+            &snapshot,
+            cache.history.legacy.values(),
+        );
         let ids: Vec<NodeId> = cache.items.items().keys().copied().collect();
         for id in ids {
             let status = cache.items.status(id);
@@ -420,11 +425,10 @@ fn connection_row(edge: &DirectedEdge, direction: Direction) -> OutlineConnectio
     }
 }
 
-fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
-    let resolved = directory.resolve_endpoint(item);
-    let recovery = resolved.recovery_path().map(|path| match path {
+fn recovery_message(path: &RecoveryPath) -> String {
+    match path {
         RecoveryPath::RestoreItem { .. } => {
-            "Deleted. Restore it from Unfiled or with Ctrl-Z where it was deleted".to_owned()
+            "Deleted. Restore it with Ctrl-Z where it was deleted, while it is still your last placement change".to_owned()
         }
         RecoveryPath::AwaitDependencies { .. } => {
             "Waiting for changes from another device to arrive".to_owned()
@@ -432,7 +436,12 @@ fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
         RecoveryPath::InspectMissing { .. } => {
             "Not in this Brain. The connection keeps its ID".to_owned()
         }
-    });
+    }
+}
+
+fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
+    let resolved = directory.resolve_endpoint(item);
+    let recovery = resolved.recovery_path().map(recovery_message);
     let title = match &resolved.state {
         EndpointState::Available { title, .. } => title.as_deref().map(first_line),
         EndpointState::Unavailable {
@@ -491,5 +500,27 @@ pub(super) fn graph_command(
         stale_anchor: false,
         created_item: None,
         created_placement: None,
+    }
+}
+
+#[cfg(test)]
+mod cr265_tests {
+    use super::*;
+    use crate::model::OpId;
+
+    #[test]
+    fn cr265_4974617478_deleted_recovery_omits_unfiled() {
+        let msg = recovery_message(&RecoveryPath::RestoreItem {
+            item: NodeId::Note(OpId {
+                clock: 1,
+                device: 1,
+            }),
+        });
+        assert!(!msg.contains("Unfiled"), "unexpected Unfiled in: {msg}");
+        assert!(msg.contains("Ctrl-Z"), "missing Ctrl-Z in: {msg}");
+        assert!(
+            msg.contains("last placement change"),
+            "missing undo limit qualifier in: {msg}"
+        );
     }
 }

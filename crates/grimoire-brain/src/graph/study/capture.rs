@@ -493,8 +493,14 @@ fn prepare_card_conflict_edit(
         }
     }
 
+    // Preserve source-capture suppression when every competing saved NoteCards
+    // version explicitly opted out with an empty card list.
+    let all_saved_empty = study.saved_card_versions(item).is_some_and(|versions| {
+        !versions.is_empty() && versions.iter().all(|(_, set)| set.is_empty())
+    });
     let cards = match preferred_cards {
         Some(kept) if keep_preferred => kept.to_vec(),
+        _ if all_saved_empty => Vec::new(),
         _ => cards_for_text(resolved_text, &base_cards, id),
     };
     let edit = Edit {

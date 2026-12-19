@@ -23,6 +23,8 @@ use crate::review::{Card, CardKey, Review};
 mod codec;
 pub mod rebuild;
 mod reference;
+#[cfg(test)]
+pub(crate) use reference::{edge_visits, placement_visits, reset_scan_counters};
 #[cfg(feature = "runtime")]
 pub mod sqlite;
 
@@ -201,6 +203,9 @@ pub trait ReadRevision {
     ) -> Result<QueryPage, ProjectionError> {
         check_cancelled(cancel)?;
         Err(NotBuiltYet.into())
+    }
+    fn unfiled_roots(&self) -> Result<Vec<NodeId>, ProjectionError> {
+        Ok(Vec::new())
     }
     fn preview_schema(
         &self,

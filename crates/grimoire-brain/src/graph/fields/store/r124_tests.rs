@@ -96,6 +96,13 @@ fn from_legacy_lift_reference(lift: &LegacyLift) -> FieldStore {
                 register,
             },
         );
+        store
+            .entries_by_item_field
+            .entry(entry.item)
+            .or_default()
+            .entry(entry.field)
+            .or_default()
+            .insert(entry_id);
     }
     for (&node, versions) in &lift.queries {
         if let Some(Some(query)) = versions.iter().max_by_key(|v| v.origin).map(|v| &v.value) {
