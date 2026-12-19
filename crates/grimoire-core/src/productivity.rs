@@ -392,6 +392,11 @@ pub struct Sprint {
     pub spark: Option<crate::spark::ResultRef>,
     pub break_timer: Option<Box<Sprint>>,
     pub breaks: Vec<Sprint>,
+    /// Words were written while history was catching up and haven't been
+    /// counted yet. Saved, so a restart in between can still count them.
+    /// Written only while true, so most saved sprints look as they did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_unsettled: bool,
     #[serde(skip)]
     pub anchor_ms: Option<u64>,
 }
@@ -434,6 +439,7 @@ impl Sprint {
             spark: None,
             break_timer: None,
             breaks: vec![],
+            held_unsettled: false,
             anchor_ms: Some(at.mono_ms),
         };
         s.validate()?;
@@ -512,6 +518,7 @@ impl Sprint {
             self.segment_start = reading;
             self.progress = progress;
         }
+        self.held_unsettled = held && self.is_measured();
         self.last_checkpoint = now.stamp();
         let done = match self.kind {
             SprintKind::Break | SprintKind::Timed | SprintKind::NoEditing => {
@@ -556,6 +563,9 @@ impl Sprint {
         ) && reading.is_none()
         {
             bail!("recorded metrics unavailable");
+        }
+        if self.held_unsettled {
+            bail!("words written before WrOS closed aren't counted yet");
         }
         self.status = SprintStatus::Running;
         self.anchor_ms = Some(now.mono_ms);
@@ -630,6 +640,41 @@ impl Sprint {
         }
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
+    }
+    fn is_measured(&self) -> bool {
+        matches!(
+            self.kind,
+            SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
+        )
+    }
+    /// Count words held back when WrOS closed while history was catching up.
+    /// The sprint reopens paused, so the first complete reading after that,
+    /// taken before anything new is written, holds exactly those words. If
+    /// this session has already written something, the two can't be told
+    /// apart, so the sprint is marked incomplete instead of guessing. Returns
+    /// whether anything changed.
+    pub fn settle_held(&mut self, reading: Reading, session_wrote: bool) -> bool {
+        if !self.held_unsettled
+            || self.break_timer.is_some()
+            || self.anchor_ms.is_some()
+            || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
+        {
+            return false;
+        }
+        match reading {
+            Reading::Held => return false,
+            Reading::Complete(r) if !session_wrote => {
+                let gained = self.segment_start.map_or(0, |b| r.saturating_sub(b));
+                self.progress = self.progress.saturating_add(gained);
+                self.segment_start = Some(r);
+                if !self.metrics_incomplete && self.progress >= self.target as i128 {
+                    self.status = SprintStatus::Completed;
+                }
+            }
+            Reading::Complete(_) | Reading::Lost => self.metrics_incomplete = true,
+        }
+        self.held_unsettled = false;
+        true
     }
     pub fn effective_paused(&self) -> bool {
         if let Some(b) = &self.break_timer {
@@ -1288,6 +1333,42 @@ mod tests {
         s.advance_reading(&now(100), Reading::Lost);
         assert!(!s.advance(&now(200), Some(10)));
         assert!(s.metrics_incomplete);
+    }
+    #[test]
+    fn cr264_held_words_survive_a_restart_and_count_once_history_is_back() {
+        let reopened = |s: &Sprint| {
+            let text = serde_json::to_string(s).unwrap();
+            assert!(text.contains("held_unsettled"), "the held words are saved");
+            let back: Sprint = serde_json::from_str(&text).unwrap();
+            assert!(back.held_unsettled && back.anchor_ms.is_none());
+            back
+        };
+        let mut s = Sprint::new(1, SprintKind::Words, 10, &now(0), Some(100), false).unwrap();
+        s.advance_reading(&now(100), Reading::Held);
+        let mut back = reopened(&s);
+        // Still catching up after the restart: nothing changes, and resuming
+        // would drop the words, so it waits.
+        assert!(!back.settle_held(Reading::Held, false));
+        assert!(back.resume(&now(200), Some(105)).is_err());
+        // History is back before anything new was written: the five count.
+        assert!(back.settle_held(Reading::Complete(105), false));
+        assert_eq!(back.progress, 5);
+        assert_eq!(back.segment_start, Some(105));
+        assert!(!back.held_unsettled && !back.metrics_incomplete);
+        back.resume(&now(300), Some(105)).unwrap();
+        // Something was written after the restart first: it can't be split,
+        // so the sprint is marked incomplete instead of guessing.
+        let mut back = reopened(&s);
+        assert!(back.settle_held(Reading::Complete(109), true));
+        assert_eq!(back.progress, 0);
+        assert!(back.metrics_incomplete && !back.held_unsettled);
+        // A sprint with nothing held saves without the field.
+        let plain = Sprint::new(2, SprintKind::Words, 10, &now(0), Some(0), false).unwrap();
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("held_unsettled")
+        );
     }
     #[test]
     fn incomplete_word_measurement_cannot_complete_a_word_sprint() {

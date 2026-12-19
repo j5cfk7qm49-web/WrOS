@@ -397,6 +397,11 @@ pub struct Ledger {
     pub complete: bool,
 }
 impl Ledger {
+    /// Whether this app session has recorded any edit yet, saved or waiting.
+    pub fn session_recorded(&self) -> bool {
+        let own = format!("{}-", self.session);
+        !self.pending.is_empty() || self.known.iter().any(|e| e.id.starts_with(&own))
+    }
     /// Open the ledger for the app: an interrupted fold is recovered and an old
     /// day is folded when the active ledger reaches the threshold.
     pub fn load(root: &Path) -> Self {

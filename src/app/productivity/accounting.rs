@@ -227,8 +227,12 @@ impl App {
         }
         self.refresh_productivity_snapshot();
         let reading = self.sprint_reading();
+        let session_wrote = self.productivity.ledger.session_recorded();
         if let Some(s) = &mut self.productivity.sprint {
             s.advance_reading(&now, reading);
+            // A sprint saved while history was catching up counts those
+            // words once a complete reading comes back after a restart.
+            s.settle_held(reading, session_wrote);
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();

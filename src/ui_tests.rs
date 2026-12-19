@@ -16897,6 +16897,81 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
+fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
+    let mut d = metric_writer("cr264-sprint-restart", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    // WrOS closes and opens again while history still can't catch up.
+    let reopened = {
+        let setup = Setup {
+            music: music::Config::default(),
+            theme: theme::default_theme(),
+            settings: Settings::default(),
+            background: false,
+        };
+        let mut app = App::with(Project::load(&d.root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, &d.root);
+        app
+    };
+    d.app = reopened;
+    d.app.overlay = Overlay::None;
+    let clock = metric_clock(&mut d);
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.held_unsettled && s.progress == 0, "{s:?}");
+    // Resuming now would drop those words, so it waits.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused()
+    );
+    // Once history is back, the two words count, and the sprint resumes.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.held_unsettled && !s.metrics_incomplete, "{s:?}");
+    assert_eq!(s.progress, 2, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    assert!(
+        !d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused(),
+        "{}",
+        d.app.msg
+    );
+}
+#[test]
 fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
     use grimoire_core::productivity::SprintStatus;
     let mut d = metric_writer("r264f3-sprint-held", 100, 30);

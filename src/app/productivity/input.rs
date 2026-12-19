@@ -364,7 +364,7 @@ impl App {
                                             | SprintKind::Revision
                                             | SprintKind::Challenge
                                     )
-                                    && !s.effective_paused()
+                                    && (!s.effective_paused() || s.held_unsettled)
                             });
                         if settles && held == Reading::Held {
                             bail!(
