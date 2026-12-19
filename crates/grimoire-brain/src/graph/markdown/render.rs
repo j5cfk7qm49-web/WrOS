@@ -576,6 +576,8 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
         out.push_str(&body);
         if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
             let _ = writeln!(out, "{closing}");
+        } else if let Some(end) = crate::markdown_fence::unclosed_html(&body) {
+            let _ = writeln!(out, "{end}");
         }
         out.push('\n');
     }
