@@ -16925,6 +16925,52 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
+fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved() {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("sprint-settlement-retry", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let sprint = settings.sprint.as_mut().unwrap();
+        sprint.advance_reading(&at, Reading::Held);
+        sprint.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&file).unwrap();
+    // A valid external change keeps the held interval on disk but prevents saving.
+    let mut changed = saved.clone();
+    changed.push(b' ');
+    fs::write(&file, &changed).unwrap();
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    assert!(
+        SprintSettings::load(&d.root)
+            .unwrap()
+            .value
+            .sprint
+            .unwrap()
+            .held_unsettled
+    );
+    d.app.paste("paused words ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert!(Ledger::load(&d.root).known.is_empty());
+    assert_eq!(fs::read(&file).unwrap(), changed);
+    fs::write(&file, saved).unwrap();
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(!sprint.held_unsettled && !sprint.metrics_incomplete);
+    assert_eq!(sprint.progress, 0);
+}
+
+#[test]
 fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
     use grimoire_core::accounting::{Mode, Role, Source};
     use grimoire_core::measure::{Counts, Mutation, Origin};

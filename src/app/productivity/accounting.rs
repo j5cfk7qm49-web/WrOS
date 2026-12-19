@@ -200,12 +200,23 @@ impl App {
         // A flush may publish a prefix before failing. Invalidate a reopened
         // interval durably before any paused edit can reach the ledger. Keep
         // the live interval and pending edits intact if that save fails.
+        // A previous settings save may have failed after a clean settlement.
+        // Retry that exact result before flushing, without counting it twice.
+        let saved_pending = self
+            .productivity
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled);
+        let needs_checkpoint = self.productivity.sprint.as_ref().is_some_and(|s| {
+            if s.held_unsettled {
+                s.anchor_ms.is_none()
+            } else {
+                saved_pending
+            }
+        });
         if self.productivity.ledger.pending_count() > 0
-            && self
-                .productivity
-                .sprint
-                .as_ref()
-                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
+            && needs_checkpoint
             && let Err(e) = self.productivity.update(|settings| {
                 let sprint = settings.sprint.as_mut().context("Missing pending sprint")?;
                 sprint.settle_held(Reading::Held, true);
