@@ -171,17 +171,14 @@ impl PagedBrain {
             }
             None => return Err("The stored EPUB is missing".into()),
         };
-        if attachment.filed_path.is_none() {
-            // A pending PDF or audio publication for this edition settles
-            // first, so this write never changes the edition under it.
-            self.recover_media_publication()?;
-        }
         if attachment.filed_path.is_none()
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
             if file.metadata()?.nlink() > 1
                 && let Some(path) = existing_readable(&root, &file)?
             {
+                // Settle any pending edition change before either filing write.
+                self.recover_media_publication()?;
                 // rc35 may have rewritten the edition without the private field.
                 // The surviving name must be a link to the verified backup inode.
                 set_filing(&mut edition, hash, &path);
@@ -191,6 +188,7 @@ impl PagedBrain {
                 })?;
                 self.append(edit)?;
             } else if self.epub_was_filed(hash)? {
+                self.recover_media_publication()?;
                 // No readable name survived the restore: file the verified
                 // backup again at a collision-safe path under the publication lock.
                 // A legacy EPUB that was never filed stays hash-only until the
@@ -817,14 +815,30 @@ impl PagedBrain {
         cleanup: impl Fn(&Directory<'_>) -> Result<()>,
     ) -> Result<PublishOutcome> {
         write_intent(root, &intent)?;
+        let mut intent = intent;
         let commit_result = (|| -> Result<()> {
             for link in &intent.links {
                 let (parent, name) =
                     parent(root, &link.path, true)?.ok_or("Missing EPUB directory")?;
                 parent.link(source.ok_or("Missing staged EPUB")?, name)?;
             }
-            for step in &intent.moves {
-                move_file(root, step, true)?;
+            for (index, step) in intent.moves.iter().enumerate() {
+                // Fresh publication must not adopt a destination that appeared
+                // after preview, even a second hard link to our own inode.
+                let mut collision = false;
+                let result = move_file_with_hook(root, step, true, Some(&mut collision), || {
+                    #[cfg(test)]
+                    run_test_hook(&BEFORE_MOVE_LINK);
+                });
+                if let Err(error) = result {
+                    if collision {
+                        // The no-clobber link failed. Only earlier moves belong
+                        // to rollback, including if cleanup itself is interrupted.
+                        intent.moves.truncate(index);
+                        save_intent(root, &intent, true)?;
+                    }
+                    return Err(error);
+                }
             }
             let before = self.projection_stamp();
             let update = self.journal.append_with_publication(edit.clone(), guard)?;
@@ -1322,6 +1336,7 @@ std::thread_local! {
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     static FAIL_SYNC_AFTER_SWAP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    static BEFORE_MOVE_LINK: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_DETACH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     static FAIL_SYNC_AFTER_DETACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1385,7 +1400,7 @@ fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
 }
 
 fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
-    move_file_with_hook(root, step, forward, || {})
+    move_file_with_hook(root, step, forward, None, || {})
 }
 
 fn remove_if_holds_inode(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<()> {
@@ -1539,6 +1554,7 @@ fn move_file_with_hook(
     root: &Directory<'_>,
     step: &Move,
     forward: bool,
+    collision: Option<&mut bool>,
     before_publish: impl FnOnce(),
 ) -> Result<()> {
     let (from, to) = if forward {
@@ -1580,13 +1596,24 @@ fn move_file_with_hook(
     } else {
         matches_inode(root, to, &step.media, &step.inode)?
     };
+    if at_target && let Some(taken) = collision {
+        *taken = true;
+        return Err(OCCUPIED.into());
+    }
     before_publish();
     match (source_file, at_target) {
         (None, true) => Ok(()),
         (Some(_), true) => remove_if_holds_inode(root, from, &step.inode),
         (Some(verified_source), false) => {
             let (destination, after) = parent(root, to, true)?.ok_or("Missing EPUB folder")?;
-            destination.link(&verified_source, after)?;
+            if let Err(error) = destination.link(&verified_source, after) {
+                if error.kind() == ErrorKind::AlreadyExists
+                    && let Some(taken) = collision
+                {
+                    *taken = true;
+                }
+                return Err(error.into());
+            }
             if name_holds(root, to, &step.inode)? != Some(true) {
                 return Err(OCCUPIED.into());
             }
@@ -1605,6 +1632,10 @@ fn fingerprint(edition: &Edition) -> Result<String> {
 }
 
 fn write_intent(root: &Directory<'_>, intent: &Intent) -> Result<()> {
+    save_intent(root, intent, false)
+}
+
+fn save_intent(root: &Directory<'_>, intent: &Intent, replace: bool) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(root.fd_path())?;
     let data = serde_json::to_vec(intent)?;
     if data.len() as u64 > MAX_INTENT {
@@ -1612,7 +1643,11 @@ fn write_intent(root: &Directory<'_>, intent: &Intent) -> Result<()> {
     }
     temporary.write_all(&data)?;
     temporary.as_file().sync_all()?;
-    temporary.persist_noclobber(root.fd_path().join(INTENT))?;
+    if replace {
+        temporary.persist(root.fd_path().join(INTENT))?;
+    } else {
+        temporary.persist_noclobber(root.fd_path().join(INTENT))?;
+    }
     root.file.sync_all()?;
     Ok(())
 }
@@ -2312,6 +2347,9 @@ mod tests {
         move_file(&root, &intent.moves[0], true).unwrap();
         std::os::unix::fs::symlink("missing", library.join(&intent.moves[0].before)).unwrap();
         move_file(&root, &intent.moves[0], false).unwrap();
+        let step = &intent.moves[0];
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        assert!(!library.join(&step.after).try_exists().unwrap());
         assert_eq!(
             fs::read_link(library.join(DAMAGED).join("One.epub.1")).unwrap(),
             Path::new("missing")
@@ -2471,8 +2509,11 @@ mod tests {
             .unwrap();
         brain.record_media(key, legacy.clone()).unwrap();
         let before = brain.edition(key).unwrap().unwrap();
-
+        let pending = library.join(".wros-media-publication-v1");
+        fs::write(&pending, b"unresolved").unwrap();
         assert!(brain.open_epub(key, &legacy.sha256).is_ok());
+        assert_eq!(fs::read(&pending).unwrap(), b"unresolved");
+        fs::remove_file(&pending).unwrap();
         assert!(!brain.epub_was_filed(&legacy.sha256).unwrap());
         let stamp = brain.epub_history.as_ref().unwrap().0.clone();
         brain
@@ -2578,6 +2619,29 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".wros-epub-staged")
         })
+    }
+
+    #[test]
+    fn failed_epub_publication_does_not_undo_an_outside_hard_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let (key, _) = imported(&mut brain, &library, &fixture(temp.path()));
+        let mut changed = brain.edition(key).unwrap().unwrap();
+        changed.bibliography.insert("title".into(), json!("After"));
+        let preview = brain.preview_epub_edition(key, &changed).unwrap();
+        let before = library.join(&preview.moves[0].before);
+        let after = library.join(&preview.moves[0].after);
+        let (from, to) = (before.clone(), after.clone());
+        BEFORE_MOVE_LINK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::hard_link(from, to).unwrap()));
+        });
+        assert!(brain.confirm_epub_edition(key, changed, preview).is_err());
+        assert_eq!(
+            fs::metadata(before).unwrap().ino(),
+            fs::metadata(after).unwrap().ino()
+        );
+        assert!(!library.join(INTENT).exists());
     }
 
     #[test]
@@ -3362,7 +3426,7 @@ mod tests {
 
         let root = Directory::open(&library).unwrap();
         let swapped = library.join("Books/Rao_Mira/.swap-tmp");
-        move_file_with_hook(&root, &step, true, || {
+        move_file_with_hook(&root, &step, true, None, || {
             // Simulate another local operation replacing the source entry after
             // the inode check and before publication.
             fs::write(&swapped, b"outside replacement bytes").unwrap();
@@ -3657,6 +3721,11 @@ mod tests {
         assert_eq!(fs::metadata(&backed).unwrap().nlink(), 1);
         assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
 
+        let pending = library.join(".wros-media-publication-v1");
+        fs::write(&pending, b"unresolved").unwrap();
+        assert!(brain.open_epub(key, &media.sha256).is_err());
+        assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
+        fs::remove_file(&pending).unwrap();
         let books = library.join("Books");
         let moved = library.join("aside");
         fs::rename(&books, &moved).unwrap();

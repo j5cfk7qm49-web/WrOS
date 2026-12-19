@@ -1818,6 +1818,8 @@ mod tests {
         move_file(&root, &step, true).unwrap();
         std::os::unix::fs::symlink("missing", library.join(&step.before)).unwrap();
         move_file(&root, &step, false).unwrap();
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        assert!(!library.join(&step.after).try_exists().unwrap());
         assert_eq!(
             fs::read_link(kept.join(format!("{}.1", step.media.sha256))).unwrap(),
             Path::new("missing")

@@ -517,7 +517,12 @@ mod desk {
             } else {
                 book.begin_source(source);
             }
-            Ok(Ok(reason.notice().to_owned()))
+            let recovery = reason.notice();
+            Ok(Ok(match (notice.is_empty(), recovery.is_empty()) {
+                (true, _) => recovery.to_owned(),
+                (_, true) => notice,
+                _ => format!("{recovery} · {notice}"),
+            }))
         }
     }
 }

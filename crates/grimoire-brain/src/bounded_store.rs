@@ -165,43 +165,46 @@ impl PagedBrain {
         brain.recover_epub_publication()?;
         #[cfg(target_os = "linux")]
         brain.recover_media_publication()?;
+        // Repair markers protect individual attachments, not journal
+        // consistency. Leave failed markers for the next repair attempt.
         #[cfg(target_os = "linux")]
-        brain.recover_repair_links(library)?;
+        brain.recover_repair_links(library);
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
     }
 
     #[cfg(target_os = "linux")]
-    fn recover_repair_links(&self, library: &Path) -> Result<()> {
-        let root = crate::library::epub::Directory::open(library)?;
+    fn recover_repair_links(&self, library: &Path) {
+        use crate::library::epub::Directory;
+        let Ok(location) = std::path::absolute(library) else {
+            return;
+        };
+        let Ok(root) = Directory::open(&location) else {
+            return;
+        };
         for folder in [epub::DAMAGED, filing::DAMAGED] {
-            // Never follow a substitute link or treat a regular file as a
-            // recovery directory. Neither can contain a local marker.
-            match fs::symlink_metadata(root.fd_path().join(folder)) {
-                Ok(meta) if !meta.is_dir() => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-                Ok(_) => {}
-            }
-            let kept = match root.child(std::ffi::OsStr::new(folder), false) {
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                result => result?,
+            // Directory::child refuses symlinks. An unavailable damaged-copy
+            // folder must not withhold unrelated books or notes.
+            let Ok(kept) = root.child(std::ffi::OsStr::new(folder), false) else {
+                continue;
             };
-            for entry in fs::read_dir(kept.fd_path())? {
-                let name = entry?.file_name();
+            let Ok(entries) = fs::read_dir(kept.fd_path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
                 if let Some(hash) = name
                     .to_str()
                     .and_then(|n| n.strip_prefix('.'))
                     .and_then(|n| n.strip_suffix(".replace.pending"))
                     && hash.len() == 64
                     && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && let Ok(_guard) = self.journal.lock_library_publication()
                 {
-                    let _guard = self.journal.lock_library_publication()?;
-                    retry_repair_link(&root, &kept, hash)?;
+                    let _ = retry_repair_link(&root, &kept, hash);
                 }
             }
         }
-        Ok(())
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
