@@ -68,7 +68,7 @@ such as `[@baron, p. 194]`.
 - **Include**: which parts go in.
 - **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. While the suggested number is untouched, the first character you type replaces it. Once you've changed it, even with `Backspace`, what you type goes on the end. The title page still gives the whole project's word count.
 - **Look…** and **Author details…** (below).
-- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway, or `Ctrl-T` to find them.
+- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway, or `Esc` to close the box and then `Ctrl-T` to find them.
 - `p` reviews the loaded source selected by these formats, parts and sample.
   It checks footnotes, public TK/TODO/FIXME markers, links, local assets, covers,
   unclosed %% notes, continuity and revision notes. It does not write export

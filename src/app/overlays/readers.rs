@@ -607,7 +607,7 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         }
         pinned.push(Line::from(Span::styled(
             format!(
-                " {} TK{} still in the text · x again exports anyway, ^T finds them",
+                " {} TK{} still in the text · x again exports anyway, Esc then ^T finds them",
                 found.len(),
                 if found.len() == 1 { " is" } else { "s are" }
             ),

@@ -263,6 +263,11 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
         let Some(desc) = figure_description(fig) else {
             continue;
         };
+        // A caption match wins over the same figure's description, so don't
+        // scan a description whose matches would only be thrown away.
+        if matches!(found, Some(((f_idx, true, _), _)) if f_idx == index) {
+            continue;
+        }
         for (byte, _) in desc.grapheme_indices(true) {
             let rest = &desc[byte..];
             if !rest.starts_with(&span.exact_quote)
@@ -278,11 +283,7 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
             else {
                 continue;
             };
-            if let Some(((f_idx, f_is_caption, _), _)) = found {
-                // Skip description matches on the same figure whose caption already matched.
-                if f_is_caption && f_idx == index {
-                    continue;
-                }
+            if found.is_some() {
                 return None;
             }
             found = Some(((index, false, byte), (index, false, last_byte)));
