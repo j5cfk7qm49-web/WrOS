@@ -16925,6 +16925,64 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
+fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
+    use grimoire_core::accounting::{Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("sprint-partial-flush", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let sprint = settings.sprint.as_mut().unwrap();
+        sprint.advance_reading(&at, Reading::Held);
+        sprint.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    p.ledger.complete = false;
+    for i in 0..129 {
+        p.ledger
+            .observe(
+                &at,
+                Source {
+                    path: format!("manuscript/scene-{i}.md").into(),
+                    role: Role::Manuscript,
+                },
+                Mode::Drafting,
+                Mutation {
+                    origin: Origin::Typing,
+                    counts: Counts {
+                        added: 1,
+                        inserted_chars: 4,
+                        operations: 1,
+                        ..Counts::default()
+                    },
+                },
+                vec![],
+            )
+            .unwrap();
+    }
+    let blocked = d.root.join(format!(
+        ".grimoire/writingdeck/ledger/2026-10-25/{}-000002.json",
+        p.ledger.session
+    ));
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, br#"{"version":999}"#).unwrap();
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    fs::remove_file(blocked).unwrap();
+    let ledger = grimoire_core::accounting::Ledger::load(&d.root);
+    assert!(ledger.complete && ledger.known.len() == 128);
+    let mut sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    assert!(!sprint.settle_held(Reading::Complete(128), false));
+    assert_eq!(sprint.progress, 0);
+}
+
+#[test]
 fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
     check_sprint_reopen(false);
 }
