@@ -44,6 +44,7 @@ pub struct RenderStats {
     pub edges_rendered: usize,
     pub unresolved_targets: usize,
     pub cycles_broken: usize,
+    pub unfiled_discovery_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -103,6 +104,7 @@ pub fn render_revision<R: ReadRevision>(
                 &filename,
                 page_size,
                 &mut canonical,
+                &mut Vec::new(),
                 cancel,
             )?;
         }
@@ -115,13 +117,44 @@ pub fn render_revision<R: ReadRevision>(
     }
 
     // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
+    let mut unfiled_discovery_error: Option<String> = None;
     if options.include_unfiled {
-        for &unfiled_id in &supplement.unfiled_roots {
+        let mut candidate_unfiled: Vec<(NodeId, bool)> = supplement
+            .unfiled_roots
+            .iter()
+            .copied()
+            .map(|id| (id, false))
+            .collect();
+        let mut seen_unfiled: BTreeSet<NodeId> =
+            candidate_unfiled.iter().map(|(id, _)| *id).collect();
+        match read.unfiled_roots() {
+            Ok(ids) => {
+                for id in ids {
+                    if seen_unfiled.insert(id) {
+                        candidate_unfiled.push((id, true));
+                    }
+                }
+            }
+            Err(err) => {
+                record_warning(&mut unfiled_discovery_error, err.to_string());
+            }
+        }
+        for (unfiled_id, discovered) in candidate_unfiled {
             check_cancel(cancel)?;
             if canonical.contains_key(&unfiled_id) {
                 continue;
             }
-            let item_read = read.item(unfiled_id)?;
+            let item_read = match read.item(unfiled_id) {
+                Ok(val) => val,
+                Err(err) if discovered => {
+                    record_warning(
+                        &mut unfiled_discovery_error,
+                        format!("skipped unfiled root {}: {err}", unfiled_id.external_id()),
+                    );
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
             let Some(item) = live_item(item_read.status, item_read.item) else {
                 continue;
             };
@@ -135,20 +168,44 @@ pub fn render_revision<R: ReadRevision>(
                     canonical_placement: None,
                 },
             );
-            unfiled_roots.push(unfiled_id);
-            discover_descendants(
+            // Only this subtree's new locations are noted, so a subtree that
+            // fails can be taken back out without copying the whole map.
+            let mut added = vec![unfiled_id];
+            match discover_descendants(
                 read,
                 unfiled_id,
                 UNFILED_FILENAME,
                 page_size,
                 &mut canonical,
+                &mut added,
                 cancel,
-            )?;
+            ) {
+                Ok(()) => {
+                    unfiled_roots.push(unfiled_id);
+                }
+                Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+                Err(err) if discovered => {
+                    for id in added {
+                        canonical.remove(&id);
+                    }
+                    record_warning(
+                        &mut unfiled_discovery_error,
+                        format!(
+                            "skipped unfiled subtree {}: {err}",
+                            unfiled_id.external_id()
+                        ),
+                    );
+                }
+                Err(err) => return Err(err),
+            }
         }
     }
 
     // Pass 2: Render every file using the fixed canonical map.
-    let mut stats = RenderStats::default();
+    let mut stats = RenderStats {
+        unfiled_discovery_error,
+        ..RenderStats::default()
+    };
     let mut expanded: BTreeSet<NodeId> = BTreeSet::new();
     let mut files: Vec<RenderedFile> = Vec::new();
 
@@ -224,38 +281,41 @@ fn discover_descendants<R: ReadRevision>(
     filename: &str,
     page_size: usize,
     canonical: &mut BTreeMap<NodeId, CanonicalLocation>,
+    added: &mut Vec<NodeId>,
     cancel: &CancelHandle,
 ) -> Result<(), ExportError> {
-    let mut stack = vec![root];
-    while let Some(parent_id) = stack.pop() {
+    // Push placements in reverse order and claim canonical ownership only when
+    // popping, so DFS visits match rendered document order.
+    let mut stack: Vec<Placement> = Vec::new();
+    let root_children = all_children(read, Parent::Item(root), page_size, cancel)?;
+    for placement in root_children.into_iter().rev() {
+        stack.push(placement);
+    }
+    while let Some(placement) = stack.pop() {
         check_cancel(cancel)?;
-        let children = all_children(read, Parent::Item(parent_id), page_size, cancel)?;
-        // Push in reverse so DFS visits children in placement order, guaranteeing
-        // the earliest placement in document order wins canonical ownership.
-        let mut newly_discovered = Vec::new();
-        for placement in children {
-            check_cancel(cancel)?;
-            if canonical.contains_key(&placement.child) {
-                continue;
-            }
-            let item_read = read.item(placement.child)?;
-            let Some(item) = live_item(item_read.status, item_read.item) else {
-                continue;
-            };
-            let title = item_heading(placement.child, &item.body);
-            canonical.insert(
-                placement.child,
-                CanonicalLocation {
-                    filename: filename.to_owned(),
-                    anchor: anchor_id(placement.child),
-                    title,
-                    canonical_placement: Some(placement.id),
-                },
-            );
-            newly_discovered.push(placement.child);
+        if canonical.contains_key(&placement.child) {
+            continue;
         }
-        for child in newly_discovered.into_iter().rev() {
-            stack.push(child);
+        let item_read = read.item(placement.child)?;
+        let Some(item) = live_item(item_read.status, item_read.item) else {
+            continue;
+        };
+        let title = item_heading(placement.child, &item.body);
+        canonical.insert(
+            placement.child,
+            CanonicalLocation {
+                filename: filename.to_owned(),
+                anchor: anchor_id(placement.child),
+                title,
+                canonical_placement: Some(placement.id),
+            },
+        );
+        added.push(placement.child);
+        let children = all_children(read, Parent::Item(placement.child), page_size, cancel)?;
+        for child_placement in children.into_iter().rev() {
+            if !canonical.contains_key(&child_placement.child) {
+                stack.push(child_placement);
+            }
         }
     }
     Ok(())
@@ -490,33 +550,44 @@ fn render_subtree<R: ReadRevision>(
 
 fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
     let mut lines = item.body.lines();
+    let mut body = String::new();
     match id {
         NodeId::Today(_) => {
             for line in lines {
-                let _ = writeln!(out, "{line}");
-            }
-            if !item.body.is_empty() {
-                out.push('\n');
+                let _ = writeln!(body, "{line}");
             }
         }
         _ => {
-            // Skip the first non-empty line already used as the `# Heading`.
-            let mut skipped_heading = false;
-            let mut wrote_any = false;
-            for line in &mut lines {
-                if !skipped_heading {
-                    if !line.trim().is_empty() {
-                        skipped_heading = true;
-                    }
-                    continue;
+            // If the body begins with a fenced code block, `item_heading` uses
+            // the external ID instead, so keep the entire body intact.
+            let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
+            if first_non_empty.is_some_and(is_code_fence_line) {
+                for line in lines {
+                    let _ = writeln!(body, "{line}");
                 }
-                let _ = writeln!(out, "{line}");
-                wrote_any = true;
-            }
-            if wrote_any {
-                out.push('\n');
+            } else {
+                // Skip the first non-empty line already used as the `# Heading`.
+                let mut skipped_heading = false;
+                for line in &mut lines {
+                    if !skipped_heading {
+                        if !line.trim().is_empty() {
+                            skipped_heading = true;
+                        }
+                        continue;
+                    }
+                    let _ = writeln!(body, "{line}");
+                }
             }
         }
+    }
+    if !body.is_empty() {
+        out.push_str(&body);
+        if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
+            let _ = writeln!(out, "{closing}");
+        } else if let Some(end) = crate::markdown_fence::unclosed_html(&body) {
+            let _ = writeln!(out, "{end}");
+        }
+        out.push('\n');
     }
 }
 
@@ -603,6 +674,7 @@ fn write_item_details<R: ReadRevision>(
             canonical,
             supplement,
             read,
+            stats,
         )?;
     }
 
@@ -635,6 +707,7 @@ fn write_item_details<R: ReadRevision>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_field_read<R: ReadRevision>(
     out: &mut String,
     indent: &str,
@@ -643,6 +716,7 @@ fn write_field_read<R: ReadRevision>(
     canonical: &BTreeMap<NodeId, CanonicalLocation>,
     supplement: &ExportSupplement,
     read: &R,
+    stats: &mut RenderStats,
 ) -> Result<(), ExportError> {
     let mut rendered_values: Vec<String> = Vec::new();
 
@@ -656,6 +730,59 @@ fn write_field_read<R: ReadRevision>(
                 supplement,
                 read,
             )?);
+        }
+        // Keep diagnosed invalid entries visible alongside agreed values
+        // without duplicating values already rendered above.
+        let diagnosed_entries: BTreeSet<_> = field
+            .validation
+            .diagnostics
+            .iter()
+            .filter_map(|diag| diag.entry)
+            .collect();
+        if !diagnosed_entries.is_empty() {
+            for entry in &field.entries {
+                if !diagnosed_entries.contains(&entry.id) {
+                    continue;
+                }
+                for version in &entry.versions {
+                    let Some(stored) = &version.value else {
+                        continue;
+                    };
+                    let rendered = if let Some(Value::Link(target)) = &stored.typed
+                        && !canonical.contains_key(target)
+                    {
+                        // A diagnosed link to a note this export doesn't
+                        // hold shows the stored ID, never that note's title.
+                        Some(format!("Unresolved target: {}", target.external_id()))
+                    } else if let Some(typed) = &stored.typed {
+                        match format_field_value(
+                            typed,
+                            field,
+                            current_file,
+                            canonical,
+                            supplement,
+                            read,
+                        ) {
+                            Ok(val) => Some(val),
+                            Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+                            Err(err) => {
+                                record_warning(
+                                    &mut stats.unfiled_discovery_error,
+                                    format!("skipped unreadable diagnosed value: {err}"),
+                                );
+                                stored.original.clone()
+                            }
+                        }
+                    } else {
+                        stored.original.clone()
+                    };
+                    if let Some(text) = rendered
+                        && !rendered_values.contains(&text)
+                    {
+                        rendered_values.push(text);
+                    }
+                }
+            }
         }
     } else {
         // Preserve raw or provisional values when validation has no agreed value
@@ -945,6 +1072,33 @@ fn resolve_type_label<R: ReadRevision>(
     }
 }
 
+fn code_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let trimmed = &line[leading_spaces..];
+    let ch = *trimmed.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let info = &trimmed[count..];
+    // CommonMark: a backtick fence's info string can't hold a backtick, so
+    // "```foo``` notes" is an inline code span, not a fence.
+    if ch == b'`' && info.contains('`') {
+        return None;
+    }
+    Some((ch, count, info))
+}
+
+fn is_code_fence_line(line: &str) -> bool {
+    code_fence_prefix(line).is_some()
+}
+
 fn item_heading(id: NodeId, body: &str) -> String {
     match id {
         NodeId::Today(date) => date.to_string(),
@@ -952,6 +1106,7 @@ fn item_heading(id: NodeId, body: &str) -> String {
         _ => body
             .lines()
             .find(|line| !line.trim().is_empty())
+            .filter(|line| !is_code_fence_line(line))
             .map(|line| line.trim().to_owned())
             .unwrap_or_else(|| id.external_id()),
     }
@@ -1033,6 +1188,16 @@ fn all_outgoing_connections<R: ReadRevision>(
     }
 }
 
+fn record_warning(slot: &mut Option<String>, message: String) {
+    match slot {
+        Some(existing) => {
+            existing.push_str("; ");
+            existing.push_str(&message);
+        }
+        None => *slot = Some(message),
+    }
+}
+
 fn check_cancel(cancel: &CancelHandle) -> Result<(), ExportError> {
     if cancel.is_cancelled() {
         return Err(ExportError::Cancelled);
@@ -1046,5 +1211,495 @@ impl From<ProjectionError> for ExportError {
             ProjectionError::Cancelled => Self::Cancelled,
             other => Self::Projection(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::items::{OrderKey, Position};
+    use crate::graph::projection::{
+        Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection,
+        Revision,
+    };
+    use crate::graph::{Creation, GraphOpId, LibraryId, OperationId};
+    use crate::model::OpId;
+
+    fn note(clock: u64) -> NodeId {
+        NodeId::Note(OpId { clock, device: 1 })
+    }
+
+    fn creation(clock: u64, slot: u32) -> Creation {
+        Creation {
+            operation: GraphOpId { clock, device: 1 },
+            slot,
+        }
+    }
+
+    fn revision(library: u64, clock: u64) -> Revision {
+        let mut frontier = BTreeSet::new();
+        if clock > 0 {
+            frontier.insert(OperationId::Graph(GraphOpId { clock, device: 1 }));
+        }
+        Revision {
+            library: LibraryId(library),
+            frontier,
+            schema: GRAPH_PROJECTION_SCHEMA,
+        }
+    }
+
+    fn live_item_change(id: NodeId, body: &str) -> FactChange {
+        FactChange::Item(
+            id,
+            Some(ItemRead {
+                status: ItemStatus::Live,
+                item: Some(Item {
+                    id,
+                    lifecycle: Lifecycle::Live,
+                    body: body.to_owned(),
+                    tokens: Vec::new(),
+                }),
+            }),
+        )
+    }
+
+    fn placement_change(id_clock: u64, child: NodeId, parent: Parent, rank: u64) -> FactChange {
+        let id = PlacementId::Created(creation(id_clock, 0));
+        FactChange::Placement(
+            id,
+            Some(Placement {
+                id,
+                child,
+                position: Position {
+                    parent,
+                    after: None,
+                    order: OrderKey(vec![rank]),
+                },
+                lifecycle: Lifecycle::Live,
+            }),
+        )
+    }
+
+    #[test]
+    fn rc36_cr250_070() {
+        let root = note(1);
+        let a = note(2);
+        let b = note(3);
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, "Root"),
+                live_item_change(a, "Alpha"),
+                live_item_change(b, "Beta"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, a, Parent::Item(root), 1),
+                placement_change(12, b, Parent::Item(root), 2),
+                placement_change(13, b, Parent::Item(a), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        let beta_anchor = format!("<a id=\"{}\"></a>Beta", anchor_id(b));
+        let alpha_pos = root_file.contents.find("Alpha").expect("Alpha in output");
+        let beta_canon_pos = root_file
+            .contents
+            .find(&beta_anchor)
+            .expect("canonical Beta in output");
+        let shared_pos = root_file
+            .contents
+            .find("shared block")
+            .expect("shared block link for Beta");
+        assert!(
+            alpha_pos < beta_canon_pos && beta_canon_pos < shared_pos,
+            "Beta must be canonical under Alpha before the later sibling link:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_071() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nfn main() {}\n```";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("# ```"),
+            "code fence must not be turned into heading:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("```rust\nfn main() {}\n```"),
+            "full fenced code block must stay intact in body:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4972635433_closes_unfinished_body_fence_before_children() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        let fence_end = root_file
+            .contents
+            .find("```rust\nlet x = 1;\n```\n")
+            .expect("unfinished body fence must be closed");
+        let child_pos = root_file
+            .contents
+            .find("Child note")
+            .expect("child bullet must be rendered");
+        assert!(
+            fence_end < child_pos,
+            "closing fence must precede child bullet:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4973522816_ignores_literal_fence_inside_html_pre() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;\n```\n\n<pre>\n```\n</pre>";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("</pre>\n```"),
+            "literal fence inside <pre> must not append a stray closing fence:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("Child note"),
+            "child bullet must stay rendered after </pre>:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4974617498_ignores_literal_fence_inside_html_div_block() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;\n```\n\n<div>\n```\n</div>\n\nAfter";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("After\n```"),
+            "literal fence inside <div> must not append a stray closing fence:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("Child note"),
+            "child bullet must stay rendered outside code:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_072() {
+        use crate::graph::Version;
+        use crate::graph::fields::{
+            Diagnostic, DiagnosticKind, EntryId, FieldDefinition, FieldEntry, Restrictions,
+            StoredValue, Validation, ValueKind,
+        };
+        use crate::model::FieldId;
+        use chrono::NaiveDate;
+
+        let item_id = note(1);
+        let field_id = FieldId::Graph(creation(20, 0));
+        let valid_entry_id = EntryId::Created(creation(21, 0));
+        let bad_entry_id = EntryId::Created(creation(22, 0));
+        let valid_date = NaiveDate::from_ymd_opt(2026, 5, 14).expect("valid date");
+
+        let field = FieldRead {
+            definition: FieldDefinition {
+                id: field_id,
+                name: "Dates".to_owned(),
+                kind: ValueKind::Date,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            },
+            bindings: Vec::new(),
+            entries: vec![
+                FieldEntry {
+                    id: valid_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(21, 0).operation),
+                        value: Some(StoredValue {
+                            typed: Some(Value::Date(valid_date)),
+                            original: Some("2026-05-14".to_owned()),
+                        }),
+                    }],
+                },
+                FieldEntry {
+                    id: bad_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(22, 0).operation),
+                        value: Some(StoredValue {
+                            typed: None,
+                            original: Some("spring 2026".to_owned()),
+                        }),
+                    }],
+                },
+            ],
+            validation: Validation {
+                agreed: vec![Value::Date(valid_date)],
+                diagnostics: vec![Diagnostic {
+                    item: item_id,
+                    field: field_id,
+                    entry: Some(bad_entry_id),
+                    kind: DiagnosticKind::Unparseable,
+                }],
+            },
+        };
+
+        let proj = ReferenceProjection::new(revision(1, 0));
+        let read = proj.open_read().expect("open_read");
+        let mut out = String::new();
+        let mut stats = RenderStats::default();
+        write_field_read(
+            &mut out,
+            "",
+            &field,
+            "root.md",
+            &BTreeMap::new(),
+            &ExportSupplement::default(),
+            &read,
+            &mut stats,
+        )
+        .expect("write_field_read");
+
+        assert!(
+            out.contains("2026-05-14"),
+            "valid agreed date must appear:\n{out}"
+        );
+        assert_eq!(
+            out.matches("2026-05-14").count(),
+            1,
+            "valid agreed date must not be duplicated:\n{out}"
+        );
+        assert!(
+            out.contains("spring 2026"),
+            "diagnosed unparseable entry must appear alongside agreed values:\n{out}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_073() {
+        use crate::graph::projection::{edge_visits, placement_visits, reset_scan_counters};
+
+        let n: usize = 300;
+        let mut changes = Vec::with_capacity(n * 2);
+        for i in 1..=n as u64 {
+            let id = note(i);
+            changes.push(live_item_change(id, &format!("Note {i}")));
+            changes.push(placement_change(10_000 + i, id, Parent::Root, i));
+        }
+
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes,
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+
+        reset_scan_counters();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let p_visits = placement_visits();
+        let e_visits = edge_visits();
+
+        assert_eq!(output.stats.canonical_items, n);
+        // Without indexing, 300 flat roots cause 601 * 300 = 180,300 placement visits.
+        // With parent/edge indexes, only root children (n) are visited.
+        assert!(
+            p_visits <= n * 4,
+            "expected linear placement visits for {n} flat roots, got {p_visits}"
+        );
+        assert!(
+            e_visits <= n * 4,
+            "expected linear edge visits for {n} flat roots, got {e_visits}"
+        );
+    }
+
+    #[test]
+    fn cr265_4977214282_autolink_does_not_start_html_block() {
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "```\na\n```\n<https://example.com>\n```\nb".to_owned(),
+            lifecycle: Lifecycle::Live,
+            tokens: Vec::new(),
+        };
+        let mut out = String::new();
+        write_root_body_continuation(&mut out, item.id, &item);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after autolink must be closed: {out:?}"
+        );
+    }
+
+    #[test]
+    fn cr265_4977214289_type7_html_does_not_interrupt_paragraph() {
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "```\na\n```\n\nParagraph\n<span>\n```\nb".to_owned(),
+            lifecycle: Lifecycle::Live,
+            tokens: Vec::new(),
+        };
+        let mut out = String::new();
+        write_root_body_continuation(&mut out, item.id, &item);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after inline <span> in paragraph must be closed: {out:?}"
+        );
+    }
+
+    #[test]
+    fn cr265_4986618811_an_inline_code_span_is_not_a_fence() {
+        assert!(!is_code_fence_line("```foo``` notes"));
+        assert!(is_code_fence_line("```rust"));
+        assert!(is_code_fence_line("~~~ a`b"));
+        let id = NodeId::Builtin(crate::model::Builtin::Book);
+        assert_ne!(item_heading(id, "```foo``` notes\nbody"), id.external_id());
+    }
+
+    #[test]
+    fn cr265_4978737487_title_first_body_closes_unfinished_fence() {
+        let item = Item {
+            id: NodeId::Builtin(crate::model::Builtin::Book),
+            body: "Note Title\n\n```rust\nlet x = 1;".to_owned(),
+            lifecycle: Lifecycle::Live,
+            tokens: Vec::new(),
+        };
+        let mut out = String::new();
+        write_root_body_continuation(&mut out, item.id, &item);
+        assert!(
+            out.trim_end().ends_with("```"),
+            "unfinished fence after a title line must be closed: {out:?}"
+        );
     }
 }

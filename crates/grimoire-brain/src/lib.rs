@@ -14,7 +14,6 @@ pub mod library;
 #[cfg(feature = "runtime")]
 mod library_projection;
 pub mod loro_store;
-#[cfg(any(feature = "runtime", test))]
 mod markdown_fence;
 pub mod model;
 pub mod pdf_reference;

@@ -955,27 +955,18 @@ impl<B: GenerationBackend> GenerationManager<B> {
             (active.generation, entry.path.clone(), guard.backend.clone())
         };
 
-        match backend.open_read(generation, &path) {
-            Ok(read) => Ok(PinnedRead {
-                generation,
-                read,
-                _lease: GenerationLease {
-                    generation,
-                    state: Arc::clone(&self.state),
-                },
-            }),
-            Err(err) => {
-                // Roll back the reader count on failure.
-                let mut guard = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = guard.tracked.get_mut(&generation) {
-                    entry.readers = entry.readers.saturating_sub(1);
-                }
-                Err(err)
-            }
-        }
+        // Hold the lease across `backend.open_read` so a failed open still
+        // retires the generation if it was superseded while opening.
+        let lease = GenerationLease {
+            generation,
+            state: Arc::clone(&self.state),
+        };
+        let read = backend.open_read(generation, &path)?;
+        Ok(PinnedRead {
+            generation,
+            read,
+            _lease: lease,
+        })
     }
 
     /// Number of currently live `PinnedRead` handles on `generation`.
@@ -1065,21 +1056,39 @@ impl<B: GenerationBackend> GenerationManager<B> {
         space: &dyn SpaceChecker,
         fail_before_commit: bool,
         fail_manifest_sync: bool,
+        base_active_generation: Option<GenerationId>,
+        cancel: &crate::graph::query::CancelHandle,
     ) -> Result<GenerationRecord, RebuildError> {
         check_space(&self.root, staged.staged_bytes, budget, space)?;
 
         let inner = staged.staged.take().ok_or_else(|| {
             RebuildError::ValidationFailed("staging handle already consumed".into())
         })?;
-        let final_bytes = staged.backend.finalize_staging(
+        let final_bytes = match staged.backend.finalize_staging(
             staged.generation,
             inner,
             &staged.staging_path,
             &staged.final_path,
             &final_revision,
             final_status,
-        )?;
-        check_space(&self.root, final_bytes, budget, space)?;
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                staged
+                    .backend
+                    .remove_generation_files(staged.generation, &staged.staging_path);
+                staged
+                    .backend
+                    .remove_generation_files(staged.generation, &staged.final_path);
+                return Err(err);
+            }
+        };
+        if let Err(err) = check_space(&self.root, final_bytes, budget, space) {
+            staged
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(err);
+        }
 
         if fail_before_commit {
             staged
@@ -1105,11 +1114,33 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = guard.active.clone();
+        // Reject a candidate with a smaller tail only if another generation
+        // replaced the active baseline while this rebuild was running. A fresh
+        // rebuild started after journal recovery quarantined the newest update
+        // still observes the same active generation and must be allowed through.
+        if let Some(ref active) = previous
+            && Some(active.generation) != base_active_generation
+            && journal_tail < active.journal_tail
+        {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::ActivationAborted(format!(
+                "candidate tail {journal_tail} is older than active tail {}",
+                active.journal_tail
+            )));
+        }
         let manifest = ActiveManifest {
             schema: MANIFEST_SCHEMA,
             active: new_record.clone(),
             previous: previous.clone(),
         };
+        if cancel.is_cancelled() {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::Cancelled);
+        }
         let manifest_bytes = serde_json::to_vec(&manifest)?;
         if let Err(err) = replace_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
             // `ACTIVE` still names the previous generation.

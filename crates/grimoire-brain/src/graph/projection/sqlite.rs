@@ -226,6 +226,56 @@ impl ReadRevision for SqliteRead {
         }
     }
 
+    fn unfiled_roots(&self) -> Result<Vec<NodeId>, ProjectionError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT i.payload FROM graph_items i
+                 WHERE i.status IN ('Live', 'Unfiled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM graph_placements p
+                       WHERE p.child_key = i.id_key AND p.live = 1
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM graph_tags g
+                       WHERE g.id_key = i.id_key AND g.live = 1
+                   )
+                 ORDER BY i.id_key ASC",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql_err)?;
+        let mut type_stmt = self
+            .conn
+            .prepare_cached("SELECT 1 FROM graph_types WHERE id_key = ?1 AND live = 1 LIMIT 1")
+            .map_err(sql_err)?;
+        let mut roots = Vec::new();
+        for row in rows {
+            let json = row.map_err(sql_err)?;
+            let stored: StoredItemRead = from_json(&json)?;
+            if !matches!(stored.status, ItemStatus::Live | ItemStatus::Unfiled) {
+                continue;
+            }
+            let Some(item) = stored.item else {
+                continue;
+            };
+            if item.lifecycle != Lifecycle::Live {
+                continue;
+            }
+            let is_live_type: Option<i64> = type_stmt
+                .query_row([encode_type_id(TypeId::Item(item.id))], |row| row.get(0))
+                .optional()
+                .map_err(sql_err)?;
+            if is_live_type.is_some() {
+                continue;
+            }
+            roots.push(item.id);
+        }
+        roots.sort();
+        Ok(roots)
+    }
+
     fn children(
         &self,
         parent: Parent,

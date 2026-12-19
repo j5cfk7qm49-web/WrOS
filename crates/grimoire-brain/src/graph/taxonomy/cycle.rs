@@ -138,13 +138,25 @@ impl<N: Copy + Ord> ResolvedGraph<N> {
     /// Enumerate all simple paths `[from, ..., to]` along admitted
     /// `child -> parent` edges (useful for diamond inheritance inspection).
     pub(crate) fn all_parent_paths(&self, from: N, to: N) -> Vec<Vec<N>> {
+        let mut can_reach_target = walk_reachable(&self.children, to);
+        can_reach_target.insert(to);
+        if !can_reach_target.contains(&from) {
+            return Vec::new();
+        }
         let mut results = Vec::new();
         let mut current = vec![from];
-        self.collect_paths(from, to, &mut current, &mut results);
+        self.collect_paths(from, to, &can_reach_target, &mut current, &mut results);
         results
     }
 
-    fn collect_paths(&self, node: N, target: N, current: &mut Vec<N>, results: &mut Vec<Vec<N>>) {
+    fn collect_paths(
+        &self,
+        node: N,
+        target: N,
+        can_reach_target: &BTreeSet<N>,
+        current: &mut Vec<N>,
+        results: &mut Vec<Vec<N>>,
+    ) {
         if node == target {
             results.push(current.clone());
             return;
@@ -153,11 +165,11 @@ impl<N: Copy + Ord> ResolvedGraph<N> {
             return;
         };
         for &next in next_nodes {
-            if current.contains(&next) {
+            if !can_reach_target.contains(&next) || current.contains(&next) {
                 continue;
             }
             current.push(next);
-            self.collect_paths(next, target, current, results);
+            self.collect_paths(next, target, can_reach_target, current, results);
             current.pop();
         }
     }
@@ -272,5 +284,40 @@ impl<N: Copy + Ord> ResolvedGraphStepper<N> {
         } else {
             Ok(StepStatus::More { units })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_035() {
+        let add_edge = |graph: &mut ResolvedGraph<u32>, child: u32, parent: u32| {
+            graph.parents.entry(child).or_default().insert(parent);
+            graph.children.entry(parent).or_default().insert(child);
+        };
+
+        let mut graph = ResolvedGraph::<u32>::default();
+        // Build 20 chained diamonds: 0 -> {1,2} -> 3 -> {4,5} -> 6 -> ... -> 60.
+        // Without ancestor-reachability pruning, searching for unrelated target 999
+        // enumerates over 2^20 paths.
+        for i in 0..20u32 {
+            let base = i * 3;
+            add_edge(&mut graph, base, base + 1);
+            add_edge(&mut graph, base, base + 2);
+            add_edge(&mut graph, base + 1, base + 3);
+            add_edge(&mut graph, base + 2, base + 3);
+        }
+        assert!(graph.all_parent_paths(0, 999).is_empty());
+
+        // Reachable single diamond still preserves both routes.
+        let mut diamond = ResolvedGraph::<u32>::default();
+        add_edge(&mut diamond, 1, 2);
+        add_edge(&mut diamond, 1, 3);
+        add_edge(&mut diamond, 2, 4);
+        add_edge(&mut diamond, 3, 4);
+        let paths = diamond.all_parent_paths(1, 4);
+        assert_eq!(paths, vec![vec![1, 2, 4], vec![1, 3, 4]]);
     }
 }

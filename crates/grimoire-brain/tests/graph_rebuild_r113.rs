@@ -409,13 +409,20 @@ fn domain_replay_takes_several_steps_and_stops_between_them_when_cancelled() {
                 StepOutcome::Progressed(p) => assert!(p.units_processed <= 1),
                 StepOutcome::Completed(_) => panic!("finished during domain replay"),
             }
+            if steps == 0 {
+                assert_eq!(
+                    rebuilder.phase(),
+                    RebuildPhase::ReplayingDomains,
+                    "first batch-1 replay step must leave remaining replay work"
+                );
+            }
             steps += 1;
         }
         steps
     };
     assert!(
-        large_steps > small_steps,
-        "expected replay steps at batch 1 to grow with library size: small={small_steps}, large={large_steps}"
+        large_steps >= small_steps + 12,
+        "expected replay steps at batch 1 to grow by at least the 12 added items: small={small_steps}, large={large_steps}"
     );
 
     let cache_dir = tempfile::tempdir().unwrap();

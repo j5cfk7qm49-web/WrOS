@@ -84,12 +84,14 @@ pub fn resolve_child_answer_from_read<R: ReadRevision>(
     read: &R,
     item: NodeId,
 ) -> Result<String, ProjectionError> {
+    const MAX_CHILD_PAGE_SIZE: usize = 8192;
     let mut seen_children = BTreeSet::new();
     let mut bodies = Vec::new();
     let mut cursor = None;
+    let mut page_size = CHILD_PAGE_SIZE;
 
     loop {
-        let page = read.children(Parent::Item(item), cursor.as_ref(), CHILD_PAGE_SIZE)?;
+        let page = read.children(Parent::Item(item), cursor.as_ref(), page_size)?;
         for placement in page.rows {
             if !seen_children.insert(placement.child) {
                 continue;
@@ -110,7 +112,12 @@ pub fn resolve_child_answer_from_read<R: ReadRevision>(
             }
         }
         match page.next {
-            Some(next_cursor) => cursor = Some(next_cursor),
+            Some(next_cursor) => {
+                cursor = Some(next_cursor);
+                // Grow page size geometrically when skipping many blank/duplicate
+                // siblings so the reference backend avoids O(N^2 / 64) rescans.
+                page_size = page_size.saturating_mul(2).min(MAX_CHILD_PAGE_SIZE);
+            }
             None => break,
         }
     }
@@ -166,6 +173,9 @@ impl StudySession {
         filter: StudyFilter,
     ) -> Result<Self, StudyError> {
         let revision = read.stamp().revision.clone();
+        if study.tips() != &revision.frontier {
+            return Err(StudyError::StudyStateStale);
+        }
         let filter_items = resolve_filter(filter, &revision)?;
         let due_keys = read.due_cards(now, filter_items.as_ref())?;
 
@@ -173,6 +183,9 @@ impl StudySession {
         let mut seen_keys = BTreeSet::new();
         let mut seen_conflict_items = BTreeSet::new();
         let mut conflicted = Vec::new();
+        let mut cached_cards: BTreeMap<NodeId, BTreeMap<CardKey, crate::graph::study::StudyCard>> =
+            BTreeMap::new();
+        let mut cached_child_answers: BTreeMap<NodeId, String> = BTreeMap::new();
 
         for key in due_keys {
             if !seen_keys.insert(key) {
@@ -221,11 +234,25 @@ impl StudySession {
                 continue;
             }
 
-            let Some(study_card) = study.card(key) else {
+            // Build each item's card views and child answer at most once per session.
+            let item_cards = cached_cards.entry(key.node).or_insert_with(|| {
+                study
+                    .cards_for_item(key.node)
+                    .into_iter()
+                    .map(|c| (c.key, c))
+                    .collect()
+            });
+            let Some(study_card) = item_cards.get(&key).cloned() else {
                 continue;
             };
             let answer = if study_card.from_children {
-                resolve_child_answer_from_read(read, key.node)?
+                if let Some(cached) = cached_child_answers.get(&key.node) {
+                    cached.clone()
+                } else {
+                    let resolved = resolve_child_answer_from_read(read, key.node)?;
+                    cached_child_answers.insert(key.node, resolved.clone());
+                    resolved
+                }
             } else {
                 study_card.answer
             };
@@ -308,5 +335,78 @@ fn resolve_filter(
             item_column,
             expected_revision,
         )?)),
+    }
+}
+
+#[cfg(test)]
+mod rc36_r158b_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::projection::{IndexStatus, Page, ReadStamp, Revision};
+
+    struct EmptyRead {
+        stamp: ReadStamp,
+    }
+
+    impl ReadRevision for EmptyRead {
+        fn stamp(&self) -> &ReadStamp {
+            &self.stamp
+        }
+
+        fn item(&self, _id: NodeId) -> Result<crate::graph::projection::ItemRead, ProjectionError> {
+            unreachable!("EmptyRead is only asked for its stamp")
+        }
+
+        fn children(
+            &self,
+            _parent: Parent,
+            _cursor: Option<&crate::graph::projection::Cursor>,
+            _count: usize,
+        ) -> Result<Page<crate::graph::items::Placement>, ProjectionError> {
+            unreachable!("EmptyRead is only asked for its stamp")
+        }
+
+        fn connections(
+            &self,
+            _item: NodeId,
+            _direction: crate::graph::edges::Direction,
+            _cursor: Option<&crate::graph::projection::Cursor>,
+            _count: usize,
+        ) -> Result<Page<crate::graph::edges::EdgeRecord>, ProjectionError> {
+            unreachable!("EmptyRead is only asked for its stamp")
+        }
+
+        fn due_cards(
+            &self,
+            _now: i64,
+            _filter: Option<&BTreeSet<NodeId>>,
+        ) -> Result<Vec<CardKey>, ProjectionError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_058() {
+        let history = crate::graph::publication::History::new(BTreeMap::new(), BTreeMap::new())
+            .expect("empty history");
+        let study = StudyState::replay(&history).expect("replay empty history");
+        let mut stale_frontier = BTreeSet::new();
+        stale_frontier.insert(crate::graph::OperationId::Legacy(crate::graph::OpId {
+            clock: 99,
+            device: 1,
+        }));
+        let read = EmptyRead {
+            stamp: ReadStamp {
+                revision: Revision {
+                    library: LibraryId(1),
+                    frontier: stale_frontier,
+                    schema: 1,
+                },
+                status: IndexStatus::Current,
+            },
+        };
+        let err = StudySession::open_from_read(&read, &study, 0, StudyFilter::All)
+            .expect_err("mismatched StudyState tips and read frontier must be rejected");
+        assert!(matches!(err, StudyError::StudyStateStale));
     }
 }

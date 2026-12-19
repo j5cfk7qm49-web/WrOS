@@ -30,7 +30,7 @@ use crate::graph::query::parser::{
 use crate::graph::query::sql::{
     ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compare_values_for_query,
     compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep,
-    eval_reference, literal_phrase,
+    literal_phrase,
 };
 use crate::graph::query::{
     Atom, CancelHandle, Cell, Clause, Comparison, Limit, Limits, Relation, Rule, Term,
@@ -786,6 +786,13 @@ impl<'a> RuleSqlBuilder<'a> {
             return Err(SqlCompileError::Internal(
                 "Query body has no positive atoms".to_string(),
             ));
+        }
+        if from_parts.len() > crate::graph::query::sql::MAX_SQLITE_JOIN_TABLES {
+            return Err(SqlCompileError::Internal(format!(
+                "Query conjunction joins {} tables, exceeding SQLite's {}-table limit",
+                from_parts.len(),
+                crate::graph::query::sql::MAX_SQLITE_JOIN_TABLES
+            )));
         }
 
         let from_sql = from_parts.join(" CROSS JOIN ");
@@ -1896,9 +1903,15 @@ pub fn eval_reference_rules(
     }
 
     match checked {
-        CheckedQuery::Legacy(_) => {
+        CheckedQuery::Legacy(legacy) => {
             let cap_plus_one = limits.rows.saturating_add(1);
-            let all = eval_reference(store, checked, cap_plus_one, 0)?;
+            let (all, candidate_cap_hit) =
+                crate::graph::query::sql::eval_legacy_reference_with_cap_status(
+                    store,
+                    legacy,
+                    cap_plus_one,
+                    0,
+                )?;
             if let Some(abort) = check_budget(cancel, deadline) {
                 return Ok(ReferenceEvalOutcome::Incomplete {
                     reason: abort,
@@ -1907,7 +1920,13 @@ pub fn eval_reference_rules(
                     scratch_bytes: 0,
                 });
             }
-            Ok(slice_reference_rows(all, limits, offset, 0, 0, 0))
+            let mut outcome = slice_reference_rows(all, limits, offset, 0, 0, 0);
+            if candidate_cap_hit
+                && let ReferenceEvalOutcome::Complete { truncated, .. } = &mut outcome
+            {
+                *truncated = true;
+            }
+            Ok(outcome)
         }
         CheckedQuery::Advanced(adv) => {
             // Simple advanced queries go through the bounded evaluator too, so
