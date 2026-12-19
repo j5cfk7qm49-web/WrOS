@@ -116,11 +116,11 @@ impl ReadPdf {
         }
     }
 
-    pub(super) fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+    pub(super) fn poll(&mut self, store: &mut PagedBrain, visible: bool) -> Option<String> {
         if let Some(review) = &mut self.review {
             return review.poll(store);
         }
-        self.book.as_mut()?.poll(store)
+        self.book.as_mut()?.poll_visible(store, visible)
     }
 
     pub(in crate::app) fn open_at_source(
@@ -322,6 +322,7 @@ impl ReadPdf {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,
@@ -888,6 +889,7 @@ struct Reader {
     marks: Vec<IndexedPdfReference>,
     pending_restore: Option<capture::PendingRestore>,
     reattach: Option<capture::ReattachPending>,
+    pending_copy_notice: Option<&'static str>,
     restored_notice: Option<String>,
     restored_quote: Option<String>,
     scan: Option<Arc<AtomicBool>>,
@@ -950,6 +952,7 @@ impl Reader {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,
@@ -1181,6 +1184,14 @@ impl Reader {
         self.jump_to_hit(next);
     }
 
+    fn poll_visible(&mut self, store: &mut PagedBrain, visible: bool) -> Option<String> {
+        let notice = self.poll(store);
+        if visible && notice.is_none() && self.error.is_none() {
+            return self.pending_copy_notice.take().map(String::from);
+        }
+        notice
+    }
+
     fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
         if self.marks_page != Some(self.target) && self.count.is_some() {
             self.refresh_marks(store);
@@ -1375,7 +1386,7 @@ impl Reader {
                     self.fail_worker(error);
                     break;
                 }
-                Event::Notice(message) => notice = Some(message.into()),
+                Event::Notice(message) => self.pending_copy_notice = Some(message),
             }
         }
         self.flush_pending_jobs();
@@ -2409,10 +2420,13 @@ mod tests {
                 grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
             ))
             .unwrap();
+        assert_eq!(reader.poll_visible(&mut store, false), None);
+        assert!(reader.pending_copy_notice.is_some());
         assert_eq!(
-            reader.poll(&mut store).as_deref(),
+            reader.poll_visible(&mut store, true).as_deref(),
             Some(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS)
         );
+        assert_eq!(reader.poll_visible(&mut store, true), None);
     }
 
     #[test]
@@ -2511,6 +2525,7 @@ mod tests {
             marks: Vec::new(),
             pending_restore: None,
             reattach: None,
+            pending_copy_notice: None,
             restored_notice: None,
             restored_quote: None,
             scan: None,

@@ -26,7 +26,7 @@ use crate::library::{
 };
 
 const INTENT: &str = ".wros-media-publication-v1";
-const DAMAGED: &str = ".wros-damaged-media";
+pub(super) const DAMAGED: &str = ".wros-damaged-media";
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "A Library path is occupied by an unrelated file";
 pub const MISSING_ATTACHMENT: &str = "The stored attachment is missing";
@@ -272,10 +272,8 @@ impl PagedBrain {
     }
 
     /// The readable copy that background work should still compare with the
-    /// saved file: a separate file of the right size at the recorded readable
-    /// name. A shared inode or a size mismatch is settled cheaply by
-    /// [`Self::ensure_media_available`], so neither is returned. Nothing is
-    /// hashed here.
+    /// saved file. A separate copy may have changed size since preflight;
+    /// the worker reports that mismatch too. Nothing is hashed here.
     pub fn readable_copy_to_check(
         &mut self,
         key: EditionKey,
@@ -298,9 +296,7 @@ impl PagedBrain {
         ) else {
             return Ok(None);
         };
-        if Inode::of(&backup)? == Inode::of(&readable)?
-            || readable.metadata()?.len() != attachment.media.size
-        {
+        if Inode::of(&backup)? == Inode::of(&readable)? {
             return Ok(None);
         }
         Ok(Some(filed))
@@ -1363,6 +1359,20 @@ fn verify_path_until(
     }
 }
 
+// None means absent. A symlink is an occupant, never a path to follow.
+fn name_holds(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<Option<bool>> {
+    let Some((folder, name)) = parent(root, path, false)? else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(folder.fd_path().join(name)) {
+        Ok(meta) => Ok(Some(
+            meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number,
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     let Some(file) = verify_path(root, path, media)? else {
         return Ok(false);
@@ -1383,20 +1393,8 @@ fn held_file(
     media: &Media,
     inode: &Inode,
 ) -> Result<Option<File>> {
-    let Some((folder, name)) = parent(root, path, false)? else {
+    if name_holds(root, path, inode)? != Some(true) {
         return Ok(None);
-    };
-    match fs::symlink_metadata(folder.fd_path().join(name)) {
-        Ok(metadata)
-            if !metadata.is_file()
-                || metadata.dev() != inode.device
-                || metadata.ino() != inode.number =>
-        {
-            return Ok(None);
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
     }
     match verify_path(root, path, media) {
         Ok(Some(file)) if Inode::of(&file)? == *inode => Ok(Some(file)),
@@ -1421,7 +1419,7 @@ fn verify_backup(
     // Validate the fingerprint before using it in a staging name.
     let _ = parent(root, &path, false)?;
     if let Some(kept) = optional_dir(root, DAMAGED)? {
-        super::retry_repair_link(&kept, hash)?;
+        super::retry_repair_link(root, &kept, hash)?;
     }
     match verify_path(root, &path, media) {
         Err(error) if error.to_string() == Directory::DIFFERS => {
@@ -1485,9 +1483,10 @@ fn verify_backup(
                     }
                 }
             }
-            remove_staged()?;
             sync_after_swap(&folder, 0)?;
             sync_after_swap(&kept, 1)?;
+            remove_staged()?;
+            kept.file.sync_all()?;
             verify_path(root, &path, media)
         }
         other => other,
@@ -1567,26 +1566,34 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
         (&step.after, &step.before)
     };
     let source = held_file(root, from, &step.media, &step.inode)?;
-    match matches_inode(root, to, &step.media, &step.inode) {
-        Ok(true) => {}
-        Err(error) if !forward && source.is_some() && is_unrelated(error.as_ref()) => {
-            let (folder, name) = parent(root, to, false)?.ok_or("Missing Library folder")?;
-            keep_replacement(root, &folder, name, &step.media.sha256)?;
-            folder.link(source.as_ref().ok_or(OCCUPIED)?, name)?;
+    // With a verified descriptor in hand only the directory entries need
+    // checking. Without it, replay must verify the contents at the target.
+    let at_target = if source.is_some() {
+        match name_holds(root, to, &step.inode)? {
+            Some(false) if !forward => {
+                let (folder, name) = parent(root, to, false)?.ok_or("Missing Library folder")?;
+                keep_replacement(root, &folder, name, &step.media.sha256)?;
+                false
+            }
+            Some(false) => return Err(OCCUPIED.into()),
+            other => other.unwrap_or(false),
         }
-        Err(error) => return Err(error),
-        Ok(false) => {
-            let file = source.as_ref().ok_or(OCCUPIED)?;
-            let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
-            destination.link(file, after)?;
+    } else {
+        matches_inode(root, to, &step.media, &step.inode)?
+    };
+    if !at_target {
+        let file = source.as_ref().ok_or(OCCUPIED)?;
+        let (destination, after) = parent(root, to, true)?.ok_or("Missing Library folder")?;
+        destination.link(file, after)?;
+        if name_holds(root, to, &step.inode)? != Some(true) {
+            return Err(OCCUPIED.into());
         }
     }
-    require_inode(root, to, &step.media, &step.inode)?;
     for path in [from, to] {
         if let Some((folder, name)) = parent(root, path, false)? {
             let private = media_detach(name, &step.inode);
             settle_media_detach(root, &folder, &private, name, step)?;
-            if path == from && holds_inode(root, from, &step.media, &step.inode)? {
+            if path == from && name_holds(root, from, &step.inode)? == Some(true) {
                 folder.rename_unsynced(name, &folder, &private)?;
                 settle_media_detach(root, &folder, &private, name, step)?;
             }
@@ -1808,6 +1815,13 @@ mod tests {
         move_file(&root, &step, false).unwrap();
         require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
         let kept = library.join(DAMAGED);
+        move_file(&root, &step, true).unwrap();
+        std::os::unix::fs::symlink("missing", library.join(&step.before)).unwrap();
+        move_file(&root, &step, false).unwrap();
+        assert_eq!(
+            fs::read_link(kept.join(format!("{}.1", step.media.sha256))).unwrap(),
+            Path::new("missing")
+        );
         let aside = kept.join(format!("{}.0", step.media.sha256));
         assert_eq!(fs::read(&aside).unwrap(), b"outside");
         let private = kept.join(format!(".{}.replace.pending", step.media.sha256));
@@ -3189,8 +3203,16 @@ mod tests {
             None
         );
 
-        // Same length, different bytes: the size check cannot see it.
         let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        // The separate file can shrink after preflight but before the lookup.
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, b"x").unwrap();
+        let path = brain
+            .readable_copy_to_check(key, &media.sha256)
+            .unwrap()
+            .unwrap();
+        assert!(!crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
+        // Same length, different bytes: the size check cannot see it.
         let mut damaged = fs::read(&pdf).unwrap();
         let last = damaged.len() - 2;
         damaged[last] ^= 0x20;
@@ -3383,6 +3405,13 @@ mod tests {
             let result = brain.restore_media(key, &media.sha256, Some(&replacement));
             FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
             assert!(result.is_err(), "sync {which}: the failed sync is reported");
+            let pending = library
+                .join(DAMAGED)
+                .join(format!(".{}.replace.pending", media.sha256));
+            assert!(pending.exists());
+            drop(brain);
+            let _reopened = PagedBrain::open_library(&library, &cache).unwrap();
+            assert!(!pending.exists());
             let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
                 .unwrap()
                 .map(|entry| fs::read(entry.unwrap().path()).unwrap())

@@ -22,7 +22,7 @@ use crate::library::{
 };
 
 const INTENT: &str = ".wros-epub-publication-v1";
-const DAMAGED: &str = ".wros-damaged-epub";
+pub(super) const DAMAGED: &str = ".wros-damaged-epub";
 /// Private name a checked removal detaches an entry to before deciding its fate.
 const DETACH_PREFIX: &str = ".wros-detach.";
 /// Longest file name most filesystems accept, in bytes.
@@ -140,6 +140,15 @@ impl PagedBrain {
 
     /// Resolve and verify the attachment before handing its open descriptor to the reader.
     pub fn open_epub_file(&mut self, key: EditionKey, hash: &str) -> Result<File> {
+        self.open_epub_file_with_notice(key, hash)
+            .map(|(file, _)| file)
+    }
+
+    pub fn open_epub_file_with_notice(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<(File, Option<String>)> {
         self.recover_epub_publication()?;
         let attachment = self
             .epub_attachments(key)?
@@ -186,34 +195,46 @@ impl PagedBrain {
                 // backup again at a collision-safe path under the publication lock.
                 // A legacy EPUB that was never filed stays hash-only until the
                 // writer imports it again.
-                let before = Some(fingerprint(&edition)?);
-                let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
-                set_filing(&mut edition, hash, &filed);
-                let after = fingerprint(&edition)?;
-                let inode = Inode::of(&file)?;
-                let edit = self.local_edit(Change::PutEdition {
-                    key: owner,
-                    edition,
-                })?;
-                self.publish_epub(
-                    &root,
-                    Intent {
+                let refile = (|| -> Result<()> {
+                    let before = Some(fingerprint(&edition)?);
+                    let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
+                    set_filing(&mut edition, hash, &filed);
+                    let after = fingerprint(&edition)?;
+                    let inode = Inode::of(&file)?;
+                    let edit = self.local_edit(Change::PutEdition {
                         key: owner,
-                        before,
-                        after,
-                        links: vec![Link {
-                            media: attachment.media.clone(),
-                            path: filed,
-                            inode,
-                        }],
-                        moves: Vec::new(),
-                    },
-                    edit,
-                    Some(&file),
-                )?;
+                        edition,
+                    })?;
+                    self.publish_epub(
+                        &root,
+                        Intent {
+                            key: owner,
+                            before,
+                            after,
+                            links: vec![Link {
+                                media: attachment.media.clone(),
+                                path: filed,
+                                inode,
+                            }],
+                            moves: Vec::new(),
+                        },
+                        edit,
+                        Some(&file),
+                    )
+                })();
+                if let Err(error) = refile {
+                    self.journal.require_healthy()?;
+                    self.recover_epub_publication()?;
+                    return Ok((
+                        file,
+                        Some(format!(
+                            "Reading the saved EPUB; could not restore its readable name · {error}"
+                        )),
+                    ));
+                }
             }
         }
-        Ok(file)
+        Ok((file, None))
     }
 
     pub fn restore_epub(
@@ -1161,6 +1182,20 @@ fn verified_inode(
     Ok(Some(file))
 }
 
+// None means absent. A symlink is an occupant, never a path to follow.
+fn name_holds(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<Option<bool>> {
+    let Some((folder, name)) = parent(root, path, false)? else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(folder.fd_path().join(name)) {
+        Ok(meta) => Ok(Some(
+            meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number,
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     Ok(verified_inode(root, path, media, inode)?.is_some())
 }
@@ -1172,20 +1207,8 @@ fn holds_inode_file(
     media: &Media,
     inode: &Inode,
 ) -> Result<Option<File>> {
-    let Some((folder, name)) = parent(root, path, false)? else {
+    if name_holds(root, path, inode)? != Some(true) {
         return Ok(None);
-    };
-    match fs::symlink_metadata(folder.fd_path().join(name)) {
-        Ok(metadata)
-            if !metadata.is_file()
-                || metadata.dev() != inode.device
-                || metadata.ino() != inode.number =>
-        {
-            return Ok(None);
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
     }
     match verified_inode(root, path, media, inode) {
         Err(error) if is_unrelated(error.as_ref()) => Ok(None),
@@ -1216,7 +1239,7 @@ fn verify_backup(
     // Validate the fingerprint before using it in a staging name.
     let _ = parent(root, &path, false)?;
     if let Some(kept) = optional_dir(root, DAMAGED)? {
-        super::retry_repair_link(&kept, hash)?;
+        super::retry_repair_link(root, &kept, hash)?;
     }
     match verify_path(root, &path, media) {
         Err(error) if error.to_string() == Directory::DIFFERS => {
@@ -1282,9 +1305,10 @@ fn verify_backup(
                     }
                 }
             }
-            remove_staged()?;
             sync_after_swap(&folder, 0)?;
             sync_after_swap(&kept, 1)?;
+            remove_staged()?;
+            kept.file.sync_all()?;
             verify_path(root, &path, media)
         }
         other => other,
@@ -1364,13 +1388,8 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     move_file_with_hook(root, step, forward, || {})
 }
 
-fn remove_if_holds_inode(
-    root: &Directory<'_>,
-    path: &str,
-    media: &Media,
-    inode: &Inode,
-) -> Result<()> {
-    if holds_inode(root, path, media, inode)?
+fn remove_if_holds_inode(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<()> {
+    if name_holds(root, path, inode)? == Some(true)
         && let Some((source, name)) = parent(root, path, false)?
     {
         remove_checked(root, &source, name, inode)?;
@@ -1481,7 +1500,9 @@ fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bo
     };
     for step in &intent.moves {
         let kept = if committed { &step.after } else { &step.before };
-        require_inode(root, kept, &step.media, &step.inode)?;
+        if name_holds(root, kept, &step.inode)? != Some(true) {
+            return Err(OCCUPIED.into());
+        }
         settle(&step.before, &step.inode)?;
         settle(&step.after, &step.inode)?;
     }
@@ -1543,25 +1564,33 @@ fn move_file_with_hook(
     } else {
         holds_inode_file(root, from, &step.media, &step.inode)?
     };
-    let at_target = match matches_inode(root, to, &step.media, &step.inode) {
-        Err(error) if !forward && source_file.is_some() && is_unrelated(error.as_ref()) => {
-            // Restore the catalogue name only after securing the verified source.
-            let (folder, name) = parent(root, to, false)?.ok_or("Missing EPUB folder")?;
-            set_aside(root, &folder, name, name)?;
-            folder.file.sync_all()?;
-            false
+    // With a verified descriptor in hand only the directory entries need
+    // checking. Without it, replay must verify the contents at the target.
+    let at_target = if source_file.is_some() {
+        match name_holds(root, to, &step.inode)? {
+            Some(false) if !forward => {
+                let (folder, name) = parent(root, to, false)?.ok_or("Missing Library folder")?;
+                set_aside(root, &folder, name, name)?;
+                folder.file.sync_all()?;
+                false
+            }
+            Some(false) => return Err(OCCUPIED.into()),
+            other => other.unwrap_or(false),
         }
-        result => result?,
+    } else {
+        matches_inode(root, to, &step.media, &step.inode)?
     };
     before_publish();
     match (source_file, at_target) {
         (None, true) => Ok(()),
-        (Some(_), true) => remove_if_holds_inode(root, from, &step.media, &step.inode),
+        (Some(_), true) => remove_if_holds_inode(root, from, &step.inode),
         (Some(verified_source), false) => {
             let (destination, after) = parent(root, to, true)?.ok_or("Missing EPUB folder")?;
             destination.link(&verified_source, after)?;
-            require_inode(root, to, &step.media, &step.inode)?;
-            remove_if_holds_inode(root, from, &step.media, &step.inode)?;
+            if name_holds(root, to, &step.inode)? != Some(true) {
+                return Err(OCCUPIED.into());
+            }
+            remove_if_holds_inode(root, from, &step.inode)?;
             Ok(())
         }
         (None, false) => Err("An EPUB move conflicts with an outside change in Commonplace".into()),
@@ -2134,6 +2163,13 @@ mod tests {
             let result = brain.restore_epub(key, &media.sha256, Some(&staged));
             FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
             assert!(result.is_err(), "sync {which}: the failed sync is reported");
+            let pending = library
+                .join(DAMAGED)
+                .join(format!(".{}.replace.pending", media.sha256));
+            assert!(pending.exists());
+            drop(brain);
+            let _reopened = PagedBrain::open_library(&library, &cache).unwrap();
+            assert!(!pending.exists());
             let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
                 .unwrap()
                 .map(|entry| fs::read(entry.unwrap().path()).unwrap())
@@ -2272,6 +2308,13 @@ mod tests {
         assert_eq!(
             fs::read(library.join(DAMAGED).join("One.epub.0")).unwrap(),
             b"outside"
+        );
+        move_file(&root, &intent.moves[0], true).unwrap();
+        std::os::unix::fs::symlink("missing", library.join(&intent.moves[0].before)).unwrap();
+        move_file(&root, &intent.moves[0], false).unwrap();
+        assert_eq!(
+            fs::read_link(library.join(DAMAGED).join("One.epub.1")).unwrap(),
+            Path::new("missing")
         );
         assert!(!library.join(INTENT).exists());
     }
@@ -3614,6 +3657,21 @@ mod tests {
         assert_eq!(fs::metadata(&backed).unwrap().nlink(), 1);
         assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
 
+        let books = library.join("Books");
+        let moved = library.join("aside");
+        fs::rename(&books, &moved).unwrap();
+        fs::write(&books, b"occupied").unwrap();
+        let (saved, warning) = brain
+            .open_epub_file_with_notice(key, &media.sha256)
+            .unwrap();
+        assert!(warning.unwrap().contains("readable name"));
+        assert_eq!(
+            saved.metadata().unwrap().ino(),
+            fs::metadata(&backed).unwrap().ino()
+        );
+        assert!(!library.join(INTENT).exists());
+        fs::remove_file(&books).unwrap();
+        fs::rename(&moved, &books).unwrap();
         assert!(brain.open_epub(key, &media.sha256).is_ok());
         let refiled = brain.epub_attachments(key).unwrap()[0]
             .filed_path

@@ -103,6 +103,7 @@ fn remove_repair_link(
 // of an outside replacement. Preserve it before retrying cleanup.
 #[cfg(target_os = "linux")]
 fn retry_repair_link(
+    root: &crate::library::epub::Directory<'_>,
     kept: &crate::library::epub::Directory<'_>,
     hash: &str,
 ) -> std::io::Result<()> {
@@ -112,6 +113,16 @@ fn retry_repair_link(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
+    // Even if the replacement now verifies, the exchange may not have
+    // reached disk. Keep the staging name until both sides are durable.
+    match root.child(std::ffi::OsStr::new("files"), false) {
+        Ok(files) => files.file.sync_all()?,
+        // A restore can omit the whole directory. Preserve the displaced
+        // entry and let normal backup verification report the missing copy.
+        Err(e) if e.kind() == ErrorKind::NotFound => root.file.sync_all()?,
+        Err(e) => return Err(e),
+    }
+    kept.file.sync_all()?;
     for entry in std::fs::read_dir(kept.fd_path())? {
         let entry = entry?;
         if entry
@@ -154,8 +165,43 @@ impl PagedBrain {
         brain.recover_epub_publication()?;
         #[cfg(target_os = "linux")]
         brain.recover_media_publication()?;
+        #[cfg(target_os = "linux")]
+        brain.recover_repair_links(library)?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recover_repair_links(&self, library: &Path) -> Result<()> {
+        let root = crate::library::epub::Directory::open(library)?;
+        for folder in [epub::DAMAGED, filing::DAMAGED] {
+            // Never follow a substitute link or treat a regular file as a
+            // recovery directory. Neither can contain a local marker.
+            match fs::symlink_metadata(root.fd_path().join(folder)) {
+                Ok(meta) if !meta.is_dir() => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
+            let kept = match root.child(std::ffi::OsStr::new(folder), false) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            for entry in fs::read_dir(kept.fd_path())? {
+                let name = entry?.file_name();
+                if let Some(hash) = name
+                    .to_str()
+                    .and_then(|n| n.strip_prefix('.'))
+                    .and_then(|n| n.strip_suffix(".replace.pending"))
+                    && hash.len() == 64
+                    && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    let _guard = self.journal.lock_library_publication()?;
+                    retry_repair_link(&root, &kept, hash)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
