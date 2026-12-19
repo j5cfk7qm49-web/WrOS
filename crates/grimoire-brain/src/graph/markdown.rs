@@ -150,6 +150,9 @@ pub struct ExportReport {
     pub edges_rendered: usize,
     pub unresolved_targets: usize,
     pub cycles_broken: usize,
+    /// Set when projection-side unfiled-note discovery failed while root pages
+    /// and caller-supplied unfiled roots were still exported.
+    pub unfiled_discovery_error: Option<String>,
 }
 
 /// Errors that can halt a Markdown export before publication.
@@ -228,6 +231,9 @@ pub fn export_markdown_with_options_tracking_commit<R: ReadRevision>(
 /// been requested. On cancellation or write failure, the staging directory is
 /// removed and any prior complete export in `output_dir` remains available and
 /// unchanged.
+///
+/// A successful [`ExportSink::write_file`] call must write and sync the
+/// supplied contents to the requested file in the staging directory.
 pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     read: &R,
     output_dir: &Path,
@@ -265,6 +271,27 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
             return Err(ExportError::Cancelled);
         }
         staging.write_file(sink, &file.filename, file.contents.as_bytes())?;
+        let staged_file = staging.path().join(&file.filename);
+        let meta = std::fs::symlink_metadata(&staged_file).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("export sink did not write staged file '{}'", file.filename),
+                )
+            } else {
+                err
+            }
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "export sink did not write regular staged file '{}'",
+                    file.filename
+                ),
+            )
+            .into());
+        }
     }
 
     let published_dir = staging.publish_tracking_commit(cancel, committing)?;
@@ -290,5 +317,142 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
         edges_rendered: rendered.stats.edges_rendered,
         unresolved_targets: rendered.stats.unresolved_targets,
         cycles_broken: rendered.stats.cycles_broken,
+        unfiled_discovery_error: rendered.stats.unfiled_discovery_error,
     })
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::projection::{Projection, ReferenceProjection};
+    use std::collections::BTreeSet;
+
+    struct NoOpSink;
+
+    impl ExportSink for NoOpSink {
+        fn write_file(
+            &mut self,
+            _dir: &Path,
+            _filename: &str,
+            _contents: &[u8],
+        ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+            (None, Ok(()))
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_066() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let projection = ReferenceProjection::new(Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: 1,
+        });
+        let read = projection.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let mut sink = NoOpSink;
+
+        let res = export_markdown_with_sink(
+            &read,
+            dir.path(),
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+            &mut sink,
+        );
+        assert!(
+            res.is_err(),
+            "publishing a stage missing files reported by ExportSink must fail, got {res:?}"
+        );
+        assert!(
+            latest_markdown_export(dir.path())
+                .expect("read latest")
+                .is_none(),
+            "no export should be published when sink skipped writing files"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_065() {
+        use crate::graph::Lifecycle;
+        use crate::graph::items::{Item, ItemStatus};
+        use crate::graph::projection::{Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead};
+        use crate::graph::{GraphOpId, OperationId};
+        use crate::model::OpId;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let note_id = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let base_rev = Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: GRAPH_PROJECTION_SCHEMA,
+        };
+        let next_rev = Revision {
+            library: LibraryId(1),
+            frontier: [OperationId::Graph(GraphOpId {
+                clock: 1,
+                device: 1,
+            })]
+            .into_iter()
+            .collect(),
+            schema: GRAPH_PROJECTION_SCHEMA,
+        };
+        let mut projection = ReferenceProjection::new(base_rev.clone());
+        let delta = Delta {
+            from: base_rev,
+            to: next_rev,
+            changes: vec![FactChange::Item(
+                note_id,
+                Some(ItemRead {
+                    status: ItemStatus::Live,
+                    item: Some(Item {
+                        id: note_id,
+                        lifecycle: Lifecycle::Live,
+                        body: "Unplaced note body".to_owned(),
+                        tokens: Vec::new(),
+                    }),
+                }),
+            )],
+        };
+        projection.apply_delta(&delta).expect("apply delta");
+        let read = projection.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+
+        let report = export_markdown(&read, dir.path(), &cancel).expect("export_markdown");
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|f| f.is_unfiled && f.filename == UNFILED_FILENAME),
+            "default export must include unfiled.md for live unplaced notes, got {:?}",
+            report.files
+        );
+        assert_eq!(report.unfiled_items, 1);
+        let unfiled = std::fs::read_to_string(report.published_dir.join(UNFILED_FILENAME))
+            .expect("read unfiled.md");
+        assert!(
+            unfiled.contains("Unplaced note body"),
+            "unfiled.md must contain the note body:\n{unfiled}"
+        );
+
+        let opt_out = export_markdown_with_options(
+            &read,
+            dir.path(),
+            &ExportOptions {
+                include_unfiled: false,
+                ..ExportOptions::default()
+            },
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("export with include_unfiled: false");
+        assert!(
+            opt_out.files.iter().all(|f| !f.is_unfiled),
+            "include_unfiled: false must still omit unfiled.md"
+        );
+    }
 }

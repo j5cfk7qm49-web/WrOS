@@ -55,7 +55,10 @@ pub struct NamedKind {
 impl NamedKind {
     /// Return the deterministic provisional display label (highest operation ID).
     pub fn label(&self) -> Option<&str> {
-        self.labels.last().map(|version| version.value.as_str())
+        self.labels
+            .iter()
+            .max_by_key(|version| version.origin)
+            .map(|version| version.value.as_str())
     }
 
     pub fn has_label_conflict(&self) -> bool {
@@ -139,5 +142,49 @@ pub trait EdgeReplay {
         _command: &Self::Command,
     ) -> Result<(), Self::Error> {
         Err(NotBuiltYet.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::GraphOpId;
+
+    #[test]
+    fn rc36_cr250_001() {
+        let id = Creation {
+            operation: GraphOpId {
+                clock: 1,
+                device: 1,
+            },
+            slot: 0,
+        };
+        let high = OperationId::Graph(GraphOpId {
+            clock: 8,
+            device: 1,
+        });
+        let low = OperationId::Graph(GraphOpId {
+            clock: 7,
+            device: 1,
+        });
+        let kind = NamedKind {
+            id,
+            labels: vec![
+                Version {
+                    origin: high,
+                    value: "newer".into(),
+                },
+                Version {
+                    origin: low,
+                    value: "older".into(),
+                },
+            ],
+            lifecycle: Lifecycle::Live,
+        };
+        assert_eq!(kind.label(), Some("newer"));
+
+        let json = serde_json::to_string(&kind).expect("serialize");
+        let roundtripped: NamedKind = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(roundtripped.label(), Some("newer"));
     }
 }

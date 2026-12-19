@@ -213,7 +213,6 @@ impl NameCatalog {
             Cell::EdgeKind(kind) => self.edge_kinds.get(kind).cloned(),
             Cell::Type(id) => self.types.get(id).cloned(),
             Cell::Field(id) => self.fields.get(id).cloned(),
-            Cell::Value(Value::Link(id)) => self.items.get(id).cloned(),
             _ => None,
         }
     }
@@ -1222,6 +1221,11 @@ fn render_cell(cell: &Cell, catalog: Option<&NameCatalog>, out: &mut String) {
         Cell::Value(Value::Text(s)) => push_quoted_string(s, out),
         Cell::Value(Value::Number(n)) => out.push_str(&String::from(*n)),
         Cell::Value(Value::Date(d)) => out.push_str(&d.format("%Y-%m-%d").to_string()),
+        // Keep stable `@link:` spelling so re-binding preserves Value::Link instead of Item.
+        Cell::Value(Value::Link(_)) => {
+            let encoded = encode_stable_cell_ref(cell);
+            push_at_label(&encoded, out);
+        }
         _ => {
             if let Some(cat) = catalog {
                 if let Some(label) = cat.label_for_cell(cell) {
@@ -1522,7 +1526,7 @@ pub(crate) fn encode_hash(hash: &[u8; 32]) -> String {
 }
 
 fn decode_hash(raw: &str) -> Option<[u8; 32]> {
-    if raw.len() != 64 {
+    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -1535,7 +1539,8 @@ fn decode_hash(raw: &str) -> Option<[u8; 32]> {
 fn encode_stable_cell_ref(cell: &Cell) -> String {
     match cell {
         Cell::Item(id) => format!("item:{}", id.external_id()),
-        Cell::Parent(parent) => format!("parent:{}", encode_parent(*parent)),
+        Cell::Parent(Parent::Root) => "parent:root".to_string(),
+        Cell::Parent(Parent::Item(id)) => format!("parent:{}", id.external_id()),
         Cell::Placement(id) => format!("placement:{}", encode_placement_id(*id)),
         Cell::Edge(id) => format!("edge:{}", encode_edge_id(*id)),
         Cell::EdgeKind(kind) => format!("kind:{}", encode_edge_kind(*kind)),
@@ -1552,5 +1557,64 @@ fn encode_stable_cell_ref(cell: &Cell) -> String {
         Cell::Value(Value::Text(s)) => s.clone(),
         Cell::Value(Value::Number(n)) => String::from(*n),
         Cell::Value(Value::Date(d)) => d.format("%Y-%m-%d").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_044() {
+        let malformed = format!("aé{}", "0".repeat(61));
+        assert_eq!(malformed.len(), 64);
+        assert_eq!(decode_hash(&malformed), None);
+
+        let valid = "a0".repeat(32);
+        let decoded = decode_hash(&valid).expect("valid hex hash");
+        assert_eq!(encode_hash(&decoded), valid);
+    }
+
+    #[test]
+    fn rc36_cr250_045() {
+        let book = NodeId::from_str("b-book").expect("valid builtin node id");
+        let cell = Cell::Parent(Parent::Item(book));
+        let rendered = encode_stable_cell_ref(&cell);
+        assert_eq!(rendered, "parent:b-book");
+        assert_eq!(
+            parse_direct_bound_id(&rendered, BindingTarget::Any),
+            Some(cell)
+        );
+
+        let root = Cell::Parent(Parent::Root);
+        let rendered_root = encode_stable_cell_ref(&root);
+        assert_eq!(rendered_root, "parent:root");
+        assert_eq!(
+            parse_direct_bound_id(&rendered_root, BindingTarget::Any),
+            Some(root)
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_043() {
+        let book = NodeId::from_str("b-book").expect("valid builtin node id");
+        let mut catalog = NameCatalog::default();
+        catalog.items.insert(book, "Book".to_string());
+        assert_eq!(
+            catalog.label_for_cell(&Cell::Value(Value::Link(book))),
+            None
+        );
+
+        let query = parse_query(
+            "return (?i) where value(?i, _, @link:b-book).",
+            Limits::default(),
+        )
+        .expect("parse");
+        let rendered = render_query(&query, &catalog);
+        assert!(rendered.contains("@link:b-book"), "got: {rendered}");
+        assert!(!rendered.contains("@Book"), "got: {rendered}");
+        assert!(!rendered.contains("@<missing:"), "got: {rendered}");
+        let reparsed = parse_and_bind(&rendered, &catalog, Limits::default()).expect("reparse");
+        assert_eq!(reparsed, query);
     }
 }
