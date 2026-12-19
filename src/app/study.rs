@@ -470,7 +470,7 @@ impl StudyDesk {
         };
         if conflict.superseded_pick && !rebuild {
             anyhow::bail!(
-                "Earlier version pick was superseded; pick a version (1-9) or press Esc, then B to rebuild cards from your draft"
+                "Earlier version pick was superseded; pick a version (1-9) or press B to rebuild cards from your draft (if editing, press Esc first)"
             );
         }
         let text = conflict.editor.text();

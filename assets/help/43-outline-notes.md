@@ -107,8 +107,8 @@ answer, write `front ::` and put each answer line in a child note.
   keeping your draft
   (`E` to edit) and any unchanged no-cards pick. If the version you had
   picked was replaced, its cards are gone but your draft text stays: pick
-  a fresh version (`1`-`9`), or press `Esc`, then `B` to save your draft
-  and rebuild the cards from it. Setting a conflict aside
+  a fresh version (`1`-`9`), or press `B` to save your draft and rebuild
+  the cards from it (if you're still editing, press `Esc` first). Setting a conflict aside
   drops its draft. If newer versions arrive while it is set aside, Study
   shows them in a new, empty draft. Grading a conflicted card waits
   until the conflict is resolved, and prior reviews stay attached.
