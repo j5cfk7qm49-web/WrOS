@@ -17,6 +17,8 @@ Scratchpad is a collection of ordinary original Notes, not a parallel manuscript
 | r | Reload the notes and their sources. WrOS goes back to the note last saved as picked, which another open WrOS may have changed. If that note is now hidden, it picks the first one you can see |
 | Esc | Leave reader |
 
+There's no limit on how many notes Scratchpad keeps. Its index, `workflow.json`, can grow to 64 MiB. If you go back to rc35, it can't open an index with more than 256 notes or over 1 MiB. Your notes and the index stay safe, and rc36 opens them again.
+
 Save genuine prose and link a scene before promotion. Promotion keeps every byte of the original note, retains Markdown/unknown YAML in the new scene and explicitly enables compile only in that new scene. This is an intentional independent snapshot: later edits do not synchronize. Repeated p does not duplicate or overwrite a ready scene. A moved/deleted ready target is not recreated.
 
 A prepared receipt is guarded and saved before a create-new destination is written. If completion fails, both original and any target remain; r then p retries that same target without replacing a competing version. This is recoverable multi-file work, not an atomic filesystem-wide transaction or power-loss certificate. An exact existing prepared target can finalize even if the separate original has since changed. A changed target is never replaced. If an unwritten prepared source has changed, x cancels only that unwritten intent, so an explicit new p can use the newly saved original; no file is deleted. A failed new-note creation can retain an unavailable reserved reference; restore that original path or make another note. Missing originals are not recreated from previews.

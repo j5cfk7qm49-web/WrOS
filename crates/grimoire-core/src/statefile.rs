@@ -8,6 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const MAX_BYTES: usize = 1_048_576;
+pub const LARGE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn limit_label(max_bytes: usize) -> String {
+    if max_bytes.is_multiple_of(1_048_576) {
+        format!("{} MiB", max_bytes / 1_048_576)
+    } else {
+        format!("{max_bytes} bytes")
+    }
+}
 pub trait Validate {
     fn validate(&self) -> Result<()>;
     /// Optional cross-file invariants, checked before allocating identities or
@@ -44,6 +53,9 @@ pub fn checked(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 pub fn read(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>> {
+    read_with_limit(root, relative, MAX_BYTES)
+}
+pub fn read_with_limit(root: &Path, relative: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let path = checked(root, relative)?;
     let file = match fs::File::open(path) {
         Ok(f) => f,
@@ -51,9 +63,13 @@ pub fn read(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(e.into()),
     };
     let mut bytes = Vec::new();
-    file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BYTES {
-        bail!("metadata exceeds 1 MiB; original preserved");
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        bail!(
+            "metadata exceeds {}; original preserved",
+            limit_label(max_bytes)
+        );
     }
     Ok(Some(bytes))
 }
@@ -62,10 +78,19 @@ pub struct Store<T> {
     relative: PathBuf,
     pub value: T,
     seen: Option<Fingerprint>,
+    limit: usize,
 }
 impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
     pub fn load(root: &Path, relative: &Path, default: T) -> Result<Self> {
-        let bytes = read(root, relative)?;
+        Self::load_with_limit(root, relative, default, MAX_BYTES)
+    }
+    pub fn load_with_limit(
+        root: &Path,
+        relative: &Path,
+        default: T,
+        max_bytes: usize,
+    ) -> Result<Self> {
+        let bytes = read_with_limit(root, relative, max_bytes)?;
         let seen = bytes.as_ref().map(|v| Fingerprint::of_bytes(v));
         let value = match bytes {
             Some(b) => serde_json::from_slice(&b)?,
@@ -78,13 +103,14 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
             relative: relative.into(),
             value,
             seen,
+            limit: max_bytes,
         })
     }
     pub fn exists(&self) -> bool {
         self.seen.is_some()
     }
     pub fn verify(&self) -> Result<()> {
-        if read(&self.root, &self.relative)?
+        if read_with_limit(&self.root, &self.relative, self.limit)?
             .as_ref()
             .map(|v| Fingerprint::of_bytes(v))
             != self.seen
@@ -100,8 +126,11 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
         next.validate()?;
         next.validate_context(&self.root)?;
         let text = serde_json::to_string_pretty(&next)? + "\n";
-        if text.len() > MAX_BYTES {
-            bail!("metadata exceeds 1 MiB; original preserved");
+        if text.len() > self.limit {
+            bail!(
+                "metadata exceeds {}; original preserved",
+                limit_label(self.limit)
+            );
         }
         self.verify()?;
         let path = checked(&self.root, &self.relative)?;

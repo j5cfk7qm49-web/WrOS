@@ -36,8 +36,17 @@ pub fn doi_url(doi: &str) -> String {
 
 pub fn parse_doi(reply: &Value, doi: &str) -> Option<Hit> {
     let work = &reply["message"];
+    let returned = work["DOI"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(actual) = returned
+        && !actual.eq_ignore_ascii_case(doi.trim())
+    {
+        return None;
+    }
     let kind = csl_type(&work["type"]).unwrap_or("article-journal");
-    work_hit(work, Some(doi), kind)
+    work_hit(work, Some(returned.unwrap_or(doi)), kind)
 }
 
 fn csl_type(kind: &Value) -> Option<&'static str> {
@@ -64,10 +73,19 @@ fn work_hit(work: &Value, doi: Option<&str>, kind: &str) -> Option<Hit> {
     if let Some(doi) = doi {
         record.insert("DOI".into(), json!(doi));
     }
-    record.insert(
-        "x-wros-catalogue".into(),
-        json!({"doi": doi.map(str::to_ascii_lowercase)}),
-    );
+    let isbns: Vec<String> = work["ISBN"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(super::query::isbn)
+        .collect();
+    let mut catalogue_meta = serde_json::Map::new();
+    catalogue_meta.insert("doi".into(), json!(doi.map(str::to_ascii_lowercase)));
+    if !isbns.is_empty() {
+        catalogue_meta.insert("isbns".into(), json!(isbns));
+    }
+    record.insert("x-wros-catalogue".into(), Value::Object(catalogue_meta));
     put(&mut record, "container-title", &work["container-title"][0]);
     put(&mut record, "ISBN", &work["ISBN"][0]);
     for field in ["publisher", "volume", "issue", "page", "issued", "URL"] {

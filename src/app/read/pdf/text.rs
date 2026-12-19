@@ -396,6 +396,10 @@ pub(super) struct SelectionState {
     pub cached_copy: Option<String>,
     pub cached_anchor: Option<AnchorGeometry>,
     pub boundary_hit: bool,
+    /// When `End` lands on a soft-wrap boundary shared with the next row's
+    /// `start`, remember the row that owns the trailing caret so `Home` and
+    /// rendering stay on that row instead of jumping to the next row.
+    pub eol_row: Option<usize>,
     /// Native source offsets (anchor, focus) of a pointer drag in Original
     /// view. The fitted selection can split into several source spans, so the
     /// next pointer event continues from these instead of `source_span`.
@@ -422,8 +426,23 @@ impl SelectionState {
             cached_copy: None,
             cached_anchor: None,
             boundary_hit: false,
+            eol_row: None,
             pointer_drag: None,
         })
+    }
+
+    pub fn caret_row(&self, page: &CachedPage) -> usize {
+        let len = page.fitted.units.len();
+        let caret = self.caret.min(len);
+        if let Some(row) = self.eol_row
+            && page
+                .wrapped_lines()
+                .get(row)
+                .is_some_and(|l| l.end == caret)
+        {
+            return row;
+        }
+        page.row_for_unit(caret)
     }
 
     pub fn range(&self) -> Option<(usize, usize)> {
@@ -440,6 +459,7 @@ impl SelectionState {
         }
         self.boundary_hit = false;
         let old_caret = self.caret.min(len);
+        let mut next_eol_row = None;
         let new_caret = match key {
             KeyCode::Left => {
                 if old_caret == 0 {
@@ -462,7 +482,7 @@ impl SelectionState {
                 }
             }
             KeyCode::Up => {
-                let row = page.row_for_unit(old_caret);
+                let row = self.caret_row(page);
                 if row == 0 {
                     if shift {
                         self.boundary_hit = true;
@@ -474,7 +494,7 @@ impl SelectionState {
                 }
             }
             KeyCode::Down => {
-                let row = page.row_for_unit(old_caret);
+                let row = self.caret_row(page);
                 let last_row = page.wrapped_lines().len().saturating_sub(1);
                 if row >= last_row {
                     if shift {
@@ -487,11 +507,12 @@ impl SelectionState {
                 }
             }
             KeyCode::Home => {
-                let row = page.row_for_unit(old_caret);
+                let row = self.caret_row(page);
                 page.wrapped_lines().get(row).map_or(0, |l| l.start)
             }
             KeyCode::End => {
-                let row = page.row_for_unit(old_caret);
+                let row = self.caret_row(page);
+                next_eol_row = Some(row);
                 page.wrapped_lines().get(row).map_or(len, |l| l.end)
             }
             _ => return false,
@@ -503,6 +524,7 @@ impl SelectionState {
             self.anchor = None;
         }
         self.caret = new_caret;
+        self.eol_row = next_eol_row;
         self.refresh_cached(page);
         true
     }
@@ -589,6 +611,9 @@ pub(super) fn render_page_lines(
     let caret_pos = selection
         .filter(|s| s.page == page.index && s.range().is_none())
         .map(|s| s.caret);
+    let caret_row = selection
+        .filter(|s| s.page == page.index && s.range().is_none())
+        .map(|s| s.caret_row(page));
     let hit_range = highlight
         .filter(|(p, _, _)| *p == page.index)
         .map(|(_, lo, hi)| (lo, hi));
@@ -598,6 +623,18 @@ pub(super) fn render_page_lines(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut current_style = base;
         let mut buf = String::new();
+        let trailing_caret = caret_pos == Some(line.end) && caret_row == Some(row);
+        let line_width: usize = page
+            .fitted
+            .units
+            .get(line.start..line.end)
+            .unwrap_or_default()
+            .iter()
+            .map(|u| char_cells(u.ch))
+            .sum();
+        let full_width_trailing_caret = trailing_caret
+            && line.end > line.start
+            && line_width >= usize::from(page.wrapped_width);
 
         for (idx, unit) in page
             .fitted
@@ -614,7 +651,9 @@ pub(super) fn render_page_lines(
                 hit_style
             } else if marks.iter().any(|&(a, b)| idx >= a && idx < b) {
                 base.fg(theme.accent)
-            } else if caret_pos == Some(idx) {
+            } else if (caret_pos == Some(idx) && caret_row == Some(row))
+                || (full_width_trailing_caret && idx + 1 == line.end)
+            {
                 caret_style
             } else {
                 base
@@ -630,7 +669,7 @@ pub(super) fn render_page_lines(
         if !buf.is_empty() {
             spans.push(Span::styled(buf, current_style));
         }
-        if caret_pos == Some(line.end) && page.row_for_unit(line.end) == row {
+        if trailing_caret && !full_width_trailing_caret {
             spans.push(Span::styled(" ", caret_style));
         }
         out.push(Line::from(spans));
@@ -891,7 +930,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,
@@ -937,7 +976,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,
@@ -1069,5 +1108,121 @@ mod tests {
         );
         assert!(sel3.move_caret(&page3, KeyCode::Down, false));
         assert_eq!(page3.row_for_unit(sel3.caret), 2);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn nrev_141_008_end_on_full_width_final_row_renders_caret_inside_viewport() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "a abcde"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: u32::try_from(i).unwrap(),
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(5);
+        assert_eq!(page.wrapped_lines().len(), 2);
+
+        // Move to End on the full-width final row ("abcde" at width 5).
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        // Render into a 5x2 TestBackend and verify a REVERSED caret cell is visible inside 0..5.
+        let theme = crate::theme::default_theme();
+        let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
+        let backend = ratatui::backend::TestBackend::new(5, 2);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(ratatui::widgets::Paragraph::new(lines), f.area());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let has_visible_caret =
+            (0..5u16).any(|x| buf[(x, 1)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            has_visible_caret,
+            "End on a full-width final row must render a visible caret cell inside the 5-col viewport"
+        );
+    }
+
+    #[test]
+    fn cr258_4964284139_home_after_end_on_soft_wrap_returns_to_first_row_start() {
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop: Rect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 600.0,
+                top: 800.0,
+            },
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "alpha beta gamma"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: u32::try_from(i).unwrap(),
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(10);
+        // Row 0: "alpha " (0..6), Row 1: "beta " (6..11), Row 2: "gamma" (11..16).
+        let mut sel = SelectionState::enter(&page, 0).expect("selection");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, 6, "End on row 0 should land at row 0 end (6)");
+        assert!(sel.move_caret(&page, KeyCode::Home, false));
+        assert_eq!(
+            sel.caret, 0,
+            "Home after End on a soft-wrapped first row must return to row 0 start (0)"
+        );
+
+        // Reaching offset 6 directly via Right from row 0 should belong to row 1.
+        for _ in 0..6 {
+            assert!(sel.move_caret(&page, KeyCode::Right, false));
+        }
+        assert_eq!(sel.caret, 6);
+        assert!(sel.move_caret(&page, KeyCode::Home, false));
+        assert_eq!(
+            sel.caret, 6,
+            "Home when caret reached row 1 col 0 directly must stay at row 1 start (6)"
+        );
     }
 }

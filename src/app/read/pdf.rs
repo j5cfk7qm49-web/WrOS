@@ -1078,6 +1078,7 @@ impl Reader {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
+            self.pending_scroll_to = None;
             if self
                 .pending_restore
                 .as_ref()
@@ -1129,11 +1130,11 @@ impl Reader {
         };
         self.search.current = Some(index);
         self.search.active_highlight = Some((hit.page, hit.fitted_start, hit.fitted_end));
-        self.pending_scroll_to = Some((hit.page, hit.fitted_start));
         self.panel = None;
         if hit.page != self.target || self.cache.get(hit.page).is_none() {
             self.go(hit.page);
         }
+        self.pending_scroll_to = Some((hit.page, hit.fitted_start));
     }
 
     fn step_hit(&mut self, forward: bool, notice: &mut String) {
@@ -1246,6 +1247,9 @@ impl Reader {
                                     sel.source_span =
                                         (sel.source_spans.len() == 1).then(|| sel.source_spans[0]);
                                     sel.rehydrate(&page);
+                                    if let Some((lo, _)) = sel.range() {
+                                        self.pending_scroll_to = Some((index, lo));
+                                    }
                                     self.selection = Some(sel);
                                 } else {
                                     let msg = "The saved text selection could not be restored on this page.";
@@ -1906,6 +1910,12 @@ impl Reader {
                         .active_highlight
                         .filter(|h| h.0 == page.index)
                         .map(|(_, s, e)| (s, e))
+                        .or_else(|| {
+                            self.selection
+                                .as_ref()
+                                .filter(|s| s.page == page.index)
+                                .and_then(SelectionState::range)
+                        })
                         .unwrap_or((unit_idx, unit_idx.saturating_add(1)));
                     if let Some(rect) = page.fitted.unit_bounds(&page.layer, lo, hi).next() {
                         let _ = self.page_view.pan_to_pdf_rect(rect, facts, body);
@@ -3190,6 +3200,148 @@ mod tests {
         let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
         assert!(reader.worker.is_none());
         assert!(reader.error.is_some());
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn nrev_141_008_restore_scrolls_long_page_into_view_and_page_change_cancels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "LongPage", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        let facts = dummy_facts();
+
+        // Build a 60-line page where line 50 (1-indexed) holds the target phrase.
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut target_start = 0u32;
+        let mut target_end = 0u32;
+        for line_no in 1..=60u32 {
+            let text = if line_no == 50 {
+                "Line 50: TARGET RESTORED HIGHLIGHT PHRASE."
+            } else {
+                "Filler line of ordinary prose on this page."
+            };
+            let y = 780.0 - (line_no as f32) * 12.0;
+            for (i, ch) in text.chars().enumerate() {
+                if line_no == 50 && i == 9 {
+                    target_start = offset;
+                }
+                glyphs.push(crate::pdf_reader::Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfRect {
+                        left: 10.0 + (i as f32) * 6.0,
+                        bottom: y,
+                        right: 15.0 + (i as f32) * 6.0,
+                        top: y + 10.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+                if line_no == 50 && i == 40 {
+                    target_end = offset;
+                }
+            }
+            if line_no < 60 {
+                glyphs.push(crate::pdf_reader::Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        }
+
+        reader.pending_restore = Some(capture::PendingRestore {
+            reference: PdfSourceReference {
+                version: grimoire_brain::pdf_reference::RECORD_VERSION,
+                target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                    edition,
+                    media_sha256: reader.media.sha256.clone(),
+                    page_index: 0,
+                },
+                display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                    title: "LongPage".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(2),
+                    quote: Some("TARGET RESTORED HIGHLIGHT PHRASE".into()),
+                },
+                anchor: Some(grimoire_brain::pdf_reference::PdfHighlightAnchor {
+                    anchor_version: grimoire_brain::pdf_reference::ANCHOR_VERSION,
+                    text_layer_version: TEXT_LAYER_VERSION,
+                    crop: grimoire_brain::pdf_reference::PdfRect {
+                        left: facts.crop.left,
+                        bottom: facts.crop.bottom,
+                        right: facts.crop.right,
+                        top: facts.crop.top,
+                    },
+                    rotation: 0,
+                    rects: Vec::new(),
+                    char_span: Some(grimoire_brain::pdf_reference::CharSpan {
+                        start: target_start,
+                        end: target_end,
+                    }),
+                    char_spans: Vec::new(),
+                    exact_quote: "TARGET RESTORED HIGHLIGHT PHRASE".into(),
+                    prefix: "Line 50: ".into(),
+                    suffix: ".".into(),
+                }),
+            },
+        });
+
+        events_tx.send(Event::Opened(2)).expect("open");
+        let _ = reader.poll(&mut store);
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        // Draw at 80x24: the first settled frame must reveal line 50's restored words.
+        let theme = crate::theme::default_theme();
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                reader.draw(f, area, &theme, None, true);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut screen = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                screen.push_str(buf[(x, y)].symbol());
+            }
+            screen.push('\n');
+        }
+        assert!(
+            screen.contains("TARGET RESTORED HIGHLIGHT PHRASE"),
+            "restored selection on line 50 must be visible on the first 80x24 frame; top={}",
+            reader.top
+        );
+        let copied = reader
+            .selection
+            .as_ref()
+            .and_then(|s| s.copy_text(reader.cache.get(0)));
+        assert_eq!(copied.as_deref(), Some("TARGET RESTORED HIGHLIGHT PHRASE"));
+
+        // Changing pages before a queued scroll is drawn must cancel pending_scroll_to.
+        reader.pending_scroll_to = Some((0, 0));
+        reader.go(1);
+        assert!(
+            reader.pending_scroll_to.is_none(),
+            "changing pages must cancel a queued scroll reveal"
+        );
     }
 }
 

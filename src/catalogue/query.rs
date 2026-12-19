@@ -35,8 +35,16 @@ pub fn isbn(input: &str) -> Option<String> {
 
 pub fn doi(input: &str) -> Option<String> {
     let input = input.trim();
-    let doi = input.strip_prefix("https://doi.org/").unwrap_or(input);
-    let doi = doi.strip_prefix("doi:").unwrap_or(doi).trim();
+    let doi = strip_doi_resolver(input).unwrap_or(input);
+    let doi = if doi
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("doi:"))
+    {
+        &doi[4..]
+    } else {
+        doi
+    }
+    .trim();
     let (prefix, suffix) = doi.split_once('/')?;
     let digits = prefix.strip_prefix("10.")?;
     let valid = (4..=9).contains(&digits.len())
@@ -47,17 +55,31 @@ pub fn doi(input: &str) -> Option<String> {
     valid.then(|| doi.to_owned())
 }
 
+fn strip_doi_resolver(input: &str) -> Option<&str> {
+    let (scheme, rest) = input.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    if authority.contains('@') || !authority.eq_ignore_ascii_case("doi.org") {
+        return None;
+    }
+    Some(path)
+}
+
 fn is_address(input: &str) -> bool {
-    let Some((scheme, rest)) = input.split_once("://") else {
+    let Some((scheme, _)) = input.split_once("://") else {
         return false;
     };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}
+
+pub fn address_has_userinfo(input: &str) -> bool {
+    let Some((_, rest)) = input.split_once("://") else {
         return false;
-    }
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = host_and_port.split(':').next().unwrap_or_default();
-    !host.trim_end_matches('.').eq_ignore_ascii_case("doi.org")
+    authority.contains('@')
 }
 
 fn valid_isbn(value: &str) -> bool {
@@ -119,5 +141,21 @@ mod tests {
             Some(Query::Text("le guin dispossessed".into()))
         );
         assert_eq!(classify("le"), None);
+    }
+
+    #[test]
+    fn cr264_4972257940_doi_resolver_is_case_insensitive_without_userinfo() {
+        assert_eq!(
+            classify("https://DOI.ORG/10.2307/40149212"),
+            Some(Query::Doi("10.2307/40149212".into()))
+        );
+        assert_eq!(doi("https://user@doi.org/10.2307/40149212"), None);
+    }
+
+    #[test]
+    fn non_ascii_query_does_not_panic_in_doi() {
+        assert_eq!(doi("café"), None);
+        assert_eq!(classify("café"), Some(Query::Text("café".to_owned())));
+        assert_eq!(doi("DoI:10.1234/abc"), Some("10.1234/abc".to_owned()));
     }
 }

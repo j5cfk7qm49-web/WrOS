@@ -397,6 +397,19 @@ impl CommonplaceDesk {
         self.outline.as_mut().map(|outline| &mut outline.epub_edit)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn epub_edit_open(&self) -> bool {
+        self.outline
+            .as_ref()
+            .is_some_and(|outline| outline.epub_edit.is_some())
+    }
+
+    pub(super) fn markdown_export_modal_open(&self) -> bool {
+        self.markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_modal)
+    }
+
     /// Load Outline's page again after a note changed, keeping its place.
     #[cfg(target_os = "linux")]
     pub(super) fn reload_outline(&mut self) -> anyhow::Result<()> {
@@ -2637,6 +2650,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rc36_cr253_007_export_modal_opens_outline_notes_help() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.run_connection_action(ConnectionAction::EditQuery);
+        assert_eq!(app.help_context(), "outline-connections");
+
+        app.open_brain_markdown_export();
+        assert!(app.commonplace.markdown_export_modal_open());
+        assert_eq!(
+            app.help_context(),
+            "outline-notes",
+            "F1 with the Markdown export prompt active must open outline-notes, not outline-connections"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr249_027_commonplace_paste_routes_to_pdf_edit() {
@@ -2673,6 +2703,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr249_028_open_selected_pdf_source_clears_stale_pdf_chooser() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
         use grimoire_brain::library::filing::stage_local_media;
         use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -3409,6 +3443,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr258_4954421311_failed_pdf_open_or_reattach_preserves_existing_pdf_reader() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
         use grimoire_brain::library::filing::stage_local_media;
         use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -3585,6 +3623,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr258_4958175119_open_pdf_source_keeps_open_pdf_review() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
         use crate::catalogue::review::stage_local_media;
         use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
@@ -3774,6 +3816,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn nrev_142_003_undo_during_export_prompt_and_confirm_keeps_placement() {
         let dir = tempfile::TempDir::new().unwrap();
