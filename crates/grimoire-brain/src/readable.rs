@@ -632,24 +632,39 @@ impl ReadableDir {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dest =
             CString::new(name).map_err(|_| io::Error::other("invalid Markdown copy file name"))?;
-        let tmp_name = format!(
-            ".readable-{}-{}.tmp",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        );
-        let tmp = CString::new(tmp_name.as_str())
-            .map_err(|_| io::Error::other("invalid temporary copy file name"))?;
-        let raw = unsafe {
-            libc::openat(
-                self.fd.as_raw_fd(),
-                tmp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
+        // A staging name left by an interrupted export, or by an earlier
+        // process with the same ID, is never reused or removed: pick the next
+        // name instead.
+        let mut attempts = 0u32;
+        let (tmp, raw) = loop {
+            let tmp_name = format!(
+                ".readable-{}-{}.tmp",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            );
+            let tmp = CString::new(tmp_name.as_str())
+                .map_err(|_| io::Error::other("invalid temporary copy file name"))?;
+            let raw = unsafe {
+                libc::openat(
+                    self.fd.as_raw_fd(),
+                    tmp.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if raw >= 0 {
+                break (tmp, raw);
+            }
+            let error = io::Error::last_os_error();
+            attempts += 1;
+            if error.kind() != io::ErrorKind::AlreadyExists || attempts >= 1000 {
+                return Err(error.into());
+            }
         };
-        if raw < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
         Ok(StagedCopy {
             dir: self,
             file: Some(unsafe { fs::File::from_raw_fd(raw) }),
@@ -903,6 +918,8 @@ fn render(
         output.write_all(body.as_bytes())?;
         if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
             writeln!(output, "{closing}")?;
+        } else if let Some(end) = crate::markdown_fence::unclosed_html(&body) {
+            writeln!(output, "{end}")?;
         }
         writeln!(output)?;
     }
@@ -1037,6 +1054,29 @@ mod cr264g_fence_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod cr264h_dir_tests {
     use super::*;
+
+    #[test]
+    fn cr264_4985703618_a_leftover_staging_name_is_skipped_not_reused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_path = tmp.path().join("readable");
+        let dir = ReadableDir::open_or_create(&dir_path).expect("open");
+        // An interrupted export from an earlier process with this ID left
+        // staging files behind.
+        let pid = std::process::id();
+        for n in 0..200 {
+            fs::write(dir_path.join(format!(".readable-{pid}-{n}.tmp")), b"left").unwrap();
+        }
+        dir.write_atomic("note.md", b"fresh")
+            .expect("export goes on");
+        assert_eq!(fs::read(dir_path.join("note.md")).unwrap(), b"fresh");
+        for n in 0..200 {
+            assert_eq!(
+                fs::read(dir_path.join(format!(".readable-{pid}-{n}.tmp"))).unwrap(),
+                b"left",
+                "a leftover staging file is never touched"
+            );
+        }
+    }
 
     #[test]
     fn cr264_4974106323_recovers_replacement_dir_and_keeps_pending_on_move() {
