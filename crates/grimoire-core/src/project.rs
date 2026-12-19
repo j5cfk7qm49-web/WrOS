@@ -2932,7 +2932,6 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         }
         numbering = with_copies(&numbering);
         rename_all(&numbering)?;
-        rewrite_links(root, &numbering);
     }
     let path = &numbering
         .iter()
@@ -2951,10 +2950,14 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
                 .collect();
             rename_all(&back)
                 .context("it isn't in its folder any more, and numbering couldn't be put back")?;
-            rewrite_links(root, &back);
         }
         anyhow::bail!("it isn't in its folder any more");
     };
+    // Links follow the numbering only once the move can go on, so a failed
+    // move leaves every link as it was.
+    if !numbering.is_empty() {
+        rewrite_links(root, &numbering);
+    }
     let neighbour = if up {
         pos.checked_sub(1)
     } else {
@@ -5364,7 +5367,15 @@ mod tests {
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join("Target.md"), "Target.\n").unwrap();
         symlink("Target.md", notes.join("Alias.md")).unwrap();
+        fs::create_dir_all(root.join("research")).unwrap();
+        let reference = root.join("research/Reference.md");
+        fs::write(&reference, "See [[02-Target]].\n").unwrap();
         assert!(move_item(&root, &notes.join("Alias.md"), false).is_err());
+        assert_eq!(
+            fs::read_to_string(&reference).unwrap(),
+            "See [[02-Target]].\n",
+            "an unrelated link is left as it was"
+        );
         assert!(
             notes.join("Target.md").is_file(),
             "the target keeps its name"

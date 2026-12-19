@@ -570,6 +570,17 @@ impl Sprint {
         reading: Option<i128>,
         minutes: u64,
     ) -> Result<()> {
+        self.start_break_reading(id, now, reading.into(), minutes)
+    }
+    /// `start_break` with a `Reading`, so history that's only catching up
+    /// pauses the work sprint without counting as lost.
+    pub fn start_break_reading(
+        &mut self,
+        id: u64,
+        now: &accounting::Moment,
+        reading: Reading,
+        minutes: u64,
+    ) -> Result<()> {
         if self.kind == SprintKind::Break
             || self.break_timer.is_some()
             || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
@@ -581,7 +592,7 @@ impl Sprint {
                 "finish/skip the existing break; optional breaks are 1–120 minutes, max 64 retained per sprint"
             );
         }
-        self.pause(now, reading);
+        self.pause_reading(now, reading);
         if self.status == SprintStatus::Completed {
             bail!("sprint completed before break; start a standalone break instead");
         }

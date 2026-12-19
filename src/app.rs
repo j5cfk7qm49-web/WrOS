@@ -210,14 +210,24 @@ type PdfJob = (
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct HeldMerge {
     pub copy: PathBuf,
-    pub scene: (
-        grimoire_core::sync::Fingerprint,
-        Option<std::time::SystemTime>,
-    ),
-    pub theirs: (
-        grimoire_core::sync::Fingerprint,
-        Option<std::time::SystemTime>,
-    ),
+    pub scene: (grimoire_core::sync::Fingerprint, Option<WriteStamp>),
+    pub theirs: (grimoire_core::sync::Fingerprint, Option<WriteStamp>),
+}
+
+/// When a file was last changed: its modified time, and on Unix its change
+/// time too, which a sync client or a revert can't set back.
+pub(crate) type WriteStamp = (Option<std::time::SystemTime>, i64, i64);
+
+pub(crate) fn write_stamp(path: &Path) -> Option<WriteStamp> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0);
+    Some((meta.modified().ok(), changed.0, changed.1))
 }
 
 pub struct App {
@@ -3567,6 +3577,12 @@ impl App {
             } else {
                 path
             };
+            // Moving again rewrites links, so a moved file only reads as
+            // `before` once it has moved. The check after the moves covers it,
+            // and puts the moves back if it differs.
+            if links && check_path != path {
+                continue;
+            }
             let now = fs::read_to_string(check_path).map_err(|e| {
                 anyhow::anyhow!(
                     "couldn't read {}: {e}",

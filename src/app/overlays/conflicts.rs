@@ -320,7 +320,7 @@ impl App {
 
         let orig_fp = grimoire_core::sync::Fingerprint::of(&ours);
         let copy_fp = grimoire_core::sync::Fingerprint::of(&theirs);
-        let written = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let written = crate::app::write_stamp;
         let now = crate::app::HeldMerge {
             copy: copy.clone(),
             scene: (orig_fp, written(&original)),

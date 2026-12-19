@@ -4553,6 +4553,34 @@ fn merge_preserves_both_inputs_through_undo() {
 }
 
 #[test]
+fn cr264_4986407927_redo_of_keep_both_survives_a_renumbered_link() {
+    let root = book("keep-both-redo-link", true);
+    let scene = first_scene(&root);
+    let dir = scene.parent().unwrap().to_path_buf();
+    let next = dir.join("02-Next.md");
+    fs::write(&next, "Next.\n").unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(
+        &copy,
+        "---\ntitle: \"Scene One\"\n---\n\nDrive version. See [[02-Next]].\n",
+    )
+    .unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .settle_copy(copy.clone(), grimoire_core::project::Settle::KeepBoth);
+    let moved = dir.join("03-Next.md");
+    assert!(moved.is_file() && !copy.exists(), "{}", d.app.msg);
+    d.ctrl('z');
+    assert!(next.is_file() && copy.is_file(), "{}", d.app.msg);
+    d.ctrl('y');
+    assert!(
+        moved.is_file() && !copy.exists(),
+        "redo settles it again: {}",
+        d.app.msg
+    );
+}
+
+#[test]
 fn cr264_4986194906_a_reload_keeps_the_title_of_unsaved_front_matter() {
     let root = book("reload-kept-front", true);
     let scene = first_scene(&root);
@@ -4637,9 +4665,20 @@ fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
     assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
     // Writing the scene again, even with the same words, ends the hold, and
     // with Trash back the merge goes through.
+    // That holds even when the modified time is put back afterwards, as a
+    // sync client might.
     fs::remove_file(&trash_path).unwrap();
+    let modified = fs::metadata(&scene).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&scene, "First changed.\n\nSecond.\n").unwrap();
     fs::write(&scene, mine).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&scene)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(fs::metadata(&scene).unwrap().modified().unwrap(), modified);
     d.app.tick_sync();
     assert_eq!(fs::read_to_string(&scene).unwrap(), merged, "{}", d.app.msg);
     assert!(!copy.exists());
@@ -16947,6 +16986,13 @@ fn cr264_4985956295_a_timed_sprint_pauses_and_stops_while_history_is_incomplete(
     assert!(!d.app.productivity.ledger.complete);
     d.app
         .open_productivity(crate::app::productivity::Page::Sprints);
+    // A break starts right away too, and doesn't count history that's only
+    // catching up as lost.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.break_timer.is_some(), "{}", d.app.msg);
+    assert!(!s.metrics_incomplete, "{s:?}");
     d.key(KeyCode::Char('p'));
     let s = d.app.productivity.sprint.as_ref().unwrap();
     assert!(

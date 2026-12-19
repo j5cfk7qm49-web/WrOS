@@ -89,17 +89,14 @@ impl App {
                 );
             }
             let now = self.productivity.clock.now();
-            let reading =
-                self.productivity
-                    .snapshot
-                    .lifetime(s.metric(), s.mode, s.include_footnotes);
+            let reading = self.sprint_reading();
             self.productivity.update(|settings| {
                 let id = settings.allocate()?;
                 settings
                     .sprint
                     .as_mut()
                     .context("Current sprint unavailable")?
-                    .start_break(id, &now, reading, target)
+                    .start_break_reading(id, &now, reading, target)
             })?;
             return Ok(());
         }
