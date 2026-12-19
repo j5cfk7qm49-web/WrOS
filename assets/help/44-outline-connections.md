@@ -12,13 +12,20 @@ Choose a note and press `c` for **Connections** (or *Edit › Connections*). It
 lists every link and relationship the note has, both ways: `←` marks one that
 points at this note and `→` one that goes from it.
 
-- `Enter` opens the other note. If that note was deleted or hasn't arrived
-  from another device yet, `Enter` shows why and how to get it back instead.
-  Its ID stays on the connection, so nothing is lost.
+- `Enter` opens the other note. If that note was deleted or is still on its way
+  from another device, `Enter` shows why and how to get it back instead. A
+  deleted note can be brought back with `Ctrl-Z` on the device that deleted it,
+  as long as deleting it is still your last undoable placement change.
+  A note only shows as on its way when the note itself is still coming. Missing
+  for any other reason, it shows as missing. Its ID stays on the connection, so
+  nothing is lost.
 - `I` shows the relationship's details: both notes, why you added it, and,
   if two devices changed it at once, both versions.
 - `A` adds a relationship. `Delete` takes one connection away and leaves the
   notes and any other connections between them alone. `Ctrl-Z` brings it back.
+  Changes made on another device in the meantime are kept. If another device
+  deleted this same connection, `Ctrl-Z` brings it back there too. The row
+  then says "two versions".
 - `@` still adds a plain link from the list, as before.
 
 If a card draft or a PDF or EPUB source editor is open, Connections waits

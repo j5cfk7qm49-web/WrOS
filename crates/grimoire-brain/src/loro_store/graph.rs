@@ -13,6 +13,7 @@ const COMMANDS: &str = "brain-graph-commands-v1";
 
 thread_local! {
     static GRAPH_HISTORY_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static GRAPH_HISTORY_MATERIALIZATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl PagedLoroStore {
@@ -21,6 +22,14 @@ impl PagedLoroStore {
     #[doc(hidden)]
     pub fn graph_history_reads_on_this_thread() -> u64 {
         GRAPH_HISTORY_READS.with(std::cell::Cell::get)
+    }
+
+    /// How many times this thread has materialized graph history through the
+    /// shared reader beneath `graph_history`, `read_graph_history_raw`, and
+    /// `read_graph_history_unless`.
+    #[doc(hidden)]
+    pub fn graph_history_materializations_on_this_thread() -> u64 {
+        GRAPH_HISTORY_MATERIALIZATIONS.with(std::cell::Cell::get)
     }
 
     /// Cheap check for readers that keep v1 behaviour until the first
@@ -50,6 +59,7 @@ impl PagedLoroStore {
         &self,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<History>, StoreError> {
+        GRAPH_HISTORY_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
         const CHECK_EVERY: usize = 256;
         let mut seen = 0usize;
         let mut was_stopped = false;

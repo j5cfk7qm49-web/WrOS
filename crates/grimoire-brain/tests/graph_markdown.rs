@@ -934,12 +934,14 @@ fn sqlite_and_reference_projections_produce_identical_markdown() -> TestResult {
 
     let root = note(1, 1);
     let child = note(2, 1);
+    let unplaced = note(3, 1);
     let delta = Delta {
         from: base_revision(7, &[]),
         to: base_revision(7, &[1]),
         changes: vec![
             live_item_change(root, "Shared Oracle Page"),
             live_item_change(child, "Child bullet"),
+            live_item_change(unplaced, "Unplaced note"),
             placement_change(PlacementId::Legacy(root), root, Parent::Root, 1),
             placement_change(PlacementId::Legacy(child), child, Parent::Item(root), 1),
             edge_change(
@@ -977,7 +979,9 @@ fn sqlite_and_reference_projections_produce_identical_markdown() -> TestResult {
     assert_eq!(ref_report.files, sql_report.files);
     assert_eq!(ref_report.canonical_items, sql_report.canonical_items);
     assert_eq!(ref_report.shared_references, sql_report.shared_references);
+    assert_eq!(ref_report.unfiled_items, 1);
     assert_eq!(ref_report.unfiled_items, sql_report.unfiled_items);
+    assert!(sql_published.join("unfiled.md").is_file());
     assert_eq!(ref_report.edges_rendered, sql_report.edges_rendered);
     assert_eq!(ref_report.unresolved_targets, sql_report.unresolved_targets);
     assert_eq!(ref_report.cycles_broken, sql_report.cycles_broken);
@@ -1016,6 +1020,16 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
                 },
                 idx_page,
                 unfiled,
+                EdgeKind::Plain,
+                None,
+            ),
+            edge_change(
+                EdgeId::Legacy {
+                    from: idx_page,
+                    to: con_page,
+                },
+                idx_page,
+                con_page,
                 EdgeKind::Plain,
                 None,
             ),
@@ -1160,6 +1174,14 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
         "Link: [Unfiled target note](unfiled.md#{})",
         anchor_id(unfiled)
     )));
+    assert!(
+        idx_md.contains(&format!(
+            "Link: [CON]({}.md#{})",
+            con_page.external_id(),
+            anchor_id(con_page)
+        )),
+        "second page of outgoing links must be rendered: {idx_md}"
+    );
     assert!(idx_md.contains("Digest: sha256:abababab"));
     assert!(idx_md.contains("Legacy Date: spring 2026 [diagnostics: Unparseable]"));
 
