@@ -104,6 +104,7 @@ pub fn render_revision<R: ReadRevision>(
                 &filename,
                 page_size,
                 &mut canonical,
+                &mut Vec::new(),
                 cancel,
             )?;
         }
@@ -158,8 +159,7 @@ pub fn render_revision<R: ReadRevision>(
                 continue;
             };
             let heading = item_heading(unfiled_id, &item.body);
-            let mut staged = canonical.clone();
-            staged.insert(
+            canonical.insert(
                 unfiled_id,
                 CanonicalLocation {
                     filename: UNFILED_FILENAME.to_owned(),
@@ -168,20 +168,26 @@ pub fn render_revision<R: ReadRevision>(
                     canonical_placement: None,
                 },
             );
+            // Only this subtree's new locations are noted, so a subtree that
+            // fails can be taken back out without copying the whole map.
+            let mut added = vec![unfiled_id];
             match discover_descendants(
                 read,
                 unfiled_id,
                 UNFILED_FILENAME,
                 page_size,
-                &mut staged,
+                &mut canonical,
+                &mut added,
                 cancel,
             ) {
                 Ok(()) => {
-                    canonical = staged;
                     unfiled_roots.push(unfiled_id);
                 }
                 Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
                 Err(err) if discovered => {
+                    for id in added {
+                        canonical.remove(&id);
+                    }
                     record_warning(
                         &mut unfiled_discovery_error,
                         format!(
@@ -275,6 +281,7 @@ fn discover_descendants<R: ReadRevision>(
     filename: &str,
     page_size: usize,
     canonical: &mut BTreeMap<NodeId, CanonicalLocation>,
+    added: &mut Vec<NodeId>,
     cancel: &CancelHandle,
 ) -> Result<(), ExportError> {
     // Push placements in reverse order and claim canonical ownership only when
@@ -303,6 +310,7 @@ fn discover_descendants<R: ReadRevision>(
                 canonical_placement: Some(placement.id),
             },
         );
+        added.push(placement.child);
         let children = all_children(read, Parent::Item(placement.child), page_size, cancel)?;
         for child_placement in children.into_iter().rev() {
             if !canonical.contains_key(&child_placement.child) {
@@ -740,7 +748,13 @@ fn write_field_read<R: ReadRevision>(
                     let Some(stored) = &version.value else {
                         continue;
                     };
-                    let rendered = if let Some(typed) = &stored.typed {
+                    let rendered = if let Some(Value::Link(target)) = &stored.typed
+                        && !canonical.contains_key(target)
+                    {
+                        // A diagnosed link to a note this export doesn't
+                        // hold shows the stored ID, never that note's title.
+                        Some(format!("Unresolved target: {}", target.external_id()))
+                    } else if let Some(typed) = &stored.typed {
                         match format_field_value(
                             typed,
                             field,
@@ -1072,7 +1086,13 @@ fn code_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
     if count < 3 {
         return None;
     }
-    Some((ch, count, &trimmed[count..]))
+    let info = &trimmed[count..];
+    // CommonMark: a backtick fence's info string can't hold a backtick, so
+    // "```foo``` notes" is an inline code span, not a fence.
+    if ch == b'`' && info.contains('`') {
+        return None;
+    }
+    Some((ch, count, info))
 }
 
 fn is_code_fence_line(line: &str) -> bool {
@@ -1656,6 +1676,15 @@ mod rc36_tests {
             out.trim_end().ends_with("```"),
             "unfinished fence after inline <span> in paragraph must be closed: {out:?}"
         );
+    }
+
+    #[test]
+    fn cr265_4986618811_an_inline_code_span_is_not_a_fence() {
+        assert!(!is_code_fence_line("```foo``` notes"));
+        assert!(is_code_fence_line("```rust"));
+        assert!(is_code_fence_line("~~~ a`b"));
+        let id = NodeId::Builtin(crate::model::Builtin::Book);
+        assert_ne!(item_heading(id, "```foo``` notes\nbody"), id.external_id());
     }
 
     #[test]

@@ -883,13 +883,26 @@ fn execute_staged_plan(
             .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
     }
 
-    // Register cleanup before creating each rule's temp objects so a partial
-    // failure (e.g. table created, index fails) still drops the table.
+    // Register each table's cleanup as soon as this run has created it, so a
+    // partial failure (table created, index fails) still drops the table, but
+    // a caller's table with the same name, which made the create fail, stays.
     for spec in &staged.rule_tables {
-        cleanup_ddls.extend(spec.drop_ddl.iter().cloned());
         for ddl in &spec.create_ddl {
             conn.execute_batch(ddl)
                 .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
+            if let Some(table) = ddl
+                .strip_prefix("CREATE TEMP TABLE ")
+                .and_then(|rest| rest.split_whitespace().next())
+            {
+                let table = table.strip_prefix("temp.").unwrap_or(table);
+                let suffix = format!("temp.{table}");
+                cleanup_ddls.extend(
+                    spec.drop_ddl
+                        .iter()
+                        .filter(|drop| drop.ends_with(&suffix))
+                        .cloned(),
+                );
+            }
         }
     }
 
@@ -1600,6 +1613,52 @@ mod rc36_r158b_tests {
         for drop_sql in cleanup_ddls.iter().rev() {
             conn.execute_batch(drop_sql).expect("cleanup must succeed");
         }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn cr265_arch_cleanup_never_drops_a_callers_table() {
+        let conn = Connection::open_in_memory().expect("open sqlite");
+        conn.execute_batch("CREATE TEMP TABLE _r_0 (mine TEXT); INSERT INTO _r_0 VALUES ('kept');")
+            .expect("caller table");
+        let staged = StagedRulePlan {
+            needs_tag_under: false,
+            needs_effective_type: false,
+            rule_tables: vec![crate::graph::query::rules::RuleTableSpec {
+                rule_name: "r".to_string(),
+                table_name: "temp._r_0".to_string(),
+                delta_table_name: "temp._d_0".to_string(),
+                next_table_name: "temp._n_0".to_string(),
+                needs_delta_tables: false,
+                column_count: 1,
+                create_ddl: vec!["CREATE TEMP TABLE _r_0 (c0 TEXT)".to_string()],
+                drop_ddl: vec!["DROP TABLE IF EXISTS temp._r_0".to_string()],
+            }],
+            strata: Vec::new(),
+            final_query: crate::graph::query::sql::CompiledSql {
+                sql: "SELECT 1".to_string(),
+                params: Vec::new(),
+                columns: Vec::new(),
+                preserves_legacy_order: false,
+            },
+            columns: Vec::new(),
+        };
+        let mut cleanup_ddls = Vec::new();
+        let cancel = CancelHandle::default();
+        let res = execute_staged_plan(
+            &conn,
+            &staged,
+            RunnerConfig::default(),
+            &cancel,
+            Instant::now() + Duration::from_secs(5),
+            &mut cleanup_ddls,
+        );
+        assert!(res.is_err(), "the name is taken, so the create fails");
+        assert!(cleanup_ddls.is_empty(), "{cleanup_ddls:?}");
+        let kept: String = conn
+            .query_row("SELECT mine FROM _r_0", [], |row| row.get(0))
+            .expect("caller table still there");
+        assert_eq!(kept, "kept");
     }
 }
 
