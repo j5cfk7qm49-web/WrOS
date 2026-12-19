@@ -147,8 +147,10 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
 #[derive(Debug, PartialEq)]
 pub enum RollbackOutcome {
     /// The scene still matched `expected` at the atomic exchange, so the
-    /// earlier text is now back on disk.
-    Restored,
+    /// earlier text is now back on disk. The exchanged-out merge is kept at
+    /// `kept`: a conflict copy beside the scene, or the hidden rollback file
+    /// when that copy couldn't be published.
+    Restored { kept: PathBuf },
     /// The scene changed before rollback or atomic exchange is unavailable;
     /// the live scene was left untouched.
     Unchanged { on_disk: String },
@@ -250,8 +252,7 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
     // under a no-clobber conflict-copy name beside the scene.
     let preserved = preserve_exchanged_inode(&tmp, path);
     if Fingerprint::of_bytes(&prev) == expected {
-        let _ = preserved;
-        return Ok(RollbackOutcome::Restored);
+        return Ok(RollbackOutcome::Restored { kept: preserved });
     }
 
     Ok(RollbackOutcome::ExchangedWithConflict { preserved })
@@ -1085,8 +1086,10 @@ mod tests {
         // Matching expected fingerprint restores on filesystems supporting
         // atomic exchange, or leaves the merged scene untouched otherwise.
         match rollback_guarded(&f, "ours\n", merged_fp).unwrap() {
-            RollbackOutcome::Restored => {
+            RollbackOutcome::Restored { kept } => {
                 assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+                // The exchanged-out merge is kept, never deleted.
+                assert_eq!(fs::read_to_string(&kept).unwrap(), "merged\n");
             }
             RollbackOutcome::Unchanged { on_disk } => {
                 assert_eq!(on_disk, "merged\n");
@@ -1144,7 +1147,7 @@ mod tests {
                     "outside edit during race\n"
                 );
             }
-            RollbackOutcome::Restored => panic!("stale expected must never report Restored"),
+            RollbackOutcome::Restored { .. } => panic!("stale expected must never report Restored"),
         }
     }
 }

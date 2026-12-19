@@ -375,6 +375,47 @@ impl App {
             if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
                 anyhow::bail!("the Drive copy changed on disk before it could be moved");
             }
+            let holds_reviewed = |path: &Path| {
+                std::fs::read_to_string(path)
+                    .is_ok_and(|text| grimoire_core::sync::Fingerprint::of(&text) == copy_fp)
+            };
+            // Whatever reached Trash must be the version that was reviewed. A
+            // copy that changed between our check and the rename is put back
+            // rather than settled as if it had been merged.
+            let settle_moved = |to: std::path::PathBuf,
+                                warning: Option<String>|
+             -> anyhow::Result<RetireOutcome> {
+                match std::fs::read_to_string(&to) {
+                    Ok(moved_text)
+                        if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp =>
+                    {
+                        Ok(match warning {
+                            Some(warning) => RetireOutcome::TrashedWithWarning(to, warning),
+                            None => RetireOutcome::Trashed(to),
+                        })
+                    }
+                    Ok(_) => match restore_without_clobber(&to, &copy) {
+                        Ok(()) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash"
+                            )
+                        }
+                        Err(_) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
+                                to.display()
+                            )
+                        }
+                    },
+                    Err(err) => match restore_without_clobber(&to, &copy) {
+                        Ok(()) => Err(err.into()),
+                        Err(_) => Err(anyhow::anyhow!(
+                            "{err}; moved Drive copy kept at {}",
+                            to.display()
+                        )),
+                    },
+                }
+            };
             let trash_dir = project::trash_dir(&root);
             let before_trash: std::collections::HashSet<_> = std::fs::read_dir(&trash_dir)
                 .ok()
@@ -382,57 +423,45 @@ impl App {
                 .flatten()
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .collect();
-            let to = match project::trash(&root, &copy) {
-                Ok(to) => to,
+            match project::trash(&root, &copy) {
+                Ok(to) => settle_moved(to, None),
                 Err(err) => {
-                    if !copy.exists()
-                        && let Some(moved) = std::fs::read_dir(&trash_dir)
-                            .ok()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|e| e.ok().map(|e| e.path()))
-                            .find(|p| {
-                                !before_trash.contains(p)
-                                    && p.file_name().is_some_and(|n| {
-                                        copy.file_name().is_some_and(|cn| {
-                                            n.to_string_lossy()
-                                                .ends_with(&cn.to_string_lossy().to_string())
-                                        })
+                    if copy.exists() {
+                        return Err(err);
+                    }
+                    // The copy left its place, so the move may have finished
+                    // before a later bookkeeping step failed. Only a new Trash
+                    // item that holds the reviewed version is the one we moved;
+                    // a name match alone could be someone else's item.
+                    let arrived: Vec<_> = std::fs::read_dir(&trash_dir)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.ok().map(|e| e.path()))
+                        .filter(|p| {
+                            !before_trash.contains(p)
+                                && p.file_name().is_some_and(|n| {
+                                    copy.file_name().is_some_and(|cn| {
+                                        n.to_string_lossy()
+                                            .ends_with(&cn.to_string_lossy().to_string())
                                     })
-                            })
-                    {
-                        // The copy physically moved into Trash before a later
-                        // bookkeeping step failed: finish settlement instead of
-                        // rolling back the reviewed merge.
-                        return Ok(RetireOutcome::TrashedWithWarning(moved, err.to_string()));
+                                })
+                        })
+                        .collect();
+                    if let Some(moved) = arrived.iter().find(|p| holds_reviewed(p)) {
+                        // Finish settlement instead of rolling back the
+                        // reviewed merge, and report the step that failed.
+                        return Ok(RetireOutcome::TrashedWithWarning(
+                            moved.clone(),
+                            err.to_string(),
+                        ));
                     }
-                    return Err(err);
+                    if let [moved] = arrived.as_slice() {
+                        // A newer version was moved: put it back and roll back.
+                        return settle_moved(moved.clone(), Some(err.to_string()));
+                    }
+                    Err(err)
                 }
-            };
-            // If the copy changed between our check and the rename, put it back
-            // rather than settling a version that was never merged.
-            match std::fs::read_to_string(&to) {
-                Ok(moved_text) if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp => {
-                    Ok(RetireOutcome::Trashed(to))
-                }
-                Ok(_) => match restore_without_clobber(&to, &copy) {
-                    Ok(()) => {
-                        anyhow::bail!("the Drive copy changed on disk while being moved to Trash")
-                    }
-                    Err(_) => {
-                        anyhow::bail!(
-                            "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
-                            to.display()
-                        )
-                    }
-                },
-                Err(err) => match restore_without_clobber(&to, &copy) {
-                    Ok(()) => Err(err.into()),
-                    Err(_) => Err(anyhow::anyhow!(
-                        "{err}; moved Drive copy kept at {}",
-                        to.display()
-                    )),
-                },
             }
         })();
 
@@ -442,10 +471,12 @@ impl App {
             Err(e) => {
                 let merged_fp = grimoire_core::sync::Fingerprint::of(&text);
                 match grimoire_core::sync::rollback_guarded(&original, &ours, merged_fp) {
-                    Ok(grimoire_core::sync::RollbackOutcome::Restored) => {
+                    Ok(grimoire_core::sync::RollbackOutcome::Restored { kept }) => {
+                        let _ = self.reload_tree();
                         finish_overlay(self, false);
                         self.msg = format!(
-                            "put {title} back and kept the merged text in a copy beside it: couldn't move the Drive copy to Trash ({e})"
+                            "put {title} back and kept the merged text at {}: couldn't move the Drive copy to Trash ({e})",
+                            kept.display()
                         );
                     }
                     Ok(grimoire_core::sync::RollbackOutcome::Unchanged { on_disk }) => {

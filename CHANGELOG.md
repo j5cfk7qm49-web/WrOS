@@ -12,7 +12,7 @@
 
 - Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
 
-- Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold). Only one copy of WrOS folds at a time, a fold that can't finish keeps every file and says the ledger is incomplete, and `grimoire wros check-config PROJECT` only reads the ledger.
+- Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold). Only one copy of WrOS folds at a time, a fold that can't finish keeps every file and says the ledger is incomplete, and `grimoire wros check-config PROJECT` only reads the ledger. Close rc35 before you open the same project in rc36: running both at once isn't supported, because an rc35 save that lands during a fold can be counted twice or left out of the totals.
 
 - Going back to rc35 after this release saved bigger files: rc35 can't read productivity settings over 1 MiB, more than 256 pins, or more than 256 Scratchpad notes. Those files stay as they are, and rc36 opens them again.
 

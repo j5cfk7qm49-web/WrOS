@@ -4487,6 +4487,15 @@ fn merge_preserves_both_inputs_through_undo() {
     auto_d
         .app
         .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    if fs::read_to_string(&auto_scene).unwrap() != auto_mine {
+        // Without atomic exchange the merge stays in the scene, the Drive copy
+        // stays where it was, and Undo puts the scene back.
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+        assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+        auto_d.ctrl('z');
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+        return;
+    }
     assert_eq!(
         fs::read_to_string(&auto_scene).unwrap(),
         auto_mine,
@@ -4502,7 +4511,7 @@ fn merge_preserves_both_inputs_through_undo() {
         "failed automatic merge must keep pending for retry"
     );
     assert!(
-        auto_d.app.msg.contains("kept the merged text in a copy"),
+        auto_d.app.msg.contains("kept the merged text at"),
         "unexpected message: {}",
         auto_d.app.msg
     );
@@ -16619,12 +16628,36 @@ fn r264f3_a_recovery_that_fails_while_saving_marks_history_incomplete() {
     d.typed("first ");
     assert!(d.app.checkpoint_productivity(true));
     assert!(d.app.productivity.snapshot.complete);
+    // The Edits overview is open while history is still complete.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Overview);
+    assert!(
+        !d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
+    );
     // Today's fold stopped after archiving a part, and its replacement is gone.
     let day_path = r264f3_interrupted_fold(&d.root, "2026-10-25", false);
+    let page = std::mem::replace(&mut d.app.overlay, Overlay::None);
     d.typed("second ");
+    d.app.overlay = page;
     assert!(
         !d.app.checkpoint_productivity(true),
         "the new group is not saved"
+    );
+    // The open page shows the warning at once, not the old complete rows.
+    assert!(
+        d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
     );
     assert_eq!(d.app.productivity.ledger.pending_count(), 1);
     assert!(!d.app.productivity.ledger.complete);
@@ -16756,6 +16789,14 @@ fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
         !s.metrics_incomplete,
         "every edit was recorded, so the sprint only waits"
     );
+    // Pausing now couldn't count "one two", so it waits too.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.effective_paused(), "{}", d.app.msg);
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    d.key(KeyCode::Esc);
     d.app.paste("three ");
     metric_advance(&clock, 1000);
     assert!(d.app.checkpoint_productivity(true));

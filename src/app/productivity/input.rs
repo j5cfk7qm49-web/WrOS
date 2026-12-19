@@ -5,7 +5,7 @@ use chrono::{Datelike, Duration as CivilDuration, Months};
 use grimoire_core::{
     accounting::Mode as WorkMode,
     challenges::{Category, Evidence},
-    productivity::{Schedule, SprintKind},
+    productivity::{Reading, Schedule, SprintKind},
 };
 use std::collections::BTreeSet;
 
@@ -348,6 +348,21 @@ impl App {
                         {
                             bail!(
                                 "enable operation tracking before resuming a no-editing experiment"
+                            );
+                        }
+                        // Words written before a pause or stop can only be
+                        // settled from a complete reading. While history is
+                        // catching up, wait rather than drop them.
+                        let settles = key == Key::Char('x')
+                            || (key == Key::Char('p')
+                                && self
+                                    .productivity
+                                    .sprint
+                                    .as_ref()
+                                    .is_some_and(|s| !s.effective_paused()));
+                        if settles && held == Reading::Held {
+                            bail!(
+                                "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try again in a moment"
                             );
                         }
                         let sprint = self

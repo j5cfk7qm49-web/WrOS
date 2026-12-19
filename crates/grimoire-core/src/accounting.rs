@@ -550,11 +550,20 @@ impl Ledger {
         }
         // Share the ledger with other readers and writers, never with a fold or
         // recovery that is moving parts of a day this writer may append to.
+        // Waiting on, or refusing because of, another copy's fold means parts
+        // may be moving: totals cached earlier no longer count as complete.
         let _lock = match &ledger {
-            Some(dir) if !self.pending.is_empty() => Some(
-                DirLock::acquire(dir, false, true)?
-                    .context("ledger maintenance in progress; pending groups retained; retry")?,
-            ),
+            Some(dir) if !self.pending.is_empty() => {
+                match DirLock::acquire(dir, false, true).and_then(|lock| {
+                    lock.context("ledger maintenance in progress; pending groups retained; retry")
+                }) {
+                    Ok(lock) => Some(lock),
+                    Err(e) => {
+                        self.complete = false;
+                        return Err(e);
+                    }
+                }
+            }
             _ => None,
         };
         // Under the shared lock no fold can start. A marker still here belongs to
@@ -565,6 +574,7 @@ impl Ledger {
                 .iter()
                 .find(|day| fs::symlink_metadata(dir.join(day).join(FOLD_JOURNAL)).is_ok())
         {
+            self.complete = false;
             bail!(
                 "an unfinished ledger fold on {day} must finish before new groups are saved there; pending groups retained; retry"
             );
@@ -3435,6 +3445,10 @@ mod tests {
         owner.join().unwrap();
         clear_maintenance_hook();
         assert!(refused.is_err(), "nothing may be saved into a folding day");
+        assert!(
+            !writer.complete,
+            "totals read before another copy's fold no longer count as complete"
+        );
         assert_eq!(writer.pending_count(), 1, "the group is retained");
         assert_eq!(fs::read(day_path.join(&own)).unwrap(), own_before);
         // With maintenance free, the writer finishes the fold first and saves the

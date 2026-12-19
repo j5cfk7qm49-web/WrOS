@@ -201,8 +201,12 @@ impl App {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
             // A recovery that failed inside the save marks history incomplete;
-            // show that now instead of the last complete totals.
+            // show that now instead of the last complete totals, on an open
+            // Edits page too.
             self.refresh_productivity_snapshot();
+            if let Overlay::Productivity { page, sel, .. } = self.overlay {
+                self.productivity.build_rows(page, sel);
+            }
             return false;
         }
         // The save above stands either way. Maintenance that fails, even after
