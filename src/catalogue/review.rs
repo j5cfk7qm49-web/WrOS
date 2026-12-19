@@ -1125,6 +1125,24 @@ impl ReviewForm {
         true
     }
 
+    /// The role `to_edition` saves the publisher under: an edited publisher
+    /// follows the source type (an article's goes to `container-title`), an
+    /// unedited one keeps the role it came with.
+    fn saved_publisher_role(&self) -> PublisherRole {
+        if self.publisher.source != FieldSource::Edited {
+            return self.publisher_role;
+        }
+        let source_type = match self.source_type.value.trim() {
+            "" => "book",
+            other => other,
+        };
+        if source_type.starts_with("article") || source_type == "paper-conference" {
+            PublisherRole::Container
+        } else {
+            PublisherRole::Publisher
+        }
+    }
+
     pub fn to_edition(&self, now_ts: i64) -> Result<Edition, String> {
         let title = self.title.value.trim();
         if title.is_empty() {
@@ -1180,16 +1198,9 @@ impl ReviewForm {
         }
 
         if !self.publisher.value.trim().is_empty() {
-            let key = if self.publisher.source == FieldSource::Edited {
-                if source_type.starts_with("article") || source_type == "paper-conference" {
-                    "container-title"
-                } else {
-                    "publisher"
-                }
-            } else if self.publisher_role == PublisherRole::Container {
-                "container-title"
-            } else {
-                "publisher"
+            let key = match self.saved_publisher_role() {
+                PublisherRole::Container => "container-title",
+                PublisherRole::Publisher => "publisher",
             };
             record.insert(key.into(), json!(self.publisher.value.trim()));
         }
@@ -1866,7 +1877,7 @@ fn evaluate_candidate_with_snapshot(
             } else {
                 PublisherRole::Publisher
             };
-            if new_role != form.publisher_role {
+            if new_role != form.saved_publisher_role() {
                 let role_label = match new_role {
                     PublisherRole::Container => "container",
                     PublisherRole::Publisher => "publisher",
@@ -3386,6 +3397,44 @@ mod tests {
         let valid_aac = dir.path().join("valid.aac");
         std::fs::write(&valid_aac, &id3_aac).unwrap();
         assert!(validate_audio_header(&File::open(&valid_aac).unwrap(), "valid.aac").is_ok());
+    }
+
+    #[test]
+    fn cr261_4985410607_an_edited_article_publisher_compares_as_the_container_it_saves() {
+        let hit_with = |key: &str| {
+            let mut rec = sources::Record::new();
+            rec.insert("title".into(), serde_json::json!("Paper"));
+            rec.insert(key.into(), serde_json::json!("Nature"));
+            Hit {
+                record: rec,
+                work: None,
+                authors: Vec::new(),
+                editions: None,
+            }
+        };
+        let query = LookupQueryKind::TitleAuthor("Paper".into());
+        let publisher_diff = |form: &ReviewForm, key: &str| {
+            evaluate_candidate(&hit_with(key), form, &query)
+                .differences
+                .iter()
+                .any(|d| d.field == FieldKind::Publisher)
+        };
+        let mut article = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        article.source_type.value = "article-journal".into();
+        article.title.value = "Paper".into();
+        article.publisher_role = PublisherRole::Publisher;
+        article.edit_field(FieldKind::Publisher, "Nature").unwrap();
+        // Saved as container-title, so a container-title candidate matches.
+        assert!(!publisher_diff(&article, "container-title"));
+        assert!(publisher_diff(&article, "publisher"));
+        // An edited book publisher stays a publisher.
+        let mut book = ReviewForm::from_local("book.pdf", MediaKind::Pdf, None);
+        book.source_type.value = "book".into();
+        book.title.value = "Paper".into();
+        book.publisher_role = PublisherRole::Container;
+        book.edit_field(FieldKind::Publisher, "Nature").unwrap();
+        assert!(!publisher_diff(&book, "publisher"));
+        assert!(publisher_diff(&book, "container-title"));
     }
 
     #[test]
