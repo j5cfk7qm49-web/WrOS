@@ -35,7 +35,7 @@ The owner approves the order. Each RC takes its row, along with confirmed carry-
 | 33 | Per-machine firmware, pixel pointer (#176), update retry/resume (#179). | Released. |
 | 34 | Plymouth start, sway Wayland desk, night light, automatic brightness, startup tiles (#178), bar controls (#184), USB path hardening (#185, #187). | Released; check current issue status rather than assuming every reported problem is resolved. |
 | 35 | Fixes from the RC34 laptop trial (#199, #197, #195, #201, #196, #202). | Released. |
-| 36 | Carry-over fixes first (#200, #194, #193, #198, #204), current compatible dependencies (major bumps: fsrs, harper, loro), the EPUB reader with readable filing of EPUBs in Commonplace, Sway tiling with side-by-side views (#190) and broader window-management exploration. | In development; confirm candidate and scope at RC start. |
+| 36 | Carry-over fixes first (#200, #194, #193, #198, #204), current compatible dependencies (major bumps: fsrs, harper, loro), the EPUB reader with readable filing of EPUBs in Commonplace, Sway tiling with side-by-side views (#190), then the full sway desk: one shared bar, up to 4 views, Help, tutorial and Music as views, multiple monitors, tabs, stacking and desks, floating boxes. | In development; confirm candidate and scope at RC start. |
 | 37 | Text-containing PDF reader, Library and Drive import/metadata/renaming for other media. | Planned. |
 | 38 | Brain outliner, relationships, fields and search; visual work on Brain, Library and Review. | Planned; research architecture and prepare mock-ups first. |
 | 39 | Brain Drive sync and one recovery phrase. | Planned. |
@@ -50,9 +50,18 @@ Deferred issue #175 (black gap at lock) requires the laptop journal. Verify whet
 
 **EPUB:** implement the approved EPUB design after checking whether its separate design branch has landed: readable import into Commonplace and duplicate detection; reading position and bookmarks local to the laptop for RC36; page images in the graphical session with text alternatives in the console; preserve structure while ignoring publisher styling; clearly handle fixed-layout books; use source page-list or numbered chapter for citation locators and never invent page numbers. The owner can edit the citation preview. Preserve older-version access and the exact accepted filing and collision rules in the approved spec. The approved design is [the EPUB reader and side-by-side design](superpowers/specs/2026-12-04-epub-reader-and-side-by-side-design.md); it shipped with PR #214. Avoid overwriting newer integration decisions.
 
-**Sway:** RC36 is also an exploratory step toward letting Sway manage the graphical desk's windows and layout, potentially replacing Grimoire's own graphical pane management. Implement the first useful two-view experience under #190 and investigate the broader use of Sway for splits, resizing, swapping, focus, tabs/stacking, more views and future multiple monitors. Compare one shared WrOS bar and Swaybar with real-size prototypes; no bar choice is final. Keep a single coherent application state, safe saves and recovery, accessible controls, focus mode and lock behavior. An approved two-view design calls for any view on either side, 50:50/60:40/70:30 presets, side-by-side or top/bottom, mouse and keyboard resizing, swap and per-project memory. Test actual available screen space; do not promise two 80-column panes on hardware too small to display them.
+**Sway:** RC36 lets Sway manage the graphical desk's windows and layout, replacing Grimoire's own graphical pane management there. The two-view experience under #190 shipped first. The exploration ([report](superpowers/specs/2026-12-10-sway-window-management-exploration.md), [bar mock-ups](mockups/rc36-bars/index.html)) covered every part of WrOS, and on 2026-12-10 the owner chose to build all of it in RC36, following [the rc36 sway desk design](superpowers/specs/2026-12-10-rc36-sway-desk-design.md):
 
-Sway is graphical: retain an independent terminal layout and the same core writing, reading and navigation capabilities, with keyboard and single-view fallbacks on small screens. Test console, Foot and graphical window behavior separately, including save, restart, compositor or app failure, modal focus, idle CPU, lock/sleep and recovery. The exploration should make later RCs easier to integrate; it does not require completing every possible window-manager feature in RC36.
+- One shared WrOS bar across each screen (layer-shell), with per-view bars as the fallback.
+- A layout tree of up to 4 views with one level of nesting, directional focus, swap and equalise, remembered per project and per screen setup.
+- Help, the tutorial and Music as views; Write's second editor, Outline beside Write and pins as their own windows on the graphical desk.
+- Multiple monitors, with Ctrl-D covering only the focused screen.
+- Tabs, stacking, up to 4 desks and a Music scratchpad, with hidden windows releasing their memory.
+- Find anything and catalogue search as floating boxes over the desk.
+
+It is built in six slices, one PR each, with the layout tree first. Sign-in, the lock, the installer and recovery stay isolated from the writing sway.
+
+Sway is graphical: retain an independent terminal layout and the same core writing, reading and navigation capabilities, with keyboard and single-view fallbacks on small screens. Test console, Foot and graphical window behavior separately, including save, restart, compositor or app failure, modal focus, idle CPU, lock/sleep and recovery.
 
 ## RC37 — PDF reader and Library
 
