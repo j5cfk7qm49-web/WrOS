@@ -2415,62 +2415,6 @@ mod tests {
         );
     }
 
-    fn reader_with_mock_worker(
-        dir: &Path,
-        edition: EditionKey,
-    ) -> (Reader, mpsc::Receiver<Job>, mpsc::SyncSender<Event>) {
-        let (jobs_tx, jobs_rx) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
-        let (events_tx, events_rx) = mpsc::sync_channel(32);
-        let media = Media {
-            kind: MediaKind::Pdf,
-            name: "Sample.pdf".into(),
-            sha256: "a".repeat(64),
-            size: 1024,
-        };
-        let path = dir.join("sample-record.json");
-        let record = Record::load(&path, media.sha256.clone());
-        let reader = Reader {
-            edition,
-            media,
-            title: "Sample.pdf".into(),
-            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
-            count: None,
-            target: 0,
-            cache: PageCache::default(),
-            search: SearchState::default(),
-            selection: None,
-            pending_scroll_to: None,
-            busy: false,
-            error: None,
-            panel: None,
-            capture: None,
-            marks: Vec::new(),
-            pending_restore: None,
-            reattach: None,
-            restored_notice: None,
-            restored_quote: None,
-            scan: None,
-            scan_id: 0,
-            top: 0,
-            max_top: 0,
-            rows: 20,
-            path,
-            record,
-            dirty: false,
-            page_view: PageView::default(),
-            graphical: false,
-            view_mode: ViewMode::Fitted,
-            marks_page: None,
-            resolved_marks: Vec::new(),
-            resolved_marks_page: None,
-            pending_page: None,
-            pending_tile: None,
-            pending_label: None,
-            pending_search: None,
-        };
-        (reader, jobs_rx, events_tx)
-    }
-
     #[test]
     fn cr261_review_end_caret_stays_in_a_one_row_pane() {
         let dir = tempfile::tempdir().unwrap();
