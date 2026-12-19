@@ -106,13 +106,13 @@ answer, write `front ::` and put each answer line in a child note.
   press `Enter` or `Ctrl-S`, Study reloads them instead of saving over them,
   keeping your draft
   (`E` to edit) and any unchanged no-cards pick. If the version you had
-  picked came with cards and was replaced, those cards are gone but your
-  draft text stays: pick a fresh version (`1`-`9`), or press `B` to save
-  your draft and rebuild the cards from it (if you're still editing, press
-  `Esc` first). If every saved version has no cards, `B` saves the draft
-  and the item stays card-free. If the version you picked had no cards of
-  its own, there is nothing to rebuild: press `E` and save your draft as
-  usual. Setting a conflict aside
+  picked was replaced, your draft text stays, and the hint line shows what
+  you can do. When it offers **B Rebuild cards**, pick a fresh version
+  (`1`-`9`) or press `B` to save your draft and rebuild the cards from it
+  (if you're still editing, press `Esc` first). If every saved version has
+  no cards, the item stays card-free. Otherwise press `E` and save your
+  draft as usual. A blank draft can't be saved, so add some text or pick a
+  fresh version. Setting a conflict aside
   drops its draft. If newer versions arrive while it is set aside, Study
   shows them in a new, empty draft. Grading a conflicted card waits
   until the conflict is resolved, and prior reviews stay attached.

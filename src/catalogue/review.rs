@@ -405,8 +405,20 @@ fn mp4_brand(buf: &[u8]) -> Mp4Brand {
     {
         return Mp4Brand::Audio;
     }
-    let generic_major = matches!(
-        major,
+    // A generic brand, as the major brand or only among the compatible
+    // brands, says nothing about the tracks, so it goes to the track check.
+    let generic = is_generic_brand(major) || compatible.iter().any(|brand| is_generic_brand(brand));
+    if generic && !compatible.iter().any(is_picture_or_video_brand) {
+        Mp4Brand::Generic
+    } else {
+        Mp4Brand::Other
+    }
+}
+
+/// Brands any MP4 muxer may write, whatever the file holds.
+fn is_generic_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
         b"isom"
             | b"iso2"
             | b"iso3"
@@ -419,12 +431,7 @@ fn mp4_brand(buf: &[u8]) -> Mp4Brand {
             | b"mp41"
             | b"mp42"
             | b"dash"
-    );
-    if generic_major && !compatible.iter().any(is_picture_or_video_brand) {
-        Mp4Brand::Generic
-    } else {
-        Mp4Brand::Other
-    }
+    )
 }
 
 fn is_picture_or_video_brand(brand: &[u8; 4]) -> bool {
@@ -3408,6 +3415,17 @@ mod tests {
             check(
                 "clip.m4b",
                 b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00M4V mp42"
+            )
+            .is_err()
+        );
+        // An unknown major brand with a generic compatible brand gets the
+        // same track check: sound only passes, video fails.
+        let compatible_only = b"\x00\x00\x00\x18ftypXYZ1\x00\x00\x00\x00XYZ1isom";
+        assert!(check("compat.m4a", &mp4(compatible_only, &[b"soun"], true)).is_ok());
+        assert!(
+            check(
+                "compat.m4b",
+                &mp4(compatible_only, &[b"vide", b"soun"], false)
             )
             .is_err()
         );

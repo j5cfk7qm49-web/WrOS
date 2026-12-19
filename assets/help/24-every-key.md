@@ -218,11 +218,12 @@ keeps its cards (including a blank no-cards version, which you can save
 directly), and puts back the note text they were made from. If newer
 versions arrive before you save, Study reloads the list while keeping your
 draft (`e` to edit) and any unchanged no-cards pick. If the version you
-picked came with cards and was replaced, pick a fresh version (`1`-`9`), or
-press `b` to save your draft and rebuild the cards from it (if you're still
-editing, press `Esc` first). If every saved version has no cards, the item
-stays card-free. A picked version with no cards of its own leaves nothing
-to rebuild, so press `e` and save your draft as usual.
+picked was replaced, the hint line shows what you can do. When it offers
+**B Rebuild cards**, pick a fresh version (`1`-`9`) or press `b` to save your
+draft and rebuild the cards from it (if you're still editing, press `Esc`
+first). If every saved version has no cards, the item stays card-free.
+Otherwise press `e` and save your draft as usual, after adding text if it's
+blank.
 
 | Key | Does |
 |---|---|
