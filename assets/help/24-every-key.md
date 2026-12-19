@@ -12,7 +12,7 @@ Hold an editing key to repeat it.
 |---|---|
 | `Esc` | the menu, or first, closes a note or scene beside, or lets go of a selection |
 | `F1` | this help, on the topic for where you are |
-| `?` | this help too, wherever you aren't typing; on the page it's a question mark |
+| `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
 | `Super` tap | open Find anything beneath the menu bar |
 | `Super+1` | switch to Write |
@@ -22,7 +22,7 @@ Hold an editing key to repeat it.
 | `Tab` | the next pane; `Shift-Tab` the one before (in an open EPUB, choose links) |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
-| `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change |
+| `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, a Markdown export destination box, or a source editor, or undo an outline change |
 | `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |

@@ -17,8 +17,10 @@ use grimoire_brain::epub_reference::{
 use grimoire_brain::library::{Edition, EditionKey};
 use grimoire_brain::model::{NodeId, Place as BrainPlace};
 use grimoire_core::editor::Editor;
-use grimoire_core::epub::reading::{Place, block_text};
-use grimoire_core::epub::{ChapterStream, LogicalPosition};
+use grimoire_core::epub::reading::{
+    Place, block_text, description_position, figure_description, is_figure_description,
+};
+use grimoire_core::epub::{BlockKind, ChapterStream, LogicalPosition, NodeAnchor};
 use grimoire_core::unicode_segmentation::UnicodeSegmentation;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -57,12 +59,17 @@ pub(crate) fn capture_span(
     start: &LogicalPosition,
     end: &LogicalPosition,
 ) -> Result<(EpubLocator, String), &'static str> {
-    let (start, end) = if order(start) <= order(end) {
-        (start, end)
+    let first_pt = point(chapter, start);
+    let last_pt = point(chapter, end);
+    let (start, end, first_pt, last_pt) = if first_pt <= last_pt {
+        (start, end, first_pt, last_pt)
     } else {
-        (end, start)
+        (end, start, last_pt, first_pt)
     };
-    let quote = span_text(chapter, order(start), order(end))
+    if (!first_pt.1 || !last_pt.1) && (first_pt.0 != last_pt.0 || first_pt.1 != last_pt.1) {
+        return Err("Select either the image description or the caption to save a highlight.");
+    }
+    let quote = span_text(chapter, first_pt, last_pt)
         .ok_or("The selected passage is no longer available.")?;
     if quote.trim().is_empty() {
         return Err("Select words in the book first (v, then Shift+arrows).");
@@ -75,8 +82,8 @@ pub(crate) fn capture_span(
         record_place(&Place::capture(chapter, start).ok_or(unavailable)?).ok_or(unavailable)?;
     let last =
         record_place(&Place::capture(chapter, end).ok_or(unavailable)?).ok_or(unavailable)?;
-    let start_text = block_text(&chapter.blocks[start.block_index]);
-    let end_text = block_text(&chapter.blocks[end.block_index]);
+    let start_text = slice_text(&chapter.blocks[start.block_index], !first_pt.1);
+    let end_text = slice_text(&chapter.blocks[end.block_index], !last_pt.1);
     let end_byte = grapheme_end(&end_text, end.byte_offset).ok_or(unavailable)?;
     let prefix = tail_within(&start_text[..start.byte_offset], MAX_CONTEXT_BYTES);
     let suffix = head_within(&end_text[end_byte..], MAX_CONTEXT_BYTES);
@@ -121,16 +128,52 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
             None => Resolution::Unresolved,
         };
     };
-    if let (Some(first), Some(last)) = (direct(chapter, &locator.start), direct(chapter, &span.end))
-        && first <= last
-        && span_text(chapter, first, last).as_deref() == Some(span.exact_quote.as_str())
-    {
+    let mut exact: Option<(SpanPoint, SpanPoint)> = None;
+    'search: for first in direct_points(chapter, &locator.start) {
+        for last in direct_points(chapter, &span.end) {
+            if first <= last
+                && span_text(chapter, first, last).as_deref() == Some(span.exact_quote.as_str())
+            {
+                let start_text = slice_text(&chapter.blocks[first.0], !first.1);
+                let end_text = slice_text(&chapter.blocks[last.0], !last.1);
+                let Some(end_byte) = grapheme_end(&end_text, last.2) else {
+                    continue;
+                };
+                if !start_text[..first.2].ends_with(&span.prefix)
+                    || !end_text[end_byte..].starts_with(&span.suffix)
+                {
+                    continue;
+                }
+                if let Some((prev_first, prev_last)) = exact {
+                    // When a figure's caption and description both match the complete
+                    // highlight, prefer the caption without changing the saved format.
+                    let same_block =
+                        prev_first.0 == prev_last.0 && first.0 == last.0 && prev_first.0 == first.0;
+                    let prev_is_caption = same_block && prev_first.1 && prev_last.1;
+                    let prev_is_desc = same_block && !prev_first.1 && !prev_last.1;
+                    let cur_is_caption = same_block && first.1 && last.1;
+                    let cur_is_desc = same_block && !first.1 && !last.1;
+                    if prev_is_caption && cur_is_desc {
+                        continue;
+                    }
+                    if prev_is_desc && cur_is_caption {
+                        exact = Some((first, last));
+                        continue;
+                    }
+                    exact = None;
+                    break 'search;
+                }
+                exact = Some((first, last));
+            }
+        }
+    }
+    if let Some((first, last)) = exact {
         return Resolution::Exact {
             start: position(chapter, first),
             end: Some(position(chapter, last)),
         };
     }
-    match unique_match(chapter, span) {
+    match unique_match(chapter, span, &locator.start.element) {
         Some((first, last)) => Resolution::Recovered {
             start: position(chapter, first),
             end: position(chapter, last),
@@ -139,25 +182,44 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
     }
 }
 
-/// The saved point, only where the same text version and element still hold it.
-fn direct(chapter: &ChapterStream, place: &EpubPlace) -> Option<(usize, usize)> {
+/// Every matching saved point (caption and/or figure description) where the
+/// same text version and element still hold it.
+fn direct_points(chapter: &ChapterStream, place: &EpubPlace) -> Vec<SpanPoint> {
+    let mut out = Vec::new();
     if place.version != chapter.version {
-        return None;
+        return out;
     }
-    let index = usize::try_from(place.block).ok()?;
-    let block = chapter.blocks.get(index)?;
+    let Ok(index) = usize::try_from(place.block) else {
+        return out;
+    };
+    let Some(block) = chapter.blocks.get(index) else {
+        return out;
+    };
     if block.anchor.element_path != place.element {
-        return None;
+        return out;
     }
+    let Ok(grapheme) = usize::try_from(place.grapheme) else {
+        return out;
+    };
+    let matches = |text: &str| {
+        let byte = text
+            .grapheme_indices(true)
+            .nth(grapheme)
+            .map(|(at, _)| at)?;
+        let rest = text.get(byte..)?;
+        (text[..byte].ends_with(&place.before) && rest.starts_with(&place.excerpt)).then_some(byte)
+    };
     let text = block_text(block);
-    let grapheme = usize::try_from(place.grapheme).ok()?;
-    let byte = text
-        .grapheme_indices(true)
-        .nth(grapheme)
-        .map(|(at, _)| at)?;
-    let rest = text.get(byte..)?;
-    (text[..byte].ends_with(&place.before) && rest.starts_with(&place.excerpt))
-        .then_some((index, byte))
+    if let Some(byte) = matches(&text) {
+        out.push((index, true, byte));
+    }
+    if let BlockKind::Figure(fig) = &block.kind
+        && let Some(desc) = figure_description(fig)
+        && let Some(byte) = matches(&desc)
+    {
+        out.push((index, false, byte));
+    }
+    out
 }
 
 /// Every occurrence of the exact words with their context, overlaps
@@ -165,7 +227,8 @@ fn direct(chapter: &ChapterStream, place: &EpubPlace) -> Option<(usize, usize)> 
 fn unique_match(
     chapter: &ChapterStream,
     span: &EpubSpan,
-) -> Option<((usize, usize), (usize, usize))> {
+    saved_element: &[u32],
+) -> Option<(SpanPoint, SpanPoint)> {
     let texts: Vec<String> = chapter.blocks.iter().map(block_text).collect();
     let mut joined = String::new();
     let mut starts = Vec::with_capacity(texts.len());
@@ -186,13 +249,55 @@ fn unique_match(
             {
                 continue;
             }
-            let Some(last) = last_grapheme(&texts, &starts, at + span.exact_quote.len()) else {
+            let Some((last_idx, last_byte)) =
+                last_grapheme(&texts, &starts, at + span.exact_quote.len())
+            else {
                 continue;
             };
             if found.is_some() {
                 return None;
             }
-            found = Some(((index, byte), last));
+            found = Some(((index, true, byte), (last_idx, true, last_byte)));
+        }
+    }
+    // A match in the reading text (a paragraph or a caption) wins over any
+    // figure description, so a highlight saved before descriptions could be
+    // highlighted recovers as it always did.
+    if found.is_some() {
+        return found;
+    }
+    for (index, block) in chapter.blocks.iter().enumerate() {
+        let BlockKind::Figure(fig) = &block.kind else {
+            continue;
+        };
+        // Only a highlight saved on this figure's description can recover to
+        // it. Paragraph and caption highlights, older ones included, were
+        // saved on another element, so they never land on a description.
+        if block.anchor.element_path != saved_element {
+            continue;
+        }
+        let Some(desc) = figure_description(fig) else {
+            continue;
+        };
+        for (byte, _) in desc.grapheme_indices(true) {
+            let rest = &desc[byte..];
+            if !rest.starts_with(&span.exact_quote)
+                || !desc[..byte].ends_with(&span.prefix)
+                || !rest[span.exact_quote.len()..].starts_with(&span.suffix)
+            {
+                continue;
+            }
+            let end = byte + span.exact_quote.len();
+            let Some((last_byte, _)) = desc
+                .grapheme_indices(true)
+                .find(|(at, cluster)| at + cluster.len() == end)
+            else {
+                continue;
+            };
+            if found.is_some() {
+                return None;
+            }
+            found = Some(((index, false, byte), (index, false, last_byte)));
         }
     }
     found
@@ -214,15 +319,30 @@ fn last_grapheme(texts: &[String], starts: &[usize], end: usize) -> Option<(usiz
         .map(|(at, _)| (index, at))
 }
 
+fn slice_text(block: &grimoire_core::epub::Block, is_description: bool) -> String {
+    if is_description
+        && let BlockKind::Figure(fig) = &block.kind
+        && let Some(desc) = figure_description(fig)
+    {
+        return desc;
+    }
+    block_text(block)
+}
+
 /// The words from `first` to the grapheme starting at `last`, inclusive,
-/// with one line break between blocks.
-fn span_text(
-    chapter: &ChapterStream,
-    first: (usize, usize),
-    last: (usize, usize),
-) -> Option<String> {
+/// with one line break between blocks. Returns `None` when a figure
+/// description is mixed with a caption or another block.
+fn span_text(chapter: &ChapterStream, first: SpanPoint, last: SpanPoint) -> Option<String> {
     if first > last || last.0 >= chapter.blocks.len() {
         return None;
+    }
+    if !first.1 || !last.1 {
+        if first.0 != last.0 || first.1 != last.1 {
+            return None;
+        }
+        let text = slice_text(&chapter.blocks[first.0], true);
+        let to = grapheme_end(&text, last.2)?;
+        return text.get(first.2..to).map(str::to_owned);
     }
     let mut out = String::new();
     for (index, block) in chapter
@@ -233,9 +353,9 @@ fn span_text(
         .skip(first.0)
     {
         let text = block_text(block);
-        let from = if index == first.0 { first.1 } else { 0 };
+        let from = if index == first.0 { first.2 } else { 0 };
         let to = if index == last.0 {
-            grapheme_end(&text, last.1)?
+            grapheme_end(&text, last.2)?
         } else {
             text.len()
         };
@@ -279,15 +399,38 @@ fn head_within(text: &str, limit: usize) -> String {
     out
 }
 
+/// `(block_index, is_caption, byte_offset)`.
+/// Figure descriptions use `false` and captions (plus all other blocks) use `true`,
+/// matching rendered order with descriptions above captions.
+pub(super) type SpanPoint = (usize, bool, usize);
+
 fn position(
     chapter: &ChapterStream,
-    (block_index, byte_offset): (usize, usize),
+    (block_index, is_caption, byte_offset): SpanPoint,
 ) -> LogicalPosition {
-    grimoire_core::epub::reading::position(&chapter.blocks[block_index], block_index, byte_offset)
+    let block = &chapter.blocks[block_index];
+    if !is_caption && matches!(block.kind, BlockKind::Figure(_)) {
+        description_position(block, block_index, byte_offset)
+    } else {
+        grimoire_core::epub::reading::position(block, block_index, byte_offset)
+    }
 }
 
-fn order(position: &LogicalPosition) -> (usize, usize) {
-    (position.block_index, position.byte_offset)
+pub(super) fn point(chapter: &ChapterStream, pos: &LogicalPosition) -> SpanPoint {
+    cell_point(chapter, pos.block_index, &pos.anchor, pos.byte_offset)
+}
+
+pub(super) fn cell_point(
+    chapter: &ChapterStream,
+    block_index: usize,
+    anchor: &NodeAnchor,
+    byte_offset: usize,
+) -> SpanPoint {
+    let is_description = chapter
+        .blocks
+        .get(block_index)
+        .is_some_and(|block| is_figure_description(block, anchor));
+    (block_index, !is_description, byte_offset)
 }
 
 fn truncate(input: &str, max_bytes: usize) -> String {
@@ -334,8 +477,8 @@ pub(crate) enum MarkPlace {
     Elsewhere,
     /// Saved here, but its words are not found exactly once. Never drawn.
     Lost,
-    /// The first and last marked grapheme, inclusive, as (block, byte).
-    Shown((usize, usize), (usize, usize)),
+    /// The first and last marked grapheme, inclusive, as (block, is_caption, byte).
+    Shown(SpanPoint, SpanPoint),
 }
 
 /// Only an exact or uniquely recovered passage is drawn: the same test
@@ -347,9 +490,11 @@ pub(crate) fn place_mark(chapter: &ChapterStream, locator: &EpubLocator) -> Mark
     match resolve(chapter, locator) {
         Resolution::Exact { start, end } => {
             let end = end.unwrap_or_else(|| start.clone());
-            MarkPlace::Shown(order(&start), order(&end))
+            MarkPlace::Shown(point(chapter, &start), point(chapter, &end))
         }
-        Resolution::Recovered { start, end } => MarkPlace::Shown(order(&start), order(&end)),
+        Resolution::Recovered { start, end } => {
+            MarkPlace::Shown(point(chapter, &start), point(chapter, &end))
+        }
         Resolution::Unresolved => MarkPlace::Lost,
     }
 }
@@ -880,7 +1025,7 @@ mod tests {
         let byte = block_text(&chapter.blocks[block])
             .find(needle)
             .expect(needle);
-        position(chapter, (block, byte))
+        position(chapter, (block, true, byte))
     }
 
     const TEXT: &str = "<p>Morning came slowly over the marsh.</p>\
@@ -913,8 +1058,14 @@ mod tests {
             else {
                 panic!("highlight at width {width}");
             };
-            assert_eq!((found.block_index, found.byte_offset), order(&start));
-            assert_eq!((last.block_index, last.byte_offset), order(&end));
+            assert_eq!(
+                (found.block_index, found.byte_offset),
+                (start.block_index, start.byte_offset)
+            );
+            assert_eq!(
+                (last.block_index, last.byte_offset),
+                (end.block_index, end.byte_offset)
+            );
             assert!(layout.cell_for_position(&found).is_some());
             assert!(layout.cell_for_position(&last).is_some());
             assert_eq!(
@@ -945,7 +1096,7 @@ mod tests {
         };
         assert_eq!(start.block_index, 2);
         assert_eq!(
-            span_text(&moved, order(&start), order(&end)).as_deref(),
+            span_text(&moved, point(&moved, &start), point(&moved, &end)).as_deref(),
             Some("tide turned along the b")
         );
 
@@ -973,8 +1124,8 @@ mod tests {
     fn a_long_selection_and_a_blank_one_are_refused() {
         let long = "word ".repeat(600);
         let book = chapter(&format!("<p>{long}</p>"));
-        let start = position(&book, (0, 0));
-        let end = position(&book, (0, block_text(&book.blocks[0]).len() - 1));
+        let start = position(&book, (0, true, 0));
+        let end = position(&book, (0, true, block_text(&book.blocks[0]).len() - 1));
         assert!(capture_span(&book, &start, &end).is_err());
     }
 
@@ -984,7 +1135,7 @@ mod tests {
         let book = chapter(&format!("<p>Before {family} after {family} end.</p>"));
         let text = block_text(&book.blocks[0]);
         let first = text.find(family).expect("family");
-        let start = position(&book, (0, first));
+        let start = position(&book, (0, true, first));
         let (locator, quote) = capture_span(&book, &start, &start).expect("one grapheme");
         assert_eq!(quote, family);
         let mut stale = locator;
@@ -1130,5 +1281,120 @@ mod tests {
         assert_eq!(resaved.start.excerpt, "Shared caption");
         assert!(resaved.start.after.is_empty());
         assert!(matches!(resolve(&book, &resaved), Resolution::Exact { .. }));
+    }
+
+    #[test]
+    fn cr260_4965546437_caption_matching_description_resolves_to_caption() {
+        let book = chapter(
+            r#"<figure id="f1"><img src="map.png" alt="Map"/><figcaption>[Image: Map]</figcaption></figure>"#,
+        );
+        let fig = match &book.blocks[0].kind {
+            grimoire_core::epub::BlockKind::Figure(fig) => fig,
+            other => panic!("expected figure block, got {other:?}"),
+        };
+        let caption_anchor = fig.caption[0].anchor.clone();
+        let start = LogicalPosition {
+            block_index: 0,
+            anchor: caption_anchor.clone(),
+            byte_offset: "[Image: ".len(),
+        };
+        let end = LogicalPosition {
+            block_index: 0,
+            anchor: caption_anchor.clone(),
+            byte_offset: "[Image: Map".len() - 1,
+        };
+        let (locator, quote) = capture_span(&book, &start, &end).expect("capture caption");
+        assert_eq!(quote, "Map");
+
+        // Exact path must resolve to the caption (not Lost / Unresolved).
+        match resolve(&book, &locator) {
+            Resolution::Exact {
+                start: resolved_start,
+                end: Some(resolved_end),
+            } => {
+                assert_eq!(resolved_start.anchor, caption_anchor);
+                assert_eq!(resolved_end.anchor, caption_anchor);
+            }
+            other => panic!("expected exact caption resolution, got {other:?}"),
+        }
+
+        // Recovery path (after a version bump) must also resolve to the caption.
+        let mut moved = book.clone();
+        moved.version = moved.version.saturating_add(1);
+        match resolve(&moved, &locator) {
+            Resolution::Recovered {
+                start: resolved_start,
+                ..
+            } => {
+                assert_eq!(resolved_start.anchor, caption_anchor);
+            }
+            other => panic!("expected recovered caption resolution, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cr260_arch_a_paragraph_highlight_recovers_past_a_matching_description() {
+        let words = "Harbour at dawn.";
+        let book = chapter(&format!(
+            r#"<p>{words}</p><figure id="f1"><img src="h.png" alt="{words}"/><figcaption>Plate one</figcaption></figure>"#
+        ));
+        let start = at(&book, 0, "Harbour");
+        let end = at(&book, 0, ".");
+        let (locator, quote) = capture_span(&book, &start, &end).expect("capture paragraph");
+        assert_eq!(quote, words);
+        let mut moved = book.clone();
+        moved.version = moved.version.saturating_add(1);
+        match resolve(&moved, &locator) {
+            Resolution::Recovered { start: found, .. } => assert_eq!(found.block_index, 0),
+            other => panic!("the paragraph should be recovered, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cr260_arch_a_text_highlight_never_recovers_to_a_description() {
+        let words = "Harbour at dawn.";
+        let book = chapter(&format!("<p>{words}</p><p>Other.</p>"));
+        let start = at(&book, 0, "Harbour");
+        let end = at(&book, 0, ".");
+        let (locator, _) = capture_span(&book, &start, &end).expect("capture paragraph");
+        // The paragraph is gone; only a figure description holds the words.
+        let mut moved = chapter(&format!(
+            r#"<p>Other.</p><figure id="f1"><img src="h.png" alt="{words}"/><figcaption>Plate</figcaption></figure>"#
+        ));
+        moved.version = book.version.saturating_add(1);
+        assert_eq!(resolve(&moved, &locator), Resolution::Unresolved);
+    }
+
+    #[test]
+    fn rc36_cr260_caption_prefix_keeps_description_candidate() {
+        let prefix_a = "a".repeat(24);
+        let alt = format!("{prefix_a}X");
+        let caption_one = format!("[Image: {prefix_a}Y]");
+        let xhtml = format!(
+            r#"<figure id="f1"><img src="one.png" alt="{alt}"/><figcaption>{caption_one}</figcaption></figure><figure id="f2"><img src="two.png" alt="{alt}"/><figcaption>Other</figcaption></figure>"#,
+        );
+        let book = chapter(&xhtml);
+        let fig = match &book.blocks[0].kind {
+            grimoire_core::epub::BlockKind::Figure(fig) => fig,
+            other => panic!("expected figure block, got {other:?}"),
+        };
+        let caption_anchor = fig.caption[0].anchor.clone();
+        let desc_start = description_position(&book.blocks[0], 0, "[Image: ".len());
+        let desc_end = description_position(&book.blocks[0], 0, "[Image: ".len() + alt.len() - 1);
+        let (locator, quote) =
+            capture_span(&book, &desc_start, &desc_end).expect("capture description");
+        assert_eq!(quote, alt);
+
+        match resolve(&book, &locator) {
+            Resolution::Exact {
+                start: resolved_start,
+                end: Some(resolved_end),
+            } => {
+                assert_eq!(resolved_start.anchor, desc_start.anchor);
+                assert_eq!(resolved_end.anchor, desc_end.anchor);
+                assert_ne!(resolved_start.anchor, caption_anchor);
+            }
+            other => panic!("expected exact description resolution, got {other:?}"),
+        }
     }
 }

@@ -211,6 +211,22 @@ fn context(text: &str, byte: usize) -> Option<(String, String, String)> {
     Some((before, excerpt, after))
 }
 
+pub fn is_figure_description(block: &Block, anchor: &super::NodeAnchor) -> bool {
+    matches!(block.kind, BlockKind::Figure(_)) && *anchor == block.anchor
+}
+
+pub fn description_position(
+    block: &Block,
+    block_index: usize,
+    byte_offset: usize,
+) -> LogicalPosition {
+    LogicalPosition {
+        block_index,
+        anchor: block.anchor.clone(),
+        byte_offset,
+    }
+}
+
 pub fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
     let anchor = match &block.kind {
         BlockKind::Figure(fig) => {
@@ -339,7 +355,7 @@ pub fn short_label(text: &str, limit: usize) -> String {
     label
 }
 
-fn figure_description(fig: &super::FigureBlock) -> Option<String> {
+pub fn figure_description(fig: &super::FigureBlock) -> Option<String> {
     let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
     if !has_caption
         || fig.alt.as_deref().is_some_and(|alt| {
