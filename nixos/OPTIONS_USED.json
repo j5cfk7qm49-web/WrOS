@@ -235,11 +235,6 @@
     "used_in": "nixos/modules/boot.nix"
   },
   {
-    "option": "boot.initrd.systemd.enable",
-    "declared_in": "nixos/modules/system/boot/systemd/initrd.nix",
-    "used_in": "nixos/modules/boot.nix"
-  },
-  {
     "option": "boot.initrd.systemd.emergencyAccess",
     "declared_in": "nixos/modules/system/boot/systemd/initrd.nix",
     "used_in": "nixos/modules/boot.nix"
@@ -540,6 +535,11 @@
     "used_in": "nixos/modules/network.nix"
   },
   {
+    "option": "networking.firewall.checkReversePath",
+    "declared_in": "nixos/modules/services/networking/firewall.nix",
+    "used_in": "nixos/modules/network.nix"
+  },
+  {
     "option": "networking.modemmanager.enable",
     "declared_in": "nixos/modules/services/networking/modemmanager.nix",
     "used_in": "nixos/modules/network.nix"
@@ -581,6 +581,11 @@
   },
   {
     "option": "security.polkit.enable",
+    "declared_in": "nixos/modules/security/polkit.nix",
+    "used_in": "nixos/modules/polkit.nix"
+  },
+  {
+    "option": "security.polkit.enablePkexecWrapper",
     "declared_in": "nixos/modules/security/polkit.nix",
     "used_in": "nixos/modules/polkit.nix"
   },

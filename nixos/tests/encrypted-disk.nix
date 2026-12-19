@@ -150,7 +150,7 @@ rec {
         # state instead: greetd running its greeter session and wros-greeter alive.
         import time
         machine.wait_for_unit("greetd.service")
-        machine.wait_until_succeeds("loginctl list-sessions --no-legend | grep -q _greetd")
+        machine.wait_until_succeeds("loginctl list-sessions --no-legend | grep _greetd >/dev/null")
         machine.wait_until_succeeds("pgrep -x wros-greeter")
         time.sleep(settle)
 

@@ -41,7 +41,9 @@ impl App {
             if linked.contains(&identity) {
                 continue;
             }
-            if let Ok(pick) = library_pick(project, edition, identity, &metadata.bibliography) {
+            if let Ok(pick) =
+                library_pick(project, edition, identity, &metadata.source_bibliography())
+            {
                 dialog.library.push(pick);
             }
         }
@@ -136,7 +138,7 @@ impl App {
                 .edition(edition)
                 .map_err(anyhow::Error::msg)?
                 .ok_or_else(|| anyhow::anyhow!("The Commonplace edition is unavailable"))?;
-            Some((edition, metadata.bibliography))
+            Some((edition, metadata.source_bibliography()))
         } else {
             None
         };

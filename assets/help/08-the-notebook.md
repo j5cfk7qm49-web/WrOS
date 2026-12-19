@@ -26,6 +26,6 @@ Put the cursor on a name and press `Ctrl-O` (*Open the note for the name under t
 *Tools › Revision › Check names…* (or *Check names for near-miss spellings* in `Ctrl-K`) finds spellings one or two letters away from a name in your notebook ("Kaelan" where the note says "Kaelen"), with where each one is.
 
 - `Enter` goes to the first place it's used.
-- `f` fixes it everywhere in the manuscript at once.
+- `f` fixes it everywhere in the manuscript at once. If something stops the fix, like a scene's history folder WrOS can't write to, nothing changes. The name stays on the list and the message says why, so you can try again.
 
 Your notebook's names also teach the spellchecker, so they're never underlined.

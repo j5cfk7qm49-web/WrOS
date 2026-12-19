@@ -14,6 +14,7 @@
 use crate::project::write_atomic;
 use anyhow::{Context, Result};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -143,6 +144,167 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
     Ok(SaveOutcome::Written)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum RollbackOutcome {
+    /// The scene still matched `expected` at the atomic exchange, so the
+    /// earlier text is now back on disk. The exchanged-out merge is kept at
+    /// `kept`: a conflict copy beside the scene, or the hidden rollback file
+    /// when that copy couldn't be published.
+    Restored { kept: PathBuf },
+    /// The scene changed before rollback or atomic exchange is unavailable;
+    /// the live scene was left untouched.
+    Unchanged { on_disk: String },
+    /// An outside edit landed concurrently with the atomic exchange; its
+    /// bytes were preserved at `preserved` rather than lost.
+    ExchangedWithConflict { preserved: PathBuf },
+}
+
+/// Roll back `path` to `text`, expecting `path` to currently hold `expected`.
+/// Unlike [`save_guarded`], this uses an atomic `renameat2(RENAME_EXCHANGE)` on
+/// Linux so an outside edit that lands between the check and the publication
+/// is never overwritten and lost: if the exchanged-out bytes do not match
+/// `expected`, they are preserved beside the scene and
+/// [`RollbackOutcome::ExchangedWithConflict`] is returned. On platforms or
+/// filesystems without atomic exchange, the live scene is left untouched and
+/// [`RollbackOutcome::Unchanged`] is returned.
+pub fn rollback_guarded(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
+    let now = match probe(path) {
+        Probe::Bytes(b) => Some(Fingerprint::of_bytes(&b)),
+        Probe::Missing => None,
+        Probe::Unreadable(e) => {
+            return Err(e).with_context(|| format!("reading {} to check it", path.display()));
+        }
+    };
+    if now != Some(expected) {
+        let on_disk = fs::read_to_string(path).unwrap_or_default();
+        return Ok(RollbackOutcome::Unchanged { on_disk });
+    }
+    rollback_exchange(path, text, expected)
+}
+
+#[cfg(target_os = "linux")]
+fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scene.md".into());
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{name}.grimoire-rollback-{}-{n}",
+        std::process::id()
+    ));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("creating rollback temp file {}", tmp.display()))?;
+        f.write_all(text.as_bytes())
+            .with_context(|| format!("writing rollback temp file {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("syncing rollback temp file {}", tmp.display()))?;
+    }
+
+    let from = CString::new(tmp.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    let to = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        let _ = fs::remove_file(&tmp);
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            let on_disk = fs::read_to_string(path).unwrap_or_default();
+            return Ok(RollbackOutcome::Unchanged { on_disk });
+        }
+        return Err(err)
+            .with_context(|| format!("exchanging rollback file for {}", path.display()));
+    }
+
+    // Make the swapped names durable before reporting the rollback, as the
+    // conflict-copy publish does.
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    let prev =
+        fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
+    // Never delete or copy-then-delete the exchanged-out inode: an outside
+    // writer may still hold an open descriptor to it. Move the inode itself
+    // under a no-clobber conflict-copy name beside the scene.
+    let preserved = preserve_exchanged_inode(&tmp, path);
+    if Fingerprint::of_bytes(&prev) == expected {
+        return Ok(RollbackOutcome::Restored { kept: preserved });
+    }
+
+    Ok(RollbackOutcome::ExchangedWithConflict { preserved })
+}
+
+#[cfg(target_os = "linux")]
+fn preserve_exchanged_inode(tmp: &Path, scene: &Path) -> PathBuf {
+    let dir = scene.parent().unwrap_or(Path::new("."));
+    let stem = scene
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "scene".into());
+    let ext = scene
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_else(|| "md".into());
+    let machine = crate::resume::machine_name();
+    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    let base = format!("{stem} (from {machine}, {when})");
+    let mut n = 1usize;
+    while n < 1000 {
+        let name = if n == 1 {
+            format!("{base}.{ext}")
+        } else {
+            format!("{base} {n}.{ext}")
+        };
+        let dest = dir.join(name);
+        match publish_no_clobber(tmp, &dest) {
+            Ok(()) => {
+                if let Ok(d) = fs::File::open(dir) {
+                    let _ = d.sync_all();
+                }
+                return dest;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+            }
+            Err(_) => {
+                // Keep the exchanged inode at `tmp` rather than deleting it.
+                return tmp.to_path_buf();
+            }
+        }
+    }
+    tmp.to_path_buf()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rollback_exchange(path: &Path, _text: &str, _expected: Fingerprint) -> Result<RollbackOutcome> {
+    let on_disk = fs::read_to_string(path).unwrap_or_default();
+    Ok(RollbackOutcome::Unchanged { on_disk })
+}
+
 /// Keep the losing version rather than discarding it: write it beside the
 /// scene as "The Crossing (from bazzite, 2026-09-17 15-04).md". A writer can
 /// open both in Grimoire and merge by hand — nothing is ever thrown away for
@@ -156,6 +318,22 @@ pub fn write_conflict_copy(path: &Path, text: &str) -> Result<PathBuf> {
 /// clashes in the same minute get "… 2", "… 3": a parked version must never
 /// land on top of another one.
 fn park(dir: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
+    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    park_with(dir, scene, text, &when, &|_| {})
+}
+
+fn park_with(
+    dir: &Path,
+    scene: &Path,
+    text: &str,
+    when: &str,
+    after_pick: &dyn Fn(&Path),
+) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     let stem = scene
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -164,18 +342,128 @@ fn park(dir: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
         .extension()
         .map(|e| e.to_string_lossy().to_string())
         .unwrap_or_else(|| "md".into());
-    let when = chrono::Local::now().format("%Y-%m-%d %H-%M");
     let machine = crate::resume::machine_name();
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let base = format!("{stem} (from {machine}, {when})");
-    let mut copy = dir.join(format!("{base}.{ext}"));
-    let mut n = 2;
-    while copy.exists() {
-        copy = dir.join(format!("{base} {n}.{ext}"));
-        n += 1;
+
+    // Stage the full, synced bytes in a private sibling that sync clients ignore.
+    let seed = dir.join(format!("{base}.{ext}"));
+    let mut tmp = crate::atomic::temp_path(&seed);
+    let mut f = loop {
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let base_tmp = crate::atomic::temp_path(&seed);
+                let name = base_tmp.file_name().unwrap_or_default().to_string_lossy();
+                tmp = base_tmp.with_file_name(format!(
+                    "{}.{}.tmp",
+                    name.trim_end_matches(".tmp"),
+                    NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+                ));
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("creating conflict copy in {}", dir.display()));
+            }
+        }
+    };
+    let written = (|| -> io::Result<()> {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    drop(f);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing conflict copy in {}", dir.display()));
     }
-    write_atomic(&copy, text)?;
-    Ok(copy)
+
+    let mut n = 1usize;
+    loop {
+        let copy = if n == 1 {
+            dir.join(format!("{base}.{ext}"))
+        } else {
+            dir.join(format!("{base} {n}.{ext}"))
+        };
+        if n == 1 {
+            after_pick(&copy);
+        }
+        let mut last_err = None;
+        let mut already_exists = false;
+        for pause in [0u64, 10, 25, 50, 100] {
+            if pause > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+            match publish_no_clobber(&tmp, &copy) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    if let Ok(d) = fs::File::open(dir) {
+                        let _ = d.sync_all();
+                    }
+                    return Ok(copy);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    already_exists = true;
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
+                    last_err = Some(e);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+        if already_exists {
+            n += 1;
+            continue;
+        }
+        let _ = fs::remove_file(&tmp);
+        let e =
+            last_err.unwrap_or_else(|| io::Error::other("conflict copy could not be published"));
+        return Err(e).with_context(|| format!("publishing conflict copy {}", copy.display()));
+    }
+}
+
+/// Publish a fully written private sibling `tmp` to `dest` without replacing
+/// any existing file. Retrying on `AlreadyExists` lets concurrent callers land
+/// under distinct names even where hard links are unavailable.
+fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(tmp.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        let to = CString::new(dest.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EEXIST) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
+        }
+        if !matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            return Err(err);
+        }
+    }
+    fs::hard_link(tmp, dest)?;
+    let _ = fs::remove_file(tmp);
+    Ok(())
 }
 
 /// A scene that vanished from disk (deleted or moved by something else) while
@@ -619,5 +907,247 @@ mod tests {
         assert!(name.starts_with("The Crossing (from "), "{name}");
         assert!(name.ends_with(".md"), "{name}");
         fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn rc36_maj_c_002() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("grimoire-sync-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let scene_dir = dir.join("manuscript/01-Chapter");
+        let trash_dir = crate::project::trash_dir(&dir);
+        fs::create_dir_all(&scene_dir).unwrap();
+        let scene = scene_dir.join("01-Scene.md");
+        fs::write(
+            &scene,
+            "Base scene.
+",
+        )
+        .unwrap();
+
+        // Rendezvous with cancellation and timeout so a staging failure in one
+        // worker releases the other instead of deadlocking the test.
+        struct Rendezvous {
+            state: std::sync::Mutex<(usize, bool)>,
+            cv: std::sync::Condvar,
+        }
+        impl Rendezvous {
+            fn new() -> Self {
+                Self {
+                    state: std::sync::Mutex::new((0, false)),
+                    cv: std::sync::Condvar::new(),
+                }
+            }
+            fn wait(&self) {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.0 += 1;
+                if guard.0 >= 2 {
+                    self.cv.notify_all();
+                    return;
+                }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while guard.0 < 2 && !guard.1 {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        // Without both writers here the race never ran: fail
+                        // rather than let one publish alone and pass.
+                        panic!("rendezvous timed out before both writers reached the pick");
+                    };
+                    let (g, _) = self
+                        .cv
+                        .wait_timeout(guard, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+            }
+            fn cancel(&self) {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.1 = true;
+                self.cv.notify_all();
+            }
+        }
+
+        // 1. Concurrent conflict copies in the scene folder.
+        let barrier = Arc::new(Rendezvous::new());
+        let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+        let (d1, d2) = (scene_dir.clone(), scene_dir.clone());
+        let (s1, s2) = (scene.clone(), scene.clone());
+        let t1 = std::thread::spawn(move || {
+            let res = park_with(&d1, &s1, "Draft Alpha.\n", "2026-09-17 15-04", &|_| {
+                b1.wait();
+            });
+            if res.is_err() {
+                b1.cancel();
+            }
+            res.unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            let res = park_with(&d2, &s2, "Draft Beta.\n", "2026-09-17 15-04", &|_| {
+                b2.wait();
+            });
+            if res.is_err() {
+                b2.cancel();
+            }
+            res.unwrap()
+        });
+        let p1 = t1.join().unwrap();
+        let p2 = t2.join().unwrap();
+        assert_ne!(
+            p1, p2,
+            "concurrent callers must not overwrite the same conflict copy"
+        );
+        let mut contents = vec![
+            fs::read_to_string(&p1).unwrap(),
+            fs::read_to_string(&p2).unwrap(),
+        ];
+        contents.sort();
+        assert_eq!(
+            contents,
+            vec![
+                "Draft Alpha.
+",
+                "Draft Beta.
+"
+            ]
+        );
+        assert!(
+            copy_of(
+                &p1.file_stem().unwrap().to_string_lossy(),
+                &|s| s == "01-Scene",
+                None
+            )
+            .is_some()
+        );
+        assert!(
+            copy_of(
+                &p2.file_stem().unwrap().to_string_lossy(),
+                &|s| s == "01-Scene",
+                None
+            )
+            .is_some()
+        );
+
+        // 2. Same invariant in Trash for a deleted original.
+        fs::remove_file(&scene).unwrap();
+        let barrier = Arc::new(Rendezvous::new());
+        let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+        let (d1, d2) = (trash_dir.clone(), trash_dir.clone());
+        let (s1, s2) = (scene.clone(), scene.clone());
+        let t1 = std::thread::spawn(move || {
+            let res = park_with(&d1, &s1, "Deleted Alpha.\n", "2026-09-17 15-04", &|_| {
+                b1.wait();
+            });
+            if res.is_err() {
+                b1.cancel();
+            }
+            res.unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            let res = park_with(&d2, &s2, "Deleted Beta.\n", "2026-09-17 15-04", &|_| {
+                b2.wait();
+            });
+            if res.is_err() {
+                b2.cancel();
+            }
+            res.unwrap()
+        });
+        let tp1 = t1.join().unwrap();
+        let tp2 = t2.join().unwrap();
+        assert_ne!(tp1, tp2, "concurrent Trash parks must get distinct names");
+        let mut tcontents = vec![
+            fs::read_to_string(&tp1).unwrap(),
+            fs::read_to_string(&tp2).unwrap(),
+        ];
+        tcontents.sort();
+        assert_eq!(
+            tcontents,
+            vec![
+                "Deleted Alpha.
+",
+                "Deleted Beta.
+"
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_guarded_restores_matching_and_skips_changed() {
+        let d = std::env::temp_dir().join(format!(
+            "wros-r264i-rollback-guarded-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("scene.md");
+        fs::write(&f, "merged\n").unwrap();
+        let merged_fp = Fingerprint::of("merged\n");
+
+        // Matching expected fingerprint restores on filesystems supporting
+        // atomic exchange, or leaves the merged scene untouched otherwise.
+        match rollback_guarded(&f, "ours\n", merged_fp).unwrap() {
+            RollbackOutcome::Restored { kept } => {
+                assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+                // The exchanged-out merge is kept, never deleted.
+                assert_eq!(fs::read_to_string(&kept).unwrap(), "merged\n");
+            }
+            RollbackOutcome::Unchanged { on_disk } => {
+                assert_eq!(on_disk, "merged\n");
+                assert_eq!(fs::read_to_string(&f).unwrap(), "merged\n");
+            }
+            RollbackOutcome::ExchangedWithConflict { .. } => {
+                panic!("matching expected fingerprint must not report conflict");
+            }
+        }
+
+        // Mismatched fingerprint leaves the live scene untouched.
+        fs::write(&f, "outside edit\n").unwrap();
+        assert_eq!(
+            rollback_guarded(&f, "ours\n", merged_fp).unwrap(),
+            RollbackOutcome::Unchanged {
+                on_disk: "outside edit\n".into(),
+            }
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), "outside edit\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_exchange_preserves_concurrent_outside_edit() {
+        let d = std::env::temp_dir().join(format!(
+            "wros-r264i-rollback-exchange-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("scene.md");
+        fs::write(&f, "outside edit during race\n").unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let orig_ino = fs::metadata(&f).unwrap().ino();
+        let stale_expected = Fingerprint::of("merged\n");
+
+        match rollback_exchange(&f, "ours\n", stale_expected).unwrap() {
+            RollbackOutcome::ExchangedWithConflict { preserved } => {
+                assert_eq!(
+                    fs::metadata(&preserved).unwrap().ino(),
+                    orig_ino,
+                    "exchanged-out inode must be preserved directly, not copied"
+                );
+                assert_eq!(
+                    fs::read_to_string(&preserved).unwrap(),
+                    "outside edit during race\n"
+                );
+                assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+            }
+            RollbackOutcome::Unchanged { on_disk } => {
+                // Filesystem without RENAME_EXCHANGE must leave live scene intact.
+                assert_eq!(on_disk, "outside edit during race\n");
+                assert_eq!(
+                    fs::read_to_string(&f).unwrap(),
+                    "outside edit during race\n"
+                );
+            }
+            RollbackOutcome::Restored { .. } => panic!("stale expected must never report Restored"),
+        }
     }
 }

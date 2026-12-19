@@ -8,40 +8,77 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::epub_reference::{self, EpubSourceReference, IndexedEpubReference};
 use crate::library::{Edition, EditionKey, Filter, Media, Work, import_media};
 use crate::library_projection;
 use crate::loro_store::PagedLoroStore;
 use crate::model::{Change, Edit, FieldId, NodeId, OpId, Place, Snapshot};
+use crate::pdf_reference::{self, IndexedPdfReference, PdfSourceReference};
 use crate::projection::{
     Result, TextTarget, apply_paged_edit, create_view, edit_target, flush_wal, has_stamp,
     open_database, read_children, read_frontier, read_note, replace_view, stamp_view,
 };
 use crate::readable::{self, ReadableWorker};
-use crate::review::{CardKey, Review, cards_for_text, looks_like_card};
+use crate::review::{CardKey, cards_for_text, looks_like_card};
 use crate::review_projection;
 use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
 use crate::storage::{Journal, sync_directory};
 
+pub mod bundle;
+mod connections;
+#[cfg(target_os = "linux")]
+mod epub;
+#[cfg(target_os = "linux")]
+mod filing;
+mod markdown;
+mod placements;
+mod queries;
+mod schema;
+mod study;
+
+#[cfg(target_os = "linux")]
+pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
+#[cfg(target_os = "linux")]
+pub use filing::{FiledAttachment, FilingPaths, MediaDestination, MediaImport};
+
+pub use crate::epub_reference::IndexedEpubReference as EpubReferenceRow;
+pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
+pub use connections::{
+    ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
+};
+pub use markdown::{
+    PreparedMarkdownExport, resolve_export_destination, validate_export_destination,
+};
+pub use placements::{
+    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
+    RouteStep,
+};
+pub use queries::{QueryRow, QueryRun, QueryState};
+pub use schema::{
+    AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
+};
 
 #[cfg(feature = "qualification")]
 pub use crate::sqlite_ledger::SqliteLedger;
 
 const LIVE_DB: &str = "live.sqlite";
 const DEVICE_FILE: &str = "device-id";
-const LIVE_VIEW: &[u8] = b"paged-outline-v6\0";
+const LIVE_VIEW: &[u8] = b"paged-outline-v8\0";
 const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
 pub struct PagedBrain {
     journal: Journal<PagedLoroStore>,
+    store_root: PathBuf,
     library_root: Option<PathBuf>,
     view: Connection,
     device: u64,
     readable: Option<ReadableWorker>,
     readable_started: bool,
+    graph: Option<placements::GraphCache>,
     #[cfg(feature = "qualification")]
     view_file: PathBuf,
 }
@@ -61,6 +98,10 @@ impl PagedBrain {
         let db = cache.join(LIVE_DB);
         let mut brain = Self::open_at(&library.join("store"), &db, device)?;
         brain.library_root = Some(library.to_owned());
+        #[cfg(target_os = "linux")]
+        brain.recover_epub_publication()?;
+        #[cfg(target_os = "linux")]
+        brain.recover_media_publication()?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
     }
@@ -75,11 +116,13 @@ impl PagedBrain {
         create_view(&view)?;
         Ok(Self {
             journal,
+            store_root: root.to_owned(),
             library_root: None,
             view,
             device,
             readable: None,
             readable_started: false,
+            graph: None,
             #[cfg(feature = "qualification")]
             view_file: view_file.to_owned(),
         })
@@ -136,8 +179,15 @@ impl PagedBrain {
     }
 
     pub fn due_cards(&mut self, now: i64, filter: Option<&SavedQuery>) -> Result<DueCards> {
-        self.refresh_view()?;
-        review_projection::due(&self.view, now, filter)
+        let session = self.study_session_for_saved_query(now, filter)?;
+        Ok(DueCards {
+            count: session.due_count() as u64,
+            next: session.next_due().map(|card| DueCard {
+                key: card.key,
+                prompt: card.prompt.clone(),
+                answer: card.answer.clone(),
+            }),
+        })
     }
 
     pub fn library_works(&mut self, filter: &Filter, offset: u32, count: u16) -> Result<Vec<Work>> {
@@ -203,6 +253,20 @@ impl PagedBrain {
         self.refresh_view()?;
         let current = library_projection::edition(&self.view, key)?
             .ok_or("This Library edition is no longer available")?;
+        #[cfg(target_os = "linux")]
+        if current
+            .bibliography
+            .contains_key(crate::library::MEDIA_FILING_FIELD)
+        {
+            return self.save_edition_filing(key, current, edition, None);
+        }
+        #[cfg(target_os = "linux")]
+        if current
+            .bibliography
+            .contains_key(crate::library::EPUB_FILING_FIELD)
+        {
+            return self.save_epub_edition(key, current, edition, None);
+        }
         if current != edition {
             let edit = self.local_edit(Change::PutEdition { key, edition })?;
             self.append(edit)?;
@@ -212,6 +276,23 @@ impl PagedBrain {
 
     pub fn attach_media(&mut self, key: EditionKey, source: &Path) -> Result<Media> {
         self.edition(key)?.ok_or("Choose a Library edition first")?;
+        #[cfg(target_os = "linux")]
+        if crate::library::epub::is_epub(source) || crate::library::epub::is_download_ticket(source)
+        {
+            let staged = crate::library::epub::stage_local(
+                self.library_root()?,
+                source.parent().ok_or("Choose an EPUB file")?,
+                source,
+                &std::sync::atomic::AtomicBool::new(false),
+                |_, _| {},
+            )?;
+            return match self.import_epub(EpubDestination::Existing(key), &staged, false)? {
+                EpubImport::Saved { media, .. } => Ok(media),
+                EpubImport::Duplicate { .. } => {
+                    Err("This EPUB is attached to another edition".into())
+                }
+            };
+        }
         let media = import_media(self.library_root()?, source)?;
         self.record_media(key, media.clone())?;
         Ok(media)
@@ -246,15 +327,7 @@ impl PagedBrain {
         grade: u8,
         now: DateTime<FixedOffset>,
     ) -> Result<()> {
-        self.refresh_view()?;
-        if !review_projection::is_reviewable(&self.view, card)? {
-            return Err("This card no longer has an answer".into());
-        }
-        let previous = review_projection::last_on_device(&self.view, card, self.device)?;
-        let review = Review::capture(card, grade, now, previous)?;
-        let edit = self.local_edit(Change::ReviewCard { review })?;
-        self.append(edit)?;
-        Ok(())
+        self.study_grade_card(card, grade, now)
     }
 
     pub fn details(&mut self, node: NodeId) -> Result<NoteDetails> {
@@ -362,6 +435,28 @@ impl PagedBrain {
     }
 
     pub fn move_note(&mut self, node: NodeId, place: Place) -> Result<()> {
+        if self.graph_active() {
+            // After the first graph command, a v1 move could not observe
+            // graph moves of the same placement.
+            // v1's `after: None` appends; the graph's means first.
+            let after = match place.after {
+                Some(anchor) => Some(crate::graph::items::PlacementId::Legacy(anchor)),
+                None => self.last_child_placement(
+                    place.parent,
+                    crate::graph::items::PlacementId::Legacy(node),
+                )?,
+            };
+            self.move_placement(
+                crate::graph::items::PlacementId::Legacy(node),
+                place.parent,
+                after,
+            )?;
+            return Ok(());
+        }
+        self.move_legacy_note(node, place)
+    }
+
+    fn move_legacy_note(&mut self, node: NodeId, place: Place) -> Result<()> {
         self.refresh_view()?;
         if !matches!(node, NodeId::Note(_))
             || !crate::projection::move_allowed(&self.view, node, place)?
@@ -418,6 +513,20 @@ impl PagedBrain {
         tag: Option<NodeId>,
         added_links: BTreeSet<NodeId>,
     ) -> Result<NodeId> {
+        self.create_linked_note(place, text, tag, added_links, true)
+    }
+
+    /// The linked-note write. A source capture passes `derive_cards: false`
+    /// and keeps the envelope with an empty card list, so quoted text never
+    /// becomes cards here or when a later rebuild reads the note.
+    fn create_linked_note(
+        &mut self,
+        place: Place,
+        text: &str,
+        tag: Option<NodeId>,
+        added_links: BTreeSet<NodeId>,
+        derive_cards: bool,
+    ) -> Result<NodeId> {
         let mut edit = self.local_edit(Change::CreateWithText {
             place,
             text: text.to_owned(),
@@ -428,8 +537,12 @@ impl PagedBrain {
             self.require_visible(*target)?;
         }
         let node = NodeId::Note(edit.id);
-        let cards = cards_for_text(text, &[], edit.id);
-        if !cards.is_empty() || !added_links.is_empty() {
+        let cards = if derive_cards {
+            cards_for_text(text, &[], edit.id)
+        } else {
+            Vec::new()
+        };
+        if !cards.is_empty() || !added_links.is_empty() || !derive_cards {
             edit.change = Change::NoteCards {
                 node,
                 content: Box::new(edit.change),
@@ -443,6 +556,109 @@ impl PagedBrain {
 
     /// Save ordinary line edits from the version displayed by the local store.
     /// The token-level interface preserves multi-token and conflicting notes.
+    pub fn save_pdf_capture(
+        &mut self,
+        place: Place,
+        user_note: &str,
+        reference: &PdfSourceReference,
+    ) -> Result<NodeId> {
+        let body = pdf_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        // Quoted source text never becomes cards, as for EPUB.
+        self.create_linked_note(place, &body, None, links, false)
+    }
+
+    pub fn update_pdf_capture(
+        &mut self,
+        node: NodeId,
+        user_note: &str,
+        reference: &PdfSourceReference,
+    ) -> Result<bool> {
+        let body = pdf_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.set_linked_note(node, &body, links, false)
+    }
+
+    /// Save one EPUB highlight or note in one durable edit: the body, its
+    /// source record and the plain link to the Library work.
+    pub fn save_epub_capture(
+        &mut self,
+        place: Place,
+        user_note: &str,
+        reference: &EpubSourceReference,
+    ) -> Result<NodeId> {
+        let body = epub_reference::compose_note_body(user_note, reference)?;
+        if !reference.capture.is_empty() {
+            self.refresh_view()?;
+            // A retry after an error the writer saw reuses the first write.
+            let earlier = epub_reference::projection::for_capture(&self.view, &reference.capture)?;
+            if let Some(row) = earlier
+                .into_iter()
+                .find(|row| row.reference.target == reference.target)
+            {
+                self.update_epub_capture(row.node, user_note, reference)?;
+                return Ok(row.node);
+            }
+        }
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.create_linked_note(place, &body, None, links, false)
+    }
+
+    pub fn update_epub_capture(
+        &mut self,
+        node: NodeId,
+        user_note: &str,
+        reference: &EpubSourceReference,
+    ) -> Result<bool> {
+        let body = epub_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.set_linked_note(node, &body, links, false)
+    }
+
+    pub fn epub_references_for_media(
+        &mut self,
+        media_sha256: &str,
+    ) -> Result<Vec<IndexedEpubReference>> {
+        self.refresh_view()?;
+        epub_reference::projection::for_media(&self.view, media_sha256)
+    }
+
+    pub fn pdf_references_for_page(
+        &mut self,
+        media_sha256: &str,
+        page_index: u32,
+    ) -> Result<Vec<IndexedPdfReference>> {
+        self.refresh_view()?;
+        pdf_reference::projection::for_page(&self.view, media_sha256, page_index)
+    }
+
+    pub fn pdf_references_for_media(
+        &mut self,
+        media_sha256: &str,
+    ) -> Result<Vec<IndexedPdfReference>> {
+        self.refresh_view()?;
+        pdf_reference::projection::for_media(&self.view, media_sha256)
+    }
+
+    pub fn delete_note(&mut self, node: NodeId) -> Result<OpId> {
+        self.refresh_view()?;
+        self.require_visible(node)?;
+        let change = self
+            .project()?
+            .delete_subtree(node)
+            .ok_or("This Brain note is hidden or missing")?;
+        let edit = self.local_edit(change)?;
+        let deletion = edit.id;
+        self.append(edit)?;
+        Ok(deletion)
+    }
+
+    pub fn restore_deletion(&mut self, deletion: OpId) -> Result<()> {
+        let edit = self.local_edit(Change::Restore { deletion })?;
+        self.append(edit)?;
+        Ok(())
+    }
+
     pub fn set_note(&mut self, node: NodeId, text: &str) -> Result<bool> {
         self.set_note_with_links(node, text, BTreeSet::new())
     }
@@ -452,6 +668,18 @@ impl PagedBrain {
         node: NodeId,
         text: &str,
         added_links: BTreeSet<NodeId>,
+    ) -> Result<bool> {
+        self.set_linked_note(node, text, added_links, true)
+    }
+
+    /// Without `derive_cards`, the note keeps whatever cards it already has
+    /// and its new text never adds any.
+    fn set_linked_note(
+        &mut self,
+        node: NodeId,
+        text: &str,
+        added_links: BTreeSet<NodeId>,
+        derive_cards: bool,
     ) -> Result<bool> {
         self.refresh_view()?;
         let (old, target) =
@@ -478,10 +706,19 @@ impl PagedBrain {
         };
         let mut edit = self.local_edit(change)?;
         edit.dependencies.extend(extra);
-        if looks_like_card(&old) || looks_like_card(next_text) || !added_links.is_empty() {
+        if !derive_cards
+            || looks_like_card(&old)
+            || looks_like_card(next_text)
+            || !added_links.is_empty()
+        {
             let previous = review_projection::note_cards(&self.view, node)?;
-            let cards = cards_for_text(next_text, &previous, edit.id);
-            if !previous.is_empty() || !cards.is_empty() || !added_links.is_empty() {
+            let cards = if derive_cards {
+                cards_for_text(next_text, &previous, edit.id)
+            } else {
+                previous.clone()
+            };
+            if !previous.is_empty() || !cards.is_empty() || !added_links.is_empty() || !derive_cards
+            {
                 edit.change = Change::NoteCards {
                     node,
                     content: Box::new(edit.change),
@@ -499,6 +736,7 @@ impl PagedBrain {
         let state = read_frontier(&self.view)?;
         let clock = state
             .clock
+            .max(self.graph_clock_floor()?)
             .checked_add(1)
             .ok_or("Brain operation clock exhausted")?;
         Ok((
@@ -561,11 +799,18 @@ impl PagedBrain {
 
     pub fn append(&mut self, edit: Edit) -> Result<Vec<u8>> {
         let before = self.projection_stamp();
+        let graph_before = self.journal.replica().projection_stamp();
         let update = self.journal.append(edit.clone())?;
         if !update.is_empty() {
             // The edit is already durable. If this derived transaction fails,
             // the old stamp makes the next reader rebuild it from the journal.
             let _ = self.advance_projection(&before, &edit);
+            // Typing keeps the cached placement graph current. An edit it
+            // cannot apply exactly leaves it for the next read to replay.
+            let after = self.journal.replica().projection_stamp();
+            if let Some(cache) = &mut self.graph {
+                cache.advance_edit(&graph_before, &edit, after);
+            }
         }
         Ok(update)
     }

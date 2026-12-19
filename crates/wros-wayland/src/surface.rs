@@ -21,6 +21,7 @@ pub struct SurfaceSlot {
     pub cell_size: CellSize,
     pub scale: u32,
     pub raster: Pixels,
+    pub images: Vec<crate::image::Placement>,
     pub ring: BufferRing,
     pub focused: bool,
     pub pointer_cell: CellPos,
@@ -41,6 +42,7 @@ impl SurfaceSlot {
             cell_size,
             scale: 1,
             raster,
+            images: Vec::new(),
             ring: BufferRing::new(),
             focused: false,
             pointer_cell: CellPos { column: 0, row: 0 },
@@ -59,6 +61,7 @@ impl SurfaceSlot {
         self.pixels_size = pixels_size;
         self.cell_size = cells_for_pixels(pixels_size);
         self.raster = TextSize::Writing.raster(self.cell_size.columns, self.cell_size.rows);
+        self.images.clear();
         true
     }
 
@@ -119,6 +122,8 @@ impl SurfaceTable {
         }
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
+            self.pending_events
+                .push(WindowEvent::PointerLeft { window: id });
         }
         self.windows.remove(&id.0)
     }
@@ -160,6 +165,7 @@ impl SurfaceTable {
                 "SHM buffer too small for surface dimensions",
             ));
         }
+        crate::image::composite(&slot.images, slot.pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
         Ok(Some(buf_index))
@@ -271,14 +277,19 @@ impl SurfaceTable {
             self.pointer_focus = Some(id);
             let cell = pixel_to_cell(x, y, slot.cell_size);
             slot.pointer_cell = cell;
-            self.pending_events
-                .push(WindowEvent::PointerMove { window: id, cell });
+            self.pending_events.push(WindowEvent::PointerMove {
+                window: id,
+                cell,
+                pixel: (x.round() as i32, y.round() as i32),
+            });
         }
     }
 
     pub fn handle_pointer_leave(&mut self, id: WindowId) {
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
+            self.pending_events
+                .push(WindowEvent::PointerLeft { window: id });
         }
     }
 
@@ -289,8 +300,11 @@ impl SurfaceTable {
         if let Some(slot) = self.windows.get_mut(&window.0) {
             let cell = pixel_to_cell(x, y, slot.cell_size);
             slot.pointer_cell = cell;
-            self.pending_events
-                .push(WindowEvent::PointerMove { window, cell });
+            self.pending_events.push(WindowEvent::PointerMove {
+                window,
+                cell,
+                pixel: (x.round() as i32, y.round() as i32),
+            });
         }
     }
 

@@ -109,11 +109,6 @@ pub const VLOCK_MAIN: &str = match option_env!("WROS_PATH_VLOCK_MAIN") {
     None => "/usr/sbin/vlock-main",
 };
 
-pub const FOOT: &str = match option_env!("WROS_PATH_FOOT") {
-    Some(v) => v,
-    None => "/usr/bin/foot",
-};
-
 pub const GRIMOIRE: &str = match option_env!("WROS_PATH_GRIMOIRE") {
     Some(v) => v,
     None => "/usr/bin/grimoire",

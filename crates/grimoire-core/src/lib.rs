@@ -20,6 +20,8 @@ pub mod days;
 pub mod diagnostics;
 pub mod documents;
 pub mod editor;
+pub mod epub;
+pub mod epub_names;
 pub mod export;
 pub mod export_print;
 pub mod history;
@@ -82,3 +84,6 @@ pub fn env_setting(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(format!("WROS_{name}"))
         .or_else(|| std::env::var_os(format!("WRITINGDECK_{name}")))
 }
+
+pub use unicode_segmentation;
+pub use unicode_width;

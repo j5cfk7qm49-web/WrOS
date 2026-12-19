@@ -79,12 +79,11 @@ pub fn command(mut args: impl Iterator<Item = String>) -> Result<()> {
             let pins = grimoire_core::pins::Store::load(&root)?;
             let journal = grimoire_core::journal::validate_existing(&root)?;
             let workflow = grimoire_core::workflow::Store::load(&root)?;
-            let _productivity = grimoire_core::statefile::Store::load(
-                &root,
-                std::path::Path::new(".grimoire/writingdeck/productivity.json"),
-                grimoire_core::productivity::Settings::default(),
-            )?;
-            let ledger = grimoire_core::accounting::Ledger::load(&root);
+            // The same loader the app saves with, so the audit accepts every
+            // settings file the app can write.
+            let _productivity = grimoire_core::productivity::Settings::load(&root)?;
+            // Read-only: the audit never folds, recovers or archives ledger parts.
+            let ledger = grimoire_core::accounting::Ledger::inspect(&root);
             if !ledger.complete {
                 bail!(
                     "operation ledger unavailable/incomplete: {}; originals retained",
@@ -142,7 +141,7 @@ pub fn command(mut args: impl Iterator<Item = String>) -> Result<()> {
             "  grimoire wros status [--simulate]         ",
             "read-only JSON status (alias: writingdeck)\n",
             "  grimoire wros tutorial-demo DIR          create a NEW safe demo\n",
-            "  grimoire wros outline COMMAND            list, show, recover or checkpoint notes\n",
+            "  grimoire wros outline COMMAND            list, show, recover, checkpoint, export-bundle, inspect-bundle or restore-bundle\n",
             "  grimoire wros lexicon WORD [--data DIR]  ",
             "local WordNet 3.0 senses/antonyms (read-only)\n",
             "  grimoire wros check-config DIR           validate without rewriting\n",
@@ -167,10 +166,18 @@ fn outline_command(mut args: impl Iterator<Item = String>) -> Result<()> {
 
     let live = default_commonplace_path();
     let action = args.next().unwrap_or_default();
+    match action.as_str() {
+        "export-bundle" => return crate::wros_cli_bundle::export_bundle_command(args, &live),
+        "inspect-bundle" => return crate::wros_cli_bundle::inspect_bundle_command(args),
+        "restore-bundle" => return crate::wros_cli_bundle::restore_bundle_command(args, &live),
+        _ => {}
+    }
     let requested = args.next().map(PathBuf::from);
     let use_live = action == "checkpoint" && requested.is_none();
     let help = "Use outline list FOLDER, outline show FOLDER NOTE-ID, \
-                outline recover FOLDER NOTE-ID, or outline checkpoint [FOLDER]";
+                outline recover FOLDER NOTE-ID, outline checkpoint [FOLDER], \
+                outline export-bundle DEST, outline inspect-bundle BUNDLE, or \
+                outline restore-bundle BUNDLE NEW_DIR [--require-blobs]";
     let root = match (action.as_str(), requested) {
         ("list" | "show" | "recover", Some(path)) => path,
         ("checkpoint", path) => path.unwrap_or_else(|| live.clone()),

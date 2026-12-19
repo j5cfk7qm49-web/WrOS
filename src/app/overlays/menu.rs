@@ -36,6 +36,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Backs this project up now, to the places Settings › Backups and accounts names.",
             "sync",
         ),
+        Action::Side(crate::palette::Side::OpenView) => (
+            "Opens another view beside or below this one on the graphical desk.",
+            "the-graphical-desk",
+        ),
+        Action::Side(crate::palette::Side::ArrangeViews) => (
+            "Focuses, swaps, equalises, splits, resizes or closes open views on the graphical desk.",
+            "the-graphical-desk",
+        ),
         Action::Side(crate::palette::Side::ThisProject) => (
             "Where the project is kept, saving a copy, and setting its goals.",
             "books",
@@ -85,9 +93,21 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "A sync left two copies of a scene that disagree. Pick which words to keep.",
             "sync",
         ),
+        Action::ExportCommonplace => (
+            "Export Commonplace as readable Markdown files or a WrOS library bundle.",
+            "outline-notes",
+        ),
+        Action::ExportBrainMarkdown => (
+            "Export your Commonplace outline as readable Markdown files.",
+            "outline-notes",
+        ),
         Action::Export => (
             "Turn the project into a Word file, a PDF, an EPUB or a paperback, ready for readers.",
             "compile",
+        ),
+        Action::ExportWrosLibrary => (
+            "Write a self-contained WrOS library bundle of Commonplace to a new folder.",
+            "outline-notes",
         ),
         Action::NewBook => (
             "A new novel, short story or blank project, or bring in a draft you already have. \
@@ -230,6 +250,31 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::ProjectSourcesConflict => ("Review source changes from Google Drive.", "compile"),
         Action::MlaPaperDetails => ("Set the paper heading and select MLA 9 layout.", "compile"),
         Action::AddProjectSource => ("Enter the details for a project source.", "compile"),
+        #[cfg(target_os = "linux")]
+        Action::AddEpub => (
+            "Copy an EPUB from this laptop, a USB stick or the WrOS folder in Google Drive.",
+            "read-an-epub",
+        ),
+        #[cfg(target_os = "linux")]
+        Action::ReviewDrops => (
+            "Review files in your laptop and Google Drive Library Drop inboxes.",
+            "read-a-pdf",
+        ),
+        #[cfg(target_os = "linux")]
+        Action::QuoteIntoDraft => (
+            "Preview the selected passage and insert it into Write with its citation.",
+            "read-an-epub",
+        ),
+        #[cfg(target_os = "linux")]
+        Action::SaveHighlightToBrain => (
+            "Save the selected EPUB passage as a Brain note linked to its book.",
+            "read-an-epub",
+        ),
+        #[cfg(target_os = "linux")]
+        Action::AddNoteToBrain => (
+            "Write a Brain note about this place in the EPUB, linked to its book.",
+            "read-an-epub",
+        ),
         Action::ImportProjectSources => {
             ("Preview and import CSL-JSON or BibTeX sources.", "compile")
         }
@@ -338,9 +383,15 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::Workspaces => ("Restores a saved writing layout.", "wros"),
         Action::Tutorial => ("Opens replayable, event-verified lessons.", "wros"),
         Action::ToggleOutline => ("Shows or hides the outline independently.", "wros"),
+        Action::Outline(action) => (action.description(), "outline-notes"),
+        Action::OutlineConnection(action) => (action.description(), "outline-connections"),
         Action::OutlineBeside => (
             "Opens the project's tagged notes beside the manuscript.",
             "keys",
+        ),
+        Action::DeskPair(_) => (
+            "Arranges up to four views on the graphical desk.",
+            "the-graphical-desk",
         ),
         Action::SwitchDeskView(crate::app::outline::DeskView::Write) => {
             ("Returns to your writing.", "wros")
@@ -436,4 +487,86 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         says.to_string()
     };
     (says, topic)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, Place};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceReference, PdfSourceTarget};
+
+    #[test]
+    fn rc36_rb249_002() {
+        let (says, default_topic) = about_row(&Action::QuoteIntoDraft, "part");
+        assert!(
+            !says.contains("EPUB"),
+            "QuoteIntoDraft row blurb should be format-neutral, got: {says}"
+        );
+        assert_eq!(default_topic, "read-an-epub");
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        let lib_dir = dir.path().join("Commonplace");
+        let cache_dir = dir.path().join("cache");
+        app.commonplace
+            .set_paths(lib_dir.clone(), cache_dir.clone());
+        app.set_pdf_data_dir(dir.path().join("pdf-data"));
+
+        let mut store = PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample PDF", &[]), 0),
+            )
+            .unwrap();
+        let pdf_path = dir.path().join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let pdf_file = store.attach_media(edition, &pdf_path).unwrap();
+        drop(store);
+
+        app.switch_desk_view(crate::app::outline::DeskView::Read);
+        let pdf_ref = PdfSourceReference {
+            version: 1,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: pdf_file.sha256,
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Sample PDF".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: None,
+                quote: None,
+            },
+            anchor: None,
+        };
+        let store = app.commonplace.store.as_mut().unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .open_at_source(store, &pdf_ref)
+            .unwrap();
+
+        let rows = app.bar_rows(Title::View);
+        let sel = rows
+            .iter()
+            .position(|row| row.action == Action::QuoteIntoDraft)
+            .expect("View menu must include QuoteIntoDraft while reading a PDF");
+        app.overlay = Overlay::Bar {
+            title: Title::View,
+            control: None,
+            open: true,
+            sel,
+            side: None,
+            tile: None,
+        };
+        assert_eq!(app.help_context(), "read-a-pdf");
+    }
 }

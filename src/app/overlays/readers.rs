@@ -11,6 +11,8 @@ use ratatui::widgets::Wrap;
 const FORMATS: usize = 5;
 /// The Paperback's row among the formats: ←/→ there changes its trim.
 const PAPERBACK: usize = 2;
+/// Marks a mode's default sample text as untouched until the first edit.
+const UNTOUCHED_SAMPLE_MARK: char = '\0';
 
 impl App {
     pub(crate) fn open_paper_details(&mut self, back: Option<Box<Overlay>>) {
@@ -193,21 +195,22 @@ impl App {
                 } else {
                     (sample.0 + n - 1) % n
                 };
-                sample.1 = sample_default(sample.0);
+                sample.1 = format!("{}{UNTOUCHED_SAMPLE_MARK}", sample_default(sample.0));
                 reset(tks);
             }
             Key::Char(c) if *sel == how_much && (c.is_ascii_digit() || c == '-' || c == ',') => {
                 if sample.0 == 0 {
                     sample.0 = if c == '-' { 2 } else { 1 };
                     sample.1.clear();
-                }
-                if sample.1 == sample_default(sample.0) {
+                } else if sample.1.ends_with(UNTOUCHED_SAMPLE_MARK) {
                     sample.1.clear();
                 }
                 sample.1.push(c);
                 reset(tks);
             }
             Key::Backspace if *sel == how_much => {
+                // The untouched mark is one char, so one pop removes it (and
+                // keeps the suggested number) or else the last character.
                 sample.1.pop();
                 reset(tks);
             }
@@ -509,11 +512,12 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         }
     }
     let how_much = FORMATS + parts.len();
+    let shown_sample = sample.1.trim_end_matches(UNTOUCHED_SAMPLE_MARK);
     let what = match sample.0 {
         0 => "the whole project".to_string(),
-        1 => format!("the first {} chapters", sample.1),
-        2 => format!("chapters {}", sample.1),
-        _ => format!("the first {} words", sample.1),
+        1 => format!("the first {shown_sample} chapters"),
+        2 => format!("chapters {shown_sample}"),
+        _ => format!("the first {shown_sample} words"),
     };
     lines.push(cursor_line(
         how_much,
@@ -580,20 +584,17 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         Span::styled(
             " Export to exports/ ",
             Style::default()
-                .fg(if on { t.sel } else { t.accent })
+                .fg(if on {
+                    t.on_accent.unwrap_or(t.sel)
+                } else {
+                    t.accent
+                })
                 .bg(if on { t.accent } else { t.sel }),
         ),
     ]));
+    let mut pinned = Vec::new();
     if let Some(found) = tks {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(
-                " {} TK{} still in the text · x again exports anyway, ^T finds them",
-                found.len(),
-                if found.len() == 1 { " is" } else { "s are" }
-            ),
-            Style::default().fg(t.warn),
-        )));
         for l in found.iter().take(3) {
             lines.push(Line::from(Span::styled(
                 format!(
@@ -603,9 +604,19 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 dim,
             )));
         }
-    }
-    while lines.len() < (inner.height as usize).saturating_sub(1) {
-        lines.push(Line::from(""));
+        // Two short rows, so both steps still show in a narrow terminal.
+        pinned.push(Line::from(Span::styled(
+            format!(
+                " {} TK{} still in the text · x again exports anyway",
+                found.len(),
+                if found.len() == 1 { " is" } else { "s are" }
+            ),
+            Style::default().fg(t.warn),
+        )));
+        pinned.push(Line::from(Span::styled(
+            " To find them: Esc, then Ctrl-T on the writing desk",
+            Style::default().fg(t.warn),
+        )));
     }
     let hint = if *sel == how_much {
         " ←→ whole project / first chapters / chapters / words  0–9 set  x export"
@@ -614,24 +625,29 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     } else {
         " ↑↓ choose   space/↵ tick   p preflight   x export   esc close"
     };
-    lines.push(hint_line(hint, t));
-    let lines = fit_rows(lines, inner.height as usize);
+    pinned.push(hint_line(hint, t));
+    while lines.len() + pinned.len() < inner.height as usize {
+        lines.push(Line::from(""));
+    }
+    let lines = fit_rows(lines, pinned, inner.height as usize);
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// More rows than the box holds — a short terminal, a book of many parts, a
 /// TK warning: the spacer lines go first, then the list scrolls to keep the
-/// cursor (the `▸` row) in view. The hint row at the bottom always stays.
-#[expect(
-    clippy::expect_used,
-    reason = "overflow handling only runs when the row list is nonempty"
-)]
-fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
-    if lines.len() <= room || room < 3 {
+/// cursor (the `▸` row) in view. Any active TK warning and the hint row stay
+/// pinned at the bottom.
+fn fit_rows(
+    mut lines: Vec<Line<'static>>,
+    pinned: Vec<Line<'static>>,
+    room: usize,
+) -> Vec<Line<'static>> {
+    let total = lines.len() + pinned.len();
+    if total <= room || room < 3 {
+        lines.extend(pinned);
         return lines;
     }
-    let hint = lines.pop().expect("the hint row");
-    while lines.len() >= room {
+    while lines.len() + pinned.len() > room {
         match lines.iter().rposition(|l| l.width() == 0) {
             Some(i) => {
                 lines.remove(i);
@@ -639,7 +655,7 @@ fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
             None => break,
         }
     }
-    let body = room - 1;
+    let body = room.saturating_sub(pinned.len());
     if lines.len() > body {
         let cursor = lines
             .iter()
@@ -649,7 +665,7 @@ fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
         lines = lines.split_off(start);
         lines.truncate(body);
     }
-    lines.push(hint);
+    lines.extend(pinned);
     lines
 }
 
@@ -835,7 +851,11 @@ pub(super) fn draw_look(f: &mut Frame, _app: &App, area: Rect, t: &Theme) {
         Span::styled(
             " Done ",
             Style::default()
-                .fg(if *sel == done { t.sel } else { t.accent })
+                .fg(if *sel == done {
+                    t.on_accent.unwrap_or(t.sel)
+                } else {
+                    t.accent
+                })
                 .bg(if *sel == done { t.accent } else { t.sel }),
         ),
     ]));
@@ -908,4 +928,161 @@ pub(super) fn draw_author(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     }
     lines.push(hint_line(" ↑↓ field   type   ↵ next   esc save & back", t));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grimoire_core::export::Scope;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn make_app(parts_count: usize, with_tk: bool) -> (tempfile::TempDir, App) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(proj_dir.join("manuscript")).unwrap();
+        std::fs::write(proj_dir.join("novel.toml"), "title = \"Export Test\"\n").unwrap();
+        for p in 1..=parts_count {
+            let ch_dir = proj_dir.join(format!("manuscript/{p:02}-Part {p}/01-Chapter"));
+            std::fs::create_dir_all(&ch_dir).unwrap();
+            let text = if with_tk && p == 1 {
+                "She took the TK train north.\n"
+            } else {
+                "Quiet water along the bank.\n"
+            };
+            std::fs::write(ch_dir.join("01-Scene.md"), text).unwrap();
+        }
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.open_export_ready();
+        (dir, app)
+    }
+
+    #[test]
+    fn cr260_backspace_on_an_untouched_number_keeps_it_and_typing_appends() {
+        let (_dir, mut app) = make_app(1, false);
+        if let Overlay::Export { sel, .. } = &mut app.overlay {
+            *sel = FORMATS + 1;
+        }
+        app.on_export_key(Key::Right);
+        let shown = |app: &App| match &app.overlay {
+            Overlay::Export { sample, .. } => sample.1.trim_end_matches('\0').to_string(),
+            _ => panic!("expected export overlay"),
+        };
+        let default = shown(&app);
+        assert!(!default.is_empty());
+        app.on_export_key(Key::Backspace);
+        assert_eq!(shown(&app), default, "one Backspace only marks it changed");
+        app.on_export_key(Key::Char('5'));
+        assert_eq!(
+            shown(&app),
+            format!("{default}5"),
+            "typing then goes on the end"
+        );
+    }
+
+    #[test]
+    fn nrev_140_003_how_much_replaces_default_only_on_first_keystroke() {
+        let (_dir, mut app) = make_app(1, false);
+        let how_much = FORMATS + 1;
+        if let Overlay::Export { sel, .. } = &mut app.overlay {
+            *sel = how_much;
+        }
+
+        // First chapters: Right, 3, 2 -> Scope::first(32).
+        app.on_export_key(Key::Right);
+        app.on_export_key(Key::Char('3'));
+        app.on_export_key(Key::Char('2'));
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::first(32),
+            "Right, 3, 2 must mean first 32 chapters"
+        );
+
+        // Range: Right, 1, -, 3, 2 -> Chapters { from: 1, to: 32 }.
+        app.on_export_key(Key::Right);
+        for c in ['1', '-', '3', '2'] {
+            app.on_export_key(Key::Char(c));
+        }
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::Chapters { from: 1, to: 32 },
+            "range 1-32 must not collapse to chapter 2"
+        );
+
+        // Words: Right, 1, 0, 0, 0, 0, 0 -> Words(100_000).
+        app.on_export_key(Key::Right);
+        for c in ['1', '0', '0', '0', '0', '0'] {
+            app.on_export_key(Key::Char(c));
+        }
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::Words(100_000),
+            "100000 words must not collapse to 0"
+        );
+    }
+
+    fn render_export(app: &App) -> String {
+        render_export_at(app, 80)
+    }
+
+    fn render_export_at(app: &App, width: u16) -> String {
+        let backend = TestBackend::new(width, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let theme = crate::theme::default_theme();
+        terminal
+            .draw(|f| draw_export(f, app, f.area(), &theme))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn nrev_140_004_tk_warning_is_visible_at_80x24_with_12_parts() {
+        for start_on_button in [false, true] {
+            let (dir, mut app) = make_app(12, true);
+            let export_dir = dir.path().join("project/exports");
+            if let Overlay::Export { sel, parts, .. } = &mut app.overlay {
+                if start_on_button {
+                    *sel = FORMATS + parts.len() + 4;
+                } else {
+                    *sel = 0; // Word row
+                }
+            }
+            app.on_export_key(Key::Char('x'));
+            assert!(
+                !export_dir.exists() || std::fs::read_dir(&export_dir).unwrap().next().is_none(),
+                "first x press with a TK must not write any export files"
+            );
+            let screen = render_export(&app);
+            assert!(
+                screen.contains("TK is still in the text"),
+                "TK warning must be visible at 80x24 with 12 parts (start_on_button={start_on_button}):\n{screen}"
+            );
+            let narrow = render_export_at(&app, 68);
+            assert!(
+                narrow.contains("Esc, then Ctrl-T on the writing desk"),
+                "how to find the TKs stays visible at 68 columns:\n{narrow}"
+            );
+        }
+    }
 }

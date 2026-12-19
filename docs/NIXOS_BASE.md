@@ -4,7 +4,10 @@ This document records the architecture, disk layout, bootloader and systemd stag
 
 ## 1. Appliance model & evaluation boundary
 
-- **Pinned inputs**: `nixpkgs` branch `nixos-26.05` at revision `f1e5c356f35d07e7b71a6b5e6c9338e0b029e0c0` and `rust-overlay` at revision `84edd48f141b0c8910dffdd0296ddd577e829132` (Rust `1.99.1`), targeting `x86_64-linux` UEFI only (Secure Boot off).
+- **Pinned inputs**: rc36 uses `nixpkgs` branch `nixos-26.11` at revision `dd3cfcafd3168dacca0c76edcb40f60247041ade` and the Rust toolchain pinned in [the package set](../nixos/pkgs/default.nix). WrOS targets `x86_64-linux` UEFI only (Secure Boot off).
+- **State compatibility**: `system.stateVersion` stays at `26.05`, the state defaults that installed laptops already use. WrOS keeps GRUB and the systemd initrd. The existing `pkexec` wrapper and strict firewall reverse-path filtering are set explicitly because 26.11 changes their defaults.
+- **Writing checks**: The offline prose tools use Python 3.13 for their locked wheels. System helpers use the release's default Python.
+- **Rust builds**: The app and its tests keep the libraries selected by Cargo, including Brain's bundled SQLite. Nixpkgs 26.11 otherwise forces some of these libraries to link against system packages.
 - **Zero on-device Nix evaluation or compilation**: The installed appliance never runs `nixos-rebuild`, `nix-build`, `nix build`, `nix-channel`, `nix-shell`, `nix develop`, `nix flake`, or `nixos-generate-config`, and never parses `.nix` files at runtime.
   - `nix.channel.enable = false` (`nixos/modules/base.nix`).
   - `nix.nixPath = lib.mkForce []` (`nixos/modules/base.nix`).
@@ -30,6 +33,7 @@ All partitions and encrypted containers are mounted strictly by filesystem or pa
 
 - **GRUB UEFI bootloader**: `boot.loader.grub.enable = true`, `efiSupport = true`, `efiInstallAsRemovable = true`, `boot.loader.efi.canTouchEfiVariables = false`, `device = "nodev"`, and `configurationLimit = 3` (`nixos/modules/boot.nix`).
 - **2-second hidden menu / 30-second failed-boot menu (`B3`)**: NixOS's `install-grub.pl` automatically emits `if [ -s $prefix/grubenv ]; then load_env; fi` at the top of `/boot/grub/grub.cfg` without setting any `have_grubenv` variable. `nixos/scripts/wros-install-core` creates the 1024-byte `/boot/grub/grubenv` block at install time, and `boot.loader.grub.extraConfig` in [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) checks `if [ "${wros_boot_pending}" = "1" ]` directly: if the previous boot did not reach the login screen, GRUB sets `timeout_style=menu` and `timeout=30`; otherwise it uses `timeout_style=hidden` with `timeout=2`, then sets `wros_boot_pending=1` and runs `save_env wros_boot_pending`.
+- During the hidden wait, GRUB paints the WrOS logo and passes the framebuffer to Linux. GRUB 2.14 skips clearing the terminal on automatic boot, so WrOS clears it as soon as it has loaded the picture to make the graphical terminal repaint.
 - **Clearing the pending boot mark**: `systemd.services.wros-boot-ok` (`nixos/modules/boot.nix`), ordered `after = [ "greetd.service" ]`, ensures `/boot/grub/grubenv` exists (`grub-editenv /boot/grub/grubenv create` if missing or empty) and runs `grub-editenv /boot/grub/grubenv unset wros_boot_pending` once the login screen is reached.
 - **Boot entries (`B4`)**: Specialisations in [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) provide the two additional boot menu entries using `boot.loader.grub.configurationName` (which `install-grub.pl` reads from `$link/configuration-name`):
   - `specialisation.text-start`: sets `boot.loader.grub.configurationName = "WrOS (text start)"` and `boot.kernelParams = [ "wros.unlock=text" "wros.session=console" ]`.
@@ -37,13 +41,14 @@ All partitions and encrypted containers are mounted strictly by filesystem or pa
 
 ## 4. Systemd stage-1 initrd & graphical disk unlock without rebuilds (`B1`, `B2`, `B5`)
 
-- **Systemd stage-1 initrd (`B2`, `B5`)**: [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) sets `boot.initrd.systemd.enable = true` and `boot.initrd.systemd.emergencyAccess = false` (so a failed unlock or root mount never drops to an initrd emergency shell). `wros-boot`, `wros-console-reset`, `loadkeys`, and the compiled console keymaps (`wros-keymaps` at `/etc/wros/keymaps`) are included in the initrd via `boot.initrd.systemd.extraBin`, `boot.initrd.systemd.storePaths`, and `boot.initrd.systemd.contents`.
+- **Systemd stage-1 initrd (`B2`, `B5`)**: NixOS 26.11 uses systemd for every initrd. [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) sets `boot.initrd.systemd.emergencyAccess = false` (so a failed unlock or root mount never drops to an initrd emergency shell). `wros-boot`, `wros-console-reset`, `loadkeys`, and the compiled console keymaps (`wros-keymaps` at `/etc/wros/keymaps`) are included in the initrd via `boot.initrd.systemd.extraBin`, `boot.initrd.systemd.storePaths`, and `boot.initrd.systemd.contents`.
 - **Graphical unlock hooked into `systemd-cryptsetup@wros_crypt.service` (`B1`)**: Following the Clevis ramfs key pattern in `nixpkgs/nixos/modules/system/boot/luksroot.nix` (lines 1251–1289), `boot.initrd.luks.devices."wros_crypt"` sets `keyFile = "/crypt-ramfs/passphrase"` and `keyFileTimeout = 1` (with `fallbackToPassword` implied by systemd stage 1), and `boot.initrd.systemd.services.wros-initrd-unlock` runs `before = [ "systemd-cryptsetup@wros_crypt.service" ]`:
   1. Mounts a `0700` `ramfs` at `/crypt-ramfs` (unmounted by `ExecStop`).
   2. Mounts `/dev/disk/by-label/WROS-ESP` read-only (`ro,nodev,nosuid,noexec`) and copies `keyboard.json`, `boot-theme.toml`, and `boot-screen` from `/boot/wros-boot/` to `/etc/wros/` with a strict `head -c 8192` size cap, refusing symlinks.
   3. Extracts the `"layout"` field from `/etc/wros/keyboard.json` and allows only the four compiled layout names (`qwerty`, `colemak`, `colemak-dh-ansi`, `colemak-dh-iso`) before calling `/bin/loadkeys --unicode /etc/wros/keymaps/$layout.map`; no path from `/boot/wros-boot/` is ever executed.
   4. Runs `/bin/wros-boot unlock --tty /dev/console --theme /etc/wros/boot-theme.toml` to write `/crypt-ramfs/passphrase`.
 - **How fallback to the standard text prompt is reached (`B1`)**: Text start and an explicit text setting skip the graphical prompt. Esc or an unsuccessful graphical prompt removes the temporary password and runs `wros-console-reset`. A submitted password is handed to `systemd-cryptsetup`; if it is rejected, systemd's standard text prompt handles further attempts.
+- Before switching to the installed system on a native start, `initrd-switch-root.service` leaves a best-effort marker in `/run`. After seeing the marker, the initrd splash can keep its frame for up to three seconds after a stop request, giving the installed splash time to draw. The initrd splash also exits eight seconds after seeing the marker or receiving its last progress reply, whichever comes first. Without the marker, a stop request gives the console back immediately for the text password prompt.
 
 ## 5. Mutable state table (`D1`, `H3`)
 

@@ -19,6 +19,7 @@ let
     inherit version;
     src = rustSrc;
     cargoLock.lockFile = src + "/Cargo.lock";
+    dontCargoUseSystemLibs = true;
     buildType = "debug";
     buildNoDefaultFeatures = true;
     buildFeatures = [ "grimoire-tui/pty-qa" ];

@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, ops::Range, path::Path, sync::Arc};
 pub const MAX_SOURCE_BYTES: usize = 262_144;
 pub const MAX_FINDINGS: usize = 256;
 pub const MAX_REPLACEMENT_BYTES: usize = 1_024;
-pub const HARPER_VERSION: &str = "2.13.0";
+pub const HARPER_VERSION: &str = "3.2.0";
 
 /// Byte offsets are zero-based, half-open, in the *specified original source*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

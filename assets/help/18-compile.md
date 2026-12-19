@@ -32,17 +32,28 @@ keep when both this desk and Google Drive changed the same source.
 Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
-address or type it and press Enter. Use `↑` and `↓` to select a row, or press
-`→` on a catalogue book to see its editions. Press Enter to pick the source.
-You can also search from the top of **Add a source** to fill in the form.
+address or type it and press Enter. If the address has a user name or
+password before the @ (`https://name:secret@…`), take that part out first.
+WrOS won't send it, and says so. That check only covers the part before the
+@. A user name or password later in the address, such as
+`?username=…&password=…`, is sent as typed, so take those out too. Use `↑`
+and `↓` to select a row, or press `→` on a catalogue book to see its
+editions. Press Enter to pick the source. You can also search from the top
+of **Add a source** to fill in the form.
 
 The page step shows the source's Works Cited entry under its key. Press `e`
 to edit the source details. Saving takes you back to the page step, where you
 can enter a page if needed: one page (194), a range (12–14), or pages that
 aren't next to each other with a comma between them (54, 56), which MLA writes as
 (Freud 54, 56). Tab moves to **Author named in my sentence**
-and **Add another source**. Enter inserts the citation and Esc cancels. One
-Undo removes the inserted citation.
+and **Add another source**. If a source has no author, its title stays in the
+citation even when you select **Author named in my sentence**. Enter inserts the
+citation and Esc cancels. One Undo removes the inserted citation.
+
+For a book you cite by chapter, or a printed page label that isn't a plain page number, type a private note right after the citation, with nothing between them: `[@rao2023]%%wros-locator v1 ch. 3%%` cites chapter 3, `[@rao2023]%%wros-locator v1 ch. "Part *One*"%%` cites a chapter by name, and `[@rao2023]%%wros-locator v1 page "xii"%%` cites a page label exactly as printed. Put a name or label in double quotes, and write `\u0025` for a percent sign. Keep labels on one line, up to 64 bytes. Word and PDF show the locator in the citation. If you go back to rc35, the ordinary citation and Works Cited still appear. The chapter or literal page label appears again when you export on rc36. The note works only straight after a citation that has no page of its own, and only in plain prose, not inside code, a link or an image. A note anywhere else is left out like any other `%% note %%`. Markdown export removes these notes like all private notes.
+
+Word and PDF check the citation in the prose that's left after private
+notes are removed. Keep the whole citation together in your draft.
 
 The **Catalogue** header shows whether online search is on. To turn it off,
 open **Settings › Writing › Manuscript** and toggle **Search catalogues online
@@ -50,16 +61,19 @@ from @ and Add a source**. Project and Commonplace sources remain available offl
 
 Press `p` in Export to check citation keys and paper details before writing Word
 or PDF. MLA export formats the citations and adds Works Cited when the paper
-cites sources. Word uses Times New Roman. Typst embeds Liberation Serif in the
-PDF. The Markdown export preserves written markers such as `[@baron, p. 194]`.
+cites sources. When two entries in a row have the same author, the second uses
+three hyphens (`---.`) in place of the name, as MLA 9 does. Word uses Times New Roman. Typst embeds
+Liberation Serif in the PDF. The Markdown export preserves written markers
+such as `[@baron, p. 194]`.
 
 ## The export dialog
 
 - `↑` `↓` move between rows. `Space` or `Enter` ticks a format or a part.
 - **Formats**: Word manuscript, PDF, Paperback, EPUB and Markdown.
 - **Include**: which parts go in.
-- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. The title page still gives the whole project's word count.
+- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. While the suggested number is untouched, the first character you type replaces it. Once you've changed it, even with `Backspace`, what you type goes on the end. The title page still gives the whole project's word count.
 - **Look…** and **Author details…** (below).
+- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway. To find them, press `Esc` to close the box, then `Ctrl-T` on the writing desk.
 - `p` reviews the loaded source selected by these formats, parts and sample.
   It checks footnotes, public TK/TODO/FIXME markers, links, local assets, covers,
   unclosed %% notes, continuity and revision notes. It does not write export
@@ -77,7 +91,7 @@ The manuscript's format, also in *Settings › Writing › Manuscript › Manusc
 
 ## Author details…
 
-Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so.
+Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so. If saving would alter unrelated settings or hits an ambiguous header-like line inside a multiline string, WrOS refuses and leaves the file unchanged.
 
 ## PDF
 

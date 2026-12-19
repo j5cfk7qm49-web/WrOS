@@ -214,18 +214,140 @@ pub fn mark_uploaded(root: &Path, bundle: &Bundle) -> Result<()> {
     }
     let name = format!("{UPLOADED}{}", bundle.number);
     git(root, ["update-ref", &name, &bundle.tip]).stdout()?;
+    if bundle.full {
+        retire_superseded_markers(root, bundle.number);
+    }
     Ok(())
 }
 
-/// Whether the local timeline's HEAD or the objects it references are unreadable.
-pub fn is_damaged(root: &Path) -> bool {
-    let Ok(root) = std::path::absolute(root) else {
-        return true;
+/// Drop local upload markers strictly below a confirmed full bundle so later
+/// edits resume incremental uploads. Runs only after the full marker is stored.
+fn retire_superseded_markers(root: &Path, full_number: u32) {
+    let Ok(refs) = git(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname:strip=3) %(refname)",
+            UPLOADED,
+        ],
+    )
+    .text() else {
+        return;
     };
-    timeline_head(&root).is_err()
-        || git(&root, ["fsck", "--connectivity-only", "--no-dangling"])
-            .stdout()
-            .is_err()
+    let mut old: Vec<(u32, &str)> = refs
+        .lines()
+        .filter_map(|line| {
+            let (num, refname) = line.split_once(' ')?;
+            let n = num.parse::<u32>().ok()?;
+            (n < full_number).then_some((n, refname))
+        })
+        .collect();
+    // Delete newest-first so an interrupted cleanup leaves older missing
+    // markers behind, erring toward another full upload.
+    old.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
+    for (_, refname) in old {
+        let _ = git(root, ["update-ref", "-d", refname]).stdout();
+    }
+}
+
+/// Check whether the local timeline repository is confirmed damaged (`Ok(true)`),
+/// healthy (`Ok(false)`), or could not be probed conclusively (`Err`, such as a
+/// timeout, launch failure, or I/O error).
+pub fn probe_damaged(root: &Path) -> Result<bool> {
+    probe_damaged_inner(root, None)
+}
+
+#[doc(hidden)]
+pub fn probe_damaged_with_fsck_timeout(
+    root: &Path,
+    fsck_timeout: std::time::Duration,
+) -> Result<bool> {
+    probe_damaged_inner(root, Some(fsck_timeout))
+}
+
+fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -> Result<bool> {
+    let root = std::path::absolute(root)?;
+    if !root.join(".git").exists() {
+        let Some(repo) = sessions::outside_dir(&root) else {
+            return Ok(false);
+        };
+        if !repo.try_exists()? || !sessions::try_claims(&repo, &root)? {
+            return Ok(false);
+        }
+        let head_file = repo.join("HEAD");
+        if !head_file.try_exists()? || !head_file.is_file() {
+            return Ok(true);
+        }
+    }
+    if let Err(stderr) = git(&root, ["rev-parse", "--verify", "HEAD^{commit}"]).probe_outcome()? {
+        return classify_probe_error("couldn't verify timeline HEAD", &stderr);
+    }
+    let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
+    if let Some(limit) = fsck_timeout {
+        if limit.is_zero() {
+            bail!("couldn't verify timeline objects: git fsck didn't finish in time");
+        }
+        fsck = fsck.timeout(limit);
+    }
+    match fsck.probe_outcome()? {
+        Ok(_) => Ok(false),
+        Err(stderr) => classify_probe_error("couldn't verify timeline objects", &stderr),
+    }
+}
+
+fn classify_probe_error(context: &str, stderr: &str) -> Result<bool> {
+    if let Some(line) = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && is_io_probe_failure(line))
+    {
+        bail!("{context}: {line}");
+    }
+    Ok(true)
+}
+
+fn has_errno_token(lower: &str, token: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let is_path_or_word =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'\\' | b'_' | b'-' | b'.');
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let left_ok = idx == 0 || !is_path_or_word(bytes[idx - 1]);
+        let right_ok = end == bytes.len() || !is_path_or_word(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn is_io_probe_failure(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "permission denied",
+        "input/output error",
+        "unable to open",
+        "unable to read",
+        "cannot open",
+        "failed to read",
+        "could not open",
+        "resource temporarily unavailable",
+        "too many open files",
+        "no space left on device",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        || ["eacces", "eperm", "eio"]
+            .iter()
+            .any(|token| has_errno_token(&lower, token))
+}
+
+/// Whether the local timeline's HEAD or the objects it references are confirmed unreadable.
+pub fn is_damaged(root: &Path) -> bool {
+    matches!(probe_damaged(root), Ok(true))
 }
 
 /// Rebuild the timeline from each machine's bundles, in number order within its series.
@@ -254,8 +376,10 @@ pub fn rebuild(root: &Path, bundles: &[(String, PathBuf)]) -> Result<Option<Stri
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let taken = sessions::outside_dir(root)
-        .is_some_and(|repo| repo.exists() && !sessions::claims(&repo, root));
+    let taken = match sessions::outside_dir(root) {
+        Some(repo) if repo.try_exists()? => !sessions::try_claims(&repo, root)?,
+        _ => false,
+    };
     sessions::assign_id(root, taken)?;
     let repo = sessions::outside_dir(root).context("giving the project an id")?;
     let old = if repo.try_exists()? {
@@ -516,6 +640,105 @@ mod tests {
     }
 
     #[test]
+    fn repair_resumes_incremental_uploads() {
+        let Some(dir) = book("timeline-bundle-repair-resume") else {
+            return;
+        };
+        let root = dir.join("book");
+        let out = dir.join("bundles");
+
+        // Upload 1 (full), edit, upload 2 (incremental).
+        let _first = upload(&root, &out, &[], 16);
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let second = upload(&root, &out, &[1], 16);
+
+        // Lose bundle 1 on Drive (only 2 remains).
+        // Simulate failure before acknowledgement: create bundle 3 without mark_uploaded.
+        let unacked = next_bundle(&root, &out, &[2], date(16)).unwrap().unwrap();
+        assert_eq!(unacked.number, 3);
+        assert!(unacked.full);
+        // Without mark_uploaded, baseline must not advance: next call still requests full 3.
+        let repaired = upload(&root, &out, &[2], 16);
+        assert_eq!(repaired.number, 3);
+        assert!(repaired.full);
+        assert!(prerequisites(&repaired).is_empty());
+
+        // After full repair 3 is acknowledged, edit and require incremental 4 based on 3.
+        save(
+            &root,
+            "Third draft.
+",
+        );
+        let fourth = upload(&root, &out, &[2, 3], 17);
+        assert_eq!(fourth.number, 4);
+        assert!(
+            !fourth.full,
+            "after full repair 3 is acknowledged, bundle 4 must be incremental"
+        );
+        assert_eq!(prerequisites(&fourth), [repaired.tip.as_str()]);
+
+        // Lose 3 on Drive (only 2 and 4 remain) -> must require a new full repair 5.
+        let fifth = upload(&root, &out, &[2, 4], 17);
+        assert_eq!(fifth.number, 5);
+        assert!(
+            fifth.full,
+            "losing full repair 3 must force a new full repair"
+        );
+        assert!(prerequisites(&fifth).is_empty());
+
+        // Simulate partial marker cleanup: leave a stale marker below 5 (say marker 1)
+        // and verify next_bundle errs toward another full upload.
+        git(&root, ["update-ref", "refs/wros/uploaded/1", &second.tip])
+            .stdout()
+            .unwrap();
+        save(
+            &root,
+            "Fourth draft.
+",
+        );
+        let sixth = upload(&root, &out, &[2, 4, 5], 17);
+        assert_eq!(sixth.number, 6);
+        assert!(
+            sixth.full,
+            "interrupted marker cleanup leaving a missing marker below 5 must err toward full"
+        );
+        // Once 6 is confirmed, stale marker 1 is retired and 7 is incremental on 6.
+        save(
+            &root,
+            "Fifth draft.
+",
+        );
+        let seventh = upload(&root, &out, &[2, 4, 5, 6], 18);
+        assert_eq!(seventh.number, 7);
+        assert!(!seventh.full);
+        assert_eq!(prerequisites(&seventh), [sixth.tip.as_str()]);
+
+        // Rebuild from retained bundles [2, 4, 5, 6, 7] succeeds with full history.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("laptop".into(), second.path),
+                ("laptop".into(), fourth.path),
+                ("laptop".into(), fifth.path),
+                ("laptop".into(), sixth.path),
+                ("laptop".into(), seventh.path),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(seventh.tip));
+        assert_eq!(
+            git(&root, ["rev-list", "--count", "HEAD"]).text().unwrap(),
+            "5"
+        );
+        cleanup(&[&damaged_copy(&root)]);
+        clean_book(&root, &dir);
+    }
+
+    #[test]
     fn numbers_follow_the_series_not_the_clock() {
         let Some(dir) = book("timeline-bundle-clock") else {
             return;
@@ -671,6 +894,74 @@ mod tests {
     }
 
     #[test]
+    fn classify_probe_error_catches_permission_denied_alongside_fatal_corrupt() {
+        let rev_parse_stderr = "error: unable to open .git/objects/aa/bbbb: Permission denied\nfatal: object aabbbb is corrupt\n";
+        let err =
+            classify_probe_error("couldn't verify timeline HEAD", rev_parse_stderr).unwrap_err();
+        assert!(
+            err.to_string().contains("Permission denied"),
+            "expected permission denied error, got: {err:#}"
+        );
+
+        let fsck_stderr = "fatal: object ccdddd is corrupt\nerror: failed to read object ccdddd: Permission denied\n";
+        let err =
+            classify_probe_error("couldn't verify timeline objects", fsck_stderr).unwrap_err();
+        assert!(
+            err.to_string().contains("Permission denied"),
+            "expected permission denied error, got: {err:#}"
+        );
+
+        // Genuine missing object without I/O or permission error stays confirmed damage.
+        assert!(
+            classify_probe_error("couldn't verify timeline objects", "missing blob 1234\n")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn probe_damaged_distinguishes_timeout_from_confirmed_corruption() {
+        let Some(dir) = book("timeline-probe-damaged") else {
+            return;
+        };
+        let root = dir.join("book");
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let repo = sessions::outside_dir(&root).unwrap();
+
+        // Healthy repo probes as Ok(false).
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Immediate timeout at fsck is inconclusive (Err), not confirmed damage.
+        let err = probe_damaged_with_fsck_timeout(&root, std::time::Duration::ZERO).unwrap_err();
+        assert!(
+            err.to_string().contains("didn't finish"),
+            "expected timeout error, got: {err:#}"
+        );
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing tree object -> Ok(true).
+        let tree = git(&root, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let object = repo.join("objects").join(&tree[..2]).join(&tree[2..]);
+        let bytes = fs::read(&object).unwrap();
+        fs::remove_file(&object).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(&object, bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing HEAD -> Ok(true).
+        let head_bytes = fs::read(repo.join("HEAD")).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(repo.join("HEAD"), head_bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        clean_book(&root, &dir);
+    }
+
+    #[test]
     fn damaged_repository_is_moved_aside_not_deleted() {
         let Some(dir) = book("timeline-rebuild-damaged") else {
             return;
@@ -741,6 +1032,104 @@ mod tests {
     }
 
     #[test]
+    fn restored_session_divider_is_visible() {
+        let Some(dir) = book("timeline-restored-divider") else {
+            return;
+        };
+        let other_dir = book("timeline-restored-divider-other").unwrap();
+        let root = dir.join("book");
+        let other = other_dir.join("book");
+        let out = dir.join("bundles");
+        let other_out = other_dir.join("bundles");
+
+        // Machine 1 marks a session and uploads.
+        save(
+            &root,
+            "Second draft on laptop one.
+",
+        );
+        let tag1 = mark_session(&root, date(16)).unwrap().unwrap();
+        let before = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let expected_diary = before[0]
+            .session
+            .clone()
+            .expect("session divider before rebuild");
+        let bundle1 = upload(&root, &out, &[], 16);
+
+        // Machine 2 creates a session with the exact same tag name at the same timestamp.
+        save(
+            &other,
+            "Second draft on laptop two.
+",
+        );
+        let tag2 = mark_session(&other, date(16)).unwrap().unwrap();
+        assert_eq!(
+            tag1, tag2,
+            "same timestamp produces same tag name on both machines"
+        );
+        let bundle2 = upload(&other, &other_out, &[], 16);
+
+        // Rebuild machine 1 from both machines' bundles with matching files.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("left".into(), bundle1.path.clone()),
+                ("right".into(), bundle2.path.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(bundle1.tip.clone()));
+
+        // scene_versions must retain the diary divider text after rebuild.
+        let after = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert_eq!(
+            after[0].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "restored session divider must be visible in scene_versions"
+        );
+        // Marking unchanged HEAD must be a no-op.
+        assert_eq!(
+            mark_session(&root, date(16)).unwrap(),
+            None,
+            "unchanged HEAD with restored session tag must not be marked twice"
+        );
+
+        // New edit at the same timestamp uses only local tag names for suffix allocation.
+        save(
+            &root,
+            "Third draft after rebuild.
+",
+        );
+        let local_tag = mark_session(&root, date(16)).unwrap().unwrap();
+        assert_eq!(
+            local_tag, tag1,
+            "local tag suffix allocation must ignore restored machine tag names"
+        );
+
+        // Repeated rebuild: upload again and rebuild a second time; divider remains visible.
+        let bundle3 = upload(&root, &out, &[], 17);
+        let damaged1 = damaged_copy(&root);
+        let rebuilt2 = rebuild(&root, &[("left".into(), bundle3.path)]).unwrap();
+        assert_eq!(rebuilt2, Some(bundle3.tip));
+        let after2 = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert!(
+            after2[0].session.is_some(),
+            "newest session divider must survive repeated rebuild"
+        );
+        assert_eq!(
+            after2[1].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "earlier restored session divider must survive repeated rebuild"
+        );
+        assert_eq!(mark_session(&root, date(17)).unwrap(), None);
+
+        let damaged2 = damaged_copy(&root);
+        cleanup(&[&damaged1, &damaged2]);
+        clean_book(&root, &dir);
+        clean_book(&other, &other_dir);
+    }
+
+    #[test]
     fn machine_name_is_made_once() {
         let dir = temp_dir("timeline-machine-name");
         let path = paths::data_dir().join("machine-id");
@@ -763,4 +1152,61 @@ mod tests {
         fs::remove_file(&path).unwrap();
         cleanup(&[&dir]);
     }
+
+    #[test]
+    fn cr264_4974097226_distinguishes_io_probe_errors_from_missing_objects() {
+        assert!(is_io_probe_failure(
+            "fatal: unable to open loose object: Permission denied"
+        ));
+        assert!(is_io_probe_failure(
+            "error: failed to read object: Input/output error"
+        ));
+        assert!(is_io_probe_failure(
+            "fatal: cannot open .git/objects/pack/pack-abc.pack"
+        ));
+        assert!(!is_io_probe_failure("missing blob 0123456789abcdef"));
+        assert!(!is_io_probe_failure("fatal: Needed a single revision"));
+        assert!(!is_io_probe_failure("broken link from tree to blob"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4976658574_ignores_errno_substring_in_paths() {
+    assert!(!is_io_probe_failure(
+        "error: loose object deadbeef (stored in /tmp/eio/repo.git/objects/de/adbeef) is corrupt"
+    ));
+    assert!(!is_io_probe_failure(
+        "error: object file /home/user/eperm_dir/eacces.git is empty"
+    ));
+    assert!(is_io_probe_failure(
+        "error: loose object deadbeef (stored in /tmp/eio/repo.git/objects/de/adbeef): Permission denied"
+    ));
+    assert!(is_io_probe_failure("fatal: read error (EIO)"));
+    assert!(is_io_probe_failure("fatal: stat failed: EACCES"));
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4974097226_classifies_full_stderr_for_rev_parse_and_fsck() {
+    let stderr = "error: unable to read sha1 file of abc: Permission denied\nfatal: loose object abc is corrupt\n";
+    let head_err = classify_probe_error("couldn't verify timeline HEAD", stderr)
+        .expect_err("rev-parse permission error alongside fatal corrupt must be Err");
+    assert!(
+        head_err.to_string().contains("Permission denied"),
+        "unexpected error: {head_err}"
+    );
+    let fsck_err = classify_probe_error("couldn't verify timeline objects", stderr)
+        .expect_err("fsck permission error alongside fatal corrupt must be Err");
+    assert!(
+        fsck_err.to_string().contains("Permission denied"),
+        "unexpected error: {fsck_err}"
+    );
+    assert!(
+        classify_probe_error(
+            "couldn't verify timeline objects",
+            "fatal: loose object abc is corrupt\n"
+        )
+        .expect("genuine corruption is Ok(true)")
+    );
 }

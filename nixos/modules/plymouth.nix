@@ -1,6 +1,8 @@
 { config, lib, pkgs, wrosPkgs, wrosRoot, ... }:
 let
   cfg = config.wros.boot.plymouth;
+  plymouth = lib.getExe' config.boot.plymouth.package "plymouth";
+  timeout = "${pkgs.coreutils}/bin/timeout 0.5s";
   wrosPlymouthTheme = pkgs.runCommand "wros-plymouth-theme" { } ''
     mkdir -p "$out/share/plymouth/themes/wros"
     install -m 644 ${wrosRoot + "/nixos/plymouth/wros.plymouth"} "$out/share/plymouth/themes/wros/wros.plymouth"
@@ -101,6 +103,31 @@ in
       '';
     };
 
+    # Report an unlocked mapper before mounting root. A failed notification
+    # cannot stop the mount, and text start need not have a Plymouth daemon.
+    boot.initrd.systemd.services.wros-plymouth-disk-unlocked =
+      lib.mkIf (config.boot.initrd.luks.devices ? wros_crypt) {
+        description = "Tell Plymouth the WrOS disk is unlocked";
+        wantedBy = [ "sysroot.mount" ];
+        before = [ "sysroot.mount" ];
+        after = [ "systemd-cryptsetup@wros_crypt.service" ];
+        unitConfig = {
+          DefaultDependencies = false;
+          ConditionPathExists = "/dev/mapper/wros_crypt";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          TimeoutStartSec = "1s";
+          ExecStart = "-/bin/plymouth update --status=wros-disk-unlocked";
+        };
+      };
+
+    # The packaged unit runs after local-fs.target. Its regular read-write
+    # notification still runs first.
+    systemd.services.plymouth-read-write.serviceConfig.ExecStartPost = [
+      "-${timeout} ${plymouth} update --status=wros-local-filesystems-ready"
+    ];
+
     # Plymouth is startup-only in rc34; disable shutdown/reboot splash units.
     systemd.services.plymouth-halt.enable = false;
     systemd.services.plymouth-poweroff.enable = false;
@@ -108,7 +135,16 @@ in
     systemd.services.plymouth-kexec.enable = false;
 
     # Bounded release before greetd takes tty1.
-    systemd.services.plymouth-quit.before = [ "greetd.service" ];
+    systemd.services.plymouth-quit = {
+      before = [ "greetd.service" ];
+      # The packaged unit waits for systemd-user-sessions. Give the completed
+      # frame time to draw before the unit's regular quit command releases tty1.
+      preStart = ''
+        if ${timeout} ${plymouth} update --status=wros-opening-sign-in; then
+          ${pkgs.coreutils}/bin/sleep 0.2
+        fi
+      '';
+    };
     systemd.services.plymouth-quit-wait = {
       before = [ "greetd.service" ];
       serviceConfig.TimeoutStartSec = lib.mkForce "10s";

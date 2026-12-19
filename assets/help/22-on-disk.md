@@ -50,6 +50,64 @@ A note can have `aliases` too. WrOS only changes the one line it means to, so Ob
 
 Before rc22, this file was `novel.toml`. WrOS still reads that name and renames the file to `project.toml` when it opens the project.
 
+## Commonplace EPUBs
+
+EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
+in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
+name for the same bytes in `files/` so Commonplace's encrypted backup and
+Go back to rc35 can still use the attachment. Readable filenames can be
+restored from those verified bytes. If that second name holds damaged bytes,
+choosing the original EPUB again repairs it, and the damaged copy is kept in
+`.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If both names are missing, choosing the original restores them when they
+are free. If the two names point to separate copies, move the readable
+copy aside and try the repair again.
+
+Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/`
+by default. They stay on this laptop through a filename correction. Restoring
+the Commonplace backup brings back the book and its edition.
+
+PDF attachments open from the `files/` directory by the fingerprint of
+their exact bytes. PDF page numbers and bookmarks stay in the same local
+`reader/` directory as EPUB reading places, in separate `.pdf.json` files.
+
+New PDF attachments are filed at `Books/<Author>/<Title>.pdf`, and new audio
+attachments at `Audio/<Author>/<Title>.<extension>`, while keeping the matching
+hard link in `files/` for snapshots and older versions. Editing an edition's
+author, title, year, or label previews the updated filenames before saving.
+Earlier hash-only PDF and audio attachments still open as before and can be
+filed readably when you edit the edition or add the file again. Any damaged
+backup copy moved aside during repair is kept in `.wros-damaged-media/`.
+
+If a PDF's `files/` backup link goes missing while its filed copy in
+`Books/<Author>/<Title>.pdf` is still intact, opening the source recreates
+the backup link from that filed copy.
+
+Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
+WrOS leaves the originals there. Commonplace keeps a receipt for each
+confirmed drop so you can see which copies you already have.
+
+Graphical desk layouts stay on this laptop. WrOS saves them per project and
+screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
+If a project's layout file fills up, WrOS makes room for the current setup by
+dropping layouts it saved least recently.
+
+## Commonplace Markdown exports
+
+Choosing **File › Export Commonplace… › Markdown files** (or **Export Markdown…** in `Ctrl-K`) writes a self-contained folder of readable Markdown files (`INDEX.md`, one file per top-level page, and `unfiled.md` for Unfiled notes). The files go in a numbered folder inside the folder you choose, such as `export-0001`, and `LATEST.txt` beside it names the newest complete one. Each new export adds the next number and then removes the older numbered folders that WrOS made, so a stopped export never leaves you without a complete copy. A file or folder you save beside the numbered export folders is left alone, even one named like `export-0042`, and so are the pages an older WrOS exported straight into that folder. Anything you save inside an older numbered export folder is removed with it when a later export cleans up. If the folder holds a `LATEST.txt` that WrOS did not write, WrOS refuses the folder and leaves it untouched. The default destination is `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`. WrOS refuses any path equal to, inside, or above `~/Documents/Commonplace` (including `store/` and `files/`) or the open project folder, so an export can never overwrite live data. The background readable copy at `~/Documents/Commonplace/readable` stays separate from this manual export. It keeps the text below each top-level heading as well as nested notes, and repairs incomplete copies when you reopen. `~/Documents/Commonplace/readable` must be a real folder, not a symlink. If it is a symlink, replace it with a real folder and reopen the library to resume updates. See *Outline notes and their places*.
+
+## WrOS library bundles
+
+**File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
+
+Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:
+
+- `grimoire wros outline export-bundle DEST` writes a bundle from the terminal.
+- `grimoire wros outline inspect-bundle BUNDLE` checks checksums, conflicts, unresolved references, missing blobs and blockers without writing anything.
+- `grimoire wros outline restore-bundle BUNDLE NEW_DIR` restores into a new empty folder outside Commonplace with a fresh device ID, then proves the restored store opens against a temporary cache. Add `--require-blobs` to refuse bundles with missing source files. Use `grimoire wros outline list NEW_DIR` to read it.
+
 ## Your settings
 
 Kept in `~/.config/grimoire/`: `settings.toml`, `theme.toml`, `music.toml`, and `dictionary.txt`, your spelling list for all projects.

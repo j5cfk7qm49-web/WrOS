@@ -111,89 +111,83 @@ impl Logo<'_> {
     }
 }
 
-/// The logo as the start-up mark (#178): each box and its letter in that view tile's colour (W, r,
-/// O, S: `tile_colours`), and the first `done` boxes filled, as the tiles fill while WrOS starts.
+/// The private-use view tile glyphs (`wros_graphics::unifont::TILES`), two cells each,
+/// in W, r, O, S order: a square outline around each letter in the cell's foreground colour.
+pub const TILE_GLYPHS: [[char; 2]; 4] = [
+    ['\u{E120}', '\u{E121}'],
+    ['\u{E122}', '\u{E123}'],
+    ['\u{E124}', '\u{E125}'],
+    ['\u{E126}', '\u{E127}'],
+];
+
+/// The horizontal bar drawn under each tile in [`TileLogo`].
+pub const TILE_BAR: char = '━';
+
+/// The sign-in tile row (#193): four coloured outline tiles (W, r, O, S: `tile_colours`) in one
+/// row, each with its bar below it. The inside of each tile stays the panel background (no solid
+/// fill); the first `done` bars take their tile's colour.
 pub struct TileLogo<'a> {
     pub theme: &'a Theme,
     pub colours: [Color; 4],
     pub done: usize,
 }
 
-/// What a filled box's letters are drawn in: the start-up background.
-pub const FILLED_INK: Color = Color::Rgb(18, 18, 22);
+impl TileLogo<'_> {
+    /// Four two-cell tiles separated by single-cell spaces.
+    pub const WIDTH: u16 = 11;
+    /// One row of outline tiles and one row of bars below them.
+    pub const HEIGHT: u16 = 2;
+}
 
 impl Widget for TileLogo<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let lines = Logo::lines(area);
-        let (left, top) = Logo::origin(area, &lines);
-        if lines.len() == 1 {
-            // Too small for boxes: the four letters, each in its colour.
-            for (i, ch) in lines[0].chars().enumerate() {
-                let x = left + to_u16(i);
-                if x < area.right() {
-                    let style = if i < self.done {
-                        Style::default().fg(FILLED_INK).bg(self.colours[i])
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let height = area.height.min(Self::HEIGHT);
+        let top = area.y + (area.height - height) / 2;
+        if area.width >= Self::WIDTH {
+            let left = area.x + (area.width - Self::WIDTH) / 2;
+            for (i, pair) in TILE_GLYPHS.into_iter().enumerate() {
+                let x = left + to_u16(i * 3);
+                let tile_style = Style::default().fg(self.colours[i]);
+                buf[(x, top)].set_char(pair[0]).set_style(tile_style);
+                buf[(x + 1, top)].set_char(pair[1]).set_style(tile_style);
+                if height >= 2 {
+                    let bar_colour = if i < self.done {
+                        self.colours[i]
                     } else {
-                        Style::default().fg(self.colours[i])
+                        self.theme.border
                     };
-                    buf[(x, top)].set_char(ch).set_style(style);
+                    let bar_style = Style::default().fg(bar_colour);
+                    buf[(x, top + 1)].set_char(TILE_BAR).set_style(bar_style);
+                    buf[(x + 1, top + 1)]
+                        .set_char(TILE_BAR)
+                        .set_style(bar_style);
                 }
             }
             return;
         }
-        // The middle bar and the middle border split the logo into its four boxes.
-        let bars: Vec<usize> = lines[0]
-            .chars()
-            .enumerate()
-            .filter(|&(_, c)| c == '+')
-            .map(|(i, _)| i)
-            .collect();
-        let borders: Vec<usize> = (0..lines.len())
-            .filter(|&r| lines[r].starts_with('+'))
-            .collect();
-        let middle_bar = bars.get(1).copied().unwrap_or(0);
-        let middle_border = borders.get(1).copied().unwrap_or(0);
-        for (dy, line) in lines.iter().enumerate() {
-            for (dx, ch) in line.chars().enumerate() {
-                let (x, y) = (left + to_u16(dx), top + to_u16(dy));
-                if x >= area.right() || y >= area.bottom() {
-                    continue;
-                }
-                if matches!(ch, '+' | '-' | '|') {
-                    buf[(x, y)]
-                        .set_char(ch)
-                        .set_style(Style::default().fg(self.theme.border));
-                    continue;
-                }
-                let tile = usize::from(dx > middle_bar) + 2 * usize::from(dy > middle_border);
-                let style = if tile < self.done {
-                    Style::default().fg(FILLED_INK).bg(self.colours[tile])
-                } else if ch == ' ' {
-                    continue;
+        // Too narrow for the 11-cell tile row: the four letters, each in its colour.
+        const LETTERS: [char; 4] = ['W', 'r', 'O', 'S'];
+        let width = area.width.min(4);
+        let left = area.x + (area.width - width) / 2;
+        for (i, ch) in LETTERS.into_iter().enumerate().take(usize::from(width)) {
+            let x = left + to_u16(i);
+            buf[(x, top)]
+                .set_char(ch)
+                .set_style(Style::default().fg(self.colours[i]));
+            if height >= 2 {
+                let bar_colour = if i < self.done {
+                    self.colours[i]
                 } else {
-                    Style::default().fg(self.colours[tile])
+                    self.theme.border
                 };
-                buf[(x, y)].set_char(ch).set_style(style);
+                buf[(x, top + 1)]
+                    .set_char(TILE_BAR)
+                    .set_style(Style::default().fg(bar_colour));
             }
         }
-    }
-}
-
-impl Logo<'_> {
-    fn lines(area: Rect) -> Vec<String> {
-        match Self::height_for(area) {
-            h if h == FULL.1 => SKETCH.iter().map(|l| l.to_string()).collect(),
-            1 => vec!["WrOS".to_string()],
-            _ => compact(),
-        }
-    }
-
-    fn origin(area: Rect, lines: &[String]) -> (u16, u16) {
-        let width = to_u16(lines.iter().map(|l| l.chars().count()).max().unwrap_or(0));
-        (
-            area.x + area.width.saturating_sub(width) / 2,
-            area.y + area.height.saturating_sub(to_u16(lines.len())) / 2,
-        )
     }
 }
 
@@ -291,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_logo_colours_each_box_and_fills_the_steps_done() {
+    fn the_tile_logo_draws_outline_tiles_with_bars_and_no_solid_fill() {
         let theme = default_theme();
         let colours = [
             Color::Rgb(1, 1, 1),
@@ -299,47 +293,103 @@ mod tests {
             Color::Rgb(3, 3, 3),
             Color::Rgb(4, 4, 4),
         ];
-        let area = Rect::new(0, 0, 35, 17);
+        // Sizes the greeter draws for the sign-in header (beside the clock and standalone).
+        for (width, height) in [
+            (TileLogo::WIDTH, 17),
+            (TileLogo::WIDTH, 11),
+            (TileLogo::WIDTH, 9),
+            (TileLogo::WIDTH, TileLogo::HEIGHT),
+            (80, 2),
+            (120, 17),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            TileLogo {
+                theme: &theme,
+                colours,
+                done: 4,
+            }
+            .render(area, &mut buf);
+            let left = (width - TileLogo::WIDTH) / 2;
+            let top = (height - TileLogo::HEIGHT) / 2;
+            for (tile, pair) in TILE_GLYPHS.into_iter().enumerate() {
+                let x = left + to_u16(tile * 3);
+                for (dx, ch) in pair.into_iter().enumerate() {
+                    let cx = x + to_u16(dx);
+                    assert_eq!(
+                        buf[(cx, top)].symbol(),
+                        ch.to_string(),
+                        "tile {tile} at {width}x{height}"
+                    );
+                    assert_eq!(
+                        buf[(cx, top)].fg,
+                        colours[tile],
+                        "tile {tile} colour at {width}x{height}"
+                    );
+                    assert_eq!(
+                        buf[(cx, top)].bg,
+                        Color::Reset,
+                        "tile {tile} must not have a solid fill at {width}x{height}"
+                    );
+                    assert_eq!(
+                        buf[(cx, top + 1)].symbol(),
+                        TILE_BAR.to_string(),
+                        "bar {tile} at {width}x{height}"
+                    );
+                    assert_eq!(
+                        buf[(cx, top + 1)].fg,
+                        colours[tile],
+                        "bar {tile} colour at {width}x{height}"
+                    );
+                    assert_eq!(
+                        buf[(cx, top + 1)].bg,
+                        Color::Reset,
+                        "bar {tile} must not have a solid fill at {width}x{height}"
+                    );
+                }
+                if tile < 3 {
+                    assert_eq!(buf[(x + 2, top)].symbol(), " ");
+                    assert_eq!(buf[(x + 2, top + 1)].symbol(), " ");
+                }
+            }
+            assert!(
+                buf.content.iter().all(|c| c.bg == Color::Reset),
+                "no cell gets a solid background fill at {width}x{height}"
+            );
+        }
+
+        // Partial progress dims only the remaining bars; tiles stay outlined in their colours.
+        let area = Rect::new(0, 0, TileLogo::WIDTH, TileLogo::HEIGHT);
         let mut buf = Buffer::empty(area);
         TileLogo {
             theme: &theme,
             colours,
-            done: 3,
+            done: 2,
         }
         .render(area, &mut buf);
-        // The same characters as the owner's sketch.
-        assert_eq!(rows(&buf), SKETCH.map(str::to_string));
-        // W, r and O are filled: their box ground is the tile colour, the letters dark.
-        for (tile, ((x, y), (gx, gy))) in [((2, 1), (1, 2)), ((20, 3), (18, 1)), ((6, 9), (1, 10))]
-            .into_iter()
-            .enumerate()
-        {
-            assert_eq!(buf[(x, y)].symbol(), "#", "tile {tile}");
-            assert_eq!(buf[(x, y)].bg, colours[tile], "tile {tile}");
-            assert_eq!(buf[(x, y)].fg, FILLED_INK, "tile {tile}");
-            assert_eq!(buf[(gx, gy)].bg, colours[tile], "tile {tile} ground");
-        }
-        // S is outlined: its letter in its colour, nothing behind.
-        assert_eq!(buf[(20, 10)].symbol(), "#");
-        assert_eq!(buf[(20, 10)].fg, colours[3]);
-        assert_eq!(buf[(20, 10)].bg, Color::Reset);
-        assert_eq!(buf[(30, 12)].bg, Color::Reset);
-        // The boxes keep the border colour.
-        assert_eq!(buf[(17, 8)].fg, theme.border);
+        assert_eq!(buf[(0, 1)].fg, colours[0]);
+        assert_eq!(buf[(3, 1)].fg, colours[1]);
+        assert_eq!(buf[(6, 1)].fg, theme.border);
+        assert_eq!(buf[(9, 1)].fg, theme.border);
 
+        // Narrow fallback keeps the four coloured letters and bars without filling their ground.
         let small = Rect::new(0, 0, 10, 3);
         let mut buf = Buffer::empty(small);
         TileLogo {
             theme: &theme,
             colours,
-            done: 1,
+            done: 4,
         }
         .render(small, &mut buf);
-        let row: String = (0..10).map(|x| buf[(x, 1)].symbol()).collect();
+        let row: String = (0..10).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(row.contains("WrOS"), "{row:?}");
-        let w = (0..10).find(|&x| buf[(x, 1)].symbol() == "W").unwrap();
-        assert_eq!(buf[(w, 1)].bg, colours[0]);
-        assert_eq!(buf[(w + 1, 1)].fg, colours[1]);
+        let w = (0..10).find(|&x| buf[(x, 0)].symbol() == "W").unwrap();
+        for (i, colour) in colours.into_iter().enumerate() {
+            assert_eq!(buf[(w + to_u16(i), 0)].fg, colour);
+            assert_eq!(buf[(w + to_u16(i), 0)].bg, Color::Reset);
+            assert_eq!(buf[(w + to_u16(i), 1)].symbol(), TILE_BAR.to_string());
+            assert_eq!(buf[(w + to_u16(i), 1)].fg, colour);
+        }
     }
 
     #[test]

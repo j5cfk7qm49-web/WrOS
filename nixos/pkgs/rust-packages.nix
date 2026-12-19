@@ -1,6 +1,7 @@
 { pkgs, lib, version, src, rustPlatform, rustToolchain, paths }:
 let
   defaultVersion = version;
+  pdfiumLibrary = "${lib.getLib pkgs.pdfium}/lib/libpdfium.so";
   rustSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
@@ -55,7 +56,7 @@ let
       (src + "/crates/wros-shell")
       (src + "/crates/wros-graphics")
       (src + "/crates/crossterm-upstream")
-      (src + "/assets/fonts/unifont-18.0.01.hex.gz")
+      (src + "/assets/fonts/unifont-18.0.02.hex.gz")
       (src + "/assets/fonts/wros-narrow.txt")
     ] ++ map (member: src + "/crates/${member}/Cargo.toml") otherMembers);
   };
@@ -71,9 +72,11 @@ let
   '';
 
   mkWrosRustPkg = { pname, cargoBuildFlags, buildFeatures ? [], pathEnv, postFixup ? "", doCheck ? false,
-                    version ? defaultVersion, src ? rustSrc, postPatch ? "" }:
+                    version ? defaultVersion, src ? rustSrc, postPatch ? "", installCheckPhase ? null }:
     rustPlatform.buildRustPackage ({
       inherit pname version doCheck postFixup src postPatch;
+      # Keep the Cargo-selected native libraries, including the bundled SQLite in Brain.
+      dontCargoUseSystemLibs = true;
       cargoLock = {
         lockFile = src + "/Cargo.lock";
       };
@@ -81,6 +84,9 @@ let
       buildInputs = commonBuildInputs;
       buildNoDefaultFeatures = buildFeatures != [];
       inherit buildFeatures cargoBuildFlags;
+    } // lib.optionalAttrs (installCheckPhase != null) {
+      doInstallCheck = true;
+      inherit installCheckPhase;
     } // pathEnv);
 
   # Release features from docs/RELEASE_CHECKLIST.md: gui-drm,gui-wgpu,audio (never test-driver).
@@ -89,7 +95,7 @@ let
   grimoire = mkWrosRustPkg {
     pname = "grimoire";
     buildFeatures = [ "gui-drm" "gui-wgpu" "audio" ];
-    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" ];
+    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader" ];
     postPatch = ''
       # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
       substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet
@@ -101,12 +107,21 @@ let
       CONST_RANDOM_SEED = "wros-grimoire";
       WROS_TYPST = lib.getExe pkgs.typst;
       WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
+      WROS_PDFIUM_LIB = pdfiumLibrary;
     };
     postFixup = ''
       patchelf --add-rpath "${wgpuRuntimeLibs}" "$out/bin/grimoire"
       install -Dm644 assets/csl/README.md "$out/share/doc/grimoire/csl/README.md"
       install -Dm644 assets/csl/modern-language-association.csl "$out/share/doc/grimoire/csl/modern-language-association.csl"
       install -Dm644 assets/csl/locales-en-US.xml "$out/share/doc/grimoire/csl/locales-en-US.xml"
+    '';
+    installCheckPhase = ''
+      runHook preInstallCheck
+      ${lib.getExe pkgs.python3} -I tests/pdf_reader_smoke.py \
+        "$out/bin/wros-pdf-reader" "$WROS_PDFIUM_LIB" \
+        ${src + "/docs/superpowers/specs/pdf-fixtures/06-rotated-90.pdf"} \
+        tests/fixtures/pdf-password.pdf
+      runHook postInstallCheck
     '';
   };
 
@@ -146,6 +161,7 @@ let
   mkRustSuite = { pname, commands, extraNativeBuildInputs ? [], pathEnv ? paths.rustPathEnv }: rustPlatform.buildRustPackage ({
     inherit pname;
     inherit version;
+    dontCargoUseSystemLibs = true;
     # The packages' sources, plus the gamma-control protocol and test server the
     # compositor-warmth tests build (kept out of rustSrc so the shipped packages don't rebuild).
     src = lib.fileset.toSource {
@@ -158,6 +174,8 @@ let
         (src + "/crates")
         (src + "/assets")
         (src + "/tests")
+        # The PDF fixtures the reader tests open (src/ui_tests/pdf.rs, tests/pdf_reader.rs).
+        (src + "/docs/superpowers/specs/pdf-fixtures")
         (src + "/os/tests/wlr-gamma-control-unstable-v1.xml")
         (src + "/os/tests/wayland-gamma-server.c")
         (src + "/os/tests/gamma-frozen-parent.py")
@@ -187,6 +205,13 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
+      export WROS_PDFIUM_LIB="${pdfiumLibrary}"
+      # Debug info dominates target/ on disk; Rust still prints "panicked at file:line" from
+      # the binary itself, and the checks don't print backtraces.
+      export CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_TEST_DEBUG=0
+      # Each check builds once in a fresh sandbox, so cargo's incremental cache is never reused.
+      export CARGO_INCREMENTAL=0
       git config --global user.name "WrOS test"
       git config --global user.email "test@wros.invalid"
       ${commands}
@@ -201,6 +226,9 @@ let
   # Every crate's tests run even after one fails, so one failure doesn't hide the rest.
   workspaceCommands = flags: ''
     cargo clippy --workspace --all-targets ${flags} --locked -- -D warnings
+    # Drop clippy's target/ artifacts before cargo test compiles the workspace again, so the
+    # two builds don't share the same build directory at peak disk use.
+    cargo clean
     cargo test --workspace ${flags} --locked --no-fail-fast
   '';
   rust-suite = mkRustSuite { pname = "wros-rust-suite"; commands = workspaceCommands ""; };

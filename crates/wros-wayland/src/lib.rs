@@ -5,9 +5,41 @@
 //! Renders `wros_graphics::Pixels` frames onto one or more `xdg_toplevel` surfaces
 //! in a single process, with independent `wl_shm` double-buffering, stable `app_id`
 //! identities, and focused keyboard/pointer routing. Contains no Grimoire-specific code.
+//!
+//! # Layer-shell bars and overlays
+//!
+//! For the shared WrOS bar the presenter also speaks `zwlr_layer_shell_v1`. The surfaces
+//! are ordinary presenter windows: they get a `WindowId`, draw into `window_mut(id).raster`
+//! and `present(id)` exactly like a toplevel, and their keys and pointer input arrive as the
+//! same `WindowEvent`s.
+//!
+//! - `Presenter::layer_shell_support()` returns `LayerShellSupport::Absent` when the
+//!   compositor lacks the protocol. That is a normal value, not an error: fall back to
+//!   per-view bars. `open_bar` and `open_overlay` then fail with `ErrorKind::Unsupported`.
+//! - `Presenter::outputs()` lists announced outputs (`OutputInfo`: id, connector name,
+//!   scale). `take_output_changes()` reports `OutputChange::Added` and `Removed`.
+//! - `open_bar(output, BarEdge::Top | Bottom, height)` makes a full-width bar on the top
+//!   layer, anchored to that edge, with an exclusive zone equal to `height` (so sway tiles
+//!   windows between the bars) and no keyboard focus. The width comes from the compositor;
+//!   wait for `WindowEvent::Resized` or `is_configured(id)` before drawing, because the
+//!   raster is resized to the configured size.
+//! - `open_overlay(output, PixelRect)` makes an overlay-layer surface at an output-local
+//!   rectangle with `on_demand` keyboard interactivity (layer-shell version 4 or later,
+//!   otherwise `Unsupported`). Esc is just another `WindowEvent::Key`; the caller decides to
+//!   `close_window(id)`.
+//! - When the compositor closes a layer surface, or its output is unplugged, the surface
+//!   and its buffers are dropped at once and the caller sees `WindowEvent::CloseRequested`
+//!   for it. Calling `close_window` on it afterwards, or `present`, does nothing.
+//!
+//! Layer surfaces use a scale-1 buffer; the compositor scales them on HiDPI outputs.
+//! Try it under sway with `cargo run -p wros-wayland --example layer_bar`.
 
 #[cfg(target_os = "linux")]
 pub mod client;
+pub mod image;
+pub mod layer;
+#[cfg(target_os = "linux")]
+pub mod lock;
 pub mod shm;
 pub mod surface;
 
@@ -16,6 +48,7 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 pub use client::WaylandPresenter as Presenter;
+pub use layer::{BarEdge, LayerShellSupport, OutputChange, OutputId, OutputInfo, PixelRect};
 
 /// Stable identifier for a toplevel surface managed by a presenter instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +172,10 @@ pub enum WindowEvent {
     PointerMove {
         window: WindowId,
         cell: CellPos,
+        pixel: (i32, i32),
+    },
+    PointerLeft {
+        window: WindowId,
     },
     PointerButton {
         window: WindowId,
@@ -152,6 +189,23 @@ pub enum WindowEvent {
         horizontal: i32,
         cell: CellPos,
     },
+}
+
+impl WindowEvent {
+    pub fn window(&self) -> WindowId {
+        match *self {
+            Self::Resized { window, .. }
+            | Self::FocusGained { window }
+            | Self::FocusLost { window }
+            | Self::CloseRequested { window }
+            | Self::FrameDone { window }
+            | Self::PointerLeft { window }
+            | Self::Key { window, .. }
+            | Self::PointerMove { window, .. }
+            | Self::PointerButton { window, .. }
+            | Self::PointerScroll { window, .. } => window,
+        }
+    }
 }
 
 /// Translate a presenter `WindowEvent` into a Ratatui crossterm `Event` so existing
@@ -272,6 +326,8 @@ pub fn to_crossterm_event(event: &WindowEvent) -> Option<ratatui::crossterm::eve
                 modifiers: KeyModifiers::NONE,
             }))
         }
-        WindowEvent::CloseRequested { .. } | WindowEvent::FrameDone { .. } => None,
+        WindowEvent::CloseRequested { .. }
+        | WindowEvent::FrameDone { .. }
+        | WindowEvent::PointerLeft { .. } => None,
     }
 }

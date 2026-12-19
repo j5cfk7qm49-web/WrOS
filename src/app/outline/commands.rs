@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::library::MediaKind;
 use grimoire_brain::model::{Builtin, FieldId, NodeId};
+use grimoire_brain::pdf_reference::{ParsedNote, parse_note_body};
 use grimoire_brain::schema::{FieldKind, FieldSpec, SavedQuery};
 
 #[derive(Clone, Copy)]
@@ -12,6 +14,8 @@ pub(super) enum Command {
     Tag(NodeId),
     Field(NodeId),
     Schema,
+    /// Place existing item…: a title or ID, then a spot.
+    Place,
 }
 
 impl Command {
@@ -24,6 +28,7 @@ impl Command {
             Self::Tag(_) => "Add a tag by name or page title · use -tag to remove",
             Self::Field(_) => "Field name = value · leave the value empty to clear",
             Self::Schema => "Tag / field = type · rename with old name -> new name",
+            Self::Place => "Place which note? Title or ID · leave empty for the selected one",
         }
     }
 
@@ -75,6 +80,8 @@ impl Command {
                     .map_err(anyhow::Error::msg)?;
                 Ok(None)
             }
+            // The Outline handles Place before apply.
+            Self::Place => Ok(None),
             Self::Schema => {
                 let (tag, change) = input
                     .split_once('/')
@@ -222,6 +229,70 @@ fn field_named(fields: &BTreeMap<FieldId, FieldSpec>, name: &str) -> anyhow::Res
 pub(super) fn describe(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<Vec<String>> {
     let details = store.details(node).map_err(anyhow::Error::msg)?;
     let mut lines = vec![format!("Note ID  {}", node.external_id())];
+    if let Some(body) = store.note(node).map_err(anyhow::Error::msg)? {
+        match parse_note_body(&body) {
+            ParsedNote::Plain(_) => {
+                lines.extend(crate::app::read::epub_capture::describe(store, &body)?)
+            }
+            ParsedNote::Invalid { reason, .. } => {
+                lines.push(format!("Unresolved source  {reason}"));
+            }
+            ParsedNote::Valid { reference, .. } => {
+                lines.push(format!("Source  {}", reference.source_line()));
+                if let Some(quote) = reference
+                    .display
+                    .quote
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty())
+                {
+                    lines.push(format!("Quote  {quote}"));
+                }
+                let status = match store
+                    .edition(reference.target.edition)
+                    .map_err(anyhow::Error::msg)?
+                {
+                    None => "Unresolved · Library edition missing".to_owned(),
+                    Some(edition) => {
+                        if edition
+                            .files
+                            .iter()
+                            .any(|f| f.sha256 == reference.target.media_sha256)
+                        {
+                            let root = store.library_root().ok().map(std::path::Path::to_path_buf);
+                            let file_ok = root.as_deref().is_some_and(|root| {
+                                root.join("files")
+                                    .join(&reference.target.media_sha256)
+                                    .is_file()
+                                    || store
+                                        .media_attachments(reference.target.edition)
+                                        .ok()
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|attachment| {
+                                            attachment.media.sha256 == reference.target.media_sha256
+                                                && attachment
+                                                    .filed_path
+                                                    .as_deref()
+                                                    .is_some_and(|filed| root.join(filed).is_file())
+                                        })
+                            });
+                            if file_ok {
+                                "Shift-O Open source · Shift-E Edit source".to_owned()
+                            } else {
+                                "Unresolved · Stored PDF file missing (note intact)".to_owned()
+                            }
+                        } else if edition.files.iter().any(|f| f.kind == MediaKind::Pdf) {
+                            "Unresolved · PDF bytes changed · Shift-R Reattach · Shift-E Edit source".to_owned()
+                        } else {
+                            "Unresolved · PDF attachment missing (note intact)".to_owned()
+                        }
+                    }
+                };
+                lines.push(format!("Source status  {status}"));
+            }
+        }
+    }
     let mut schema = BTreeMap::new();
     for tag in details.tags {
         let label = label(store, tag)?;
@@ -269,5 +340,89 @@ pub(super) fn label(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<Stri
             .map_err(anyhow::Error::msg)?
             .map(|text| super::note_title(&text).to_owned())
             .unwrap_or_else(|| node.external_id())),
+    }
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+    use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+    use grimoire_brain::library::filing::stage_local_media;
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::Place;
+    use grimoire_brain::pdf_reference::{
+        PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION, compose_note_body,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn rc36_cr249_029_describe_recognizes_recoverable_filed_pdf_copy() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let pdf_src = temp.path().join("sample.pdf");
+        std::fs::write(&pdf_src, b"%PDF-1.4\n% recoverable test\n").unwrap();
+
+        let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage_local_media(
+            &library,
+            temp.path(),
+            &pdf_src,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let edition = Edition::new(
+            bibliography_for_work(grimoire_brain::model::Builtin::Book, "Field Guide", &[]),
+            0,
+        );
+        let MediaImport::Saved { key, media, .. } = store
+            .import_media_staged(MediaDestination::New(edition), &staged, false)
+            .unwrap()
+        else {
+            panic!("expected saved PDF");
+        };
+        drop(staged);
+
+        // Delete files/<hash> while leaving the filed readable copy in place.
+        let backup = library.join("files").join(&media.sha256);
+        assert!(backup.is_file());
+        std::fs::remove_file(&backup).unwrap();
+
+        let reference = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition: key,
+                media_sha256: media.sha256.clone(),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Guide".into(),
+                credits: "Mira Rao".into(),
+                page_label: Some("1".into()),
+                page_count: Some(1),
+                quote: Some("Recoverable quote".into()),
+            },
+            anchor: None,
+        };
+        let body = compose_note_body("My note", &reference).unwrap();
+        let node = store
+            .create_note_with_text(Place::default(), &body)
+            .unwrap();
+
+        let lines = describe(&mut store, node).unwrap();
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("Shift-O Open source"),
+            "recoverable filed PDF copy should show open-source hint, got:\n{joined}"
+        );
+        assert!(
+            !joined.contains("Stored PDF file missing"),
+            "recoverable filed PDF copy must not be reported as missing, got:\n{joined}"
+        );
     }
 }

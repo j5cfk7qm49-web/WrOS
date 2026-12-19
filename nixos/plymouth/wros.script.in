@@ -1,13 +1,8 @@
-# WrOS Plymouth theme template. Stage 1 substitutes validated numeric RGB values
-# from /wros-plymouth/palette.v1 and tiles.v1 (or shipped defaults) before starting plymouthd.
+# WrOS Plymouth theme template. Stage 1 substitutes validated RGB values from
+# palette.v1 and tiles.v1 (or uses the shipped defaults).
 #
-# The start-up mark (#178): the W r O S view tiles, three times their size, in the theme's
-# four tile colours. A tile fills when its step is done, and a short bar under the tile whose
-# step is under way fills in that tile's colour:
-#   W  the disk is unlocked          (its bar waits at the passphrase prompt)
-#   r  the disk is open              (Opening the disk)
-#   O  WrOS has started              (Starting WrOS; the sign-in screen shows it filled)
-#   S  the first page is drawn       (the app's own top-left tiles)
+# Four bars (#194). A full bar marks disk unlock, root mount, local filesystems
+# ready, or the handoff to sign-in. Only the active step's short block moves.
 
 Window.SetBackgroundTopColor(0.0706, 0.0706, 0.0863);
 Window.SetBackgroundBottomColor(0.0706, 0.0706, 0.0863);
@@ -20,219 +15,239 @@ text.r = @TEXT_R@;
 text.g = @TEXT_G@;
 text.b = @TEXT_B@;
 
-dim.r = @DIM_R@;
-dim.g = @DIM_G@;
-dim.b = @DIM_B@;
-
-warning.r = @WARNING_R@;
-warning.g = @WARNING_G@;
-warning.b = @WARNING_B@;
-
 ink[0].r = @TILE_W_R@; ink[0].g = @TILE_W_G@; ink[0].b = @TILE_W_B@;
 ink[1].r = @TILE_R_R@; ink[1].g = @TILE_R_G@; ink[1].b = @TILE_R_B@;
 ink[2].r = @TILE_O_R@; ink[2].g = @TILE_O_G@; ink[2].b = @TILE_O_B@;
 ink[3].r = @TILE_S_R@; ink[3].g = @TILE_S_G@; ink[3].b = @TILE_S_B@;
-letter[0] = "W"; letter[1] = "r"; letter[2] = "O"; letter[3] = "S";
 
-ground.r = 0.0706; ground.g = 0.0706; ground.b = 0.0863;
-# The bars' track: the background mixed 12% toward white.
-track.r = 0.1821; track.g = 0.1821; track.b = 0.1959;
+# Rows 3 through 14 of the 8x16 GNU Unifont 18.0.01 W r O S glyphs
+# (assets/fonts/UNIFONT-SOURCE.md). Draw them one pixel higher, centred in
+# the same 16x16 slots as the writing app. Only these four letters need bitmaps.
+letter[0] = ".........#....#..#....#..#....#..#....#..#.##.#..#.##.#..##..##..##..##..#....#..#....#.........";
+letter[1] = ".........................#.###...##...#..#....#..#.......#.......#.......#.......#..............";
+letter[2] = "..........####...#....#..#....#..#....#..#....#..#....#..#....#..#....#..#....#...####..........";
+letter[3] = "..........####...#....#..#....#..#........##........##........#..#....#..#....#...####..........";
 
-# One app tile is 16x16: a 14x14 square one pixel in, its outline one pixel wide. Three times that.
 SCALE = 3;
 TILE = 16 * SCALE;
-BAR_W = TILE - 12;
+SIDE = 14 * SCALE;
+BAR_W = 36;
 BAR_H = 6;
+BLOCK_W = 11;
+TRAVEL = BAR_W - BLOCK_W;
 
-mark_x = Window.GetWidth() / 2 - 2 * TILE;
-mark_y = Window.GetHeight() / 2 - 80 - TILE / 2;
-bar_y = mark_y + TILE + 8;
+centre_x = Math.Int(Window.GetWidth() / 2);
+centre_y = Math.Int(Window.GetHeight() / 2);
+mark_x = centre_x - 2 * TILE;
+mark_y = centre_y - 104;
+bar_y = mark_y + 56;
 
-# A rectangle of one colour: Unifont's full block, stretched.
+# Make solid images once. Crops are reused as the tile changes state.
 fun block(r, g, b, w, h) {
-    return Image.Text("█", r, g, b, 1, "Unifont 12").Scale(w, h);
+    img = Image.Text("█", r, g, b, 1, "Unifont 12");
+    return img.Crop(Math.Int(img.GetWidth() / 2), Math.Int(img.GetHeight() / 2), 1, 1).Scale(w, h);
 }
 
-fun place(sprite, image, x, y, z) {
+fun place(image, x, y, z) {
+    sprite = Sprite();
     sprite.SetImage(image);
-    sprite.SetX(x);
-    sprite.SetY(y);
-    sprite.SetZ(z);
-    sprite.SetOpacity(1);
+    sprite.SetPosition(x, y, z);
+    return sprite;
 }
 
+fun tile_part(i, part, x, y, w, h) {
+    global.parts[i][part] = place(tile_ink[i].Crop(0, 0, w, h), mark_x + i * TILE + x, mark_y + y, 2);
+    global.knockout[i][part] = black.Crop(0, 0, w, h);
+}
+
+black = block(0, 0, 0, SIDE, SIDE);
+track = block(0.2039, 0.2039, 0.2392, BAR_W, BAR_H);
 for (i = 0; i < 4; i++) {
     x = mark_x + i * TILE;
-    edge = SCALE;
-    side = TILE - 2 * SCALE;
-    # The filled square sits under the outline; it shows once the tile's step is done.
-    fill[i] = Sprite();
-    place(fill[i], block(ink[i].r, ink[i].g, ink[i].b, side, side), x + edge, mark_y + edge, 1);
+    tile_ink[i] = block(ink[i].r, ink[i].g, ink[i].b, SIDE, SIDE);
+    fill[i] = place(tile_ink[i], x + SCALE, mark_y + SCALE, 1);
     fill[i].SetOpacity(0);
-    top[i] = Sprite();
-    place(top[i], block(ink[i].r, ink[i].g, ink[i].b, side, SCALE), x + edge, mark_y + edge, 2);
-    bottom[i] = Sprite();
-    place(bottom[i], block(ink[i].r, ink[i].g, ink[i].b, side, SCALE), x + edge, mark_y + TILE - edge - SCALE, 2);
-    left[i] = Sprite();
-    place(left[i], block(ink[i].r, ink[i].g, ink[i].b, SCALE, side), x + edge, mark_y + edge, 2);
-    right[i] = Sprite();
-    place(right[i], block(ink[i].r, ink[i].g, ink[i].b, SCALE, side), x + TILE - edge - SCALE, mark_y + edge, 2);
-    # The letter twice: in the tile's colour on the outline, in the background's on the fill.
-    open_letter = Image.Text(letter[i], ink[i].r, ink[i].g, ink[i].b, 1, "Unifont 30");
-    lit_letter = Image.Text(letter[i], ground.r, ground.g, ground.b, 1, "Unifont 30");
-    letter_x = x + TILE / 2 - open_letter.GetWidth() / 2;
-    letter_y = mark_y + TILE / 2 - open_letter.GetHeight() / 2 - SCALE;
-    glyph[i] = Sprite();
-    place(glyph[i], open_letter, letter_x, letter_y, 3);
-    lit_glyph[i] = Sprite();
-    place(lit_glyph[i], lit_letter, letter_x, letter_y, 3);
-    lit_glyph[i].SetOpacity(0);
-    # The bar: a track, and its fill in the tile's colour.
-    bar_track[i] = Sprite();
-    place(bar_track[i], block(track.r, track.g, track.b, BAR_W, BAR_H), x + 6, bar_y, 1);
-    bar[i] = Sprite();
-    bar[i].SetX(x + 6);
-    bar[i].SetY(bar_y);
-    bar[i].SetZ(2);
-    bar[i].SetOpacity(0);
-    shown[i] = 0;
+
+    tile_part(i, 0, SCALE, SCALE, SIDE, SCALE);
+    tile_part(i, 1, SCALE, SIDE, SIDE, SCALE);
+    tile_part(i, 2, SCALE, 2 * SCALE, SCALE, SIDE - 2 * SCALE);
+    tile_part(i, 3, SIDE, 2 * SCALE, SCALE, SIDE - 2 * SCALE);
+    part = 4;
+    for (row = 0; row < 12; row++) {
+        for (col = 0; col < 8; col++) {
+            if (letter[i].CharAt(row * 8 + col) == "#") {
+                start = col;
+                while (col + 1 < 8 && letter[i].CharAt(row * 8 + col + 1) == "#") {
+                    col++;
+                }
+                tile_part(i, part, (4 + start) * SCALE, (2 + row) * SCALE,
+                          (col - start + 1) * SCALE, SCALE);
+                part++;
+            }
+        }
+    }
+    part_count[i] = part;
+
+    bar_x[i] = x + 6;
+    bar_track[i] = place(track, bar_x[i], bar_y, 1);
+    bar_full[i] = place(tile_ink[i].Crop(0, 0, BAR_W, BAR_H), bar_x[i], bar_y, 2);
+    bar_full[i].SetOpacity(0);
+    moving[i] = place(tile_ink[i].Crop(0, 0, BLOCK_W, BAR_H), bar_x[i], bar_y, 2);
+    moving[i].SetOpacity(0);
 }
 
 status_sprite = Sprite();
-prompt_sprite = Sprite();
+message_sprite = Sprite();
+preview = Image.Text("Unlock the disk", text.r, text.g, text.b, 1, "Unifont 21");
+prompt_sprite = place(preview, centre_x - Math.Int(preview.GetWidth() / 2), centre_y - 22, 2);
+prompt_sprite.SetOpacity(0);
 bullets_sprite = Sprite();
 
-fun set_status(msg) {
-    img = Image.Text(msg, dim.r, dim.g, dim.b, 1, "Unifont 14");
-    status_sprite.SetImage(img);
-    status_sprite.SetX(Window.GetWidth() / 2 - img.GetWidth() / 2);
-    status_sprite.SetY(Window.GetHeight() / 2 + 40);
-}
+step = 0;
+waiting = 0;
+travel_tick = 0;
+words = "Starting WrOS";
+message = "";
 
-# Show the bar under tile i filled to part (0 to 1), never going back.
-fun show_bar(i, part) {
-    if (part > 1) {
-        part = 1;
-    }
-    if (part <= global.shown[i]) {
+fun draw_caption(sprite, msg, y, font) {
+    if (msg == "") {
+        sprite.SetOpacity(0);
         return;
     }
-    global.shown[i] = part;
-    w = Math.Int(BAR_W * part);
-    if (w < 1) {
-        return;
-    }
-    bar[i].SetImage(block(ink[i].r, ink[i].g, ink[i].b, w, BAR_H));
-    bar[i].SetOpacity(1);
+    img = Image.Text(msg, text.r, text.g, text.b, 1, font);
+    sprite.SetImage(img);
+    sprite.SetPosition(centre_x - Math.Int(img.GetWidth() / 2), y, 2);
+    sprite.SetOpacity(1);
 }
 
-# The step under way: 0 unlocking, 1 opening the disk, 2 starting WrOS. Tiles before it are filled.
-global.step = 0;
-global.asked = 0;
-global.waiting = 0;
-global.progress = 0;
-global.step_from = 0;
-# The step's own words; a system message shows in their place while it lasts.
-global.words = "";
-
-fun go_to(new_step, words) {
-    if (new_step <= global.step) {
-        return;
-    }
-    for (i = 0; i < new_step; i++) {
-        fill[i].SetOpacity(1);
-        glyph[i].SetOpacity(0);
-        lit_glyph[i].SetOpacity(1);
-        show_bar(i, 1);
-    }
-    global.step = new_step;
-    global.step_from = global.progress;
-    global.words = words;
-    set_status(words);
-}
-
-set_status("");
-
-fun boot_progress_callback(duration, progress) {
-    global.progress = progress;
-    # At the passphrase prompt nothing moves: the wait is the writer's.
+fun draw_status() {
     if (global.waiting) {
+        status_sprite.SetOpacity(0);
+        draw_caption(message_sprite, global.message, centre_y + 40, "Unifont 14");
+    } else {
+        message_sprite.SetOpacity(0);
+        caption = global.words;
+        if (global.message != "" && global.step < 4) {
+            caption = global.message;
+        }
+        draw_caption(status_sprite, caption, centre_y - 22, "Unifont 21");
+    }
+}
+
+fun activate_step() {
+    for (i = global.step; i < 4; i++) {
+        opacity = 0.52;
+        if (i == global.step) {
+            opacity = 1;
+        }
+        for (part = 0; part < part_count[i]; part++) {
+            parts[i][part].SetOpacity(opacity);
+        }
+    }
+    if (global.step < 4 && !global.waiting) {
+        moving[global.step].SetX(bar_x[global.step]);
+        moving[global.step].SetOpacity(1);
+    }
+    global.travel_tick = 0;
+    draw_status();
+}
+
+fun go_to(next, caption) {
+    if (next <= global.step) {
         return;
     }
-    if (global.step_from >= 1) {
+    for (i = global.step; i < next; i++) {
+        fill[i].SetOpacity(1);
+        for (part = 0; part < part_count[i]; part++) {
+            parts[i][part].SetImage(knockout[i][part]);
+            parts[i][part].SetOpacity(1);
+        }
+        moving[i].SetOpacity(0);
+        bar_full[i].SetOpacity(1);
+    }
+    global.step = next;
+    global.words = caption;
+    activate_step();
+}
+
+fun refresh_callback() {
+    i = global.step;
+    if (i >= 4 || global.waiting) {
         return;
     }
-    show_bar(global.step, (progress - global.step_from) / (1 - global.step_from));
+    offset = global.travel_tick;
+    if (offset > TRAVEL) {
+        offset = 2 * TRAVEL - offset;
+    }
+    moving[i].SetX(bar_x[i] + offset);
+    global.travel_tick++;
+    if (global.travel_tick >= 2 * TRAVEL) {
+        global.travel_tick = 0;
+    }
 }
 
 fun display_normal_callback() {
     prompt_sprite.SetOpacity(0);
     bullets_sprite.SetOpacity(0);
-    global.waiting = 0;
-    # Back from the passphrase prompt: the disk is unlocked and opening.
-    if (global.asked && global.step < 1) {
-        go_to(1, "Opening the disk");
+    if (global.waiting) {
+        global.waiting = 0;
+        if (global.step == 0) {
+            global.words = "Unlocking the disk";
+        }
+        activate_step();
     }
-}
-
-# The prompt came back (a wrong passphrase): the disk is not unlocked after all, so W and the
-# bars return to the start.
-fun back_to_unlock() {
-    if (global.step != 1) {
-        return;
-    }
-    fill[0].SetOpacity(0);
-    glyph[0].SetOpacity(1);
-    lit_glyph[0].SetOpacity(0);
-    for (i = 0; i < 2; i++) {
-        global.shown[i] = 0;
-        bar[i].SetOpacity(0);
-    }
-    global.step = 0;
-    global.words = "";
 }
 
 fun display_password_callback(prompt, bullets) {
-    back_to_unlock();
-    global.asked = 1;
+    # Plymouth returns to normal while cryptsetup checks a submission. A retry
+    # shows the still prompt again. Only confirmation from stage 1 can fill W.
     global.waiting = 1;
-    p_img = Image.Text("Unlock the disk", text.r, text.g, text.b, 1, "Unifont 14");
-    prompt_sprite.SetImage(p_img);
-    prompt_sprite.SetX(Window.GetWidth() / 2 - p_img.GetWidth() / 2);
-    prompt_sprite.SetY(Window.GetHeight() / 2 - 20);
+    if (global.step < 4) {
+        moving[global.step].SetOpacity(0);
+    }
     prompt_sprite.SetOpacity(1);
 
     dots = "";
     for (i = 0; i < bullets; i++) {
         dots = dots + "*";
     }
-    b_img = Image.Text(dots, accent.r, accent.g, accent.b, 1, "Unifont 14");
-    bullets_sprite.SetImage(b_img);
-    bullets_sprite.SetX(Window.GetWidth() / 2 - b_img.GetWidth() / 2);
-    bullets_sprite.SetY(Window.GetHeight() / 2 + 8);
-    bullets_sprite.SetOpacity(1);
-    set_status("");
+    if (bullets > 0) {
+        b_img = Image.Text(dots, accent.r, accent.g, accent.b, 1, "Unifont 12");
+        bullets_sprite.SetImage(b_img);
+        bullets_sprite.SetPosition(centre_x - Math.Int(b_img.GetWidth() / 2), centre_y + 13, 2);
+    }
+    bullets_sprite.SetOpacity(bullets > 0);
+    draw_status();
 }
 
-# The root file system is mounted: the disk is open (or there was nothing to unlock).
 fun root_mounted_callback() {
     go_to(2, "Starting WrOS");
 }
 
-fun display_message_callback(msg) {
-    if (msg == "") {
-        set_status(global.words);
-    } else {
-        set_status(msg);
+fun update_status_callback(status) {
+    if (status == "wros-disk-unlocked") {
+        go_to(1, "Opening the disk");
+    } else if (status == "wros-local-filesystems-ready") {
+        go_to(3, "Getting sign-in ready");
+    } else if (status == "wros-opening-sign-in") {
+        go_to(4, "Opening sign-in");
     }
 }
 
-fun hide_message_callback(msg) {
-    set_status(global.words);
+fun display_message_callback(msg) {
+    global.message = msg;
+    draw_status();
 }
 
-Plymouth.SetBootProgressFunction(boot_progress_callback);
+fun hide_message_callback(msg) {
+    global.message = "";
+    draw_status();
+}
+
+activate_step();
+Plymouth.SetRefreshFunction(refresh_callback);
 Plymouth.SetRootMountedFunction(root_mounted_callback);
+Plymouth.SetUpdateStatusFunction(update_status_callback);
 Plymouth.SetDisplayNormalFunction(display_normal_callback);
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 Plymouth.SetMessageFunction(display_message_callback);

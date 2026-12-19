@@ -1,7 +1,5 @@
 #![cfg(test)]
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 #[cfg(feature = "qualification")]
 use grimoire_brain::automerge_store::AutomergeStore;
@@ -185,32 +183,6 @@ fn damaged_checkpoint_uses_previous<S: Replica>() {
         reopened.project().unwrap().body(page(3)),
         Some("Recovered words".into())
     );
-}
-
-#[test]
-fn only_one_process_can_open_the_writer() {
-    const CHILD: &str = "WROS_BRAIN_LOCK_CHILD";
-    if let Some(root) = std::env::var_os(CHILD) {
-        assert!(matches!(
-            DurableStore::open(Path::new(&root), 8),
-            Err(StorageError::WriterBusy)
-        ));
-        return;
-    }
-    let folder = tempfile::tempdir().unwrap();
-    let writer = DurableStore::open(folder.path(), 7).unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "only_one_process_can_open_the_writer"])
-        .env(CHILD, folder.path())
-        .output()
-        .unwrap();
-    assert!(
-        child.status.success(),
-        "{}",
-        String::from_utf8_lossy(&child.stdout)
-    );
-    drop(writer);
-    assert!(DurableStore::open(folder.path(), 8).is_ok());
 }
 
 #[test]

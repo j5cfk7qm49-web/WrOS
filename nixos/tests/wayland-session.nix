@@ -54,6 +54,18 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("greetd.service", timeout=180)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
         kms_gamma("at sign-in")
+        # The greeter resets the colours before it draws, and says so in the journal either way.
+        # QEMU's virtio display has no colour table, so here it reports "not done".
+        wayland.wait_until_succeeds(
+            "journalctl -b -t wros-reset-gamma -o cat | grep -E 'standard colours sent to [1-9]|not done:'",
+            timeout=30)
+        # The console's Warm screen table is not applied at boot under sway: nothing even
+        # tried to start the unit (a skipped condition would still set its timestamp).
+        never = wayland.succeed(
+            "systemctl show wros-display.service -p ConditionTimestampMonotonic "
+            "-p InactiveExitTimestampMonotonic")
+        assert sorted(never.split()) == ["ConditionTimestampMonotonic=0", "InactiveExitTimestampMonotonic=0"], never
+        wayland.fail("test -e /etc/systemd/system/multi-user.target.wants/wros-display.service")
         enable_night_light_trace(wayland, fake_backlight=True, constant_warmth=2200)
         time.sleep(2)
 
@@ -70,7 +82,7 @@ pkgs.testers.runNixOSTest {
 
         # Verify Grimoire runs with WROS_SESSION=wayland and kiosk sway-writing.conf.
         pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
-        wayland.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -qx 'WROS_SESSION=wayland'")
+        wayland.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -x 'WROS_SESSION=wayland' >/dev/null")
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
         assert 'app_id="wros.grimoire"' in writing_conf, writing_conf
 

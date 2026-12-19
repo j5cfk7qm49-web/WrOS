@@ -497,7 +497,7 @@ def build(args):
         closure = engine.parse_closure_manifest(manifest_bytes)
         check_firmware_files(staging, closure)
         release = (
-            f'Origin: {args.origin}\nLabel: WrOS NixOS updates\nSuite: {args.suite}\nCodename: nixos-26.05\n'
+            f'Origin: {args.origin}\nLabel: WrOS NixOS updates\nSuite: {args.suite}\nCodename: nixos-26.11\n'
             f'Date: {rfc2822(moment)}\nValid-Until: {rfc2822(until)}\nArchitectures: amd64\n'
             f'SHA256:\n {hashlib.sha256(manifest_bytes).hexdigest()} {len(manifest_bytes)} closure-manifest.json\n'
         )

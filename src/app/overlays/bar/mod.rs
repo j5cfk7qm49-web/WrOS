@@ -93,6 +93,22 @@ impl App {
         let rows = match title {
             Title::File => {
                 let mut rows = vec![];
+                #[cfg(target_os = "linux")]
+                if self.desk_view == DeskView::Read {
+                    rows.push(BarRow::new("Add an EPUB…", write_key("A"), Action::AddEpub));
+                    rows.push(BarRow::new("Review drops…", "", Action::ReviewDrops));
+                }
+                if matches!(
+                    self.desk_view,
+                    DeskView::Outline | DeskView::Read | DeskView::Study
+                ) || self.commonplace.side_visible
+                {
+                    rows.push(BarRow::new(
+                        "Export Commonplace…",
+                        "",
+                        Action::ExportCommonplace,
+                    ));
+                }
                 if !self.conflicts().is_empty() {
                     rows.push(BarRow::new("Settle conflicts…", "", Action::Conflicts));
                 }
@@ -100,7 +116,11 @@ impl App {
                     BarRow::new("New project…", "", Action::NewBook),
                     BarRow::new("Open another project…", "", Action::OpenBook),
                     BarRow::new("Export…", "", Action::Export),
-                    BarRow::new("Compile to Markdown", "", Action::Compile),
+                ]);
+                if self.desk_view != DeskView::Read {
+                    rows.push(BarRow::new("Compile to Markdown", "", Action::Compile));
+                }
+                rows.extend([
                     BarRow::new("Update the project map", "", Action::ProjectMap),
                     BarRow::new("Back up now", "", Action::BackUpNow),
                     BarRow::new("Writing sessions…", "", Action::Sessions),
@@ -114,19 +134,41 @@ impl App {
                         Action::MoveHistoryOut,
                     ));
                 }
-                rows.push(BarRow::new(
-                    "MLA 9 paper details…",
-                    "",
-                    Action::MlaPaperDetails,
-                ));
+                if self.desk_view != DeskView::Read {
+                    rows.push(BarRow::new(
+                        "MLA 9 paper details…",
+                        "",
+                        Action::MlaPaperDetails,
+                    ));
+                }
                 rows
             }
-            Title::Edit if self.desk_accepts_input() => vec![
-                BarRow::new("Undo", format!("{m}Z"), Action::Undo),
-                BarRow::new("Redo", format!("{m}Y"), Action::Redo),
-                BarRow::new("Paste", format!("{m}V"), Action::Paste),
-                BarRow::new("Search the whole project…", "", Action::FindInBook),
-            ],
+            Title::Edit if self.desk_accepts_input() => {
+                let mut rows = vec![
+                    BarRow::new("Undo", format!("{m}Z"), Action::Undo),
+                    BarRow::new("Redo", format!("{m}Y"), Action::Redo),
+                    BarRow::new("Paste", format!("{m}V"), Action::Paste),
+                    BarRow::new("Search the whole project…", "", Action::FindInBook),
+                ];
+                if self.outline_actions_available() {
+                    rows.extend(crate::app::outline::OutlineAction::ALL.into_iter().map(
+                        |action| BarRow::new(action.label(), action.key(), Action::Outline(action)),
+                    ));
+                    // The menu holds twelve rows, so the rest of these are in Ctrl-K.
+                    rows.extend(
+                        crate::app::outline::ConnectionAction::IN_MENU
+                            .into_iter()
+                            .map(|action| {
+                                BarRow::new(
+                                    action.label(),
+                                    action.key(),
+                                    Action::OutlineConnection(action),
+                                )
+                            }),
+                    );
+                }
+                rows
+            }
             Title::Edit => {
                 let mut rows = vec![
                     BarRow::new("Undo", format!("{m}Z"), Action::Undo)
@@ -175,8 +217,41 @@ impl App {
                     "",
                     Action::OutlineBeside,
                 )];
+                if !self.pair.open_choices(self.desk_view).is_empty() {
+                    rows.push(BarRow::new(
+                        Side::OpenView.label(),
+                        "›",
+                        Action::Side(Side::OpenView),
+                    ));
+                }
+                if !self.pair.arrange_choices().is_empty() {
+                    rows.push(BarRow::new(
+                        Side::ArrangeViews.label(),
+                        "›",
+                        Action::Side(Side::ArrangeViews),
+                    ));
+                    let (name, keys) = crate::app::pair::Command::Focus.text();
+                    rows.push(BarRow::new(
+                        name,
+                        keys,
+                        Action::DeskPair(crate::app::pair::Command::Focus),
+                    ));
+                }
+                #[cfg(target_os = "linux")]
+                if self.desk_view == DeskView::Read
+                    && (self.epub_book_open() || self.pdf_book_open())
+                {
+                    rows.push(
+                        BarRow::new("Quote into draft…", "q", Action::QuoteIntoDraft).dim_unless(
+                            self.epub_has_selection() || self.pdf_has_selection(),
+                            "Select words in the book first (v, then Shift+arrows).",
+                        ),
+                    );
+                }
                 if self.desk_view == DeskView::Write {
-                    if writing || self.focus_mode {
+                    if self.pair.mode == crate::app::pair::Mode::Solo
+                        && (writing || self.focus_mode)
+                    {
                         rows.push(BarRow::new(
                             if self.focus_mode {
                                 "Leave focus mode"
@@ -400,6 +475,24 @@ impl App {
         let m = self.mod_label();
         let writing = self.open.is_some();
         let rows = match side {
+            Side::OpenView => self
+                .pair
+                .open_choices(self.desk_view)
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
+            Side::ArrangeViews => self
+                .pair
+                .arrange_choices()
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
             Side::ThisProject => vec![
                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
@@ -484,6 +577,12 @@ impl App {
                 BarRow::new("Story Spark…", "", Action::StorySpark),
             ],
         };
+        debug_assert!(
+            rows.len() <= MAX_ROWS,
+            "{} submenu has {} rows (most {MAX_ROWS})",
+            side.label(),
+            rows.len()
+        );
         self.scope_rows(rows)
     }
 
@@ -500,6 +599,14 @@ impl App {
     /// Where `action` lives on the bar, as "Tools › Notes" (Find anything
     /// shows it, so searching teaches the menus).
     pub fn bar_path(&self, action: &Action) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if *action == Action::AddEpub || *action == Action::ReviewDrops {
+            return Some("File in read".into());
+        }
+        #[cfg(target_os = "linux")]
+        if *action == Action::QuoteIntoDraft {
+            return Some("View in read".into());
+        }
         for title in Title::ALL {
             for row in self.bar_rows(title) {
                 if row.action == *action {
@@ -531,12 +638,12 @@ impl App {
         self.observe_deck(grimoire_core::tutorial::Event::MenuBarOpened);
     }
 
-    /// Tools, with one of its side groups open beside it.
+    /// Open a menu with one of its side groups open beside it.
     pub fn open_side(&mut self, side: Side) {
-        let title = if side == Side::ThisProject {
-            Title::Book
-        } else {
-            Title::Tools
+        let title = match side {
+            Side::OpenView | Side::ArrangeViews => Title::View,
+            Side::ThisProject => Title::Book,
+            Side::Revision | Side::Notes | Side::Practice => Title::Tools,
         };
         let sel = self
             .bar_rows(title)
@@ -976,7 +1083,11 @@ fn hit(r: Rect, x: u16, y: u16) -> bool {
 /// The ground of the bars, in the same colour as the pane borders. None on the console,
 /// whose sixteen colours would turn it into a bright block.
 pub(crate) fn bar_band(t: &Theme, linux_console: bool) -> Option<Color> {
-    (!linux_console && matches!(t.border, Color::Rgb(..))).then_some(t.border)
+    if linux_console {
+        return None;
+    }
+    t.surface
+        .or_else(|| matches!(t.border, Color::Rgb(..)).then_some(t.border))
 }
 
 /// Lays `band` under every cell of `area` that has no ground of its own, so a lit title or a

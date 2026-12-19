@@ -86,6 +86,11 @@ See [scope and recovery](NATIVE_BACKUP.md).
 
 ## Readable Google Drive sync
 
+The separate **Add an EPUB…** picker makes a one-file copy on request. It lists
+the selected folder under `WrOS` using the linked account, verifies the copy
+against Drive's size and fingerprint, and stages at most 128 MiB. Local EPUB
+opens use the copy kept in Commonplace.
+
 `src/sync_service.rs` runs the unprivileged `wros-sync` helper at its compiled
 Nix store path, which uses the backup's rclone configuration (`lsjson --hash`,
 `copyto`, `moveto`, `cat`, `rcat`) against the `WrOS/` folder

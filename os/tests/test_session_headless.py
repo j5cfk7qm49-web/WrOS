@@ -1,7 +1,8 @@
-"""The session launcher with real sway and foot, on wlroots' headless backend.
+"""The session launcher with real sway on wlroots' headless backend.
 
-Skipped unless sway and foot are installed. With WROS_HEADLESS_GRIMOIRE set to a built grimoire,
-the real app runs in foot too and must report its first screen. Needs a writable /dev/shm.
+Skipped unless sway and foot (used as a headless Wayland stand-in client) are installed.
+With WROS_HEADLESS_GRIMOIRE set to a built grimoire, the real app runs in the stand-in client
+and must report its first screen. Needs a writable /dev/shm.
 """
 import importlib.machinery
 import json
@@ -29,16 +30,17 @@ class HeadlessSession(unittest.TestCase):
         self.home, self.run = self.temp / 'home', self.temp / 'run'
         self.run.mkdir(mode=0o700)
         (self.home / '.config/wros').mkdir(parents=True)
-        (self.home / '.config/wros/session.json').write_text('{"session": "graphical", "backend": "foot"}')
+        (self.home / '.config/wros/session.json').write_text('{"session": "graphical"}')
         self.keyboard = self.temp / 'keyboard.json'
         self.keyboard.write_text('{"version": 1, "layout": "colemak", "generation": "test"}')
-        self.saved = (session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT)
+        self.saved = (session.SWAY, session.SWAY_WRITING_CONFIG)
         self.addCleanup(self.restore)
-        session.SWAY, session.FOOT = shutil.which('sway'), shutil.which('foot')
+        session.SWAY = shutil.which('sway')
+        self.foot = shutil.which('foot')
         session.SWAY_WRITING_CONFIG = str(self.temp / 'sway.conf')
 
     def restore(self):
-        session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT = self.saved
+        session.SWAY, session.SWAY_WRITING_CONFIG = self.saved
 
     def script(self, name, body):
         path = self.temp / name
@@ -47,9 +49,8 @@ class HeadlessSession(unittest.TestCase):
         return str(path)
 
     def start(self, app):
-        foot_config = ROOT / 'os/config/foot.ini'
         Path(session.SWAY_WRITING_CONFIG).write_text(
-            f'xwayland disable\nexec "{session.FOOT} --config={foot_config} -- {app}; swaymsg exit"\n')
+            f'xwayland disable\nexec "{self.foot} -- {app}; swaymsg exit"\n')
         # The caller's PATH after Debian's, and its font configuration: on NixOS (the Nix check)
         # the tools and fonts live in the store.
         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin:' + os.environ.get('PATH', ''),
@@ -71,11 +72,19 @@ class HeadlessSession(unittest.TestCase):
     def failures(self):
         return json.loads((self.home / '.local/state/wros/session.json').read_text())['failures']
 
-    def test_an_app_that_draws_runs_in_foot_with_the_writers_layout(self):
+    def test_an_app_that_draws_starts_wayland_with_the_writers_layout(self):
         seen = self.temp / 'seen'
         app = self.script('app', f'touch "$WROS_READY_FILE"\necho "$TERM $XKB_DEFAULT_VARIANT $WROS_SESSION" > {seen}\n')
         self.assertEqual(self.start(app), 0)
-        self.assertEqual(seen.read_text().split(), ['foot', 'colemak', 'foot'])
+        self.assertEqual(seen.read_text().split(), ['foot', 'colemak', 'wayland'])
+        self.assertEqual(self.failures(), 0)
+
+    def test_a_saved_foot_session_starts_the_graphical_desk(self):
+        (self.home / '.config/wros/session.json').write_text('{"session": "graphical", "backend": "foot"}')
+        seen = self.temp / 'seen'
+        app = self.script('app', f'touch "$WROS_READY_FILE"\necho "$WROS_SESSION" > {seen}\n')
+        self.assertEqual(self.start(app), 0)
+        self.assertEqual(seen.read_text().strip(), 'wayland')
         self.assertEqual(self.failures(), 0)
 
     def test_an_app_that_never_draws_falls_back_to_the_console(self):

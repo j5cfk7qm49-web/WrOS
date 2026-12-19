@@ -30,6 +30,10 @@ pub mod webpage;
 #[cfg_attr(not(test), allow(dead_code))]
 mod search;
 
+// PDF and audio import review and explicit catalogue lookup (pdf-metadata review).
+#[cfg(target_os = "linux")]
+pub mod review;
+
 #[allow(unused_imports)]
 pub use fetch::{Fetch, OFFLINE, default_fetch};
 #[allow(unused_imports)]

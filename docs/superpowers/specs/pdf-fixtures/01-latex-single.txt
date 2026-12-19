@@ -1,0 +1,8 @@
+Offline Reading Notes
+
+A careful reader at a quiet café reviews a short résumé for an über-compact device while a niño sketches nearby. Efficient offline workflows keep different profiles unified without sacrificing clarity.1
+
+In practice, reliable internationalization and microtypography depend on predictable hyphenation across narrow columns, so the extractor must handle broken words cleanly.2
+
+1 First footnote: all glyphs come from Latin Modern.
+2 Second footnote: verify both footnote markers and body text.

@@ -1,22 +1,33 @@
-//! Online update progress and timing for the system activity line.
+//! Update progress and timing for the system activity line.
 use serde::Deserialize;
 
-/// How far the update engine's download got (#167), from the progress file it keeps in the
-/// root-owned online cache while it downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Step {
+    Download,
+    Verify,
+    Unpack,
+    Firmware,
+    Boot,
+}
+
+/// A brief progress record from the update engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchProgress {
-    pub verifying: bool,
-    pub version: String,
-    pub done: u64,
-    pub total: u64,
+    step: Step,
+    version: String,
+    done: u64,
+    total: u64,
 }
 
 pub const FETCH_PROGRESS_PATH: &str = "/var/cache/wros-update/online/progress.json";
+pub const STAGE_PROGRESS_PATH: &str = "/var/lib/wros-update/public/stage-progress.json";
+pub const APPLY_PROGRESS_PATH: &str = "/var/lib/wros-update/public/apply-progress.json";
 
 impl FetchProgress {
     #[must_use]
-    pub fn read() -> Option<Self> {
-        let file = std::fs::File::open(FETCH_PROGRESS_PATH).ok()?;
+    pub fn read(path: &str) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
         let mut text = String::new();
         std::io::Read::read_to_string(&mut std::io::Read::take(file, 4096), &mut text).ok()?;
         Self::parse(&text)
@@ -27,46 +38,49 @@ impl FetchProgress {
     pub fn parse(text: &str) -> Option<Self> {
         #[derive(Deserialize)]
         struct Record {
-            step: String,
+            step: Step,
             version: String,
             done: u64,
             total: u64,
         }
         let record: Record = serde_json::from_str(text).ok()?;
-        let verifying = match record.step.as_str() {
-            "download" => false,
-            "verify" => true,
-            _ => return None,
-        };
-        let version_ok = !record.version.is_empty()
+        let version_ok = (record.step != Step::Download || !record.version.is_empty())
             && record.version.len() <= 40
             && record
                 .version
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || ".~-+_".contains(c));
         (version_ok && record.done <= record.total).then_some(Self {
-            verifying,
+            step: record.step,
             version: record.version,
             done: record.done,
             total: record.total,
         })
     }
 
-    /// "Downloading WrOS 0.1.0~rc20: 34 of 72 MB" or "Checking the downloaded WrOS 0.1.0~rc20…".
     pub fn line(&self) -> String {
-        if self.verifying {
-            return format!(
-                "Checking the signatures of the downloaded WrOS {}…",
-                self.version
-            );
+        match self.step {
+            Step::Download => {
+                const MB: u64 = 1_000_000;
+                let percent = (100 * u128::from(self.done))
+                    .checked_div(u128::from(self.total))
+                    .unwrap_or(100);
+                format!(
+                    "Downloading WrOS {}: {} of {} MB ({percent}%)",
+                    self.version,
+                    if self.done == self.total {
+                        self.done.div_ceil(MB)
+                    } else {
+                        self.done / MB
+                    },
+                    self.total.div_ceil(MB)
+                )
+            }
+            Step::Verify => "Checking the WrOS update…".into(),
+            Step::Unpack => "Unpacking the update into the system store…".into(),
+            Step::Firmware => "Preparing firmware for this laptop…".into(),
+            Step::Boot => "Setting up the boot entry…".into(),
         }
-        const MB: u64 = 1_000_000;
-        format!(
-            "Downloading WrOS {}: {} of {} MB",
-            self.version,
-            self.done / MB,
-            self.total.div_ceil(MB)
-        )
     }
 }
 
@@ -90,11 +104,19 @@ mod progress_tests {
             r#"{"step":"download","version":"0.1.0~rc20","done":1500000,"total":72400000}"#,
         )
         .unwrap();
-        assert_eq!(good.line(), "Downloading WrOS 0.1.0~rc20: 1 of 73 MB");
+        assert_eq!(good.line(), "Downloading WrOS 0.1.0~rc20: 1 of 73 MB (2%)");
         let verify =
             FetchProgress::parse(r#"{"step":"verify","version":"0.1.0~rc20","done":5,"total":5}"#)
                 .unwrap();
-        assert!(verify.line().starts_with("Checking the signatures"));
+        assert_eq!(verify.line(), "Checking the WrOS update…");
+        for (step, label) in [
+            ("unpack", "Unpacking the update into the system store…"),
+            ("firmware", "Preparing firmware for this laptop…"),
+            ("boot", "Setting up the boot entry…"),
+        ] {
+            let record = format!(r#"{{"step":"{step}","version":"","done":0,"total":0}}"#);
+            assert_eq!(FetchProgress::parse(&record).unwrap().line(), label);
+        }
         for bad in [
             r#"{"step":"download","version":"0.1.0~rc20","done":9,"total":5}"#,
             r#"{"step":"other","version":"0.1.0~rc20","done":1,"total":5}"#,

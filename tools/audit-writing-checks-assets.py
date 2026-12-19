@@ -41,7 +41,7 @@ def main():
     model = json.loads((ROOT/'docs/model-licenses.json').read_text())
     assert model['schema_version'] == 1 and not model['default_enabled']
     assert model['independent_legal_clearance'] is False and model['distribution_ready'] is False
-    assert model['runtime'] == 'harper-core-2.13.0/brill-2.13.0/pos-2.13.0'
+    assert model['runtime'] == 'harper-core-3.2.0/brill-3.2.0/pos-3.2.0'
     expected = {
         ('harper-core', name) for name in ['dictionary.dict', 'annotations.json',
          'proper_noun_rules.json', 'irregular_nouns.json', 'irregular_verbs.json']

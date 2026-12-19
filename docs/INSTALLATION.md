@@ -2,7 +2,7 @@
 
 ## Install on an intended target
 
-From 0.1.0~rc14 WrOS is built on NixOS 26.05, for UEFI amd64 with Secure Boot disabled. Check
+WrOS rc36 is built on NixOS 26.11, for UEFI amd64 with Secure Boot disabled. Check
 the ISO against the SHA-256 published with the release, and write it to a USB stick (it is a
 hybrid image: write the whole file to the whole stick). Rufus's **DD image mode** or balenaEtcher
 does that; from rc16 Rufus's default "ISO image mode" (a FAT32 copy of the files) also works.

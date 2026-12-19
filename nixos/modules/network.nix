@@ -2,6 +2,9 @@
 {
   networking.useDHCP = false;
 
+  # Keep the 26.05 filtering policy when nixpkgs defaults to loose checking.
+  networking.firewall.checkReversePath = "strict";
+
   # Appliance uses Wi-Fi and Ethernet only; disable ModemManager/libqmi cellular modem support (S1)
   networking.modemmanager.enable = false;
 

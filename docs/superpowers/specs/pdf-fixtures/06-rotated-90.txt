@@ -1,0 +1,5 @@
+Rotated Landscape Page
+
+This single page is rotated ninety degrees clockwise using the PDF page rotation entry. Ordinary English sentences should still extract in normal left-to-right reading order with accurate bounding boxes.
+
+The second paragraph verifies that line breaks and word spacing remain intact after rotation.

@@ -2,13 +2,15 @@
 
 ## Scope and disclosure
 
-The **Writing checks** menu/palette action opens a static reader for the focused original editor. Harper 2.13.0, Brill 2.13.0 and POS utilities 2.13.0 are exactly pinned. This version includes a bundled POS tagger and **neural chunker**; it is not advertised as a non-AI engine. Ordinary Spellbook spelling, editing, saving, Story Spark and the rest of the workspace remain independent. No grammar runtime model download, remote analysis, account, telemetry or manuscript transmission is used.
+The **Writing checks** menu/palette action opens a static reader for the focused original editor. Harper, Brill and POS utilities are pinned to 3.2.0. The local grammar engine includes a bundled POS tagger and **neural chunker**. Ordinary Spellbook spelling, editing, saving, Story Spark and the rest of the workspace remain independent. Grammar checks run on the laptop without model downloads, remote analysis, accounts, telemetry or manuscript transmission.
 
 This is the common source-map/worker/Harper slice, **not** completed Nabokov/proselint, WordNet, author voice, ranked revision dashboard, M8–M10 or a production OS. Findings are fallible review suggestions, not a literary-quality score.
 
 ## Permission and controls
 
 Opening the reader does not initialize an analyzer or grant consent.
+
+The move from Harper 2.13 to 3.2 requires fresh permission for live checks in each project. Project and personal mutes for rules that still exist carry over.
 
 - `r`, then an explicit `y` after the disclosure: run once. New permission lasts only for this process. No project/personal file is created by once-only analysis. A previously granted personal permission for this exact runtime permits subsequent explicitly requested once-only runs without another disclosure.
 - `l`, disclosure, `y`: separately guarded personal and project writes enable live checks. A matching runtime **and canonical-project-location/runtime hash** in the personal profile, plus project consent, are required on a new process. Copying a consented project to a new path cannot enable live analysis, even in an already-consented profile. Moving a project requires re-enrollment. This reference is not authentication against someone able to modify the personal profile or reuse an already-authorized directory.

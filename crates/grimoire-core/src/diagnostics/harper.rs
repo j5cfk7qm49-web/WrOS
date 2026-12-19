@@ -1,6 +1,6 @@
 //! Pinned Harper adapter. All work is local and opt-in at the controller.
 //!
-//! Harper 2.13 unconditionally uses harper-brill's bundled tagger and neural
+//! Harper 3.2 unconditionally uses harper-brill's bundled tagger and neural
 //! chunker when Document is parsed. This is NOT advertised as a non-AI engine.
 //! No remote service, model download, spell replacement or automatic edit.
 use super::*;
@@ -13,6 +13,34 @@ use harper_core::{
 use std::time::Instant;
 
 pub const MAX_HARPER_BYTES: usize = 65_536;
+/// Previous pinned Harper version whose muted rules carry over into `HARPER_VERSION`.
+pub const HARPER_PREVIOUS_VERSION: &str = "2.13.0";
+/// Rule renames between harper-core 2.13.0 and 3.2.0.
+/// Source: `harper-core-2.13.0/src/linting/weir_rules/NobelPeacePrize.weir`
+/// was replaced by `harper-core-3.2.0/src/linting/nobel_noble.rs` (`NobelNoble`).
+const HARPER_2_13_RENAMES: &[(&str, &str)] = &[("NobelPeacePrize", "NobelNoble")];
+
+/// Resolve a stored `harper-core` muted-rule key to its active 3.2.0 rule name.
+///
+/// Rules muted under `2.13.0` carry over without rewriting stored JSON so rolling
+/// back to rc35 still sees its original `2.13.0` records unchanged.
+pub fn active_harper_rule(key: &RuleKey) -> Option<&str> {
+    if key.engine != "harper-core" {
+        return None;
+    }
+    if key.version == HARPER_VERSION {
+        return Some(key.rule.as_str());
+    }
+    if key.version == HARPER_PREVIOUS_VERSION {
+        return Some(
+            HARPER_2_13_RENAMES
+                .iter()
+                .find_map(|&(old, new)| (old == key.rule).then_some(new))
+                .unwrap_or(key.rule.as_str()),
+        );
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportStatus {
@@ -105,8 +133,10 @@ impl HarperEngine {
         // Native Spellbook retains ownership of spelling/dictionaries.
         loaded.group.config.set_rule_enabled("SpellCheck", false);
         for key in &report.options.disabled_rules {
-            if key.engine == "harper-core" && key.version == HARPER_VERSION {
-                loaded.group.config.set_rule_enabled(&key.rule, false);
+            if let Some(rule) = active_harper_rule(key)
+                && loaded.group.config.has_rule(rule)
+            {
+                loaded.group.config.set_rule_enabled(rule, false);
             }
         }
         let document = Document::new(

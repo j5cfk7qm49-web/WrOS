@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:font-face-decls>
+    <style:font-face style:name="Noto Sans CJK TC" svg:font-family="&apos;Noto Sans CJK TC&apos;"/>
+  </office:font-face-decls>
+  <office:automatic-styles>
+    <style:page-layout style:name="pm1">
+      <style:page-layout-properties fo:page-width="14.8cm" fo:page-height="21cm"
+        fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2cm" fo:margin-right="2cm"
+        style:writing-mode="tb-rl"/>
+    </style:page-layout>
+    <style:style style:name="VertP" style:family="paragraph">
+      <style:paragraph-properties style:writing-mode="tb-rl" fo:margin-left="0.6cm"/>
+      <style:text-properties style:font-name="Noto Sans CJK TC" style:font-name-asian="Noto Sans CJK TC"
+        fo:font-size="14pt" style:font-size-asian="14pt" fo:language="zh" fo:country="TW"
+        style:language-asian="zh" style:country-asian="TW"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:master-styles>
+    <style:master-page style:name="Standard" style:page-layout-name="pm1"/>
+  </office:master-styles>
+  <office:body>
+    <office:text>
+      <text:p text:style-name="VertP">直排繁體中文測試文件。</text:p>
+      <text:p text:style-name="VertP">閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。</text:p>
+      <text:p text:style-name="VertP">第三欄文字確認引擎不會橫向拼接不同直行。</text:p>
+    </office:text>
+  </office:body>
+</office:document>

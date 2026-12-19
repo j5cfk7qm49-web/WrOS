@@ -354,6 +354,23 @@ pub enum SprintStatus {
     Completed,
     Stopped,
 }
+/// What a measured sprint reads at a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// A complete lifetime reading.
+    Complete(i128),
+    /// Recorded history is only temporarily unavailable, such as while ledger
+    /// maintenance can't finish. Nothing was lost, so the sprint keeps its last
+    /// complete baseline and the next complete reading counts everything since.
+    Held,
+    /// Measurements were lost: the sprint can no longer complete on them.
+    Lost,
+}
+impl From<Option<i128>> for Reading {
+    fn from(reading: Option<i128>) -> Self {
+        reading.map_or(Reading::Lost, Reading::Complete)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sprint {
@@ -449,6 +466,12 @@ impl Sprint {
                 })
     }
     pub fn advance(&mut self, now: &accounting::Moment, reading: Option<i128>) -> bool {
+        self.advance_reading(now, reading.into())
+    }
+    /// Like `advance`, but a `Reading::Held` keeps the baseline and doesn't
+    /// mark the sprint incomplete: running time still counts, and a measured
+    /// sprint waits for the next complete reading to count its progress.
+    pub fn advance_reading(&mut self, now: &accounting::Moment, reading: Reading) -> bool {
         if let Some(b) = &mut self.break_timer {
             if b.advance(now, None)
                 && let Some(finished) = self.break_timer.take()
@@ -472,16 +495,23 @@ impl Sprint {
             return false;
         };
         self.elapsed_ms = self.elapsed_ms.saturating_add(delta);
-        if reading.is_none() {
-            self.metrics_incomplete = true;
+        let held = reading == Reading::Held;
+        let reading = match reading {
+            Reading::Complete(r) => Some(r),
+            Reading::Held | Reading::Lost => None,
+        };
+        if !held {
+            if reading.is_none() {
+                self.metrics_incomplete = true;
+            }
+            let progress = self.progress.saturating_add(
+                reading
+                    .zip(self.segment_start)
+                    .map_or(0, |(a, b)| a.saturating_sub(b)),
+            );
+            self.segment_start = reading;
+            self.progress = progress;
         }
-        let progress = self.progress.saturating_add(
-            reading
-                .zip(self.segment_start)
-                .map_or(0, |(a, b)| a.saturating_sub(b)),
-        );
-        self.segment_start = reading;
-        self.progress = progress;
         self.last_checkpoint = now.stamp();
         let done = match self.kind {
             SprintKind::Break | SprintKind::Timed | SprintKind::NoEditing => {
@@ -500,7 +530,11 @@ impl Sprint {
         done
     }
     pub fn pause(&mut self, now: &accounting::Moment, reading: Option<i128>) {
-        self.advance(now, reading);
+        self.pause_reading(now, reading.into());
+    }
+    /// `pause` with a `Reading`, so a held reading keeps the baseline.
+    pub fn pause_reading(&mut self, now: &accounting::Moment, reading: Reading) {
+        self.advance_reading(now, reading);
         if let Some(b) = &mut self.break_timer {
             b.pause(now, None);
         }
@@ -536,6 +570,17 @@ impl Sprint {
         reading: Option<i128>,
         minutes: u64,
     ) -> Result<()> {
+        self.start_break_reading(id, now, reading.into(), minutes)
+    }
+    /// `start_break` with a `Reading`, so history that's only catching up
+    /// pauses the work sprint without counting as lost.
+    pub fn start_break_reading(
+        &mut self,
+        id: u64,
+        now: &accounting::Moment,
+        reading: Reading,
+        minutes: u64,
+    ) -> Result<()> {
         if self.kind == SprintKind::Break
             || self.break_timer.is_some()
             || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
@@ -547,7 +592,7 @@ impl Sprint {
                 "finish/skip the existing break; optional breaks are 1–120 minutes, max 64 retained per sprint"
             );
         }
-        self.pause(now, reading);
+        self.pause_reading(now, reading);
         if self.status == SprintStatus::Completed {
             bail!("sprint completed before break; start a standalone break instead");
         }
@@ -575,7 +620,11 @@ impl Sprint {
         Ok(())
     }
     pub fn stop(&mut self, now: &accounting::Moment, reading: Option<i128>) {
-        self.pause(now, reading);
+        self.stop_reading(now, reading.into());
+    }
+    /// `stop` with a `Reading`.
+    pub fn stop_reading(&mut self, now: &accounting::Moment, reading: Reading) {
+        self.pause_reading(now, reading);
         if self.break_timer.is_some() {
             let _ = self.skip_break(now);
         }
@@ -697,8 +746,6 @@ impl Validate for Settings {
             || self.next_id == 0
             || self.goals.len() > 64
             || self.awards.len() > 512
-            || self.sprint_history.len() > 128
-            || self.schedule_history.len() > 120
         {
             bail!("unknown/invalid productivity settings; preserved");
         }
@@ -770,7 +817,17 @@ impl Validate for Settings {
         Ok(())
     }
 }
+pub const SETTINGS_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
+
 impl Settings {
+    pub fn load(root: &std::path::Path) -> Result<crate::statefile::Store<Self>> {
+        crate::statefile::Store::load_with_limit(
+            root,
+            std::path::Path::new(".grimoire/writingdeck/productivity.json"),
+            Self::default(),
+            SETTINGS_MAX_BYTES,
+        )
+    }
     pub fn allocate(&mut self) -> Result<u64> {
         let id = self.next_id;
         self.next_id = self
@@ -1212,6 +1269,27 @@ mod tests {
         assert!(s.effective_paused());
     }
     #[test]
+    fn r264f3_a_held_reading_keeps_the_baseline_and_the_sprint_can_still_finish() {
+        let mut s = Sprint::new(1, SprintKind::Words, 5, &now(0), Some(100), false).unwrap();
+        assert!(!s.advance_reading(&now(100), Reading::Held));
+        assert!(!s.metrics_incomplete, "a held reading loses nothing");
+        assert_eq!(s.segment_start, Some(100), "the last baseline stays");
+        assert_eq!(s.elapsed_ms, 100, "running time still counts");
+        assert!(s.advance_reading(&now(300), Reading::Complete(105)));
+        assert_eq!(s.progress, 5, "everything since the baseline counts");
+        assert_eq!(s.status, SprintStatus::Completed);
+        // Pausing while history is held doesn't mark the sprint incomplete.
+        let mut s = Sprint::new(3, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
+        s.pause_reading(&now(100), Reading::Held);
+        assert!(!s.metrics_incomplete);
+        assert_eq!(s.status, SprintStatus::Paused);
+        // Lost measurements still end it.
+        let mut s = Sprint::new(2, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
+        s.advance_reading(&now(100), Reading::Lost);
+        assert!(!s.advance(&now(200), Some(10)));
+        assert!(s.metrics_incomplete);
+    }
+    #[test]
     fn incomplete_word_measurement_cannot_complete_a_word_sprint() {
         let mut s = Sprint::new(1, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
         s.advance(&now(100), None);
@@ -1300,5 +1378,65 @@ mod tests {
         }
         s.awards[0].source = Some("manuscript/chapter/scene.md".into());
         s.validate().unwrap();
+    }
+    #[test]
+    fn settings_allow_past_128_sprints_and_120_calendars_up_to_64_mib() {
+        let root = std::env::temp_dir().join(format!(
+            "grimoire-prod-settings-64mib-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut store = Settings::load(&root).unwrap();
+        store
+            .update(|s| {
+                for _ in 0..129 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                for _ in 0..121 {
+                    s.schedule_history.push(Schedule::november(2026)?);
+                }
+                Ok(())
+            })
+            .expect("settings should accept more than 128 sprints and 120 calendars");
+
+        // Grow past 1 MiB and verify another save still works.
+        store
+            .update(|s| {
+                for _ in 0..2_500 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                Ok(())
+            })
+            .expect("settings store should accept saves past 1 MiB");
+
+        let path = root.join(".grimoire/writingdeck/productivity.json");
+        assert!(std::fs::metadata(&path).unwrap().len() as usize > crate::statefile::MAX_BYTES);
+        let reloaded = Settings::load(&root).unwrap();
+        assert_eq!(reloaded.value.sprint_history.len(), 2_629);
+        assert_eq!(reloaded.value.schedule_history.len(), 121);
+
+        let oversize = vec![b'x'; SETTINGS_MAX_BYTES + 1];
+        std::fs::write(&path, &oversize).unwrap();
+        let err = Settings::load(&root)
+            .err()
+            .expect("settings file over 64 MiB must be refused");
+        assert!(
+            err.to_string().contains("64 MiB"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len() as usize,
+            oversize.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

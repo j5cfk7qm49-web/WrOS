@@ -404,6 +404,9 @@ impl App {
         };
         // A new scene is empty. Its prompt lives once in a separate saved note.
         if kind == ExportKind::Scene {
+            self.spark
+                .engine()?
+                .preflight_export(&[(ExportKind::Save, None), (ExportKind::Scene, None)])?;
             self.spark.engine()?.export(ExportKind::Save, None)?;
         }
         let result = (|| -> Result<PathBuf> {
@@ -754,9 +757,10 @@ impl App {
                     Key::Char('v') => self.spark_page(Page::Provenance, 0),
                     Key::Char('u') => {
                         if self.spark.engine.as_ref().is_some_and(|e| e.store.exists())
-                            && grimoire_core::statefile::read(
+                            && grimoire_core::statefile::read_with_limit(
                                 &self.project.root,
                                 Path::new(".grimoire/writingdeck/spark/state.json"),
+                                grimoire_core::spark::SPARK_MAX_BYTES,
                             )?
                             .is_none()
                         {

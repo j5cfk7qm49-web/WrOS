@@ -19,6 +19,9 @@ The same choices are in *Settings › Music*, and *Music source* in the menu pic
 | Spotify | Not available on WrOS yet. Spotify no longer lets players like WrOS's unlock its music for newer accounts. Spotify's own player is planned for a later update. Elsewhere, Grimoire controls the Spotify desktop app while it runs. |
 
 The YouTube Music player isn't an official app. A change on YouTube's side can stop it working until a WrOS update fixes it.
+WrOS rc36 carries a playback fix for one of those changes.
+
+Jellyfin and Plex download each song into temporary space before playing it. If a song is larger than the cache budget or temporary disk space runs low, the requested song cannot play; if a song is already playing and has not ended, it keeps going. When that happens as a song ends, WrOS waits 30 seconds before trying the next one on its own. You can still pick another song yourself right away.
 
 From a terminal, `grimoire music-setup <source>` configures a music source. If YouTube Music stops answering after an update (it asks to be paired again now and then), `grimoire music-auth` pairs it again without setting anything else up.
 
@@ -42,7 +45,7 @@ Beside the time it shows `↻` for repeat, `↻1` for repeat one, `⇄` for shuf
 
 ## The player
 
-`F7` (or **Open player** in the Music view) opens the player: what's playing with a progress bar, then three lists that `Tab` switches between.
+`F7` (or **Open player** in the Music view) opens the player: what's playing with a progress bar (times rounded to the nearest second), then three lists that `Tab` switches between.
 
 - **Queue**: everything queued. `Enter` jumps to a song.
 - **Playlists**: your album folders (Music files) or your playlists. `Enter` plays one; `a` queues it after the current song. `/` searches albums and playlists; `Esc` brings yours back.

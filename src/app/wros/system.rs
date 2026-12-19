@@ -6,25 +6,28 @@ use std::time::{Duration, Instant};
 use wros_sys::{Backend, PowerAction, Reply, Request, Snapshot};
 
 pub(crate) enum Activity {
-    FetchOnlineUpdate,
+    Update { path: &'static str, label: String },
     Other(String),
 }
 
 impl From<&Request> for Activity {
     fn from(request: &Request) -> Self {
-        match request {
-            Request::FetchOnlineUpdate => Self::FetchOnlineUpdate,
-            // Keep the activity text without holding on to the request's secrets.
-            other => Self::Other(other.activity()),
-        }
+        // Keep the activity text without holding on to the request's secrets.
+        let label = request.activity();
+        let path = match request {
+            Request::FetchOnlineUpdate => wros_sys::FETCH_PROGRESS_PATH,
+            Request::StageUpdates { .. } => wros_sys::STAGE_PROGRESS_PATH,
+            Request::ApplyStagedUpdate => wros_sys::APPLY_PROGRESS_PATH,
+            _ => return Self::Other(label),
+        };
+        Self::Update { path, label }
     }
 }
 
 impl Activity {
     fn label(&self) -> String {
         match self {
-            Self::FetchOnlineUpdate => Request::FetchOnlineUpdate.activity(),
-            Self::Other(label) => label.clone(),
+            Self::Update { label, .. } | Self::Other(label) => label.clone(),
         }
     }
 }
@@ -89,14 +92,12 @@ impl Deck {
             None => what,
         }
     }
-    /// While an online update downloads, read the engine's progress about once a second.
+    /// While an update request runs, read the engine's progress about once a second.
     fn tick_fetch_progress(&mut self) {
-        let fetching = self.busy
-            && self
-                .running
-                .as_ref()
-                .is_some_and(|(what, _)| matches!(what, Activity::FetchOnlineUpdate));
-        if !fetching
+        let Some((Activity::Update { path, .. }, _)) = &self.running else {
+            return;
+        };
+        if !self.busy
             || self
                 .fetch_read
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
@@ -104,7 +105,7 @@ impl Deck {
             return;
         }
         self.fetch_read = Some(std::time::Instant::now());
-        self.fetch_progress = wros_sys::FetchProgress::read();
+        self.fetch_progress = wros_sys::FetchProgress::read(path);
     }
 
     #[expect(

@@ -134,7 +134,7 @@ pkgs.testers.runNixOSTest {
         # Greeter picks up the published config and applies it to its own sway via swaymsg.
         _, get_inputs = greeter_sway()
         wayland.wait_until_succeeds(
-            f"inputs=$({get_inputs}) && ! printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$({get_inputs}) && ! printf '%s' \"$inputs\" | grep -i colemak >/dev/null",
             timeout=15,
         )
         # Wait past the 15-second safety timer and confirm revert to Colemak via successful IPC.
@@ -143,7 +143,7 @@ pkgs.testers.runNixOSTest {
             timeout=30,
         )
         wayland.wait_until_succeeds(
-            f"inputs=$({get_inputs}) && printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$({get_inputs}) && printf '%s' \"$inputs\" | grep -i colemak >/dev/null",
             timeout=15,
         )
 

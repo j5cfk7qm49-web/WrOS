@@ -14,6 +14,7 @@
 //! On disk they are kept exactly as typed.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkKind {
@@ -125,52 +126,82 @@ pub fn count_words(text: &str) -> usize {
 /// with it (and one blank line beside it, so no empty paragraph is left), and
 /// the gap a note leaves mid-sentence is closed to one space.
 pub fn strip_notes(text: &str) -> Cow<'_, str> {
+    strip_notes_with_seams(text, |_, _, _| {})
+}
+
+/// Also report the source piece directly before each removed note and the
+/// piece's end in the output, after trimming and dropping private lines.
+pub(crate) fn strip_notes_with_seams(
+    text: &str,
+    mut seam: impl FnMut(Range<usize>, Range<usize>, usize),
+) -> Cow<'_, str> {
     let notes = note_ranges(text);
     if notes.is_empty() {
         return Cow::Borrowed(text);
     }
-    // Rebuild line by line, knowing for each line whether a note touched it.
-    let mut lines: Vec<Option<String>> = Vec::new();
+    let mut public = String::new();
+    let mut first_line = true;
+    let mut last_blank = true;
+    let mut dropped = false;
+    let mut notes = notes.into_iter().peekable();
+    let mut seams = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
         let end = start + line.len();
+        while notes.next_if(|&(_, b)| b <= start).is_some() {}
         let mut out = String::new();
         let mut touched = false;
         let mut pos = start;
-        for &(a, b) in &notes {
-            if b <= start || a >= end {
-                continue;
-            }
+        while let Some(&(a, b)) = notes.peek().filter(|&&(a, _)| a < end) {
             touched = true;
-            let (a, b) = (a.max(start), b.min(end));
             if a > pos {
-                join(&mut out, &text[pos..a]);
+                let skipped = join(&mut out, &text[pos..a]);
+                seams.push((pos + skipped..a, a..b, out.len()));
             }
-            pos = pos.max(b);
+            pos = b.min(end);
+            if b > end {
+                break;
+            }
+            notes.next();
         }
-        if pos < end {
+        let kept = if touched {
             join(&mut out, &text[pos..end]);
-        }
-        if touched {
-            let kept = out.trim_end().to_string();
-            lines.push((!kept.trim().is_empty()).then_some(kept));
+            out.trim_end()
         } else {
-            lines.push(Some(line.to_string()));
+            line
+        };
+        let blank = kept.trim().is_empty();
+        if touched && blank {
+            dropped = true;
+        } else if !(dropped && blank && last_blank) {
+            if !first_line {
+                public.push('\n');
+            }
+            for (piece, note, end) in seams.drain(..) {
+                if end <= kept.len() {
+                    seam(piece, note, public.len() + end);
+                }
+            }
+            public.push_str(kept);
+            first_line = false;
+            last_blank = blank;
+            dropped &= blank;
         }
+        seams.clear();
         start = end + 1;
     }
-    Cow::Owned(assemble(lines))
+    Cow::Owned(public)
 }
 
 /// Append `piece` after a removed note, keeping a single space at the seam.
-fn join(out: &mut String, piece: &str) {
-    if out.is_empty() {
-        out.push_str(piece);
-    } else if out.ends_with(' ') && piece.starts_with(' ') {
-        out.push_str(piece.trim_start_matches(' '));
+fn join(out: &mut String, piece: &str) -> usize {
+    let kept = if out.ends_with(' ') {
+        piece.trim_start_matches(' ')
     } else {
-        out.push_str(piece);
-    }
+        piece
+    };
+    out.push_str(kept);
+    piece.len() - kept.len()
 }
 
 /// Lines back into text; `None` is a line that held only a note, dropped with

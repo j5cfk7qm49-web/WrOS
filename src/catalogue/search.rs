@@ -299,7 +299,19 @@ impl Line {
             ],
             Query::Isbn(isbn) => [Queued(Job::Isbn(isbn.clone())), Unused, Unused],
             Query::Doi(doi) => [Unused, Queued(Job::Doi(doi.clone())), Unused],
-            Query::Address(url) => [Unused, Unused, Queued(Job::Page(url.clone()))],
+            Query::Address(url) => {
+                if query::address_has_userinfo(url) {
+                    [
+                        Unused,
+                        Unused,
+                        LineRequest::Finished(Err(SearchStatus::Error(
+                            "Remove credentials from the address before fetching".into(),
+                        ))),
+                    ]
+                } else {
+                    [Unused, Unused, Queued(Job::Page(url.clone()))]
+                }
+            }
         };
         if let Some(cached) = cached {
             for (request, hits) in self.requests.iter_mut().zip(&cached.hits) {
@@ -780,5 +792,45 @@ mod tests {
         assert_eq!(editions[1].record["title"], "Dune, second edition");
         search.close_editions();
         assert!(search.editions().is_none());
+    }
+
+    #[test]
+    fn nrev_141_011_userinfo_doi_url_is_not_sent_on_pause_or_submit_and_rejected_by_review() {
+        let secret_url = "https://user:private@doi.org/10.1000/example";
+        let fetch = Arc::new(FixtureFetch::new());
+        let mut search = Search::new(fetch.clone(), true);
+        let t = Instant::now();
+        let after_pause = t + Duration::from_secs(2);
+
+        // Typing a userinfo doi.org URL and pausing past 500 ms must send zero requests.
+        search.edit(secret_url, t);
+        let _ = search.tick(after_pause);
+        assert!(
+            fetch.requests().is_empty(),
+            "userinfo doi.org URL must not be sent after typing pause, sent: {:?}",
+            fetch.requests()
+        );
+
+        // Submitting it must also reject userinfo without fetching or creating a citation hit.
+        search.submit(after_pause);
+        settle(&mut search, after_pause);
+        assert!(
+            fetch.requests().is_empty(),
+            "userinfo doi.org URL must not be fetched on submit, sent: {:?}",
+            fetch.requests()
+        );
+        assert!(search.hits().is_empty());
+
+        // Review LookupPlan must also reject it.
+        assert!(
+            crate::catalogue::review::LookupPlan::from_input(secret_url).is_err(),
+            "review LookupPlan must reject userinfo doi.org URL"
+        );
+
+        // Ordinary DOI URL still classifies as a DOI.
+        assert_eq!(
+            query::classify("https://doi.org/10.2307/40149212"),
+            Some(Query::Doi("10.2307/40149212".into()))
+        );
     }
 }

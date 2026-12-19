@@ -47,6 +47,9 @@ intel/ibt-0190-0291.ddc
 intel/ibt-0190-0291.sfi
 intel/ibt-0291-0291.ddc
 intel/ibt-0291-0291.sfi
+intel/ibt-02a2-01a1-iml.sfi
+intel/ibt-02a2-01a1.ddc
+intel/ibt-02a2-01a1.sfi
 intel/ibt-1040-0041.ddc
 intel/ibt-1040-0041.sfi
 intel/ibt-1040-1020.ddc

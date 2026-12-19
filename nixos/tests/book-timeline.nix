@@ -233,7 +233,7 @@ pkgs.testers.runNixOSTest {
         installed.send_chars("Save this session now")
         enter_row(r"^Save this session now")
         receipts = git(repo, "for-each-ref", "--format=%(refname:strip=3)", "refs/wros/uploaded/")
-        installed.wait_until_succeeds(receipts + " | grep -q .", timeout=120)
+        installed.wait_until_succeeds(receipts + " | grep . >/dev/null", timeout=120)
         previous = max(map(int, installed.succeed(receipts).splitlines()))
         assert previous >= 2, previous
         wait_bundle(repo, previous)

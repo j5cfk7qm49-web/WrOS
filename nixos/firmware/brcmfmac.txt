@@ -78,6 +78,7 @@ brcm/brcmfmac43455-sdio.raspberrypi,3-model-b-plus.txt
 brcm/brcmfmac43455-sdio.raspberrypi,4-compute-module.txt
 brcm/brcmfmac43455-sdio.raspberrypi,4-model-b.txt
 brcm/brcmfmac43455-sdio.raspberrypi,5-compute-module.txt
+brcm/brcmfmac43455-sdio.raspberrypi,5-model-b-d0.txt
 brcm/brcmfmac43455-sdio.raspberrypi,5-model-b.txt
 brcm/brcmfmac43455-sdio.raspberrypi,500.txt
 brcm/brcmfmac4350-pcie.bin
@@ -96,6 +97,7 @@ brcm/brcmfmac4356-sdio.clm_blob
 brcm/brcmfmac4356-sdio.firefly,firefly-rk3399.txt
 brcm/brcmfmac4356-sdio.friendlyarm,nanopc-t4.txt
 brcm/brcmfmac4356-sdio.friendlyarm,nanopi-m4.txt
+brcm/brcmfmac4356-sdio.graperain,g3568-v2.txt
 brcm/brcmfmac4356-sdio.khadas,vim2.txt
 brcm/brcmfmac4356-sdio.vamrs,rock960.txt
 brcm/brcmfmac43569.bin

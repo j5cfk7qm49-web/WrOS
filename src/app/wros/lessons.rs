@@ -135,7 +135,7 @@ impl App {
             }
             8 => {
                 self.overlay = Overlay::None;
-                if !self.focus_mode {
+                if !self.focus_mode && !self.expanded_write() {
                     self.toggle_focus_mode();
                 }
             }

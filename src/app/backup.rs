@@ -1,6 +1,8 @@
 //! Native setup, encrypted snapshots and restore-to-new-folder controls.
 use super::*;
 use crate::backup_service::{self as service, QueuedBackup, Request, Secret, Status};
+use crate::sync_service::{self, Reply as SyncReply, Request as Sync};
+use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 pub(super) fn sync_enabled(root: &Path) -> bool {
@@ -173,7 +175,7 @@ pub struct Backups {
     pub notice: String,
     pub job: Option<service::Job>,
     pub sync: SyncState,
-    /// Keep each project's worker and reply until its project is reopened.
+    /// Keep each project's worker and replies until its project is reopened.
     shelved_sync: std::collections::BTreeMap<PathBuf, SyncState>,
     /// True once a backup-service reply has been read since `status_ok` was
     /// last cleared. The update gate clears it before asking for fresh status
@@ -276,16 +278,19 @@ impl AutoBackup {
     }
 }
 
-/// Readable Google Drive sync of the open book.
+type SyncResult = Result<SyncReply, String>;
+
+/// Readable Google Drive sync of one project.
 #[derive(Default)]
 pub struct SyncState {
-    pub job: Option<service::Job<crate::sync_service::Reply>>,
+    pub job: Option<service::Job<SyncReply>>,
     /// The operation the running job performs, so its reply is handled right.
-    pub running: Option<crate::sync_service::Request>,
-    pub last: Option<Result<crate::sync_service::Reply, String>>,
-    /// A finished run's reply, read early (a shelved project's, while power waits) and
-    /// handled in full by `tick_sync` once that project is open again.
-    done: Option<Result<crate::sync_service::Reply, String>>,
+    pub running: Option<Sync>,
+    pub last: Option<SyncResult>,
+    /// Replies collected while shelved are handled in order when the project reopens.
+    done: VecDeque<(Option<Sync>, SyncResult)>,
+    /// Leaving saved files that the running worker may already have scanned.
+    follow_up: bool,
     /// The shelved run's outcome was said, if it needed saying.
     told: bool,
     /// When the next periodic sync is due; `None` until the book is first seen.
@@ -332,40 +337,118 @@ impl SyncState {
         self.next = Some(now + SYNC_EVERY);
         self.after_activity = None;
     }
-    /// Read a finished run's reply, if there is one, without handling it.
+    /// Retire the worker once its reply arrives. Only then may the next pass start.
     fn collect(&mut self) {
-        if self.done.is_some() {
-            return;
-        }
         let Some(job) = &self.job else {
             return;
         };
-        self.done = match job.result.try_recv() {
-            Ok(result) => Some(result),
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err("the sync worker stopped".to_string()))
+                Err("the sync worker stopped".into())
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
         };
+        self.job = None;
+        self.done.push_back((self.running.take(), result));
     }
-    /// The finished run's reply, once; `None` while it runs or when none ran.
-    fn take_finished(&mut self) -> Option<Result<crate::sync_service::Reply, String>> {
-        self.collect();
-        self.done.take()
+
+    fn request(&mut self, request: Sync, timeline: Option<&timeline::Timeline>) {
+        if self.job.is_some() {
+            return;
+        }
+        let job = self
+            .script
+            .clone()
+            .or_else(sync_service::script)
+            .ok_or_else(|| "the WrOS Google Drive sync helper is not installed".to_owned())
+            .and_then(|script| {
+                let env = self.env.clone();
+                match (&request, timeline) {
+                    (
+                        Sync::Sync {
+                            project,
+                            allow_deletes,
+                        },
+                        Some(timeline),
+                    ) => {
+                        // The worker waits for Git so the input thread can keep going.
+                        let checkpoint =
+                            timeline.queue_checkpoint(Entry::Save, timeline::CHECKPOINT_WAIT);
+                        let (project, allow_deletes) = (project.clone(), *allow_deletes);
+                        sync_service::spawn_after(
+                            move || Sync::sync(project, allow_deletes, checkpoint.wait()),
+                            script,
+                            env,
+                        )
+                    }
+                    _ => sync_service::spawn(request.clone(), script, env),
+                }
+            });
+        match job {
+            Ok(job) => {
+                self.job = Some(job);
+                self.running = Some(request);
+            }
+            Err(error) => self.done.push_back((None, Err(error))),
+        }
     }
-    /// Whether a run is still going (one whose reply is in counts as finished).
-    fn still_running(&mut self) -> bool {
+
+    fn request_run(
+        &mut self,
+        root: &Path,
+        allow_deletes: bool,
+        timeline: Option<&timeline::Timeline>,
+    ) {
+        if self.job.is_none() {
+            self.start(Instant::now());
+            self.request(
+                Sync::Sync {
+                    project: root.to_string_lossy().into_owned(),
+                    allow_deletes,
+                },
+                timeline,
+            );
+        }
+    }
+
+    fn queue_final(&mut self, root: &Path, timeline: Option<&timeline::Timeline>) {
+        self.follow_up = self.job.is_some();
+        if !self.follow_up {
+            self.request_run(root, false, timeline);
+        }
+    }
+
+    fn run_follow_up(&mut self, root: &Path, timeline: Option<&timeline::Timeline>) {
+        if self.job.is_none() && std::mem::take(&mut self.follow_up) && sync_enabled(root) {
+            self.request_run(root, false, timeline);
+        }
+    }
+
+    fn poll_shelved(&mut self, root: &Path) -> bool {
         self.collect();
-        self.job.is_some() && self.done.is_none()
+        // A shelved project has no active timeline. The helper keeps its usual dated
+        // copies if it needs to replace files without a timeline checkpoint.
+        self.run_follow_up(root, None);
+        self.job.is_some()
+    }
+
+    pub(crate) fn has_work(&self) -> bool {
+        self.job.is_some() || self.follow_up
     }
     /// One line on where sync stands, for the Backups screen.
     pub fn line(&self) -> String {
         if let Some(job) = &self.job {
             return job.status_line().replacen("Working:", "Syncing:", 1);
         }
-        Self::result_line(&self.last)
+        Self::result_line(
+            self.done
+                .back()
+                .map(|(_, result)| result)
+                .or(self.last.as_ref()),
+        )
     }
-    fn result_line(last: &Option<Result<crate::sync_service::Reply, String>>) -> String {
+    fn result_line(last: Option<&SyncResult>) -> String {
         match last {
             None => "Not synced yet".into(),
             Some(Err(error)) => format!("Sync did not finish: {error}"),
@@ -431,28 +514,25 @@ impl Backups {
     pub(crate) fn shelved_sync_running(&mut self) -> Option<PathBuf> {
         self.shelved_sync
             .iter_mut()
-            .find_map(|(root, sync)| sync.still_running().then(|| root.clone()))
+            .find_map(|(root, sync)| sync.poll_shelved(root).then(|| root.clone()))
     }
     /// One line for each project switched away from whose last sync ended without
     /// syncing, said once; its reply is still handled when that project reopens.
     fn shelved_sync_news(&mut self) -> Vec<String> {
         let mut news = Vec::new();
         for (root, sync) in &mut self.shelved_sync {
-            if sync.told || sync.still_running() || sync.done.is_none() {
+            if sync.poll_shelved(root) || sync.told {
                 continue;
             }
+            let Some((request, result)) = sync.done.back() else {
+                continue;
+            };
             sync.told = true;
-            let switching = matches!(
-                sync.running,
-                Some(
-                    crate::sync_service::Request::Enable { .. }
-                        | crate::sync_service::Request::Disable { .. }
-                )
-            );
-            if switching || matches!(&sync.done, Some(Ok(reply)) if reply.status == "synced") {
+            let switching = matches!(request, Some(Sync::Enable { .. } | Sync::Disable { .. }));
+            if switching || matches!(result, Ok(reply) if reply.status == "synced") {
                 continue;
             }
-            let line = SyncState::result_line(&sync.done);
+            let line = SyncState::result_line(Some(result));
             news.push(format!(
                 "{}: {line}. It syncs again when you open it.",
                 crate::books::pretty(root)
@@ -736,66 +816,21 @@ impl App {
     pub(crate) fn sync_enabled(&self) -> bool {
         sync_enabled(&self.project.root)
     }
-    fn request_sync(&mut self, request: crate::sync_service::Request) {
-        use crate::sync_service::Request as Sync;
-        let sync = &mut self.deck.shell.backup.sync;
-        if sync.job.is_some() {
-            return;
-        }
-        let Some(script) = sync.script.clone().or_else(crate::sync_service::script) else {
-            sync.last = Some(Err(
-                "the WrOS Google Drive sync helper is not installed".into()
-            ));
-            return;
-        };
-        let env = sync.env.clone();
-        let job = match (&request, &self.timeline) {
-            (
-                Sync::Sync {
-                    project,
-                    allow_deletes,
-                },
-                Some(timeline),
-            ) => {
-                // The sync's own thread waits for the timeline's checkpoint: the input thread never
-                // waits on git, for a final sync or a routine one.
-                let checkpoint = timeline.queue_checkpoint(Entry::Save, timeline::CHECKPOINT_WAIT);
-                let (project, allow_deletes) = (project.clone(), *allow_deletes);
-                crate::sync_service::spawn_after(
-                    move || Sync::sync(project, allow_deletes, checkpoint.wait()),
-                    script,
-                    env,
-                )
-            }
-            _ => crate::sync_service::spawn(request.clone(), script, env),
-        };
-        match job {
-            Ok(job) => {
-                sync.job = Some(job);
-                sync.running = Some(request);
-            }
-            Err(error) => sync.last = Some(Err(error)),
-        }
-    }
     pub(crate) fn request_sync_run(&mut self, allow_deletes: bool) {
-        if self.deck.shell.backup.sync.job.is_some() {
-            return;
-        }
-        self.deck.shell.backup.sync.start(std::time::Instant::now());
-        let project = self.project.root.to_string_lossy().into_owned();
-        self.request_sync(crate::sync_service::Request::Sync {
-            project,
+        self.deck.shell.backup.sync.request_run(
+            &self.project.root,
             allow_deletes,
-        });
+            self.timeline.as_ref(),
+        );
     }
     pub(crate) fn request_sync_switch(&mut self, on: bool) {
         let project = self.project.root.to_string_lossy().into_owned();
         let request = if on {
-            crate::sync_service::Request::Enable { project }
+            Sync::Enable { project }
         } else {
-            crate::sync_service::Request::Disable { project }
+            Sync::Disable { project }
         };
-        self.request_sync(request);
+        self.deck.shell.backup.sync.request(request, None);
     }
     /// Start one last sync without waiting for it (before sleep: a lock never waits).
     pub(crate) fn start_final_sync(&mut self) {
@@ -805,11 +840,12 @@ impl App {
     }
 
     pub(super) fn carry_sync_when_switching(&mut self, next: &mut Self, previous: PathBuf) {
-        self.start_final_sync();
+        let enabled = self.sync_enabled();
         let backups = &mut self.deck.shell.backup;
         let mut sync = std::mem::take(&mut backups.sync);
-        let script = sync.script.take();
-        let env = std::mem::take(&mut sync.env);
+        if enabled || matches!(sync.running, Some(Sync::Enable { .. })) {
+            sync.queue_final(&previous, self.timeline.as_ref());
+        }
         sync.leaving = false;
         let next_backups = &mut next.deck.shell.backup;
         next_backups.shelved_sync = std::mem::take(&mut backups.shelved_sync);
@@ -817,33 +853,32 @@ impl App {
             .shelved_sync
             .remove(&next.project.root)
             .unwrap_or_default();
-        next_backups.sync.script = script;
-        next_backups.sync.env = env;
-        if sync.job.is_some() || sync.last.is_some() {
+        next_backups.sync.script.clone_from(&sync.script);
+        next_backups.sync.env.clone_from(&sync.env);
+        if sync.job.is_some() || !sync.done.is_empty() || sync.last.is_some() {
             sync.told = false;
             next_backups.shelved_sync.insert(previous, sync);
         }
     }
 
     /// True once a final sync has run since the last save (or sync is off). Otherwise starts
-    /// one, if none runs, and returns false; ask again when it finishes.
+    /// or queues one and returns false; ask again when it finishes.
     pub(crate) fn final_sync_done(&mut self) -> bool {
-        if !self.sync_enabled() {
+        let enabled = self.sync_enabled();
+        let sync = &mut self.deck.shell.backup.sync;
+        if !enabled && !matches!(sync.running, Some(Sync::Enable { .. })) {
             return true;
         }
-        let sync = &mut self.deck.shell.backup.sync;
         sync.observe(std::time::Instant::now(), false);
-        if sync.job.is_none() {
-            if std::mem::take(&mut sync.leaving) {
-                return true;
-            }
-            self.request_sync_run(false);
-            self.deck.shell.backup.sync.leaving = true;
-            if self.deck.shell.backup.sync.job.is_none() {
-                return true;
-            }
+        if !sync.leaving {
+            sync.leaving = true;
+            sync.queue_final(&self.project.root, self.timeline.as_ref());
         }
-        false
+        if sync.has_work() {
+            return false;
+        }
+        sync.leaving = false;
+        true
     }
     /// Reuse the close/power save gate: request one final run, then let the
     /// existing tick collect it before the writer retries the action.
@@ -868,13 +903,35 @@ impl App {
         self.deck.shell.notices.push(&self.msg);
         false
     }
-    /// Collect a finished run, and start one when due: on opening a book that
-    /// syncs, after a pause, and every few minutes. Never with unsaved words.
-    pub(crate) fn tick_sync(&mut self) {
-        use crate::sync_service::Request as Sync;
-        let enabled = self.sync_enabled();
+    /// Save and queue the final pass before tearing down a closed display.
+    pub(crate) fn prepare_sync_after_close(&mut self) -> bool {
+        if !self.save_before_leaving() {
+            self.rescue();
+            return false;
+        }
+        self.final_sync_done();
+        true
+    }
+
+    /// With no display left, let the queued passes finish without starting periodic work.
+    pub(crate) fn finish_sync_after_close(&mut self, deadline: Instant) {
+        while !crate::shutdown::requested() && Instant::now() < deadline {
+            self.poll_sync(self.sync_enabled());
+            let sync = &self.deck.shell.backup.sync;
+            if !sync.has_work()
+                && sync.done.is_empty()
+                && self.deck.shell.backup.shelved_sync_running().is_none()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Collect replies and start any queued final pass. True if a reply was handled.
+    fn poll_sync(&mut self, enabled: bool) -> bool {
+        let dirty = enabled && self.project.dirty_count() > 0;
         if enabled {
-            let dirty = self.project.dirty_count() > 0;
             self.deck
                 .shell
                 .backup
@@ -885,10 +942,16 @@ impl App {
             self.deck.shell.notices.push(&line);
         }
         let sync = &mut self.deck.shell.backup.sync;
-        if let Some(result) = sync.take_finished() {
-            sync.job = None;
-            match (sync.running.take(), result) {
-                (Some(Sync::Enable { .. }), Ok(_)) => self.request_sync_run(false),
+        sync.collect();
+        let finished = sync.done.pop_front();
+        let had_reply = finished.is_some();
+        if let Some((request, result)) = finished {
+            match (request, result) {
+                (Some(Sync::Enable { .. }), Ok(_)) => {
+                    if sync.done.is_empty() && !sync.follow_up {
+                        self.request_sync_run(false);
+                    }
+                }
                 (Some(Sync::Disable { .. }), result) => {
                     sync.next = None;
                     sync.offline = false;
@@ -921,6 +984,19 @@ impl App {
                     }
                 }
             }
+        }
+        let sync = &mut self.deck.shell.backup.sync;
+        if !dirty && sync.done.is_empty() {
+            sync.run_follow_up(&self.project.root, self.timeline.as_ref());
+        }
+        had_reply
+    }
+
+    /// Collect a finished run, and start one when due: on opening a book that
+    /// syncs, after a pause, and every few minutes. Never with unsaved words.
+    pub(crate) fn tick_sync(&mut self) {
+        let enabled = self.sync_enabled();
+        if self.poll_sync(enabled) {
             return;
         }
         self.merge_pending();

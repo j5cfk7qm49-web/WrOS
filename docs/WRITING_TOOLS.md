@@ -10,13 +10,13 @@ M4a now also supplies tested source-linked pins with original-source editing, in
 
 | Engine/resource | Evaluated version/license | Runtime and integration decision |
 |---|---|---|
-| `harper-core` | 2.13.0, Apache-2.0 | Rust 2024, embeddable/offline. Curated/FST dictionary, mutable/merged personal vocabulary, `Document`, `LintGroup`, overlap helpers. Integrated optional grammar alongside independent spelling. Includes bundled POS/neural inference, not non-AI; explicit permission; exact Brill/POS pins and [model/notice review](model-licenses.json) |
+| `harper-core` | 3.2.0, Apache-2.0 | Rust 2024, embeddable/offline. Curated/FST dictionary, mutable/merged personal vocabulary, `Document`, `LintGroup`, overlap helpers. Integrated optional grammar alongside independent spelling. Includes bundled POS/neural inference, not non-AI; explicit permission; exact Brill/POS pins and [model/notice review](model-licenses.json) |
 | `viewflow/nabokov` | exact source 26.7.10, MIT | Pinned CPython 3.13 / spaCy 3.8.16 / en_core_web_sm 3.8.0; separate single-run consent, no detector rules or runtime downloads. Complete source/model/notice identities and CPU limits in M7B.md |
 | `amperser/proselint` | exact source 0.16.0, BSD-3-Clause | Standalone non-model adapter, no Vale. Only the pinned source/output contract is accepted; an older system proselint is not substituted silently |
 | Princeton WordNet / Open English WordNet | WordNet permissive notice / OEWN CC BY 4.0 + inherited attribution | Exact Princeton WordNet 3.0 data is bundled and verified for senses/antonyms; OEWN remains unbundled. Neither package replaces independent native spelling |
 | Piper/eSpeak | Engines evaluated in existing TTS code; voices have separate licenses | NixOS WrOS includes eSpeak NG. Piper is optional and requires an installed executable and voice model; no cloud voice dependency |
 
-Source links: <https://crates.io/crates/harper-core/2.13.0>, <https://github.com/Automattic/harper>, <https://github.com/viewflow/nabokov/blob/main/pyproject.toml>, <https://github.com/amperser/proselint/blob/main/pyproject.toml>, <https://wordnet.princeton.edu/>, <https://github.com/globalwordnet/english-wordnet>. License metadata and bundling status are recorded separately in `software-licenses.json`.
+Source links: <https://crates.io/crates/harper-core/3.2.0>, <https://github.com/Automattic/harper>, <https://github.com/viewflow/nabokov/blob/main/pyproject.toml>, <https://github.com/amperser/proselint/blob/main/pyproject.toml>, <https://wordnet.princeton.edu/>, <https://github.com/globalwordnet/english-wordnet>. License metadata and bundling status are recorded separately in `software-licenses.json`.
 
 ## Common diagnostics: M7a and M7b implemented
 

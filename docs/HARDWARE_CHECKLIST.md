@@ -23,6 +23,56 @@ date, and anything odd. "Pass" means every line under **Pass when** held.
 **Pass when:** no character is lost, doubled or out of order; the cursor never
 lags behind your typing; moving around feels no slower than on AC.
 
+For EPUB filing, use a DRM-free sample on a removable USB stick. Open **read**,
+choose **Add an EPUB…**, and confirm the import with Wi-Fi off. Repeat with
+Cancel during copying. Verify the completed book appears under Commonplace's
+`Books/`, the cancelled copy leaves no attachment, and WrOS releases the
+USB mount after either outcome.
+
+  Open the imported EPUB with Wi-Fi off. Check Contents, book search and a
+  linked note. Bookmark a passage, switch to Write and back, then close and
+  reopen the book. Repeat on the text console with a picture caption and
+  check that the passage and bookmark are still available. With a long section,
+  scroll several screens, press End, and check that search and selection work
+  near the end and after resizing.
+
+  On the graphical desk, scroll an illustrated page through both edges of
+  the reading area, then open the menu over it. Check the caption, clipping
+  and that the menu stays legible. Turn a single-picture fixed page and a
+  fixed page with text. Record peak memory, page-turn latency and idle CPU
+  with Wi-Fi off on the HP Stream, including a refused oversized image.
+
+With Write and Study open on the graphical desk (or three views such as Write
+beside read over Outline), open Find anything in Write and click another view.
+Keep typing in the box, then press Esc. Check that Write takes the next key
+and that Ctrl-Alt-Arrows move focus between views.
+With three views open, press Ctrl-Alt-Tab twice quickly and check that focus
+advances two views.
+Open Find while the active view is wide enough. Leave the cursor in the
+middle of the query. Use an external display resolution change to bring the
+tile below 34 columns or 10 rows. Check that typing and Enter leave the
+hidden box alone, then check that Esc closes it.
+
+Restore the display size and repeat with a fresh Find box. This time press
+Ctrl-D to give it the screen. Check that typing continues at the original
+cursor position and that F1 opens help once the view has room.
+
+With three views in a row, move a divider and check that the other one
+stays in place, including when the adjacent tile has reached its minimum.
+
+Save different arrangements on the laptop and on a dock. Start an EPUB import
+review or **Correct EPUB**, connect the dock, and disconnect it again before
+confirming. Check that the confirmation stays open and the laptop arrangement
+is still active afterwards. Repeat while leaving the dock connected and check
+that its saved arrangement opens after confirmation.
+Repeat with an unfinished bookmark label and with a search query. Finish the
+bookmark or close Find and check that WrOS then restores the connected layout.
+Repeat with **Choose an EPUB** or **Find the EPUB again…** open.
+Move a divider just before opening Find and connecting the dock. Unplug the
+dock, close Find, then reopen the project to check that the laptop kept the
+divider position it applied. Close down to read, open a different EPUB, and
+check that read stays in place and remembers that EPUB when the project reopens.
+
 ## 2. Lid, lock and sleep
 
 1. On battery, type a sentence in the disposable project and close the lid
@@ -30,13 +80,26 @@ lags behind your typing; moving around feels no slower than on AC.
 2. Unlock with your password. Check the sentence.
 3. Repeat on AC power.
 4. Settings › System › Battery and power › **Lock and suspend**, then wake the
-   laptop with the power button and unlock.
+   laptop with the power button and start typing the password as soon as the
+   lock screen is visible. The first password character should register.
 5. Settings › System › Battery and power › **Lock writing session**, close the
    lid while it is locked, then open it.
 6. Without restarting, close and open the lid twice more.
 7. Settings › System › Battery and power › **When the lid closes**: set it to
    *lock, stay awake* and close the lid; then *do nothing* and close the lid.
    Set it back to *lock and sleep*.
+8. With Night light on, plug in HDMI while locked. Unplug it, reconnect it
+   and repeat a sleep and wake with both displays. Check the first image on
+   each output, the theme, Colemak and the Caps Lock indicator.
+9. On the internal panel, record at least 20 warm lock and unlock cycles
+   and five first cycles after sign-in. Time from the lock action to a visible
+   form, and from Enter to a visible desk that takes the next key. Compare
+   wrong-password delay with rc35. Record combined idle PSS for the locker,
+   supervisor and its recovery watcher once both buffers have been used.
+   Record sway's PSS separately, and peaks during PAM, HDMI attach and resize.
+
+The rc36 release limits are 500 ms warm p95 and 1 s for the first lock and
+unlock, with at most 30 MiB combined idle PSS on the internal panel.
 
 **Pass when:** each close saves first (the sentence is there after unlock),
 the screen after waking is the lock, never the project or the login screen; the
@@ -115,6 +178,10 @@ passwords, both choices work, and the normal login and project open afterwards.
 
 ## 8. After an update
 
+While updating, watch for download progress and verification in Settings.
+Check that the restart names the boot entry setup step. If the download slows
+down, collect the [per-file timings](NIXOS_UPDATES.md#streaming-downloads-with-bounded-memory-u8).
+
 Right after a release candidate installs on the laptop:
 
 - Your settings carried over: warm screen, keyboard layout (Colemak at the
@@ -165,14 +232,16 @@ silences the speakers.
 4. Restart, press Esc to show the boot menu, and choose **WrOS (text start)**.
    Unlock in Colemak and sign in as usual. Check the recovery entry too.
 5. Choose a different preset in Settings › Look and keyboard › Look › Themes.
-   Wait for preparation, restart, and check its accent and border on the unlock,
-   progress and login logos. Repeat with a custom theme.
+   Wait for preparation, restart, and check the tile colours on the start and
+   sign-in screens. Repeat with a custom theme.
 6. Choose **Start screen: plain text**, wait for preparation, and restart.
 
-**Pass when:** Plymouth shows the disk prompt and startup progress. A wrong
-passphrase asks again. Esc, text start and the saved plain-text choice bring
-up systemd's text prompt. Watch for blank flashes from GRUB through sign-in.
-Note cold and warm boot times, unlock time and the handoff to the desk.
+**Pass when:** four bars stay empty and still at the disk prompt, including
+after a wrong passphrase. With the right passphrase, a short block moves in
+the active bar and all four bars are full at **Opening sign-in**. Esc, text
+start and the saved plain-text choice bring up systemd's text prompt. Watch
+for blank flashes from GRUB through sign-in. Note cold and warm boot times,
+unlock time and the handoff to the desk.
 
 ## 11. Wayland writing and display
 

@@ -127,15 +127,24 @@ pub(crate) fn store(root: &Path) -> Store {
     }
 }
 
+fn normalized_id(raw: &str) -> Option<&str> {
+    let id = raw.trim();
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then_some(id)
+}
+
+fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
+    let raw = fs::read_to_string(id_file(root))?;
+    Ok(normalized_id(&raw).map(str::to_string))
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = fs::read_to_string(id_file(root)).ok()?;
-    let id = id.trim();
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| {
+    let id = read_validated_id(root).ok()??;
+    Some(
         crate::paths::data_dir()
             .join("sessions")
-            .join(format!("{id}.git"))
-    })
+            .join(format!("{id}.git")),
+    )
 }
 
 fn id_file(root: &Path) -> PathBuf {
@@ -171,23 +180,66 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
 /// into the original's history (it gets its own when turned on). A book
 /// that was moved, leaving no original behind, takes its history with it.
 pub(crate) fn claims(dir: &Path, root: &Path) -> bool {
+    try_claims(dir, root).unwrap_or(false)
+}
+
+/// Check whether `dir` is the timeline repository for `root`, distinguishing
+/// an I/O failure (reading/updating the owner marker or probing the original
+/// folder) from a repository that genuinely belongs to another project.
+pub(crate) fn try_claims(dir: &Path, root: &Path) -> Result<bool> {
     let marker = dir.join("grimoire-book");
     let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let Ok(there) = fs::read_to_string(&marker) else {
-        return true;
+    let there_raw = match fs::read_to_string(&marker) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("reading timeline owner marker {}", marker.display()));
+        }
     };
-    let there = PathBuf::from(there.trim());
+    let there_trimmed = there_raw.trim();
+    if there_trimmed.is_empty() {
+        return Ok(false);
+    }
+    let there = PathBuf::from(there_trimmed);
     if there == here {
-        return true;
+        return Ok(true);
     }
-    let original_still_there = fs::read_to_string(id_file(&there)).ok()
-        == fs::read_to_string(id_file(root)).ok()
-        && there.is_dir();
-    if original_still_there {
-        return false;
+    if fs::canonicalize(&there).is_ok_and(|c| c == here) {
+        return Ok(true);
     }
-    let _ = fs::write(&marker, here.to_string_lossy().as_bytes());
-    true
+    let here_id = match read_validated_id(root) {
+        Ok(Some(id)) => id,
+        Ok(None) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading project id for {}", root.display()));
+        }
+    };
+    // Only transfer ownership when we can confirm the original project is gone
+    // (a genuine move). A matching normalized ID keeps the history with the
+    // original folder; probe errors are surfaced so callers never overwrite the id.
+    match fs::metadata(&there) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(meta) if !meta.is_dir() => {}
+        Ok(_) => match read_validated_id(&there) {
+            Ok(Some(orig_id)) if orig_id == here_id => return Ok(false),
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("reading project id for {}", there.display()));
+            }
+        },
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("checking original project folder {}", there.display()));
+        }
+    }
+    crate::atomic::write_text(&marker, &here.to_string_lossy())
+        .with_context(|| format!("updating timeline owner marker {}", marker.display()))?;
+    Ok(true)
 }
 
 /// Whether this book still keeps its history in `.git` inside it.
@@ -1381,7 +1433,7 @@ impl Git {
         self
     }
 
-    fn timeout(mut self, timeout: Duration) -> Self {
+    pub(crate) fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
@@ -1417,12 +1469,24 @@ impl Git {
 
     /// A question git answers by exiting non-zero for "no": trimmed stdout, or
     /// `None`. Only a git that couldn't run at all is an error.
-    fn lookup(self) -> Result<Option<String>> {
+    pub(crate) fn lookup(self) -> Result<Option<String>> {
         let what = self.subcommand();
         let out = self.run().map_err(|f| anyhow!(f.describe(&what)))?;
         Ok(out
             .success
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    /// Run a diagnostic git probe, preserving trimmed stderr on non-zero exit
+    /// so callers can distinguish I/O or permission failures from missing objects.
+    pub(crate) fn probe_outcome(self) -> Result<std::result::Result<String, String>> {
+        let what = self.subcommand();
+        let out = self.run().map_err(|f| anyhow!(f.describe(&what)))?;
+        if out.success {
+            Ok(Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()))
+        } else {
+            Ok(Err(out.stderr))
+        }
     }
 
     fn run(self) -> Result<Output, Failure> {
@@ -1770,6 +1834,76 @@ pub(crate) mod tests {
         );
         assert_eq!(sessions(&b, 10).unwrap().len(), 2);
         cleanup(&[&a, &b, &repo_a, &repo_b]);
+    }
+
+    #[test]
+    fn copied_id_whitespace_does_not_steal_history() {
+        let Some(a) = book("maj-c-018-orig") else {
+            return;
+        };
+        enable(&a).unwrap();
+        let repo_a = outside_dir(&a).unwrap();
+        let head_a = head_commit(&a).unwrap();
+        let marker_path = repo_a.join("grimoire-book");
+        let marker_a = fs::read_to_string(&marker_path).unwrap();
+        let id_a = fs::read_to_string(id_file(&a)).unwrap();
+
+        // 1. Copy the live project and remove the trailing LF from the copied ID.
+        let b = temp_dir("maj-c-018-copy");
+        copy_tree(&a, &b).unwrap();
+        fs::write(id_file(&b), id_a.trim()).unwrap();
+
+        assert!(
+            !is_enabled(&b),
+            "copy with trimmed ID must not claim the original's history"
+        );
+        assert_eq!(
+            fs::read_to_string(&marker_path).unwrap(),
+            marker_a,
+            "original marker must stay intact"
+        );
+        enable(&b).unwrap();
+        let repo_b = outside_dir(&b).unwrap();
+        assert_ne!(repo_a, repo_b, "copy must get its own repository");
+        write(&b, A1, &scene(50));
+        commit_session(&b, tuesday_evening()).unwrap();
+        assert_eq!(
+            head_commit(&a).unwrap(),
+            head_a,
+            "original HEAD must stay intact"
+        );
+        assert_eq!(fs::read_to_string(&marker_path).unwrap(), marker_a);
+        assert_eq!(fs::read_to_string(id_file(&a)).unwrap(), id_a);
+
+        // 2. Unreadable or missing marker must not grant ownership.
+        let c = temp_dir("maj-c-018-unreadable-marker");
+        copy_tree(&a, &c).unwrap();
+        fs::remove_file(&marker_path).unwrap();
+        assert!(
+            !claims(&repo_a, &c),
+            "missing marker must not grant ownership"
+        );
+        fs::create_dir(&marker_path).unwrap();
+        assert!(
+            !claims(&repo_a, &c),
+            "unreadable directory marker must not grant ownership"
+        );
+        fs::remove_dir(&marker_path).unwrap();
+        fs::write(&marker_path, &marker_a).unwrap();
+
+        // 3. A genuine move retains history and updates the marker.
+        let moved = temp_dir("maj-c-018-moved");
+        fs::remove_dir_all(&moved).unwrap();
+        fs::rename(&a, &moved).unwrap();
+        assert!(is_enabled(&moved), "genuine move must retain history");
+        assert_eq!(outside_dir(&moved).unwrap(), repo_a);
+        assert_eq!(head_commit(&moved).unwrap(), head_a);
+        assert_eq!(
+            PathBuf::from(fs::read_to_string(&marker_path).unwrap().trim()),
+            fs::canonicalize(&moved).unwrap()
+        );
+
+        cleanup(&[&moved, &b, &c, &repo_a, &repo_b]);
     }
 
     #[test]
@@ -2657,5 +2791,39 @@ pub(crate) mod tests {
             self.args.push(p.as_os_str().to_owned());
             self
         }
+    }
+
+    #[test]
+    fn cr264_4972257844_try_claims_reports_unreadable_marker_as_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("project");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        // A directory at the marker path causes read_to_string to fail with EISDIR,
+        // working reliably even when running as root in CI containers.
+        fs::create_dir_all(repo.join("grimoire-book")).unwrap();
+        assert!(
+            try_claims(&repo, &root).is_err(),
+            "unreadable owner marker must return Err rather than Ok(false)"
+        );
+    }
+
+    #[test]
+    fn cr264_4974097222_transfers_claim_when_old_path_becomes_regular_file() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo.git");
+        let old_path = d.path().join("old-novel");
+        let new_path = d.path().join("new-novel");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(&old_path, "not a directory").unwrap();
+        fs::create_dir_all(&new_path).unwrap();
+        assign_id(&new_path, false).unwrap();
+        fs::write(
+            repo.join("grimoire-book"),
+            old_path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        assert!(try_claims(&repo, &new_path).unwrap());
     }
 }

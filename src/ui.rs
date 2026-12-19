@@ -24,10 +24,115 @@ const MIN_TREE: u16 = 6;
 const MIN_LEFT: u16 = 18;
 const MIN_EDIT: u16 = 24;
 
+#[cfg(test)]
 pub fn draw(
     f: &mut Frame,
     app: &mut App,
     motion: Option<(&mut crate::motion::Motion, bool)>,
+) -> bool {
+    draw_with_pictures(f, app, motion, None)
+}
+
+pub fn draw_with_pictures(
+    f: &mut Frame,
+    app: &mut App,
+    motion: Option<(&mut crate::motion::Motion, bool)>,
+    pictures: Option<&mut crate::display::FramePictures>,
+) -> bool {
+    let area = f.area();
+    draw_surface(f, app, motion, pictures, area, false, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn narrow_desk_tile(width: u16, height: u16) -> bool {
+    width < crate::app::layout::MIN_VIEW_COLS || height < crate::app::layout::MIN_VIEW_ROWS
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn desk_tile_notice(
+    width: u16,
+    height: u16,
+    grip: Option<crate::app::pair::Orientation>,
+    tiled: bool,
+    modal: bool,
+) -> bool {
+    use crate::app::pair::Orientation;
+    let width = width.saturating_sub(u16::from(grip == Some(Orientation::Horizontal)));
+    let height = height.saturating_sub(u16::from(grip == Some(Orientation::Vertical)));
+    (tiled || modal) && narrow_desk_tile(width, height)
+}
+
+#[cfg(target_os = "linux")]
+pub fn draw_desk_tile(
+    f: &mut Frame,
+    app: &mut App,
+    pictures: Option<&mut crate::display::FramePictures>,
+    grip: Option<crate::app::pair::Orientation>,
+    compact: bool,
+    fullscreen: bool,
+) {
+    use crate::app::pair::Orientation;
+    let mut area = f.area();
+    let modal = app.pair_modal();
+    let notice = desk_tile_notice(area.width, area.height, grip, compact && !fullscreen, modal);
+    if let Some(grip) = grip {
+        let (divider, mark) = match grip {
+            Orientation::Horizontal => {
+                area.width = area.width.saturating_sub(1);
+                (Rect::new(area.right(), area.y, 1, area.height), "│")
+            }
+            Orientation::Vertical => {
+                area.height = area.height.saturating_sub(1);
+                (Rect::new(area.x, area.bottom(), area.width, 1), "─")
+            }
+        };
+        let mut style = Style::default().fg(app.theme.dim);
+        if let Some(bg) = app.theme.bg {
+            style = style.bg(bg);
+        }
+        for row in divider.y..divider.bottom() {
+            for col in divider.x..divider.right() {
+                f.buffer_mut().set_string(col, row, mark, style);
+            }
+        }
+    }
+    if notice {
+        app.screen = (area.width, area.height);
+        app.clear_view_rects();
+        let mut style = Style::default().fg(app.theme.text);
+        if let Some(bg) = app.theme.bg {
+            style = style.bg(bg);
+        }
+        f.render_widget(Block::default().style(style), area);
+        let text = if !modal {
+            crate::app::layout::TOO_NARROW
+        } else if fullscreen || area.height == 1 {
+            "Esc: close"
+        } else {
+            "Esc: close\nCtrl-D then F1 for help"
+        };
+        let msg = Paragraph::new(text)
+            .style(style)
+            .alignment(ratatui::layout::Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true });
+        let offset = area.height.saturating_sub(3) / 2;
+        f.render_widget(
+            msg,
+            Rect::new(area.x, area.y + offset, area.width, area.height - offset),
+        );
+        return;
+    }
+    draw_surface(f, app, None, pictures, area, compact, fullscreen);
+}
+
+fn draw_surface(
+    f: &mut Frame,
+    app: &mut App,
+    motion: Option<(&mut crate::motion::Motion, bool)>,
+    pictures: Option<&mut crate::display::FramePictures>,
+    area: Rect,
+    compact: bool,
+    fullscreen: bool,
 ) -> bool {
     // Cloned once per frame so sub-renderers can read the theme while `app`
     // stays mutably borrowed for scroll and rect bookkeeping.
@@ -41,7 +146,7 @@ pub fn draw(
         // every theme's dark selection shade turns black there: use its own blue.
         t.sel = ratatui::style::Color::Blue;
     }
-    app.screen = (f.area().width, f.area().height);
+    app.screen = (area.width, area.height);
     app.check_focus_mode();
     app.clear_view_rects();
     app.pins.board_hits.borrow_mut().clear();
@@ -50,7 +155,7 @@ pub fn draw(
     // In focus mode the menu can still appear over the first line of prose.
     app.bar_hits.borrow_mut().clear();
     let nonwriting_view = app.desk_view != DeskView::Write;
-    let focused = app.focus_mode && !nonwriting_view;
+    let focused = fullscreen || app.focus_mode && !nonwriting_view;
     let warning = if focused {
         focus_warning(app, &t)
     } else {
@@ -62,7 +167,7 @@ pub fn draw(
         Constraint::Length(u16::from(!focused || warning.is_some())),
         Constraint::Length(u16::from(!focused)),
     ])
-    .areas(f.area());
+    .areas(area);
     app.rect_scene = Rect::default();
     app.view_hits.clear();
     app.widget_hits.clear();
@@ -76,11 +181,14 @@ pub fn draw(
         match app.desk_view {
             DeskView::Outline => crate::app::outline::draw(f, app, main, &t, false),
             DeskView::Study => crate::app::study::draw(f, app, main, &t),
-            DeskView::Read => crate::app::read::draw(f, app, main, &t),
+            DeskView::Read => {
+                let visible = matches!(app.overlay, Overlay::None);
+                crate::app::read::draw(f, app, main, &t, pictures, visible);
+            }
             _ => {}
         }
     } else {
-        draw_write(f, app, main, &t);
+        draw_write(f, app, main, &t, compact);
     }
     let now = Instant::now();
     if focused {
@@ -108,10 +216,7 @@ pub fn draw(
                     ..
                 }
         ) {
-        Rect {
-            height: 1,
-            ..f.area()
-        }
+        Rect { height: 1, ..area }
     } else {
         bar
     };
@@ -126,7 +231,7 @@ pub fn draw(
     if matches!(app.overlay, Overlay::None) {
         app.caret = None;
     } else {
-        let mut overlay_area = f.area();
+        let mut overlay_area = area;
         if matches!(app.overlay, Overlay::Bar { .. }) {
             overlay_area.height = info.y.saturating_sub(overlay_area.y);
         }
@@ -143,11 +248,26 @@ pub fn draw(
             now,
         )
     });
+    if let Some(canvas) = t.bg {
+        let buf = f.buffer_mut();
+        let fill = area.intersection(buf.area);
+        for y in fill.top()..fill.bottom() {
+            for x in fill.left()..fill.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == ratatui::style::Color::Reset {
+                    cell.set_bg(canvas);
+                }
+                if cell.fg == ratatui::style::Color::Reset {
+                    cell.set_fg(t.text);
+                }
+            }
+        }
+    }
     // The top bar uses the selection colour as a ground for its tiles.
     let content = Rect {
-        y: f.area().y.saturating_add(top.height),
-        height: f.area().height.saturating_sub(top.height),
-        ..f.area()
+        y: area.y.saturating_add(top.height),
+        height: area.height.saturating_sub(top.height),
+        ..area
     };
     keep_highlights_legible(f.buffer_mut(), &t, content);
     if t.is_rainbow() {
@@ -156,7 +276,7 @@ pub fn draw(
     animating
 }
 
-fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
+fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool) {
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
         // nothing left behind for a click to land on.
@@ -164,7 +284,7 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
         app.create_hits.clear();
         app.scene_visible = false;
         main
-    } else if app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
+    } else if !compact && app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
         draw_left(f, app, main, t)
     } else {
         app.rect_tree = Rect::default();
@@ -177,19 +297,20 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
     };
 
     let edit_area = crate::app::pins::sidebar(f, app, edit_area, t);
-    let edit_area = if app.commonplace.side_visible && !app.focus_mode && edit_area.height >= 12 {
-        let split = if edit_area.width >= 75 {
-            Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+    let edit_area =
+        if app.commonplace.side_visible && !app.focus_mode && !compact && edit_area.height >= 12 {
+            let split = if edit_area.width >= 75 {
+                Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+            } else {
+                Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
+            };
+            let [write, outline] = split.areas(edit_area);
+            app.commonplace.side_area = outline;
+            write
         } else {
-            Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
+            app.commonplace.select_side(false);
+            edit_area
         };
-        let [write, outline] = split.areas(edit_area);
-        app.commonplace.side_area = outline;
-        write
-    } else {
-        app.commonplace.select_side(false);
-        edit_area
-    };
 
     // Editable documents have independent contexts. Wide terminals put them
     // side by side; 80x24 remains useful by stacking prose vertically. Hidden
@@ -267,6 +388,7 @@ pub(crate) fn keep_highlights_legible(buf: &mut ratatui::buffer::Buffer, t: &The
             }
             let bg = cell.bg;
             let best = [
+                t.accent_fg(),
                 t.text,
                 ratatui::style::Color::Rgb(16, 16, 20),
                 ratatui::style::Color::Rgb(250, 250, 250),
@@ -931,12 +1053,15 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     if let Some((words, target)) = app.scene_target() {
         title = format!("{title} · {} / {}", thousands(words), thousands(target));
     }
-    let block = if app.focus_mode {
+    let mut block = if app.focus_mode {
         // Focus mode draws the page, not a pane: no frame, no title.
         Block::default().padding(Padding::horizontal(2))
     } else {
         pane_block(&title, focused, t).padding(Padding::new(2, 2, 0, 0))
     };
+    if let Some(bg) = t.bg {
+        block = block.style(Style::default().bg(bg));
+    }
     let inner = block.inner(area);
     app.rect_prose = area;
     f.render_widget(block, area);

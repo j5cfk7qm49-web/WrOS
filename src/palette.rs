@@ -8,6 +8,11 @@ use grimoire_core::project::Kind;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     OutlineBeside,
+    /// One of the Outline's placement rows, while the Outline has the keys.
+    Outline(crate::app::outline::OutlineAction),
+    /// One of the Outline's connection, schema and query rows.
+    OutlineConnection(crate::app::outline::ConnectionAction),
+    DeskPair(crate::app::pair::Command),
     SwitchDeskView(crate::app::outline::DeskView),
     OpenWidget(crate::gauges::Widget),
     Settings,
@@ -37,6 +42,9 @@ pub enum Action {
     Icons,
     SpellingSuggestions,
     Export,
+    ExportCommonplace,
+    ExportWrosLibrary,
+    ExportBrainMarkdown,
     /// The submission manuscript's look (format, paper, headings…).
     ManuscriptLook,
     /// The byline and the title page's contact block.
@@ -64,6 +72,16 @@ pub enum Action {
     MlaPaperDetails,
     AddProjectSource,
     ImportProjectSources,
+    #[cfg(target_os = "linux")]
+    AddEpub,
+    #[cfg(target_os = "linux")]
+    ReviewDrops,
+    #[cfg(target_os = "linux")]
+    QuoteIntoDraft,
+    #[cfg(target_os = "linux")]
+    SaveHighlightToBrain,
+    #[cfg(target_os = "linux")]
+    AddNoteToBrain,
     /// Every conflict copy in the book, to settle.
     Conflicts,
     NextTk,
@@ -240,6 +258,8 @@ impl Title {
 /// Groups that open beside a dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    OpenView,
+    ArrangeViews,
     ThisProject,
     Revision,
     Notes,
@@ -249,7 +269,9 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 4] = [
+    pub const ALL: [Side; 6] = [
+        Side::OpenView,
+        Side::ArrangeViews,
         Side::ThisProject,
         Side::Revision,
         Side::Notes,
@@ -258,6 +280,8 @@ impl Side {
 
     pub fn label(self) -> &'static str {
         match self {
+            Side::OpenView => "Open a view",
+            Side::ArrangeViews => "Arrange views",
             Side::ThisProject => "This project",
             Side::Revision => "Revision",
             Side::Notes => "Notes",
@@ -368,7 +392,9 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Move down", "Alt ↓", Action::MoveDown),
         Entry::new("Scene history", "H", Action::History),
         Entry::new(
-            if app.focus_mode {
+            if app.pair.mode != crate::app::pair::Mode::Solo {
+                "Toggle focus mode"
+            } else if app.focus_mode {
                 "Leave focus mode"
             } else {
                 "Focus mode"
@@ -423,6 +449,10 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("MLA 9 paper details…", "", Action::MlaPaperDetails),
         Entry::new("Add a source…", "", Action::AddProjectSource),
         Entry::new("Import sources…", "", Action::ImportProjectSources),
+        #[cfg(target_os = "linux")]
+        Entry::new("Add an EPUB…", "", Action::AddEpub),
+        #[cfg(target_os = "linux")]
+        Entry::new("Review drops…", "", Action::ReviewDrops),
         Entry::new("Footnotes · browse and jump", "", Action::Footnotes),
         Entry::new("Read footnote at caret", "", Action::FootnoteAtCaret),
         Entry::new(
@@ -517,6 +547,9 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Action::SpellingSuggestions,
         ),
         Entry::new("Export for readers (Word, PDF, EPUB)", "", Action::Export),
+        Entry::new("Export Commonplace…", "", Action::ExportCommonplace),
+        Entry::new("Export Markdown…", "", Action::ExportBrainMarkdown),
+        Entry::new("Export WrOS library…", "", Action::ExportWrosLibrary),
         Entry::new(
             "Manuscript look (format, paper, headings)",
             "",
@@ -539,6 +572,44 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Entry::new("Write", "Super+1", Action::SwitchDeskView(DeskView::Write)),
         );
     }
+    if app.outline_actions_available() {
+        let placing = app.outline_is_placing();
+        v.extend(
+            crate::app::outline::OutlineAction::ALL
+                .into_iter()
+                .filter(|action| {
+                    !placing
+                        || !matches!(
+                            action,
+                            crate::app::outline::OutlineAction::Locations
+                                | crate::app::outline::OutlineAction::RemovePlacement
+                                | crate::app::outline::OutlineAction::DeleteEverywhere
+                        )
+                })
+                .map(|action| Entry::new(action.label(), action.key(), Action::Outline(action))),
+        );
+        v.extend(
+            crate::app::outline::ConnectionAction::ALL
+                .into_iter()
+                .map(|action| {
+                    Entry::new(
+                        action.label(),
+                        action.key(),
+                        Action::OutlineConnection(action),
+                    )
+                }),
+        );
+    }
+    v.extend(
+        app.pair
+            .choices(app.desk_view)
+            .into_iter()
+            .filter_map(|command| {
+                let (name, keys) = command.text();
+                (command != crate::app::pair::Command::Focus)
+                    .then(|| Entry::new(name, keys, Action::DeskPair(command)))
+            }),
+    );
     if app.selection_in_trash() {
         v.insert(
             0,
@@ -599,6 +670,20 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("License", "", Action::License),
         Entry::new("Quit", &format!("{m}Q"), Action::Quit),
     ]);
+    #[cfg(target_os = "linux")]
+    if app.desk_view == DeskView::Read && app.epub_book_open() {
+        let mut entry = Entry::new("Quote into draft…", "q", Action::QuoteIntoDraft);
+        if !app.epub_has_selection() {
+            entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
+        }
+        v.push(entry);
+        let mut entry = Entry::new("Save highlight to Brain", "", Action::SaveHighlightToBrain);
+        if !app.epub_has_selection() {
+            entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
+        }
+        v.push(entry);
+        v.push(Entry::new("Add note to Brain…", "", Action::AddNoteToBrain));
+    }
     if app.deck.live_session {
         v.push(Entry::new(
             "Install WrOS to disk",
@@ -848,5 +933,79 @@ mod tests {
         let got = filter(&all, "  ");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].action, Action::Save);
+    }
+
+    #[test]
+    fn rc36_cr250_082_placing_gates_incompatible_outline_actions_in_palette_and_dispatcher() {
+        use crate::app::outline::{DeskView, OutlineAction};
+        use grimoire_brain::model::{NodeId, Place};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = crate::app::App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        let date = chrono::Local::now().date_naive();
+        let today = NodeId::Today(date);
+        {
+            let store = app.outline_store_for_test().unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Alpha",
+                )
+                .unwrap();
+        }
+        app.open_outline_for_date_for_test(date).unwrap();
+        app.run_outline_action(OutlineAction::PlaceExisting);
+        app.on_desk_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Enter,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(
+            app.msg.contains("Choose where"),
+            "expected placing prompt, got: {}",
+            app.msg
+        );
+
+        let during = entries(&app);
+        for blocked in [
+            OutlineAction::Locations,
+            OutlineAction::RemovePlacement,
+            OutlineAction::DeleteEverywhere,
+        ] {
+            assert!(
+                !during.iter().any(|e| e.action == Action::Outline(blocked)),
+                "palette must not offer {blocked:?} while placing"
+            );
+            app.run_outline_action(blocked);
+            assert!(
+                app.msg.contains("Finish or cancel placing"),
+                "dispatcher must reject {blocked:?} while placing, got: {}",
+                app.msg
+            );
+        }
+
+        // Cancel placing with Esc and verify the three actions return.
+        app.on_desk_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Esc,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        let after = entries(&app);
+        for allowed in [
+            OutlineAction::Locations,
+            OutlineAction::RemovePlacement,
+            OutlineAction::DeleteEverywhere,
+        ] {
+            assert!(
+                after.iter().any(|e| e.action == Action::Outline(allowed)),
+                "palette must restore {allowed:?} after cancelling placement"
+            );
+        }
     }
 }

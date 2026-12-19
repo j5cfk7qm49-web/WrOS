@@ -204,7 +204,7 @@ impl App {
         for (key, record, edition) in linked {
             if let Ok(Some(current)) = store.edition(edition)
                 && let Ok(Some(proposed)) =
-                    sources::proposed_library_update(record, &current.bibliography)
+                    sources::proposed_library_update(record, &current.source_bibliography())
             {
                 changes.push_back(EditionChange {
                     project_key: key.into(),
@@ -243,7 +243,8 @@ impl App {
             .map_err(anyhow::Error::msg)?
             .ok_or_else(|| anyhow::anyhow!("The edition disappeared from Commonplace"))?;
         anyhow::ensure!(
-            sources::proposed_library_update(&change.before, &current.bibliography)?.as_ref()
+            sources::proposed_library_update(&change.before, &current.source_bibliography())?
+                .as_ref()
                 == Some(&change.proposed),
             "The Commonplace edition changed. Open the review again."
         );
@@ -310,7 +311,7 @@ impl App {
                         .map_err(anyhow::Error::msg)?
                         .ok_or_else(|| anyhow::anyhow!("The Commonplace edition is unavailable"))?;
                     anyhow::ensure!(
-                        sources::library_fingerprint(&current.bibliography)?
+                        sources::library_fingerprint(&current.source_bibliography())?
                             == accepted.fingerprint,
                         "The Commonplace edition changed. Open the picker again."
                     );

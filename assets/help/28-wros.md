@@ -1,18 +1,21 @@
 # WrOS (Writer's OS)
 
-WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.05 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
+WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.11 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
 
 ## Starting WrOS
 
-WrOS shows the start screen while it opens. On an installed laptop, enter your
-disk password there. Press Esc at that prompt for the plain text prompt. You
-can also choose **WrOS (text start)** in the boot menu.
+On an installed laptop, the WrOS logo appears before the disk password screen.
+Enter your disk password at that screen. Press Esc there for the plain text
+prompt. You can also choose **WrOS (text start)** in the boot menu.
 
-The start screen shows the W r O S tiles in your theme's colours. A tile fills
-as each step finishes: W once the disk is unlocked, r once it's open, O once
-WrOS has started. The short bar under a tile fills while its step runs. The
-sign-in screen shows your logo with W, r and O filled. S is the last step, your
-first page, where the same tiles wait at the top left of the desk.
+The start screen shows the W r O S tiles and four bars in your theme's colours.
+The bars stay still while you enter your disk password. A short block moves
+under the step under way. W fills when the disk unlocks, r when WrOS opens it,
+and O when the filesystems are ready. S fills just before sign-in opens. The
+start screen stays visible as WrOS starts from the unlocked disk. At sign-in,
+the four tiles appear in one row of outlines with full bars beneath them,
+beside the clock. Once you sign in, the same tiles wait at the top left of the
+desk.
 
 At sign-in, use your local account password. Choose **Console session** for
 one sign-in at the text desk. WrOS opens the console desk if the graphical
@@ -20,6 +23,9 @@ desk cannot start. After two failed starts, open **Settings › System › Displ
 and turn **Graphical session** on to try again.
 
 ## The writing desk
+
+The graphical desk uses GNU Unifont 18.0.02, which corrects the shapes of
+nine Chinese characters.
 
 WrOS opens your selected workspace. Press `Esc` for the menu bar or `Ctrl-K`
 to find an action or document. Open **Tools › Progress** for goals, calendar,
@@ -40,7 +46,7 @@ Workspaces save both documents, each cursor/selection/scroll position, the activ
 
 Press `F11` to show or hide the independent editor. The first press opens Choose secondary document: type a scene, character, note or research title and press Enter. To replace its document safely, use Ctrl-K or *View › Choose second document…*. Both panes are fully editable, each with its own undo/redo, cursor, selection and scroll. Clipboard, find/replace and spelling commands target the focused buffer; the clipboard and dictionary are shared. Tab or a click changes the focused editor; commands act on that buffer. Hiding never discards it. At 80×24 the two editors stack; wider writing areas put them side by side.
 
-Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view.
+Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view. To show a different desk view alongside Write, see *The graphical desk*.
 
 ## Sticky-note pins
 
@@ -90,11 +96,18 @@ or create a verified backup. Local manuscript history is not a separate backup.
 Open Settings › System › Storage › Mounted filesystems. It shows mount paths
 and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
-update bundle by path** for an offline NixOS update bundle. If the download stops
-partway, choose **Check for WrOS updates** again to carry on where it stopped.
+update bundle by path** for an offline NixOS update bundle. Settings shows how
+much has downloaded and when WrOS is checking the files. WrOS retries temporary
+connection problems during a download. If the download still stops partway,
+choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
-laptop's devices need while preparing the update. The HP Stream uses its built-in
+laptop's devices need while preparing the update. Settings shows when WrOS is
+unpacking the update or preparing firmware. Any checks or unpacking left after
+you restart appear on the start screen, followed by **Setting up the boot
+entry**. These steps name the work in progress without guessing how long it
+will take. WrOS rc36 brings newer firmware for supported devices. The HP Stream
+uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,
@@ -144,11 +157,24 @@ It waits while a system request or backup is still running.
 
 Choose **Power › Lock** on an installed laptop. **Lock writing session** is also
 in **Settings › System › Battery and power**. WrOS saves first. If saving needs
-your attention, finish that and try again. The lock screen hides your work
-and uses your colours and keyboard layout. Enter your local account password
-to get back to the same place, ready to type or click. In the console session,
-a separate text screen asks for your password. If the locker keeps failing,
-sign in again to reopen your work.
+your attention, finish that and try again. **WrOS · Locked** shows the logo,
+clock and a password box in your theme. The status line shows the active
+keyboard layout and tells you when Caps Lock is on. Type your local account
+password and press Enter to get back to the same place. Esc or Ctrl+U clears
+the box, even with Caps Lock on. Hold Backspace or Delete to erase more than
+one character.
+After a wrong password, wait briefly for the box to be ready and try again.
+
+If the form stops working, your page stays covered while WrOS brings it back.
+When it comes back, enter your password to return to the same page.
+If the service that watches the lock stops, WrOS returns you to sign-in with
+your page still covered. If the form fails three times, sign in again to
+reopen your saved work. A monitor you plug in while locked is covered too.
+A monitor that comes back on while locked shows the lock screen. If a display
+stays blank, use the password box on another display. When you choose Sleep,
+WrOS can retry a slow-starting lock before it asks the laptop to sleep. Start
+typing your password after the laptop wakes. In the console session, a separate
+text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. If a system task
@@ -171,11 +197,17 @@ You can install offline.
 
 The W r O S tiles switch between Write, read, Outline and Study. Click a tile,
 or press Super+1 through Super+4. From the menus, Left from File reaches the
-tiles. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
+tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
+(Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. Unlock to return to where you were writing.
+Lock saves and locks right away. On the graphical desk, WrOS drops stray keys
+typed while the lock screen is opening. After you unlock, keep typing where
+you left off. Once the desk is back, switching to the other side of a pair
+keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
-Battery and power. On a live USB, Power also offers Install WrOS to disk….
+Battery and power. After a yes to Sleep, you wake and unlock straight back
+into your writing. If sleep has to wait or can't happen, you stay in Settings,
+which says why. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
 

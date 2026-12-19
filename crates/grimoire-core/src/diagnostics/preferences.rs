@@ -11,7 +11,7 @@ pub const NOVEL_FILE: &str = ".grimoire/writingdeck/checks.json";
 /// A distinct basename avoids a collision when home itself is opened as a book.
 pub const GLOBAL_FILE: &str = ".grimoire/writingdeck/checks-global.json";
 /// Changing the engine/model/runtime contract requires a fresh explicit opt-in.
-pub const CONSENT_VERSION: &str = "harper-core-2.13.0/brill-2.13.0/pos-2.13.0";
+pub const CONSENT_VERSION: &str = "harper-core-3.2.0/brill-3.2.0/pos-3.2.0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

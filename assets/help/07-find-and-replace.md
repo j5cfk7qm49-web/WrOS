@@ -16,6 +16,8 @@
 - `Tab` moves to the replace box. `Enter` there changes the highlighted match and leaves the rest, the same as in a scene, and the highlight moves on to the next one.
 - `Ctrl-R` replaces every match across the project. It asks first: `y` to go ahead, anything else to cancel.
 
+If a scene changes while the list or confirmation is open, WrOS refreshes the matches and asks you to confirm again before changing anything.
+
 ## Whole words and capitals
 
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
@@ -27,4 +29,6 @@ The bar shows which is on.
 
 ## Undoing a replace
 
-A replace across the whole project, of one match or all of them, is **one step**: `Ctrl-Z` puts every scene back (from the outline, or from the page if you haven't typed since). Each scene's previous version also goes to its history first.
+A replace across the whole project, of one match or all of them, is **one step**: `Ctrl-Z` puts every scene back (from the outline, or from the page if you haven't typed since). Each scene's previous version also goes to its history first. If WrOS can't save a history copy for any scene first, it cancels the replace and leaves every scene untouched.
+
+If automatic backups are set up, a project-wide replace counts as a save and triggers a backup after a short pause.

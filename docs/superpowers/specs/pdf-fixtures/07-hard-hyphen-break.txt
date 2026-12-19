@@ -1,0 +1,5 @@
+Hyphenation Break Test
+
+A self-contained reader must handle a well-known compound when its hyphen lands at the margin, and also a read-only cache line.
+
+At the same time, automatic internationalization and microtypography insert soft hyphens at line breaks inside ordinary words.

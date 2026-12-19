@@ -11,6 +11,7 @@ let
         name = "test-firmware-${kernel.modDirVersion}";
         nativeBuildInputs = kernel.moduleBuildDependencies;
         hardeningDisable = [ "pic" "format" ];
+        dontStrip = true;  # Kbuild strips before signing.
         unpackPhase = ''
           tar -xOf ${kernel.src} --wildcards '*/lib/test_firmware.c' > test_firmware.c
           printf '%s\n' 'obj-m := test_firmware.o' > Makefile
@@ -20,7 +21,11 @@ let
             ${lib.escapeShellArgs kernelModuleMakeFlags} M="$PWD" modules
         '';
         installPhase = ''
-          install -Dm644 test_firmware.ko "$out/lib/modules/${kernel.modDirVersion}/extra/test_firmware.ko"
+          # Nixpkgs' Kbuild flags generate the .ko.cer that the module aggregator needs.
+          make -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build \
+            ${lib.escapeShellArgs kernelModuleMakeFlags} M="$PWD" modules_install \
+            DEPMOD=true INSTALL_MOD_PATH="$out" INSTALL_MOD_DIR=extra INSTALL_MOD_STRIP=1
+          test -s "$out/lib/modules/${kernel.modDirVersion}/extra/test_firmware.ko.cer"
         '';
       };
       firmware = phase: pkgs.writeTextFile {

@@ -207,7 +207,7 @@ pkgs.testers.runNixOSTest {
         left = [n for n in machine.succeed("ls -A /var/cache/wros-thin").splitlines() if n != ".fetch.lock"]
         assert left == [os.path.basename(got["path"])], left
         machine.succeed("nix-store --check-validity ${toplevel} ${pkgs.hello} ${pkgs.jq}")
-        machine.succeed("journalctl -u cache2 | grep -q 'GET /nar/'")
+        machine.succeed("journalctl -u cache2 | grep 'GET /nar/' >/dev/null")
         firmware = json.loads(machine.succeed("cat /srv/channel/closure-manifest.json"))["firmware"]
         for name, package in firmware.items():
             check = machine.fail if name == "test-unused" else machine.succeed
@@ -234,7 +234,7 @@ pkgs.testers.runNixOSTest {
         transition.copy_from_host("${./rc32-stage.py}", "/srv/rc32-stage.py")
         transition.succeed("python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py http://127.0.0.1:8000/")
         transition.succeed("nix-store --check-validity ${toplevel} ${firmwarePackages.test-seed}")
-        transition.succeed("journalctl -u cache | grep -q 'GET /nar/'")
+        transition.succeed("journalctl -u cache | grep 'GET /nar/' >/dev/null")
         transition.fail("journalctl -u channel | grep -F 'GET /firmware/'")
 
     transition.shutdown()

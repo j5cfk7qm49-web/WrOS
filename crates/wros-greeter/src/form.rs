@@ -75,6 +75,18 @@ impl Field {
         self.cursor += 1;
     }
 
+    /// Consume borrowed keyboard text without a separate encoded character buffer.
+    pub fn insert_text(&mut self, text: &str) {
+        for (start, ch) in text.char_indices() {
+            let bytes = ch.len_utf8();
+            if !ch.is_control() && self.content.len() + bytes <= MAX_INPUT {
+                let at = self.byte_offset(self.cursor);
+                self.content.insert_str(at, &text[start..start + bytes]);
+                self.cursor += 1;
+            }
+        }
+    }
+
     /// Removes the character before the cursor and wipes the bytes it vacated.
     pub fn backspace(&mut self) {
         if self.cursor == 0 {

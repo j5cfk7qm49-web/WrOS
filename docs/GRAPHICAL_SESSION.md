@@ -1,7 +1,10 @@
 # Graphical screens
 
-Plymouth shows boot progress and the installed disk-unlock prompt. The login
-screen, writing desk and live installer run full-screen under sway. Grimoire
+Plymouth shows boot progress and the installed disk-unlock prompt. Its four
+bars mark disk unlock, the root mount, the local filesystems becoming ready,
+and the handoff to sign-in. While a step runs, a short block moves in its bar.
+The disk prompt waits with the bars still. The login screen, writing desk and
+live installer run full-screen under sway. Grimoire
 and the login and installer screens share the Wayland presenter in
 `crates/wros-wayland`. It draws Ratatui with Unifont's 8×16 bitmaps and uses
 Wayland keyboard, compose and pointer events. Sway loads the keyboard layout
@@ -28,7 +31,7 @@ Unifont's own one-cell symbols. Letters of scripts drawn two cells wide keep
 their height and are squeezed. Details and sources:
 `assets/fonts/UNIFONT-SOURCE.md`. Previews: `docs/evidence/rc13-font/`
 (1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
-Unifont's own and the earlier squeezed drawing). The Foot session keeps DejaVu Sans Mono for now.
+Unifont's own and the earlier squeezed drawing).
 
 ## Native DRM diagnostic
 
@@ -51,12 +54,36 @@ gamma.
 
 ## Lock, sleep and screen colour
 
-The installed Wayland session uses themed swaylock. Sway hides the writing
-desk and directs input to the locker. If the lock client crashes, sway keeps
-the session locked while WrOS retries. Repeated failure closes the session so
-the writer can sign in again. Before suspend, the session waits for swaylock
-to confirm that it has acquired the lock. The [console lock](CONSOLE_LOCK.md)
-uses a separate text screen on tty8.
+The installed Wayland session shows WrOS · Locked with a clock and password
+box in the writer's theme. The form shows the active keyboard layout and Caps
+Lock. Sway covers the writing desk on every output and directs input to the
+locker. If the locker crashes, sway holds that cover while WrOS restores the
+form. After three failures, WrOS ends the session and returns to sign-in.
+If the supervisor itself stops, a separate watcher ends the session while
+sway still covers the desk. An oversized display can stay covered without a
+form, freeing room for a form on another display. Use a display that shows
+the password box to unlock.
+
+After sway confirms the unlock, the supervisor asks sway to focus the writing
+surface before it releases waiting callers. The locker can receive Wayland
+object-deletion messages while it waits for the unlock confirmation. It waits
+for the confirmation before reporting success. The supervisor logs any focus
+request failure and completes the unlock. On a desk-initiated lock, Grimoire
+keeps input that arrives with the restored focus while it waits for the
+supervisor to exit. When the Lock helper reports successful unlock, Grimoire
+first polls the Wayland connection without waiting. Focus loss in that batch
+still clears provisional input, including any keys queued before the lock
+screen took focus. Later input stays in order across paired-window focus
+switches during display resume. The Sleep helper reports that the lock screen
+is ready, so focus loss still clears queued input during the Sleep handoff.
+
+Manual, idle and suspend requests share a supervisor. The desk allows retries
+before it requests sleep. The swayidle hook keeps its shorter readiness wait
+while logind is preparing to sleep. Sway confirms coverage and the sleep
+service verifies a fresh reply from the locker on that compositor.
+The locker clears input and waits for logind to confirm the sleep cycle has
+ended. It accepts fresh input as soon as sway completes the resume check.
+The [console lock](CONSOLE_LOCK.md) uses a separate text screen on tty8.
 
 Night light uses sway's output controls, so its warmth also reaches the
 lock screen. See [Warm screen](WARM_SCREEN.md).

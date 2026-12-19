@@ -6,10 +6,22 @@ use std::ops::Range;
 
 pub mod mla;
 
+/// Maximum UTF-8 byte length of a decoded `%%wros-locator v1 ...%%` label or range.
+pub const MAX_LOCATOR_BYTES: usize = 64;
+
+/// Typed citation locator attached either from the marker itself (`p. 42`) or from an
+/// immediately adjacent `%%wros-locator v1 ...%%` private manuscript note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiteLocator {
+    Page(String),
+    Chapter(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cite<'a> {
     pub key: &'a str,
     pub page: Option<&'a str>,
+    pub locator: Option<CiteLocator>,
     pub suppress_author: bool,
 }
 
@@ -116,6 +128,7 @@ fn parse(source: &str) -> Result<Vec<Cite<'_>>, &'static str> {
             Ok(Cite {
                 key,
                 page,
+                locator: None,
                 suppress_author,
             })
         })
@@ -137,9 +150,286 @@ pub fn valid_page(page: &str) -> bool {
         })
 }
 
+/// Public manuscript text with the original positions of its private locator notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedCitations {
+    /// Text with all private `%% ... %%` notes stripped (matching `notes::strip_notes`).
+    pub public_text: String,
+    /// Each locator with the uninterrupted public prose that preceded its note.
+    attached_locators: Vec<(Range<usize>, CiteLocator)>,
+}
+
+impl PreparedCitations {
+    /// Strip private notes and remember where locator notes were attached.
+    pub fn from_raw(raw: &str) -> Self {
+        let mut attached_locators = Vec::new();
+        let public_text = crate::notes::strip_notes_with_seams(raw, |piece, note, end| {
+            if raw[piece.clone()].ends_with(']')
+                && let Some(inner) = raw[note]
+                    .strip_prefix("%%")
+                    .and_then(|s| s.strip_suffix("%%"))
+                && let Some(locator) = parse_wros_locator_note(inner)
+            {
+                attached_locators.push((end - piece.len()..end, locator));
+            }
+        })
+        .into_owned();
+        Self {
+            public_text,
+            attached_locators,
+        }
+    }
+
+    /// Return citation markers over `self.public_text` with any validated `wros-locator`
+    /// notes attached as typed `CiteLocator` values.
+    pub fn markers(&self) -> Vec<Marker<'_>> {
+        let mut out = markers(&self.public_text);
+        let mut locators = self.attached_locators.iter().peekable();
+        for marker in &mut out {
+            while locators
+                .next_if(|(piece, _)| piece.end < marker.range.end)
+                .is_some()
+            {}
+            // A marker made by joining pieces across a private note cannot
+            // inherit a locator. Check its full original span survived intact.
+            if let Some((piece, locator)) = locators.peek()
+                && piece.end == marker.range.end
+                && piece.start <= marker.range.start
+                && let Ok(items) = &mut marker.items
+                && items.len() == 1
+                && items[0].page.is_none()
+            {
+                items[0].locator = Some(locator.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Parse the inner body of a `%% ... %%` note according to the exact `wros-locator v1`
+/// grammar:
+/// - `wros-locator v1 ch. <token-or-json-string>`
+/// - `wros-locator v1 page "<json-string>"`
+///
+/// Rejects wrong versions, unquoted page labels, raw `%` inside the note (must be
+/// `\u0025`), empty labels, and decoded labels exceeding [`MAX_LOCATOR_BYTES`] (64 UTF-8 bytes).
+pub fn parse_wros_locator_note(inner: &str) -> Option<CiteLocator> {
+    if inner.contains('%') {
+        return None;
+    }
+    let rest = inner.strip_prefix("wros-locator v1 ")?;
+    if let Some(ch_raw) = rest.strip_prefix("ch. ") {
+        let decoded = if ch_raw.starts_with('"') {
+            parse_json_locator_string(ch_raw)?
+        } else if valid_chapter_token(ch_raw) {
+            ch_raw.to_owned()
+        } else {
+            return None;
+        };
+        if !valid_locator_label(&decoded) {
+            return None;
+        }
+        return Some(CiteLocator::Chapter(decoded));
+    }
+    if let Some(page_raw) = rest.strip_prefix("page ") {
+        let decoded = parse_json_locator_string(page_raw)?;
+        if !valid_locator_label(&decoded) {
+            return None;
+        }
+        return Some(CiteLocator::Page(decoded));
+    }
+    None
+}
+
+fn parse_json_locator_string(raw: &str) -> Option<String> {
+    if !(raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2) {
+        return None;
+    }
+    serde_json::from_str::<String>(raw).ok()
+}
+
+fn valid_chapter_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_LOCATOR_BYTES
+        && token.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub(crate) fn valid_locator_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= MAX_LOCATOR_BYTES
+        && !label.chars().any(char::is_control)
+}
+
+fn encode_json_locator_string(label: &str) -> Result<String, &'static str> {
+    if !valid_locator_label(label) {
+        return Err("Enter a locator label of at most 64 UTF-8 bytes with no control characters");
+    }
+    let json = serde_json::to_string(label).map_err(|_| "Could not encode locator label")?;
+    // Keep the note in citation-eligible prose even when a printed label
+    // contains code ticks, an HTML tag, a link or a literal note fence.
+    let mut encoded = String::with_capacity(json.len());
+    for c in json.chars() {
+        encoded.push_str(match c {
+            '%' => r"\u0025",
+            '&' => r"\u0026",
+            '*' => r"\u002A",
+            '<' => r"\u003C",
+            '>' => r"\u003E",
+            '[' => r"\u005B",
+            ']' => r"\u005D",
+            '_' => r"\u005F",
+            '`' => r"\u0060",
+            '~' => r"\u007E",
+            _ => {
+                encoded.push(c);
+                continue;
+            }
+        });
+    }
+    Ok(encoded)
+}
+
+/// Format an rc35-compatible citation marker (with an adjacent `%%wros-locator v1 ...%%`
+/// note only for chapter locators or literal printed page labels outside `valid_page`).
+pub fn format_citation_with_locator(
+    key: &str,
+    suppress_author: bool,
+    locator: Option<&CiteLocator>,
+) -> Result<String, &'static str> {
+    if !valid_key(key) {
+        return Err("Use a project source key after @");
+    }
+    let prefix = if suppress_author { "-@" } else { "@" };
+    match locator {
+        None => Ok(format!("[{prefix}{key}]")),
+        Some(CiteLocator::Page(label)) => {
+            let trimmed = label.trim();
+            if valid_page(trimmed) {
+                let kind = if trimmed.contains([',', '-', '–', '—']) {
+                    "pp."
+                } else {
+                    "p."
+                };
+                Ok(format!("[{prefix}{key}, {kind} {trimmed}]"))
+            } else {
+                let quoted = encode_json_locator_string(trimmed)?;
+                Ok(format!("[{prefix}{key}]%%wros-locator v1 page {quoted}%%"))
+            }
+        }
+        Some(CiteLocator::Chapter(num)) => {
+            let trimmed = num.trim();
+            if valid_chapter_token(trimmed) {
+                Ok(format!("[{prefix}{key}]%%wros-locator v1 ch. {trimmed}%%"))
+            } else {
+                let quoted = encode_json_locator_string(trimmed)?;
+                Ok(format!("[{prefix}{key}]%%wros-locator v1 ch. {quoted}%%"))
+            }
+        }
+    }
+}
+
+/// Encode literal percent signs in `%%` note delimiters as Markdown character references
+/// (`&#37;`) so quoted text survives private note stripping and exports as written.
+pub fn escape_quote_percent_delimiters(text: &str) -> String {
+    if !text.contains("%%") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'%' {
+                i += 1;
+            }
+            let run = i - start;
+            if run >= 2 {
+                for _ in 0..run {
+                    out.push_str("&#37;");
+                }
+            } else {
+                out.push('%');
+            }
+        } else if let Some(ch) = text[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn export_prepares_many_locators() {
+        let raw = "A [@a]%%wros-locator v1 ch. 3%%.\n".repeat(800);
+        let start = std::time::Instant::now();
+        let prepared = PreparedCitations::from_raw(&raw);
+        let markers = prepared.markers();
+        eprintln!(
+            "Prepared {} locators in {:?}",
+            markers.len(),
+            start.elapsed()
+        );
+        assert_eq!(markers.len(), 800);
+        let locator = CiteLocator::Chapter("3".into());
+        assert!(
+            markers
+                .iter()
+                .all(|marker| marker.items.as_ref().unwrap()[0].locator.as_ref() == Some(&locator))
+        );
+    }
+
+    #[test]
+    fn locators_follow_public_markdown_and_require_an_unbroken_original_marker() {
+        let prepared = PreparedCitations::from_raw(concat!(
+            "%%only a note%%\n\n",
+            "%%`%% [@a]%%wros-locator v1 ch. 3%% %%`%% [@a]\n",
+            "[@%%private%%a]%%wros-locator v1 ch. 4%%\n",
+            "`[@a]%%wros-locator v1 ch. 5%%` [@a]%%not a locator%%%%wros-locator v1 ch. 6%%",
+        ));
+        let markers = prepared.markers();
+        let locators: Vec<_> = markers
+            .iter()
+            .map(|marker| marker.items.as_ref().unwrap()[0].locator.clone())
+            .collect();
+        assert_eq!(
+            locators,
+            vec![Some(CiteLocator::Chapter("3".into())), None, None, None]
+        );
+    }
+
+    #[test]
+    fn a_locator_label_with_markdown_delimiters_is_kept() {
+        let prepared =
+            PreparedCitations::from_raw(r#"A [@a]%%wros-locator v1 ch. "Part *One*"%% here."#);
+        let markers = prepared.markers();
+        let items = markers[0].items.as_ref().unwrap();
+        assert_eq!(
+            items[0].locator,
+            Some(CiteLocator::Chapter("Part *One*".into()))
+        );
+        let in_code = PreparedCitations::from_raw("`[@a]%%wros-locator v1 ch. \"Part *One*\"%%`");
+        assert!(in_code.markers().is_empty());
+    }
+
+    #[test]
+    fn a_locator_stays_with_its_own_citation_when_an_earlier_one_holds_a_private_note() {
+        let prepared = PreparedCitations::from_raw("[@%%private%%a] [@b]%%wros-locator v1 ch. 3%%");
+        let markers = prepared.markers();
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0].items.as_ref().unwrap()[0].locator, None);
+        assert_eq!(
+            markers[1].items.as_ref().unwrap()[0].locator,
+            Some(CiteLocator::Chapter("3".into()))
+        );
+    }
 
     #[test]
     fn pages_can_be_a_list_of_pages_and_ranges() {
@@ -200,5 +490,134 @@ mod tests {
         assert!(marks[0].items.is_err());
         assert_eq!(marks[1].items.as_ref().unwrap()[0].key, "ok");
         assert!(marks[2].items.is_err());
+    }
+
+    #[test]
+    fn literal_page_labels_round_trip_even_with_markdown_punctuation() {
+        let label = CiteLocator::Page("α [Note] `v` <a> 50%".into());
+        let marker = format_citation_with_locator("rao2023", true, Some(&label)).unwrap();
+        let prepared = PreparedCitations::from_raw(&format!("Rao writes {marker}."));
+        let markers = prepared.markers();
+        let citation = &markers[0].items.as_ref().unwrap()[0];
+        assert_eq!(citation.locator.as_ref(), Some(&label));
+        assert!(citation.suppress_author);
+        assert!(
+            format_citation_with_locator("rao2023", false, Some(&CiteLocator::Page("1\n2".into())))
+                .is_err()
+        );
+        assert_eq!(
+            parse_wros_locator_note(r#"wros-locator v1 page "1\n2""#),
+            None
+        );
+    }
+
+    #[test]
+    fn wros_locator_note_grammar_valid_and_invalid_forms() {
+        // Valid forms: Arabic chapter, Roman chapter, JSON-quoted literal page, percent via \u0025, 64-byte label.
+        assert_eq!(
+            parse_wros_locator_note("wros-locator v1 ch. 3"),
+            Some(CiteLocator::Chapter("3".into()))
+        );
+        assert_eq!(
+            parse_wros_locator_note("wros-locator v1 ch. IV"),
+            Some(CiteLocator::Chapter("IV".into()))
+        );
+        assert_eq!(
+            parse_wros_locator_note(r#"wros-locator v1 page "α′""#),
+            Some(CiteLocator::Page("α′".into()))
+        );
+        assert_eq!(
+            parse_wros_locator_note(r#"wros-locator v1 page "50\u0025 mark""#),
+            Some(CiteLocator::Page("50% mark".into()))
+        );
+        let exact_64 = "a".repeat(64);
+        assert_eq!(
+            parse_wros_locator_note(&format!(r#"wros-locator v1 page "{exact_64}""#)),
+            Some(CiteLocator::Page(exact_64))
+        );
+
+        // Invalid forms: wrong version, unquoted page label, 65-byte label, raw %, empty label.
+        assert_eq!(parse_wros_locator_note("wros-locator v2 ch. 3"), None);
+        assert_eq!(parse_wros_locator_note("wros-locator ch. 3"), None);
+        assert_eq!(parse_wros_locator_note("wros-locator v1 page 42"), None);
+        assert_eq!(parse_wros_locator_note("wros-locator v1 page α′"), None);
+        let over_65 = "a".repeat(65);
+        assert_eq!(
+            parse_wros_locator_note(&format!(r#"wros-locator v1 page "{over_65}""#)),
+            None
+        );
+        assert_eq!(
+            parse_wros_locator_note(r#"wros-locator v1 page "50%""#),
+            None
+        );
+        assert_eq!(parse_wros_locator_note(r#"wros-locator v1 page """#), None);
+        assert_eq!(parse_wros_locator_note("ordinary writer note"), None);
+    }
+
+    #[test]
+    fn prepared_citations_enforces_adjacency_single_marker_and_code_exclusion() {
+        // Attached: immediately adjacent to one locator-free marker.
+        let p = PreparedCitations::from_raw(
+            r#"A [@rao2023]%%wros-locator v1 ch. 3%% and B [@rao2023]%%wros-locator v1 page "α′"%%."#,
+        );
+        let m = p.markers();
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m[0].items.as_ref().unwrap()[0].locator,
+            Some(CiteLocator::Chapter("3".into()))
+        );
+        assert_eq!(
+            m[1].items.as_ref().unwrap()[0].locator,
+            Some(CiteLocator::Page("α′".into()))
+        );
+
+        // Not adjacent (space between ] and %%) -> ignored.
+        let spaced = PreparedCitations::from_raw("A [@rao2023] %%wros-locator v1 ch. 3%%.");
+        let ms = spaced.markers();
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].items.as_ref().unwrap()[0].locator, None);
+
+        // Two markers in one cluster -> ignored.
+        let two = PreparedCitations::from_raw("A [@rao2023; @baron]%%wros-locator v1 ch. 3%%.");
+        let mt = two.markers();
+        assert_eq!(mt.len(), 1);
+        assert_eq!(mt[0].items.as_ref().unwrap()[0].locator, None);
+        assert_eq!(mt[0].items.as_ref().unwrap()[1].locator, None);
+
+        // Marker already has a page locator -> ignored.
+        let existing = PreparedCitations::from_raw("A [@rao2023, p. 12]%%wros-locator v1 ch. 3%%.");
+        let me = existing.markers();
+        assert_eq!(me[0].items.as_ref().unwrap()[0].page, Some("12"));
+        assert_eq!(me[0].items.as_ref().unwrap()[0].locator, None);
+
+        // Inside an inline code span -> ignored completely.
+        let in_code = PreparedCitations::from_raw("`[@rao2023]%%wros-locator v1 ch. 3%%`");
+        assert!(in_code.markers().is_empty());
+
+        // Formatting helpers: ordinary pages produce no note; chapter and literal page use note.
+        assert_eq!(
+            format_citation_with_locator("rao2023", false, Some(&CiteLocator::Page("42".into())))
+                .unwrap(),
+            "[@rao2023, p. 42]"
+        );
+        assert_eq!(
+            format_citation_with_locator("rao2023", false, Some(&CiteLocator::Chapter("3".into())))
+                .unwrap(),
+            "[@rao2023]%%wros-locator v1 ch. 3%%"
+        );
+        assert_eq!(
+            format_citation_with_locator(
+                "rao2023",
+                false,
+                Some(&CiteLocator::Page("50% α′".into()))
+            )
+            .unwrap(),
+            r#"[@rao2023]%%wros-locator v1 page "50\u0025 α′"%%"#
+        );
+
+        // Literal %% in quote text is encoded so note stripping preserves it.
+        let escaped = escape_quote_percent_delimiters("Rate rose 100%% today and 5% later.");
+        assert_eq!(escaped, "Rate rose 100&#37;&#37; today and 5% later.");
+        assert_eq!(crate::notes::strip_notes(&escaped), escaped);
     }
 }

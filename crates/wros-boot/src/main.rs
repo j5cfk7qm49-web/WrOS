@@ -126,8 +126,8 @@ mod linux {
     /// How long the progress screen waits, once greetd says the login screen is starting, for
     /// that screen's first frame. If none comes (a text login screen), it gives the console back.
     const HANDOVER_WAIT: Duration = Duration::from_secs(5);
-    /// How long the initrd's progress screen stays once systemd stops answering it (after the
-    /// switch to the installed system) without the installed system's screen replacing it.
+    /// How long the initrd's progress screen stays without a replacement after switch-root
+    /// starts or after the last answer from systemd, whichever comes first.
     const SWITCH_WAIT: Duration = Duration::from_secs(8);
     /// The progress screen's pace: how soon it notices that the console took the display, and
     /// puts its frame back.
@@ -136,6 +136,45 @@ mod linux {
     /// screen before the installed system's screen is up: it stays this long for that screen
     /// instead of giving the display back to the console in between.
     const STOP_GRACE: Duration = Duration::from_secs(3);
+
+    #[derive(Default)]
+    struct InitrdHandoff {
+        switching: Option<Instant>,
+        stopping: Option<Instant>,
+    }
+
+    impl InitrdHandoff {
+        fn end_reason(
+            &mut self,
+            now: Instant,
+            answered: Instant,
+            switch_root: bool,
+            stop: bool,
+        ) -> Option<&'static str> {
+            if switch_root {
+                self.switching.get_or_insert(now);
+            }
+            if stop {
+                // Before switch-root, give the console back at once for the text prompt.
+                if self.switching.is_none() {
+                    return Some("stopped by systemd");
+                }
+                if now.duration_since(*self.stopping.get_or_insert(now)) >= STOP_GRACE {
+                    return Some("stopped after the switch, and nothing replaced it");
+                }
+            }
+            if self
+                .switching
+                .is_some_and(|since| now.duration_since(since) >= SWITCH_WAIT)
+            {
+                return Some("nothing replaced it after switch-root");
+            }
+            if now.duration_since(answered) >= SWITCH_WAIT {
+                return Some("systemd stopped answering and nothing replaced it");
+            }
+            None
+        }
+    }
 
     /// The console in raw mode, put back as it was however the screen ends.
     struct Raw {
@@ -471,8 +510,7 @@ mod linux {
         let mut buf = [0u8; 64];
         // When greetd said the login screen is starting.
         let mut handover: Option<Instant> = None;
-        // When systemd asked the initrd's screen to stop after the switch.
-        let mut stopping: Option<Instant> = None;
+        let mut initrd_handoff = InitrdHandoff::default();
         // systemd's progress is read on its own thread: asking can block (at the switch to the
         // installed system), and the screen must keep watching the display meanwhile. It holds
         // the last reading and when it was taken. The initrd's screen outlives the switch, where
@@ -496,17 +534,18 @@ mod linux {
         let mut ended = "stopped by systemd";
         loop {
             let (reading, answered) = latest.lock().map(|slot| *slot).unwrap_or((None, started));
-            if STOP.load(Ordering::SeqCst) {
-                // Before the switch (a wrong password's prompt, shutdown) a stop is obeyed at once.
-                if args.stage == splash::Stage::System
-                    || answered.elapsed() < Duration::from_secs(1)
+            let stop = STOP.load(Ordering::SeqCst);
+            if args.stage == splash::Stage::Initrd {
+                let switch_root = initrd_handoff.switching.is_none()
+                    && std::path::Path::new(splash::SWITCH_ROOT).exists();
+                if let Some(reason) =
+                    initrd_handoff.end_reason(Instant::now(), answered, switch_root, stop)
                 {
+                    ended = reason;
                     break;
                 }
-                if stopping.get_or_insert_with(Instant::now).elapsed() >= STOP_GRACE {
-                    ended = "stopped after the switch, and nothing replaced it";
-                    break;
-                }
+            } else if stop {
+                break;
             }
             if started.elapsed() >= Duration::from_secs(180) {
                 ended = "after 3 minutes";
@@ -530,10 +569,6 @@ mod linux {
             // console its picture back.
             if handover.is_some_and(|since| since.elapsed() >= HANDOVER_WAIT) {
                 ended = "no login screen's frame after the hand-over";
-                break;
-            }
-            if args.stage == splash::Stage::Initrd && answered.elapsed() >= SWITCH_WAIT {
-                ended = "systemd stopped answering and nothing replaced it";
                 break;
             }
             // systemd's figure dips whenever new jobs are queued; the bar only ever moves forward.
@@ -579,5 +614,65 @@ mod linux {
              screen taken back from the console {retaken} times"
         ));
         exit::UNLOCK
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn initrd_stop_without_switch_root_is_immediate_even_with_a_stale_reply() {
+            let answered = Instant::now();
+            let now = answered + Duration::from_secs(2);
+            let mut handoff = InitrdHandoff::default();
+            assert_eq!(
+                handoff.end_reason(now, answered, false, true),
+                Some("stopped by systemd")
+            );
+        }
+
+        #[test]
+        fn initrd_stays_up_briefly_when_stopped_after_switch_root_with_a_fresh_reply() {
+            let switched = Instant::now();
+            let stopped = switched + Duration::from_secs(1);
+            let mut handoff = InitrdHandoff::default();
+            assert_eq!(handoff.end_reason(switched, switched, true, false), None);
+            assert_eq!(handoff.end_reason(stopped, stopped, false, true), None);
+
+            let deadline = stopped + STOP_GRACE;
+            let before = deadline - Duration::from_millis(1);
+            assert_eq!(handoff.end_reason(before, before, false, true), None);
+            assert_eq!(
+                handoff.end_reason(deadline, deadline, false, true),
+                Some("stopped after the switch, and nothing replaced it")
+            );
+        }
+
+        #[test]
+        fn initrd_switch_root_wait_is_bounded_even_while_systemd_answers() {
+            let switched = Instant::now();
+            let deadline = switched + SWITCH_WAIT;
+            let before = deadline - Duration::from_millis(1);
+            let mut handoff = InitrdHandoff::default();
+            assert_eq!(handoff.end_reason(switched, switched, true, false), None);
+            assert_eq!(handoff.end_reason(before, before, true, false), None);
+            assert_eq!(
+                handoff.end_reason(deadline, deadline, false, false),
+                Some("nothing replaced it after switch-root")
+            );
+        }
+
+        #[test]
+        fn initrd_wait_is_bounded_if_neither_switch_root_nor_progress_arrives() {
+            let answered = Instant::now();
+            let deadline = answered + SWITCH_WAIT;
+            let before = deadline - Duration::from_millis(1);
+            let mut handoff = InitrdHandoff::default();
+            assert_eq!(handoff.end_reason(before, answered, false, false), None);
+            assert_eq!(
+                handoff.end_reason(deadline, answered, false, false),
+                Some("systemd stopped answering and nothing replaced it")
+            );
+        }
     }
 }

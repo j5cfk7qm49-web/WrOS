@@ -9,6 +9,10 @@ let
     # bochs is already loaded in the initrd. Keep ttyS0 for the driver, but let
     # Plymouth use DRM instead of choosing its text splash for the serial console.
     boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
+    # Keep the real root-mounted frame on screen long enough to sample the moving block.
+    systemd.services.plymouth-read-write.preStart = "${pkgs.coreutils}/bin/sleep 3";
+    # Keep the real completed frame on screen long enough for a screendump.
+    systemd.services.plymouth-quit.preStart = lib.mkAfter "${pkgs.coreutils}/bin/sleep 3";
   };
 in
 pkgs.testers.runNixOSTest {
@@ -45,59 +49,31 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+    ${builtins.readFile ./start-frame.py}
     import base64
     import subprocess
     import tempfile
 
-    def start_mark(ppm):
-        magic, size, maximum, pixels = ppm.split(b"\n", 3)
-        width, height = map(int, size.split())
-        assert magic == b"P6" and maximum == b"255" and len(pixels) == width * height * 3
-
-        def count_colour(x, y, w, h, rgb):
-            count = 0
-            for row in range(y, y + h):
-                for col in range(x, x + w):
-                    offset = 3 * (row * width + col)
-                    if all(abs(pixels[offset + k] - rgb[k]) <= 8 for k in range(3)):
-                        count += 1
-            return count
-
-        # wros.script lays out four 48 px tiles centered 80 px above the screen center.
-        tile = 48
-        x, y = width // 2 - 2 * tile, height // 2 - 80 - tile // 2
-        inks = [(0x4a, 0x76, 0xf8), (0x4a, 0xf8, 0x63), (0xf8, 0xba, 0x4a), (0xf8, 0x4a, 0x84)]
-        tiles = [count_colour(x + i * tile, y, tile, tile, ink) for i, ink in enumerate(inks)]
-        # The inset excludes the outline. Most of it is blue once W fills, even around the glyph.
-        w_fill = count_colour(x + 10, y + 10, 28, 28, inks[0])
-        # The password callback draws its label here in the default palette's text colour.
-        prompt = count_colour(width // 2 - 100, height // 2 - 20, 200, 30, (0xde, 0xdc, 0xd4))
-        # The step's words ("Opening the disk") in the default palette's dim colour.
-        words = count_colour(width // 2 - 100, height // 2 + 40, 200, 30, (0x6c, 0x6c, 0x7a))
-        return tiles, w_fill, prompt, words
-
-    def capture_start_frame(machine, name, *, locked):
-        # Capture the matching frame before the handoff to greetd. The QEMU monitor also
-        # carries keys, so only start polling after sending them has finished.
+    def capture_start_frame(machine, name, done, *, waiting=False):
+        # Start polling after QEMU has sent the last key. The monitor carries both keys and frames.
+        stationary = waiting or done == 4
         with tempfile.TemporaryDirectory() as tmp:
             ppm = Path(tmp) / "frame.ppm"
             deadline = time.monotonic() + 15
-            while True:
+            positions = set()
+            while time.monotonic() < deadline:
                 machine.send_monitor_command(f"screendump {ppm}")
-                tiles, w_fill, prompt, words = start_mark(ppm.read_bytes())
-                w_is_filled = w_fill >= 28 * 28 // 2
-                prompt_is_visible = prompt >= 20
-                matched = (min(tiles) >= 40 and w_is_filled != locked and prompt_is_visible == locked
-                           and (locked or words >= 20))
-                if matched or time.monotonic() >= deadline:
-                    break
+                frame = start_mark(ppm.read_bytes())
+                if is_start_step(frame, done, waiting=waiting):
+                    positions.add(() if stationary else frame[1][done])
+                    if stationary or len(positions) > 1:
+                        break
                 time.sleep(0.1)
             png = machine.out_dir / f"{name}.png"
             with png.open("wb") as shot:
                 subprocess.run(["pnmtopng", str(ppm)], stdout=shot, check=True)
         print(f"START-FRAME {png.name} {base64.b64encode(png.read_bytes()).decode()}")
-        assert matched, (f"{name}: tile pixels {tiles}, blue W interior {w_fill}, prompt pixels {prompt},"
-                         f" words pixels {words}")
+        assert len(positions) >= (1 if stationary else 2), (name, frame, positions)
 
     # 1. Build the encrypted disk with wros-install-core using Colemak layout
     disk_img = build_encrypted_disk(
@@ -179,9 +155,9 @@ pkgs.testers.runNixOSTest {
 
     # 3. Verify encrypted root mount, non-empty grubenv with cleared wros_boot_pending (B3),
     #    and initrd emergency shell disabled (B5).
-    installed.succeed("mount | grep -q '/dev/mapper/wros_crypt on / type ext4'")
+    installed.succeed("mount | grep '/dev/mapper/wros_crypt on / type ext4' >/dev/null")
     installed.succeed("test -s /boot/grub/grubenv")
-    installed.fail("grub-editenv /boot/grub/grubenv list | grep -q '^wros_boot_pending=1$'")
+    installed.fail("grub-editenv /boot/grub/grubenv list | grep '^wros_boot_pending=1$' >/dev/null")
 
     # 4. Log in through wros-greeter on tty1 as writer and verify the session is not root (T1).
     #    First rerun the console setup the way the boot can (NixOS's reload unit, or udev when a
@@ -207,7 +183,7 @@ pkgs.testers.runNixOSTest {
     session_users = installed.succeed("ps -o user= -C grimoire").strip().splitlines()
     assert session_users and all(u == "writer" for u in session_users), session_users
     assert installed.succeed("su - writer -c 'id -u'").strip() == "1000"
-    installed.succeed("loginctl list-sessions --no-legend | grep -q 'writer'")
+    installed.succeed("loginctl list-sessions --no-legend | grep 'writer' >/dev/null")
 
     # 4a. rc15: the writer administers the laptop with sudo behind their own password (#142)
     #     and root stays locked; the writer's session joins Wi-Fi without a password prompt
@@ -293,7 +269,7 @@ pkgs.testers.runNixOSTest {
         drain_console(plymouth)
         plymouth.start(allow_reboot=True)
         wait_for_plymouth_prompt(plymouth, serial_log=serial_log)
-        capture_start_frame(plymouth, "plymouth-unlock", locked=True)
+        capture_start_frame(plymouth, "plymouth-unlock", 0, waiting=True)
         screen_text = plymouth.get_screen_text()
         print(f"plymouth unlock screen text: {screen_text!r}")
 
@@ -303,15 +279,29 @@ pkgs.testers.runNixOSTest {
         time.sleep(5)
         after_wrong = plymouth.get_screen_text()
         assert wrong_pass not in after_wrong.lower(), "wrong passphrase echoed on screen"
-        # Back at the prompt, W is outlined again: a wrong passphrase unlocks nothing (#178).
-        capture_start_frame(plymouth, "plymouth-retry", locked=True)
+        # A rejected passphrase leaves every bar empty; only W has a bright outline.
+        capture_start_frame(plymouth, "plymouth-retry", 0, waiting=True)
 
         # Now send the right passphrase and confirm boot reaches greetd.
         plymouth.send_chars(ply_pass)
         plymouth.send_key("ret", delay=0.15)
-        capture_start_frame(plymouth, "plymouth-opening", locked=False)
+        capture_start_frame(plymouth, "plymouth-starting", 2)
+        capture_start_frame(plymouth, "plymouth-opening-sign-in", 4)
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
+        plymouth.wait_until_succeeds("pgrep -u _greetd -x sway", timeout=60)
+        plymouth.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        sign_in = plymouth.out_dir / "plymouth-sign-in.ppm"
+        # The greeter may not have drawn its first frame yet on a slow host, so
+        # keep the last screendump and poll until the four tile colours show.
+        sign_in_deadline = time.monotonic() + 60
+        while True:
+            plymouth.send_monitor_command(f"screendump {sign_in}")
+            counts = sign_in_mark(sign_in.read_bytes())
+            if min(counts) >= 10 or time.monotonic() >= sign_in_deadline:
+                break
+            time.sleep(1)
+        assert min(counts) >= 10, f"four tile colours missing at graphical sign-in: {counts}"
         serial_log.extend(drain_console(plymouth))
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
@@ -363,7 +353,7 @@ pkgs.testers.runNixOSTest {
         prepare_installed_disk(colemak, colemak_disk)
         colemak.start(allow_reboot=True)
         wait_for_plymouth_prompt(colemak)
-        capture_start_frame(colemak, "plymouth-colemak-unlock", locked=True)
+        capture_start_frame(colemak, "plymouth-colemak-unlock", 0, waiting=True)
         colemak.send_chars(colemak_keys(colemak_pass))
         colemak.send_key("ret")
         colemak.wait_for_unit("greetd.service", timeout=180)

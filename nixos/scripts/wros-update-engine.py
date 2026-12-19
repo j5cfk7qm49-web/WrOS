@@ -8,7 +8,8 @@ generation switching, boot-loader installation, explicit GC roots for running, p
 and staged closures, and generation pruning + garbage collection once a new version is
 marked healthy.
 """
-from contextlib import ExitStack
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
@@ -22,14 +23,18 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import ssl
 import stat
 import struct
 import subprocess
 import sys
+import syslog
 import tempfile
+from threading import Event, Lock
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -972,7 +977,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
     when = clock(now)
     run = runner or _base.default_runner
     firmware_missing = []
-    with store.exclusive():
+    with store.exclusive(), UpdateProgress(store.public_dir / 'stage-progress.json') as progress:
         if os.path.lexists(trigger_path):
             fail('another offline update is already pending; original preserved')
         clear_partials(store)
@@ -989,6 +994,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
         if os.path.lexists(late_cache.parent):
             require_private_entry(late_cache.parent, 'dir')
         try:
+            progress.working('verify')
             raw = verify_open_nixos_bundle(
                 bundle_dir, keyring=keyring, signers=signers, now=when, last_applied=last_applied,
                 suites=suites, version_file=version_file, current_system=current_system,
@@ -1009,7 +1015,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                 firmware_touched = True
                 firmware_missing = prepare_update_firmware(
                     source, partial, raw['closure'], store_dir=store_dir, run=run,
-                    base_url=base_url if online else None, opener=opener, late_cache=late_cache)
+                    base_url=base_url if online else None, opener=opener, late_cache=late_cache,
+                    progress=progress)
                 target = Path(store_dir) / Path(manifest['toplevel']).name
                 require_early_firmware(firmware_missing, Path(current_system), target)
             if os.path.lexists(store.staged):
@@ -1151,7 +1158,7 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
     }
 
 
-def import_verified_closure(staged_dir, closure, *, run=None, store_dir=Path('/nix/store')):
+def import_verified_closure(staged_dir, closure, *, run=None, store_dir=Path('/nix/store'), progress=None):
     """Import already-verified binary-cache files into /nix/store through Nix (U2)."""
     run = run or _base.default_runner
     staged = Path(staged_dir)
@@ -1170,6 +1177,8 @@ def import_verified_closure(staged_dir, closure, *, run=None, store_dir=Path('/n
         if item.get('store_path') and item['path'].endswith('.narinfo')
         and (staged / item['path']).is_file()
     } | {closure['toplevel']})
+    if progress is not None:
+        progress.working('unpack')
     res = run([
         'nix', '--extra-experimental-features', 'nix-command',
         'copy', '--from', cache_uri, '--no-check-sigs', '--no-recursive', *wanted,
@@ -1242,9 +1251,12 @@ def download_late_firmware(cache, base_url, item, dst, opener):
         copy_verified_cache_file(source, item, dst)
 
 
-def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url, opener, late_cache):
+def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url, opener, late_cache,
+                            progress=None):
     """Finish firmware while staging can reach the channel. Apply at boot stays offline."""
-    import_verified_closure(staged, closure, run=run, store_dir=store_dir)
+    import_verified_closure(staged, closure, run=run, store_dir=store_dir, progress=progress)
+    if progress is not None:
+        progress.working('firmware')
     firmware = closure['firmware']
     prefix = firmware_prefix(closure)
     source /= prefix
@@ -1648,7 +1660,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
     trigger_path = Path(trigger_path)
     run = runner or _base.default_runner
     when = clock(now)
-    with store.exclusive():
+    with store.exclusive(), UpdateProgress(store.public_dir / 'apply-progress.json', console=not live) as progress:
         if not store.staged.is_dir() or not owned_trigger(trigger_path, store.staged):
             fail('no verified staged update owns the update trigger')
         last_applied = store.last_applied()
@@ -1656,6 +1668,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
             if staged_format(store.staged) == GENERATION_FORMAT:
                 details = revalidate_generation_rollback(store.staged, profile=profile, store_dir=store_dir)
             else:
+                progress.working('verify')
                 details = revalidate_staged_nixos(
                     store.staged, keyring=keyring, signers=signers, now=when,
                     last_applied=last_applied, mode='apply', store_dir=store_dir)
@@ -1678,7 +1691,9 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
             if not details['rollback']:
                 # A firmware-aware stage already imported the closure and prepared its set.
                 # Older bundles still import here. The boot hook uses the selected generation's set.
-                import_verified_closure(store.staged, details['closure'], run=run, store_dir=store_dir)
+                import_verified_closure(store.staged, details['closure'], run=run, store_dir=store_dir,
+                                        progress=progress)
+                progress.working('boot')
             switch_system_generation(manifest['toplevel'], profile=profile, live=live, run=run,
                                      generation=manifest.get('generation'))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -2131,6 +2146,7 @@ def check_online(*, base_url=ONLINE_URL, now=None, keyring=DEFAULT_KEYRING,
 
 
 FETCH_PROGRESS_NAME = 'progress.json'
+FETCH_WORKERS = 4
 FETCH_TRIES = 4
 RETRY_PAUSE = 5  # seconds, doubled after each failed try
 FETCH_KEPT = 'Downloaded files are kept so the next try can continue.'
@@ -2141,15 +2157,22 @@ class IncompleteDownload(ValueError):
     """The response ended before the complete file could be verified."""
 
 
-class FetchProgress:
-    """How far a download got, for Settings to show (#167): cache/progress.json, replaced
-    atomically at most twice a second. The cache directory is root's (0755), so the writer
-    can read it but not plant one. Failing to write it never fails the download."""
+class UpdateProgress:
+    """Publish activity for Settings, and report offline apply steps to the boot console."""
 
-    def __init__(self, cache, version, total):
-        self.path = Path(cache) / FETCH_PROGRESS_NAME
+    def __init__(self, path, version='', total=0, *, console=False):
+        self.path = path
         self.version, self.total, self.done = version, total, 0
         self.written = 0.0
+        self.lock = Lock()
+        self.console = console
+
+    def __enter__(self):
+        self.clear(self.path)
+        return self
+
+    def __exit__(self, *_exc):
+        self.clear(self.path)
 
     def write(self, step, force=False):
         now = time.monotonic()
@@ -2157,24 +2180,98 @@ class FetchProgress:
             return
         self.written = now
         record = {'step': step, 'version': self.version, 'done': self.done, 'total': self.total}
-        tmp = self.path.with_name('.' + FETCH_PROGRESS_NAME + '.tmp')
+        tmp = self.path.with_name('.' + self.path.name + '.tmp')
         try:
-            tmp.write_text(json.dumps(record), encoding='utf-8')
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                                   0o600), 'w', encoding='utf-8') as handle:
+                json.dump(record, handle)
             os.chmod(tmp, 0o644)
             os.replace(tmp, self.path)
         except OSError:
             pass
 
     def add(self, size):
-        self.done += size
-        self.write('download')
+        with self.lock:
+            self.done += size
+            self.write('download')
+
+    def working(self, step):
+        self.write(step, force=True)
+        if self.console:
+            message = {
+                'verify': 'Checking the WrOS update...',
+                'unpack': 'Unpacking the update into the system store...',
+                'boot': 'Setting up the boot entry...',
+            }[step]
+            with suppress(OSError):
+                print(message, file=sys.stderr, flush=True)
+            if plymouth := os.environ.get('WROS_UPDATE_PLYMOUTH'):
+                with suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run([plymouth, 'display-message', '--text=' + message],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=2, env=safe_env())
 
     @staticmethod
-    def clear(cache):
+    def clear(path):
         try:
-            (Path(cache) / FETCH_PROGRESS_NAME).unlink()
+            path.unlink()
         except OSError:
             pass
+
+
+class DownloadConnections:
+    """One worker's HTTP/1.1 connections, isolated by scheme and authority."""
+
+    def __init__(self, stopped):
+        self.stopped = stopped
+        self.connections = {}
+        self.active_socket = None
+
+    @contextmanager
+    def open(self, request, timeout):
+        request = request if isinstance(request, urllib.request.Request) else urllib.request.Request(request)
+        url = urllib.parse.urlsplit(request.full_url)
+        origin = (url.scheme, url.netloc)
+        connection = self.connections.get(origin)
+        if connection is None:
+            connect = {'http': http.client.HTTPConnection, 'https': http.client.HTTPSConnection}[url.scheme]
+            connection = self.connections[origin] = connect(url.netloc, timeout=timeout)
+        try:
+            if connection.sock is None:
+                try:
+                    connection.connect()
+                except socket.gaierror as error:
+                    if error.errno != socket.EAI_AGAIN:
+                        raise
+                    raise urllib.error.URLError(error) from error
+            self.active_socket = connection.sock
+            if self.stopped.is_set():
+                raise CancelledError()
+            agent = f'Python-urllib/{sys.version_info.major}.{sys.version_info.minor}'
+            headers = {'User-Agent': agent, **dict(request.header_items())}
+            connection.request('GET', request.selector or '/', headers=headers)
+            with connection.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise urllib.error.HTTPError(request.full_url, response.status, response.reason,
+                                                 response.headers, None)
+                yield response
+                if not response.isclosed() or response.length not in (0, None):
+                    connection.close()
+        except BaseException:
+            connection.close()
+            raise
+        finally:
+            self.active_socket = None
+
+    def interrupt(self):
+        # Keep the socket even if HTTP hands ownership of a closing connection to the response.
+        if (active := self.active_socket) is not None:
+            with suppress(OSError):
+                active.shutdown(socket.SHUT_RDWR)
+
+    def close(self):
+        for connection in self.connections.values():
+            connection.close()
 
 
 def _download_matches(path, expected_sha256):
@@ -2196,10 +2293,11 @@ def _saved_download_size(path, size, sha256, *, allow_short=False):
     return 0
 
 
-def _stream_download(url, part, offset, size, opener, timeout, report):
+def _stream_download(url, part, offset, size, opener, timeout, report, stopped, timing):
     request = urllib.request.Request(url, headers={'Range': f'bytes={offset}-'}) if offset else url
     with opener.open(request, timeout=timeout) as response:
         status = getattr(response, 'status', 200)
+        timing['http_status'] = status
         if status == 200:
             offset = 0  # The response already carries the whole file.
         elif not (offset and status == 206 and re.fullmatch(
@@ -2209,21 +2307,28 @@ def _stream_download(url, part, offset, size, opener, timeout, report):
             raise urllib.error.URLError(f'HTTP {status}')
         flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if offset else os.O_TRUNC)
         with os.fdopen(os.open(part, flags, 0o666), 'wb') as out_f:
-            while (chunk := response.read(65536)):
+            read = getattr(response, 'read1', response.read)
+            while not stopped.is_set() and (chunk := read(65536)):
+                if timing['first_byte_s'] is None:
+                    timing['first_byte_s'] = round(time.monotonic() - timing['started'], 3)
+                timing['received_bytes'] += len(chunk)
                 offset += len(chunk)
                 if offset > size or offset > ARCHIVE_LIMIT:
                     return offset
                 out_f.write(chunk)
                 report(offset)
+            if stopped.is_set():
+                raise CancelledError()
             out_f.flush()
             os.fsync(out_f.fileno())
     return offset
 
 
 def http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=None, timeout=120,
-                        on_chunk=None):
+                        on_chunk=None, stopped=None, log_attempt=None):
     """Keep short downloads and publish only a complete, verified file."""
     opener = opener or urllib.request.build_opener(_base._NoRedirect)
+    stopped = stopped if stopped is not None else Event()
     dest_path = Path(dest_path)
     dest_path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
     part = dest_path.with_name(dest_path.name + '.part')
@@ -2239,12 +2344,18 @@ def http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=N
 
     pause = RETRY_PAUSE
     for attempt in range(1, FETCH_TRIES + 1):
+        if stopped.is_set():
+            raise CancelledError()
         if offset == expected_size:
             os.replace(part, dest_path)
             return
+        timing = {'attempt': attempt, 'offset': offset, 'received_bytes': 0, 'http_status': None,
+                  'first_byte_s': None, 'started': time.monotonic(), 'outcome': 'error'}
         try:
-            total = _stream_download(url, part, offset, expected_size, opener, timeout, report)
+            total = _stream_download(url, part, offset, expected_size, opener, timeout, report,
+                                     stopped, timing)
         except urllib.error.HTTPError as error:
+            timing['http_status'] = error.code
             error.close()
             if error.code == 404:
                 raise
@@ -2263,7 +2374,10 @@ def http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=N
         else:
             if total == expected_size and _download_matches(part, expected_sha256):
                 os.replace(part, dest_path)
+                timing['outcome'] = 'verified'
                 return
+            timing['outcome'] = ('short' if total < expected_size else
+                                 'oversize' if total > expected_size else 'hash-mismatch')
             if total >= expected_size:
                 part.unlink()
             if attempt == FETCH_TRIES:
@@ -2272,7 +2386,14 @@ def http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=N
                 problem = ('exceeds expected size' if total > expected_size or total > ARCHIVE_LIMIT
                            else 'failed SHA-256 or size check')
                 fail(f'downloaded file {dest_path.name} {problem}. {FETCH_KEPT}')
-        time.sleep(pause)
+        finally:
+            if log_attempt is not None:
+                if stopped.is_set() and timing['outcome'] != 'verified':
+                    timing['outcome'] = 'cancelled'
+                timing['elapsed_s'] = round(time.monotonic() - timing.pop('started'), 3)
+                log_attempt(timing)
+        if stopped.wait(pause):
+            raise CancelledError()
         pause *= 2
         offset = _saved_download_size(part, expected_size, expected_sha256, allow_short=True)
 
@@ -2284,6 +2405,83 @@ def _make_fetch_dir(path, *, parents=False):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
             fail(f'update download directory must be a root-owned directory: {path.name}')
+
+
+def _fetch_file(item, partial, base_url, mirror, opener, progress, stopped):
+    upstream = is_upstream(item)
+    if upstream:
+        url = mirror + item['url'].removeprefix(UPSTREAM_URL)
+    else:
+        url = item.get('url') or (base_url + item['path'])
+    host = urllib.parse.urlsplit(url).hostname
+
+    def log_attempt(timing):
+        record = {'version': progress.version, 'path': item['path'], 'host': host,
+                  'expected_bytes': item['size'], **timing}
+        with suppress(OSError):
+            syslog.syslog(syslog.LOG_INFO, 'wros-update-download ' + json.dumps(record))
+
+    try:
+        http_stream_to_file(
+            url, partial / item['path'], item['size'], item['sha256'],
+            opener=opener, timeout=120, on_chunk=progress.add, stopped=stopped, log_attempt=log_attempt)
+    except urllib.error.HTTPError as error:
+        if not upstream:
+            raise
+        package = Path(item['store_path'] or item['path']).name
+        if error.code == 404:
+            fail(f'cache.nixos.org no longer has {package}, which this update '
+                 'needs. Nothing was staged. Install the full bundle from the '
+                 'release on a stick.')
+        kept = f' {FETCH_KEPT}' if error.msg.endswith(FETCH_KEPT) else ''
+        fail(f"Couldn't download {package} from cache.nixos.org (HTTP "
+             f'{error.code}). Nothing was staged; try again later.{kept}')
+    except OSError as error:
+        if not upstream:
+            raise
+        package = Path(item['store_path'] or item['path']).name
+        fail(f"Couldn't reach cache.nixos.org for {package}. Nothing was staged. "
+             f"{getattr(error, 'reason', error)}")
+
+
+def _fetch_files(files, partial, base_url, mirror, opener, progress):
+    if not files:
+        return
+    stopped = Event()
+    dispatch = Lock()
+    pending = iter(files)
+    connections = [DownloadConnections(stopped) for _ in range(min(FETCH_WORKERS, len(files)))]
+
+    def stop():
+        stopped.set()
+        for connection in connections:
+            connection.interrupt()
+
+    def worker(connection):
+        try:
+            while True:
+                with dispatch:
+                    item = None if stopped.is_set() else next(pending, None)
+                if item is None:
+                    return
+                _fetch_file(item, partial, base_url, mirror, opener or connection, progress, stopped)
+        except CancelledError:
+            return
+        except Exception:
+            with dispatch:
+                if not stopped.is_set():
+                    stop()
+                    raise
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=len(connections)) as pool:
+        workers = [pool.submit(worker, connection) for connection in connections]
+        try:
+            for worker_result in as_completed(workers):
+                worker_result.result()
+        finally:
+            stop()
 
 
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
@@ -2307,7 +2505,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
             os.close(lock)
             lock = None
             fail('Another WrOS update download is already running.')
-        FetchProgress.clear(cache)  # a killed earlier fetch may have left one
+        UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)  # a killed fetch may have left one
         inrelease, manifest_raw, closure = read_online_manifest(
             base_url, now, keyring, signers, package_keyring, opener)
         installed = current_installed_version(version_file=version_file, current_system=current_system)
@@ -2358,40 +2556,15 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 to_download.append(item)
 
         require_free_space(cache, total - done)
-        progress = FetchProgress(cache, closure['version'], total)
+        progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
         atomic_write(partial / 'InRelease', inrelease, mode=0o644)
         atomic_write(partial / CLOSURE_MANIFEST_NAME, manifest_raw, mode=0o644)
         mirror = upstream_base(upstream_file)
-        for item in to_download:
-            upstream = is_upstream(item)
-            if upstream:
-                file_url = mirror + item['url'].removeprefix(UPSTREAM_URL)
-            else:
-                file_url = item.get('url') or (base_url + item['path'])
-            try:
-                http_stream_to_file(
-                    file_url, partial / item['path'], item['size'], item['sha256'],
-                    opener=opener, timeout=120, on_chunk=progress.add)
-            except urllib.error.HTTPError as error:
-                if not upstream:
-                    raise
-                package = Path(item['store_path'] or item['path']).name
-                if error.code == 404:
-                    fail(f'cache.nixos.org no longer has {package}, which this update '
-                         'needs. Nothing was staged. Install the full bundle from the '
-                         'release on a stick.')
-                kept = f' {FETCH_KEPT}' if error.msg.endswith(FETCH_KEPT) else ''
-                fail(f"Couldn't download {package} from cache.nixos.org (HTTP "
-                     f'{error.code}). Nothing was staged; try again later.{kept}')
-            except OSError as error:
-                if not upstream:
-                    raise
-                package = Path(item['store_path'] or item['path']).name
-                fail(f"Couldn't reach cache.nixos.org for {package}. Nothing was staged. "
-                     f"{getattr(error, 'reason', error)}")
-        progress.write('verify', force=True)
+        _fetch_files(to_download, partial, base_url, mirror, opener, progress)
+        progress.write('download', force=True)
+        progress.working('verify')
         verify_bundle(partial, keyring=keyring, signers=signers, now=now,
                       version_file=version_file, current_system=current_system,
                       store_dir=store_dir, package_keyring=package_keyring,
@@ -2402,7 +2575,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:
-            FetchProgress.clear(cache)
+            UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)
             os.close(lock)  # closing drops the flock
         os.umask(previous)
 
