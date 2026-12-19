@@ -694,3 +694,42 @@ fn midnight_cannot_accept_a_different_assignment_than_the_one_displayed() {
         AssignmentStatus::Assigned
     );
 }
+
+#[test]
+fn r148_explicit_reload_reads_spark_metadata_saved_past_1_mib() {
+    let (mut d, _) = spark_desk("spark-reload-large", 100, 30);
+    d.key(KeyCode::Char('3'));
+    let engine = d.app.spark.engine.as_mut().unwrap();
+    let sample = engine.state().current.clone().unwrap();
+    let text = spark::markdown(engine.bank, &sample, ExportKind::Save).unwrap();
+    let hash = spark::sha256(text.as_bytes());
+    engine
+        .store
+        .update(|s| {
+            for i in 0..1_800 {
+                let mut r = sample.clone();
+                r.id = format!("seed-{i}");
+                let target = spark::export_path(&r.id, ExportKind::Save, None)?;
+                s.exports.push(spark::ExportReceipt {
+                    result: r,
+                    kind: ExportKind::Save,
+                    target,
+                    scratch_id: None,
+                    sha256: hash.clone(),
+                    phase: spark::Phase::Ready,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let file = d.root.join(".grimoire/writingdeck/spark/state.json");
+    assert!(fs::metadata(&file).unwrap().len() as usize > grimoire_core::statefile::MAX_BYTES);
+    let bytes = fs::read(&file).unwrap();
+    d.key(KeyCode::Char('u'));
+    assert_eq!(
+        d.app.msg,
+        "Spark explicitly reloaded; corrupt/future originals were not replaced"
+    );
+    assert_eq!(spark_state(&d).exports.len(), 1_800);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}

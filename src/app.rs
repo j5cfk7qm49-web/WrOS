@@ -205,6 +205,31 @@ type PdfJob = (
     Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>,
 );
 
+/// An automatic merge left alone after a rollback: the copy, and the scene
+/// and copy as they stood then (contents and when each was last written).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HeldMerge {
+    pub copy: PathBuf,
+    pub scene: (grimoire_core::sync::Fingerprint, Option<WriteStamp>),
+    pub theirs: (grimoire_core::sync::Fingerprint, Option<WriteStamp>),
+}
+
+/// When a file was last changed: its modified time, and on Unix its change
+/// time too, which a sync client or a revert can't set back.
+pub(crate) type WriteStamp = (Option<std::time::SystemTime>, i64, i64);
+
+pub(crate) fn write_stamp(path: &Path) -> Option<WriteStamp> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0);
+    Some((meta.modified().ok(), changed.0, changed.1))
+}
+
 pub struct App {
     pub productivity: productivity::Productivity,
     pub spark: spark::Spark,
@@ -395,6 +420,10 @@ pub struct App {
     /// Files were added, removed or parked on disk: re-read the tree as soon
     /// as nothing unsaved is at risk.
     tree_stale: bool,
+    /// Automatic Drive merges rolled back because the copy couldn't go to
+    /// Trash. Not tried again until the scene or the copy is written again,
+    /// so copies don't pile up.
+    held_merges: Vec<HeldMerge>,
     /// The sync service the book's folder is in, if any (said at launch).
     pub cloud: Option<grimoire_core::cloud::Client>,
     /// The project whose file names were last checked (rc22 renamed them), and whether
@@ -1208,6 +1237,7 @@ impl App {
             sprint: None,
             last_disk_check: None,
             tree_stale: false,
+            held_merges: Vec::new(),
             cloud: None,
             names_checked: None,
             names_held: false,
@@ -1604,7 +1634,9 @@ impl App {
         }
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
-            self.deck.shell.backup.sync.saved(Instant::now());
+            let now = Instant::now();
+            self.deck.shell.backup.sync.saved(now);
+            self.deck.shell.backup.auto.observe(now, true);
         }
         for (i, copy) in &report.parked {
             self.take_disk_change(*i, DiskChange::Parked(copy.clone()));
@@ -2108,13 +2140,42 @@ impl App {
 
     // ---- undo, cut and paste -------------------------------------------
 
+    fn apply_frontmatter_and_reindex(&mut self, idx: usize, front: Option<String>) {
+        Self::apply_frontmatter(&mut self.project.nodes[idx], front);
+        self.rebuild_codex();
+    }
+
+    fn apply_frontmatter(node: &mut grimoire_core::project::Node, front: Option<String>) {
+        node.front = front;
+        node.pov = node.meta("pov");
+        node.status = node.meta("status");
+        node.compile = !node.parked
+            && node
+                .meta("compile")
+                .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "no" | "0"))
+                .unwrap_or(true);
+        node.title = grimoire_core::project::display_title(&node.path, node.front.as_deref());
+    }
+
     pub fn undo(&mut self) {
         if !self.focus.is_editor() || self.open.is_none() || self.replace_undoable {
             self.tree_step(true);
             return;
         }
-        if self.editor.undo() {
+        let current_front = self.open.map(|i| self.project.nodes[i].front.clone());
+        if let Some(meta) = self.editor.undo_step_with_meta(current_front) {
+            let mut front_changed = false;
+            if let (Some(i), Some(front)) = (self.open, meta)
+                && !self.project.nodes[i].read_only
+                && self.project.nodes[i].front != front
+            {
+                self.apply_frontmatter_and_reindex(i, front);
+                front_changed = true;
+            }
             self.flush();
+            if front_changed && let Some(i) = self.open {
+                self.mark_changed(i);
+            }
         } else {
             self.msg = "nothing to undo".into();
         }
@@ -2125,8 +2186,20 @@ impl App {
             self.tree_step(false);
             return;
         }
-        if self.editor.redo() {
+        let current_front = self.open.map(|i| self.project.nodes[i].front.clone());
+        if let Some(meta) = self.editor.redo_step_with_meta(current_front) {
+            let mut front_changed = false;
+            if let (Some(i), Some(front)) = (self.open, meta)
+                && !self.project.nodes[i].read_only
+                && self.project.nodes[i].front != front
+            {
+                self.apply_frontmatter_and_reindex(i, front);
+                front_changed = true;
+            }
             self.flush();
+            if front_changed && let Some(i) = self.open {
+                self.mark_changed(i);
+            }
         } else {
             self.msg = "nothing to redo".into();
         }
@@ -3032,8 +3105,11 @@ impl App {
     }
 
     fn replace_current(&mut self, query: &str, with: &str) {
-        let is_match = self.editor.selected_text().is_some_and(|t| {
-            search::matches_with(&t, query, self.find_opts) == vec![(0, t.chars().count())]
+        let is_match = self.editor.selection().is_some_and(|((l1, s), (l2, e))| {
+            l1 == l2
+                && self.editor.lines.get(l1).is_some_and(|line| {
+                    search::matches_with(line, query, self.find_opts).contains(&(s, e))
+                })
         });
         if is_match {
             self.editor
@@ -3094,10 +3170,15 @@ impl App {
                 self.find_step(&q, true, Some(from));
             }
             Overlay::FindBook {
-                query, hits, sel, ..
+                query,
+                hits,
+                sel,
+                confirm,
+                ..
             } => {
                 *hits = search::book(&self.project, &self.parents, query, self.find_opts);
                 *sel = 0;
+                *confirm = false;
             }
             _ => {}
         }
@@ -3143,45 +3224,91 @@ impl App {
     /// leave the rest. One step to undo, like replacing them all.
     pub(crate) fn replace_hit(&mut self, hit: &search::Hit, query: &str, with: &str) {
         self.flush();
+        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+            self.commit_saves_inner(false);
+        }
         let Some(i) = self.project.nodes.iter().position(|n| n.path == hit.path) else {
+            self.msg = "that match has changed since the search · search again".into();
             return;
         };
         if self.project.nodes[i].read_only {
             self.msg = "that one can't be changed right now".into();
             return;
         }
+        let opts = self.find_opts;
         // Only if the match is still exactly where the list says it is.
         let still = self.project.nodes[i]
             .body
             .split('\n')
             .nth(hit.line)
             .is_some_and(|l| {
-                search::matches_with(l, query, self.find_opts).contains(&(hit.start, hit.end))
+                l == &*hit.text
+                    && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
             });
         if !still {
             self.msg = "that match has changed since the search · search again".into();
             return;
         }
-        let (total, _) = self.replace_book_sources(
+        match self.replace_book_sources(
             format!("replace one “{query}” with “{with}”"),
             false,
             Some(&hit.path),
             |editor| {
+                let valid = editor.lines.get(hit.line).is_some_and(|l| {
+                    l.as_str() == &*hit.text
+                        && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
+                });
+                if !valid {
+                    return 0;
+                }
                 editor.select((hit.line, hit.start), (hit.line, hit.end));
                 editor.replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
                 1
             },
-        );
-        if total > 0 {
-            let m = self.mod_label();
-            self.msg = format!("replaced that one · {m}Z takes it back");
+        ) {
+            Ok((total, _)) if total > 0 => {
+                let m = self.mod_label();
+                self.msg = format!("replaced that one · {m}Z takes it back");
+            }
+            Ok(_) => {
+                self.msg = "that match has changed since the search · search again".into();
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+            }
         }
     }
 
     /// Open the scene a hit is in, with the match selected.
     fn go_to_hit(&mut self, path: &Path, line: usize, start: usize, end: usize) {
+        self.overlay = Overlay::None;
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+            return;
+        };
+        self.switch_desk_view(outline::DeskView::Write);
+        self.reveal(i);
+        self.msg.clear();
+        if self.open != Some(i) {
+            self.open_scene(i);
+        }
+        let opened_target = self
+            .open
+            .and_then(|o| self.project.nodes.get(o))
+            .is_some_and(|n| n.path == path);
+        if !opened_target {
+            if self.msg.is_empty() {
+                self.msg = "that scene isn't there any more".into();
+            }
+            return;
+        }
+        self.focus = self.editor_focus();
+        self.editor.select((line, start), (line, end));
+    }
+
+    /// Open the scene a project-search hit is in, verifying the opened scene and live hit first.
+    fn go_to_search_hit(&mut self, hit: &search::Hit) {
         // The search waits, to come back to with `/`.
-        if let Overlay::FindBook {
+        let (query, note) = if let Overlay::FindBook {
             query,
             with,
             hits,
@@ -3191,41 +3318,115 @@ impl App {
         {
             self.book_find = Some((query.clone(), with.clone(), *sel));
             let m = self.mod_label();
-            self.msg = format!(
-                "match {} of {} · {m}F twice (or / in the outline) goes back to the list",
-                sel + 1,
-                hits.len()
-            );
-        }
-        let note = std::mem::take(&mut self.msg);
+            (
+                Some(query.clone()),
+                format!(
+                    "match {} of {} · {m}F twice (or / in the outline) goes back to the list",
+                    sel + 1,
+                    hits.len()
+                ),
+            )
+        } else {
+            (None, String::new())
+        };
         self.overlay = Overlay::None;
-        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == hit.path) else {
+            self.msg = "that match has changed since the search · search again".into();
             return;
         };
         self.switch_desk_view(outline::DeskView::Write);
         self.reveal(i);
+        self.msg.clear();
         if self.open != Some(i) {
             self.open_scene(i);
         }
+        let opened_target = self
+            .open
+            .and_then(|o| self.project.nodes.get(o))
+            .is_some_and(|n| n.path == hit.path);
+        if !opened_target {
+            if self.msg.is_empty() {
+                self.msg = "that scene isn't there any more".into();
+            }
+            return;
+        }
+        let live_line = self.editor.lines.get(hit.line);
+        let still_valid = live_line.is_some_and(|line| {
+            line.as_str() == &*hit.text
+                && query.as_deref().is_none_or(|q| {
+                    q.is_empty()
+                        || search::matches_with(line, q, self.find_opts)
+                            .contains(&(hit.start, hit.end))
+                })
+        });
+        if !still_valid {
+            self.msg = "that match has changed since the search · search again".into();
+            return;
+        }
         self.focus = self.editor_focus();
-        self.editor.select((line, start), (line, end));
+        self.editor
+            .select((hit.line, hit.start), (hit.line, hit.end));
         self.msg = note;
     }
 
-    fn replace_in_book(&mut self, query: &str, with: &str) {
+    fn replace_in_book_reviewed(
+        &mut self,
+        query: &str,
+        with: &str,
+        reviewed: &[search::Hit],
+        reviewed_opts: search::Opts,
+    ) {
+        self.flush();
+        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+            self.commit_saves_inner(false);
+        }
+        let live = search::book(&self.project, &self.parents, query, self.find_opts);
+        let mut checked_lines = std::collections::HashSet::new();
+        let same = self.find_opts == reviewed_opts
+            && live.len() == reviewed.len()
+            && live.iter().zip(reviewed.iter()).all(|(a, b)| {
+                a.path == b.path
+                    && a.line == b.line
+                    && a.start == b.start
+                    && a.end == b.end
+                    && (!checked_lines.insert((&a.path, a.line)) || a.text == b.text)
+            });
+        if !same {
+            if let Overlay::FindBook {
+                hits, sel, confirm, ..
+            } = &mut self.overlay
+            {
+                *hits = live;
+                *sel = (*sel).min(hits.len().saturating_sub(1));
+                *confirm = false;
+            }
+            let m = self.mod_label();
+            self.msg = format!(
+                "matches changed since the search · review the updated list and press {m}R again"
+            );
+            return;
+        }
+        self.overlay = Overlay::None;
         self.switch_desk_view(outline::DeskView::Write);
         let opts = self.find_opts;
-        let (total, scenes) = self.replace_book_sources(
+        match self.replace_book_sources_inner(
             format!("replace “{query}” with “{with}”"),
             false,
             None,
+            false,
             |editor| editor.replace_matches(query, with, opts),
-        );
-        let m = self.mod_label();
-        self.msg = format!(
-            "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
-            if scenes == 1 { "" } else { "s" }
-        );
+        ) {
+            Ok((total, scenes)) => {
+                let m = self.mod_label();
+                self.msg = format!(
+                    "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
+                    if scenes == 1 { "" } else { "s" }
+                );
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+            }
+        }
     }
 
     fn replace_book_sources(
@@ -3234,15 +3435,24 @@ impl App {
         manuscript_only: bool,
         only: Option<&Path>,
         replace: impl Fn(&mut Editor) -> usize,
-    ) -> (usize, usize) {
+    ) -> Result<(usize, usize)> {
+        self.replace_book_sources_inner(what, manuscript_only, only, true, replace)
+    }
+
+    fn replace_book_sources_inner(
+        &mut self,
+        what: String,
+        manuscript_only: bool,
+        only: Option<&Path>,
+        save_before: bool,
+        replace: impl Fn(&mut Editor) -> usize,
+    ) -> Result<(usize, usize)> {
         self.flush();
-        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+        if save_before && self.timeline.is_some() && self.project.dirty_count() != 0 {
             self.commit_saves_inner(false);
         }
         let root = self.project.root.clone();
-        let mut changed = Vec::new();
-        let mut metrics = HashMap::new();
-        let mut total = 0;
+        let mut planned = Vec::new();
         for i in 0..self.project.nodes.len() {
             if self.project.nodes[i].kind != Kind::Scene
                 || self.project.in_trash(i)
@@ -3258,11 +3468,6 @@ impl App {
             let n = replace(&mut meter);
             if n == 0 {
                 continue;
-            }
-            if changed.is_empty()
-                && let Some(timeline) = &self.timeline
-            {
-                timeline.record_now(Entry::BeforeReplacing, timeline::CHECKPOINT_WAIT);
             }
             let text = meter.text();
             let counts = if self.productivity.tracking() {
@@ -3280,9 +3485,30 @@ impl App {
                     ..Default::default()
                 }
             };
-            // Every scene's version from before goes into its history.
             let path = self.project.nodes[i].path.clone();
-            let _ = history::snapshot(&root, &path, &self.project.nodes[i].file_text(), None);
+            planned.push((i, path, before, text, counts, n));
+        }
+        if planned.is_empty() {
+            return Ok((0, 0));
+        }
+        // Preflight history snapshots for every affected scene before mutating any.
+        for (i, path, _, _, _, _) in &planned {
+            history::snapshot(&root, path, &self.project.nodes[*i].file_text(), None).map_err(
+                |e| {
+                    anyhow::anyhow!(
+                        "couldn't save a history copy of {} first ({e})",
+                        self.project.nodes[*i].title
+                    )
+                },
+            )?;
+        }
+        if let Some(timeline) = &self.timeline {
+            timeline.record_now(Entry::BeforeReplacing, timeline::CHECKPOINT_WAIT);
+        }
+        let mut changed = Vec::with_capacity(planned.len());
+        let mut metrics = HashMap::with_capacity(planned.len());
+        let mut total = 0;
+        for (i, path, before, text, counts, n) in planned {
             self.adopt_measured_source(i, &text, grimoire_core::measure::Origin::Replace, counts);
             self.project.nodes[i].body = text.clone();
             self.mark_changed(i);
@@ -3299,7 +3525,7 @@ impl App {
                 metrics,
             });
         }
-        (total, scenes)
+        Ok((total, scenes))
     }
 
     /// Put each scene a book-wide replace changed back to `to` (from `from`).
@@ -3316,43 +3542,184 @@ impl App {
         back: bool,
     ) -> Result<()> {
         let root = self.project.root.clone();
-        let put_texts = |want_before: bool| -> Result<()> {
-            for (path, before, after) in texts {
-                let (expect, write) = if want_before {
-                    (after, before)
-                } else {
-                    (before, after)
-                };
-                let now = std::fs::read_to_string(path).unwrap_or_default();
-                if &now != expect {
-                    anyhow::bail!(
-                        "{} has changed since",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    );
-                }
-                project::write_atomic(path, write)?;
-            }
-            Ok(())
-        };
-        if back {
-            put_texts(true)?;
-            let batch: Vec<(PathBuf, PathBuf)> = moves
+        let batch: Vec<(PathBuf, PathBuf)> = if back {
+            moves
                 .iter()
                 .rev()
                 .map(|(f, t)| (t.clone(), f.clone()))
-                .collect();
+                .collect()
+        } else {
+            moves.to_vec()
+        };
+
+        // Preflight all moves and expected texts before mutating anything.
+        for (from, to) in &batch {
+            if fs::symlink_metadata(from).is_err() {
+                anyhow::bail!(
+                    "{} isn't there any more",
+                    from.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            if fs::symlink_metadata(to).is_ok() && !batch.iter().any(|(f, _)| f == to) {
+                anyhow::bail!(
+                    "{} is already taken",
+                    to.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+        }
+        for (path, before, after) in texts {
+            let expect = if back { after } else { before };
+            let check_path = if !back {
+                batch
+                    .iter()
+                    .find(|(_, to)| to == path)
+                    .map_or(path, |(from, _)| from)
+            } else {
+                path
+            };
+            // Moving again rewrites links, so a moved file only reads as
+            // `before` once it has moved. The check after the moves covers it,
+            // and puts the moves back if it differs.
+            if links && check_path != path {
+                continue;
+            }
+            let now = fs::read_to_string(check_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "couldn't read {}: {e}",
+                    check_path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            })?;
+            if &now != expect {
+                anyhow::bail!(
+                    "{} has changed since",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+        }
+
+        let rollback_texts = |written: &[(&PathBuf, &str, &str)]| -> Vec<String> {
+            let mut unrestored = Vec::new();
+            for (p, old, wrote) in written.iter().rev() {
+                let name = p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if fs::read_to_string(p).ok().as_deref() == Some(*wrote) {
+                    if project::write_atomic(p, old).is_err() {
+                        unrestored.push(name);
+                    }
+                } else {
+                    unrestored.push(name);
+                }
+            }
+            unrestored
+        };
+
+        // A failed step's error, with the files it could not put back.
+        type PutFailure = (anyhow::Error, Vec<String>);
+        let put_texts =
+            |want_before: bool| -> std::result::Result<Vec<(&PathBuf, &str, &str)>, PutFailure> {
+                let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
+                for (path, before, after) in texts {
+                    let (expect, write) = if want_before {
+                        (after.as_str(), before.as_str())
+                    } else {
+                        (before.as_str(), after.as_str())
+                    };
+                    let now = match fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            let unrestored = rollback_texts(&written);
+                            let err = anyhow::anyhow!(
+                                "couldn't read {}: {e}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            );
+                            return Err((err, unrestored));
+                        }
+                    };
+                    if now != expect {
+                        let unrestored = rollback_texts(&written);
+                        let err = anyhow::anyhow!(
+                            "{} has changed since",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        return Err((err, unrestored));
+                    }
+                    let _ = history::snapshot(&root, path, expect, None);
+                    if let Err(e) = project::write_atomic(path, write) {
+                        let unrestored = rollback_texts(&written);
+                        return Err((e, unrestored));
+                    }
+                    written.push((path, expect, write));
+                }
+                Ok(written)
+            };
+
+        if back {
+            let written = match put_texts(true) {
+                Ok(written) => written,
+                Err((e, unrestored)) => {
+                    if !unrestored.is_empty() {
+                        let _ = self.reload_tree();
+                        anyhow::bail!(
+                            "{e}; rollback incomplete, couldn't restore: {}",
+                            unrestored.join(", ")
+                        );
+                    }
+                    return Err(e);
+                }
+            };
             if !batch.is_empty() {
+                if let Err(e) = project::apply_moves(&root, &batch, links) {
+                    let unrestored = rollback_texts(&written);
+                    if !unrestored.is_empty() {
+                        let _ = self.reload_tree();
+                        anyhow::bail!(
+                            "{e}; rollback incomplete, couldn't restore: {}",
+                            unrestored.join(", ")
+                        );
+                    }
+                    return Err(e);
+                }
                 self.close_if_trashed(&batch);
-                project::apply_moves(&root, &batch, links)?;
                 self.follow_many(&batch);
             }
         } else {
-            if !moves.is_empty() {
-                self.close_if_trashed(moves);
-                project::apply_moves(&root, moves, links)?;
-                self.follow_many(moves);
+            if !batch.is_empty() {
+                project::apply_moves(&root, &batch, links)?;
             }
-            put_texts(false)?;
+            if let Err((e, mut unrestored)) = put_texts(false) {
+                if !batch.is_empty() {
+                    let rev: Vec<(PathBuf, PathBuf)> = batch
+                        .iter()
+                        .rev()
+                        .map(|(f, t)| (t.clone(), f.clone()))
+                        .collect();
+                    if project::apply_moves(&root, &rev, links).is_err() {
+                        for (_, to) in &batch {
+                            unrestored.push(
+                                to.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                }
+                if !unrestored.is_empty() {
+                    let _ = self.reload_tree();
+                    anyhow::bail!(
+                        "{e}; rollback incomplete, couldn't restore: {}",
+                        unrestored.join(", ")
+                    );
+                }
+                return Err(e);
+            }
+            if !batch.is_empty() {
+                self.close_if_trashed(&batch);
+                self.follow_many(&batch);
+            }
         }
         Ok(())
     }
@@ -4399,18 +4766,27 @@ impl App {
         }
     }
 
-    fn fix_name(&mut self, variant: &str, name: &str) {
-        let (total, _) = self.replace_book_sources(
+    /// Correct a name everywhere; false when the replacement was cancelled.
+    fn fix_name(&mut self, variant: &str, name: &str) -> bool {
+        match self.replace_book_sources(
             format!("fix “{variant}” to “{name}”"),
             true,
             None,
             |editor| editor.replace_name(variant, name),
-        );
-        let m = self.mod_label();
-        self.msg = format!(
-            "{variant} → {name} in {total} place{} · {m}Z takes it back",
-            if total == 1 { "" } else { "s" }
-        );
+        ) {
+            Ok((total, _)) => {
+                let m = self.mod_label();
+                self.msg = format!(
+                    "{variant} → {name} in {total} place{} · {m}Z takes it back",
+                    if total == 1 { "" } else { "s" }
+                );
+                true
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+                false
+            }
+        }
     }
 
     // ---- scene history -------------------------------------------------
@@ -4525,15 +4901,43 @@ impl App {
             self.refuse_read_only(idx);
             return;
         }
-        // Snapshot only the document that was actually opened and checked.
-        let _ = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None);
         let entry = Entry::BeforeRestoring(self.project.nodes[idx].title.clone());
         self.checkpoint_before_change(entry);
+        // Revalidate after any save inside checkpoint_before_change has settled,
+        // then snapshot the exact scene about to be replaced.
+        let Some(idx) = self.project.nodes.iter().position(|n| n.path == scene) else {
+            self.msg = "restore cancelled: the scene is no longer in the project".into();
+            return;
+        };
+        if self.open != Some(idx) {
+            self.msg =
+                "restore cancelled: the intended document is no longer open; no buffer replaced"
+                    .into();
+            return;
+        }
+        if self.project.nodes[idx].read_only || self.project.nodes[idx].never_read() {
+            self.refuse_read_only(idx);
+            return;
+        }
+        if let Err(e) = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None)
+        {
+            self.msg = format!("restore cancelled: couldn't save a history copy first ({e})");
+            return;
+        }
+        let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
-        self.project.nodes[idx].front = front;
-        self.editor
-            .set_text_as(&body, grimoire_core::measure::Origin::Restore);
+        let front_only = self.editor.text() == body && old_front != front;
+        self.apply_frontmatter_and_reindex(idx, front.clone());
+        self.editor.set_text_with_meta(
+            &body,
+            grimoire_core::measure::Origin::Restore,
+            (old_front, front),
+        );
         self.flush();
+        if front_only {
+            self.replace_undoable = false;
+            self.replace_redoable = false;
+        }
         self.mark_changed(idx);
         self.focus = self.editor_focus();
         self.msg = format!("restored · {}Z undoes it", self.mod_label());
@@ -5024,7 +5428,7 @@ impl App {
         let _ = self.reload_tree();
     }
 
-    fn reload_tree(&mut self) -> Result<()> {
+    pub(crate) fn reload_tree(&mut self) -> Result<()> {
         self.flush();
         let unsaved: Vec<project::Node> = self
             .project
@@ -5068,7 +5472,9 @@ impl App {
             match self.project.nodes.iter().position(|n| n.path == old.path) {
                 Some(i) => {
                     let n = &mut self.project.nodes[i];
-                    n.front = old.front;
+                    // The title and other fields follow the kept front matter,
+                    // not what's on disk.
+                    Self::apply_frontmatter(n, old.front);
                     n.body = old.body;
                     n.seen = old.seen;
                     n.stat = None;
@@ -5362,8 +5768,13 @@ impl App {
                 links,
             } => {
                 let result = self.replay_settled(&moves, &texts, links, back);
-                self.replace_undoable = !back;
-                self.replace_redoable = back;
+                if result.is_ok() {
+                    self.replace_undoable = !back;
+                    self.replace_redoable = back;
+                } else {
+                    self.replace_undoable = false;
+                    self.replace_redoable = false;
+                }
                 let show = if back {
                     moves.first().map(|(from, _)| from.clone())
                 } else {
@@ -5903,6 +6314,10 @@ impl App {
         // The menu bar first: its titles, an open menu's rows, or a click away
         // that closes the menu.
         if self.bar_click(x, y) || self.settings_click(x, y) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.drop_inbox_click(x, y) {
             return;
         }
         if self.overlay == Overlay::None && hit(self.progress_hit, x, y) {
@@ -7268,6 +7683,855 @@ mod today_tests {
         );
         assert_eq!(days::read(&root)[0].written(false), 3);
         let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn failed_settlement_undo_preserves_taken_text() {
+        let setup = |tag: &str| -> (PathBuf, PathBuf, PathBuf) {
+            let root = book(tag);
+            let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+            let copy = root
+                .join("manuscript/01-Chapter-One/01-Scene (Ada's conflicted copy 2026-06-01).md");
+            fs::write(
+                &scene,
+                "Original scene words.
+",
+            )
+            .unwrap();
+            fs::write(
+                &copy,
+                "Chosen copy words.
+",
+            )
+            .unwrap();
+            (root, scene, copy)
+        };
+
+        // 1. Missing Trash entry: failed undo must keep the taken copy on disk and in memory.
+        let (root, scene, copy) = setup("settle-missing-trash");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+"
+        );
+        let trash = project::trash_dir(&root);
+        fs::remove_dir_all(&trash).unwrap();
+        app.undo();
+        assert!(app.msg.contains("couldn't undo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+",
+            "failed undo must not overwrite chosen prose on disk"
+        );
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        assert_eq!(
+            app.project.nodes[idx].file_text(),
+            "Chosen copy words.
+",
+            "failed undo must keep chosen prose in memory"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Occupied return path: failed undo must leave the chosen prose and occupant intact.
+        let (root, scene, copy) = setup("settle-occupied-return");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        fs::write(
+            &copy,
+            "New occupant.
+",
+        )
+        .unwrap();
+        app.undo();
+        assert!(app.msg.contains("couldn't undo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            "New occupant.
+"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 3. Redo after a scene edit: failed redo must preserve the edit and keep the copy beside it.
+        let (root, scene, copy) = setup("settle-redo-edited");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.undo();
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Original scene words.
+"
+        );
+        assert!(copy.exists());
+        fs::write(
+            &scene,
+            "Edited after undo.
+",
+        )
+        .unwrap();
+        app.redo();
+        assert!(app.msg.contains("couldn't redo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Edited after undo.
+"
+        );
+        assert!(
+            copy.exists(),
+            "failed redo must not move the copy back to Trash"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn restore_undo_round_trips_front_matter() {
+        let root = book("restore-front-matter");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let other = root.join("manuscript/01-Chapter-One/02-Other.md");
+        let initial_front = "---
+synopsis: Original synopsis
+---
+";
+        let initial_inner = "synopsis: Original synopsis
+";
+        let initial_body = "Original body.
+";
+        fs::write(&scene, format!("{initial_front}{initial_body}")).unwrap();
+        fs::write(
+            &other,
+            "Other scene.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        let other_idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == other)
+            .unwrap();
+        app.open_scene(idx);
+
+        // 1. Restore a headerless version with a different body, save, undo, save, redo, save.
+        app.restore_version(&scene, "Older body.\n");
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (None, "Older body.\n".into())
+        );
+
+        app.undo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (Some(initial_inner.into()), initial_body.into())
+        );
+
+        app.redo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (None, "Older body.\n".into())
+        );
+
+        // Undo back to initial state before testing metadata-only restore + scene switch + ordinary edit.
+        app.undo();
+        assert!(app.commit_saves());
+
+        // 2. Metadata-only restore (identical body, different front matter).
+        let alt_front = "---
+synopsis: Restored synopsis
+---
+";
+        let alt_inner = "synopsis: Restored synopsis
+";
+        app.restore_version(&scene, &format!("{alt_front}{initial_body}"));
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (Some(alt_inner.into()), initial_body.into())
+        );
+
+        // Switch away and back so history round-trips through undo_stash.
+        app.open_scene(other_idx);
+        app.open_scene(idx);
+
+        // Intervening ordinary edit must not lose the restore metadata step beneath it.
+        app.focus = app.editor_focus();
+        app.editor.scene_end();
+        app.paste(" Extra.");
+        assert!(app.commit_saves());
+
+        // First undo reverts only the ordinary edit; restored front matter remains.
+        app.undo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (Some(alt_inner.into()), initial_body.into())
+        );
+
+        // Second undo reverts the metadata-only restore and marks the scene dirty so save persists it.
+        app.undo();
+        assert!(
+            app.project.nodes[idx].dirty,
+            "metadata-only undo must mark scene dirty"
+        );
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (Some(initial_inner.into()), initial_body.into())
+        );
+
+        // Redo restores the metadata-only change again.
+        app.redo();
+        assert!(
+            app.project.nodes[idx].dirty,
+            "metadata-only redo must mark scene dirty"
+        );
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (Some(alt_inner.into()), initial_body.into())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn current_replace_respects_selection_boundaries() {
+        let root = book("replace-selection-boundaries");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &scene, "planned
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        app.open_scene(idx);
+        app.find_opts.whole_words = true;
+
+        // Select "ann" inside "planned", open Find, Tab, type "X", hit Enter.
+        app.editor.select((0, 2), (0, 5));
+        app.open_find();
+        app.on_overlay_key(Key::Tab);
+        app.on_overlay_key(Key::Char('X'));
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.text(),
+            "planned
+",
+            "whole-words replace must not replace partial-word selection"
+        );
+        assert!(app.commit_saves());
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "planned
+"
+        );
+
+        // With whole words off, the exact same partial selection is replaced.
+        app.find_opts.whole_words = false;
+        app.editor.select((0, 2), (0, 5));
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.text(),
+            "plXed
+"
+        );
+        assert!(app.commit_saves());
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "plXed
+"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn failed_hit_open_never_selects_other_prose() {
+        let root = book("failed-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose stays untouched.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows at the start.
+",
+        )
+        .unwrap();
+
+        // 1. Delete B, allow one missing disk check, then press Enter on the hit in B.
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+        app.editor.clear_selection();
+        app.open_find_book("lantern".into());
+        fs::remove_file(&b).unwrap();
+        let _ = app.project.check_disk(b_idx, true);
+        app.on_overlay_key(Key::Enter);
+
+        assert_eq!(
+            app.open
+                .and_then(|o| app.project.nodes.get(o))
+                .map(|n| n.path.as_path()),
+            Some(a.as_path()),
+            "A remains the open scene when B is gone"
+        );
+        assert_eq!(
+            app.editor.selection(),
+            None,
+            "failed hit open must never select offsets in A"
+        );
+        assert!(
+            !app.msg.contains("match 1 of"),
+            "failed hit open must not show success notice: {}",
+            app.msg
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Changed B at the same path: hit is stale and must not select new bytes.
+        let root = book("changed-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        app.open_scene(a_idx);
+        app.open_find_book("lantern".into());
+        fs::write(
+            &b,
+            "completely rewritten line.
+",
+        )
+        .unwrap();
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.selection(),
+            None,
+            "stale hit must not select offsets in changed B"
+        );
+        assert!(
+            app.msg.contains("changed since the search"),
+            "expected stale-match notice, got: {}",
+            app.msg
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 3. Valid secondary-pane hit activates secondary pane and selects the match.
+        let root = book("secondary-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+        app.open_secondary_node(b_idx);
+        app.activate_editor(Pane::Primary);
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(app.views.active, Pane::Secondary);
+        assert_eq!(app.editor.selected_text().as_deref(), Some("lantern"));
+        assert!(app.msg.contains("match 1 of 1"), "{}", app.msg);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn replace_requires_current_hit_set() {
+        // 1. Adopting a second match while confirmation is open refreshes and blocks mutation until reconfirmed.
+        let root = book("replace-stale-confirm");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "lantern on the pier.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "quiet harbour.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        assert!(matches!(
+            app.overlay,
+            Overlay::FindBook {
+                confirm: true,
+                ref hits,
+                ..
+            } if hits.len() == 1
+        ));
+
+        // External edit adds a second match in B; sync_tick adopts it.
+        fs::write(
+            &b,
+            "lantern in the mist.
+",
+        )
+        .unwrap();
+        // The first tick notes the change on disk and the second adopts it.
+        app.last_disk_check = None;
+        app.sync_tick();
+        app.last_disk_check = None;
+        app.sync_tick();
+        assert_eq!(
+            app.project
+                .nodes
+                .iter()
+                .filter(|n| n.body.contains("lantern"))
+                .count(),
+            2
+        );
+
+        // Confirming 'y' must NOT replace either file; it refreshes the list and clears confirm.
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "lantern on the pier.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&b).unwrap(),
+            "lantern in the mist.
+"
+        );
+        assert!(matches!(
+            app.overlay,
+            Overlay::FindBook {
+                confirm: false,
+                ref hits,
+                ..
+            } if hits.len() == 2
+        ));
+
+        // Now reconfirming applies to the current two-match set.
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "beacon on the pier.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&b).unwrap(),
+            "beacon in the mist.
+"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Swapping a single hit's text before replace_hit leaves unrelated words untouched.
+        let root = book("replace-single-hit-swap");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &a,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let hits = search::book(&app.project, &app.parents, "lantern", app.find_opts);
+        assert_eq!(hits.len(), 1);
+        let hit = hits[0].clone();
+        // Mutate the live scene so the cached offset now points at unrelated words.
+        let idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        app.project.nodes[idx].body = "harbour glows.
+"
+        .into();
+        // The open scene's editor is copied over its body on flush, so change both.
+        if app.open == Some(idx) {
+            app.editor.set_text(
+                "harbour glows.
+",
+            );
+        }
+        app.mark_changed(idx);
+        app.replace_hit(&hit, "lantern", "beacon");
+        assert_eq!(
+            app.project.nodes[idx].body,
+            "harbour glows.
+"
+        );
+        assert!(app.msg.contains("changed since the search"), "{}", app.msg);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn project_replace_arms_backup_between_ticks() {
+        let root = book("replace-arms-backup");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &scene,
+            "lantern on the quay.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let t0 = Instant::now();
+        app.deck.shell.backup.auto.observe(t0, false);
+        assert!(!app.deck.shell.backup.auto.due(t0 + backup::AUTO_PAUSE * 6));
+
+        // No-op replace (query not present) must not arm a backup.
+        app.open_find_book("nonexistent".into());
+        app.on_overlay_key(Key::Tab);
+        app.on_overlay_key(Key::Char('X'));
+        app.replace_all_key();
+        let after_noop = Instant::now();
+        app.deck.shell.backup.auto.observe(after_noop, false);
+        assert!(
+            !app.deck
+                .shell
+                .backup
+                .auto
+                .due(after_noop + backup::AUTO_PAUSE * 6),
+            "no-op replace must not arm automatic backup"
+        );
+
+        // Real project-wide replace marks dirty and commits in one action, with no intermediate tick.
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "beacon on the quay.
+"
+        );
+        assert_eq!(app.project.dirty_count(), 0);
+
+        // Next clean observation finishes the dirty edge; due after AUTO_PAUSE, not before.
+        let clean_at = Instant::now();
+        app.deck.shell.backup.auto.observe(clean_at, false);
+        assert!(
+            !app.deck
+                .shell
+                .backup
+                .auto
+                .due(clean_at + backup::AUTO_PAUSE - Duration::from_secs(1)),
+            "backup must not be due before AUTO_PAUSE"
+        );
+        assert!(
+            app.deck
+                .shell
+                .backup
+                .auto
+                .due(clean_at + backup::AUTO_PAUSE),
+            "project replace must arm automatic backup after AUTO_PAUSE"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn destructive_edit_needs_history() {
+        let root = book("destructive-edit-needs-history");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        let front_a = "---
+synopsis: Scene A
+---
+";
+        let front_b = "---
+synopsis: Scene B
+---
+";
+        let inner_a = "synopsis: Scene A
+";
+        let inner_b = "synopsis: Scene B
+";
+        fs::write(
+            &a,
+            format!(
+                "{front_a}lantern one.
+"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            format!(
+                "{front_b}lantern two.
+"
+            ),
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+
+        // Block history specifically for the second target (02-Second.md) with a regular file.
+        let hist_dir_b = root.join(".grimoire/history/manuscript/01-Chapter-One/02-Second");
+        fs::create_dir_all(hist_dir_b.parent().unwrap()).unwrap();
+        fs::write(&hist_dir_b, "blocker").unwrap();
+
+        // 1. Whole-project replace must fail preflight and retain both scenes' bodies, headers, and undo state.
+        let undo_before = app.tree_undo.len();
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert!(
+            app.msg.contains("replace cancelled"),
+            "expected cancelled message, got: {}",
+            app.msg
+        );
+        assert_eq!(
+            app.project.nodes[a_idx].body,
+            "lantern one.
+"
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two.
+"
+        );
+        assert_eq!(app.project.nodes[a_idx].front.as_deref(), Some(inner_a));
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(inner_b));
+        assert_eq!(app.tree_undo.len(), undo_before);
+
+        // 2. Restore on the blocked scene must also cancel and retain its body and header.
+        app.open_scene(b_idx);
+        app.restore_version(
+            &b,
+            "restored body.
+",
+        );
+        assert!(
+            app.msg.contains("restore cancelled"),
+            "expected cancelled restore message, got: {}",
+            app.msg
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two.
+"
+        );
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(inner_b));
+        assert_eq!(
+            app.editor.text(),
+            "lantern two.
+"
+        );
+
+        // 3. Remove the obstruction: both restore and whole-project replace now succeed.
+        fs::remove_file(&hist_dir_b).unwrap();
+        app.restore_version(
+            &b,
+            &format!(
+                "{front_b}lantern two restored.
+"
+            ),
+        );
+        assert!(app.msg.contains("restored"), "{}", app.msg);
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two restored.
+"
+        );
+
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert!(app.msg.contains("replaced 2 in 2 scenes"), "{}", app.msg);
+        assert_eq!(
+            app.project.nodes[a_idx].body,
+            "beacon one.
+"
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "beacon two restored.
+"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn cr264_4974097229_export_reflects_compile_false_after_undo_and_redo() {
+        use grimoire_core::export::{ExportOptions, Scope, export};
+
+        let root = book("cr264-4974097229");
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.kind == grimoire_core::project::Kind::Scene)
+            .expect("scene");
+        let scene = app.project.nodes[idx].path.clone();
+        let marker = "UNIQUE_COMPILE_MARKER";
+        let included = format!("---\ncompile: true\n---\n{marker}\n");
+        let excluded = format!("---\ncompile: false\n---\n{marker}\n");
+        let export_md = |project: &grimoire_core::project::Project| -> String {
+            // With the only scene left out, export refuses outright: that
+            // counts as "the marker is not in the book".
+            let generated = match export(
+                project,
+                &ExportOptions {
+                    docx: false,
+                    pdf: false,
+                    epub: false,
+                    markdown: true,
+                    paperback: false,
+                    paperback_pdf: false,
+                    trim: None,
+                    parts: None,
+                    scope: Scope::Whole,
+                },
+            ) {
+                Ok(generated) => generated,
+                Err(e) if e.to_string().contains("nothing written to export yet") => {
+                    return String::new();
+                }
+                Err(e) => panic!("export markdown: {e:#}"),
+            };
+            generated
+                .files
+                .iter()
+                .map(|path| fs::read_to_string(path).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        app.open_scene(idx);
+        app.restore_version(&scene, &included);
+        assert!(export_md(&app.project).contains(marker));
+
+        app.focus = Focus::Editor;
+        app.restore_version(&scene, &excluded);
+        assert!(!export_md(&app.project).contains(marker));
+
+        // Undo immediately without reopening: scene must be exported again.
+        app.undo();
+        assert!(export_md(&app.project).contains(marker));
+
+        // Redo immediately without reopening: scene must be excluded again.
+        app.redo();
+        assert!(!export_md(&app.project).contains(marker));
+    }
+}
+
+#[cfg(test)]
+mod frontmatter_undo_tests {
+    use super::*;
+
+    #[test]
+    fn apply_frontmatter_refreshes_compile_title_pov_and_status() {
+        let mut node = grimoire_core::project::Node {
+            kind: grimoire_core::project::Kind::Scene,
+            area: grimoire_core::project::Area::Manuscript,
+            title: "Original".into(),
+            path: std::path::PathBuf::from("01-opening-scene.md"),
+            depth: 1,
+            expanded: false,
+            children: Vec::new(),
+            in_manuscript: true,
+            compile: true,
+            front_matter: false,
+            front: None,
+            body: "Hello.\n".into(),
+            dirty: false,
+            pov: None,
+            status: None,
+            seen: None,
+            stat: None,
+            read_only: false,
+            parked: false,
+            clash: false,
+            copy_of: None,
+            disk: grimoire_core::project::DiskState::default(),
+        };
+
+        App::apply_frontmatter(
+            &mut node,
+            Some("title: Draft One\ncompile: false\npov: Mara\nstatus: rough\n".into()),
+        );
+        assert!(!node.compile);
+        assert_eq!(node.title, "Draft One");
+        assert_eq!(node.pov.as_deref(), Some("Mara"));
+        assert_eq!(node.status.as_deref(), Some("rough"));
+
+        App::apply_frontmatter(&mut node, None);
+        assert!(node.compile);
+        assert_eq!(node.title, "Opening Scene");
+        assert_eq!(node.pov, None);
+        assert_eq!(node.status, None);
     }
 }
 

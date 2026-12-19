@@ -28,6 +28,8 @@ View › Show the pins sidebar, or Toggle pins sidebar in Find anything, shows i
 
 Metadata lives in `.grimoire/writingdeck/pins.json`, with guarded atomic writes. Invalid, unknown, future-version, externally changed or unwritable configuration is preserved and reported; a failed transaction leaves the previous cards in memory. `R` explicitly reloads metadata. This is not a backup. No automatic reset silently discards damaged metadata.
 
+There's no limit on how many cards you keep. `pins.json` can grow to 64 MiB. If you go back to rc35, it can't open a pin file with more than 256 cards or over 1 MiB. The file stays safe, and rc36 opens it again.
+
 Known in-app file moves update references. A deleted, unreadable, outside-project or unrecognized source remains an explicit unavailable card; it is never silently replaced by another note. Recreate or restore the original file, or use `b` to choose a new source. Containment and alias checks run on input/reload and the bounded disk-check tick, never during rendering. They do not provide an OS-level file lock or protection from a malicious filesystem race.
 
 ## Every Pinboard key

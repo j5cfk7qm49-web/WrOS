@@ -628,3 +628,79 @@ fn prepared_retry_refuses_foreign_store_before_creating_any_new_source() {
     assert!(!d.0.join(target).exists());
     assert_eq!(fs::read(meta).unwrap(), bytes);
 }
+
+#[test]
+fn export_receipts_grow_past_256_and_1_mib_up_to_64_mib() {
+    let d = Fixture::new("exports-64mib");
+    let mut e = d.engine(77);
+    let sample = e.generate(Mode::Combined, &now()).unwrap();
+    let sample_text = markdown(e.bank, &sample, ExportKind::Save).unwrap();
+    let sample_hash = sha256(sample_text.as_bytes());
+    e.store
+        .update(|s| {
+            for i in 0..1_800 {
+                let mut r = sample.clone();
+                r.id = format!("seed-{i}");
+                let target = export_path(&r.id, ExportKind::Save, None)?;
+                s.exports.push(ExportReceipt {
+                    result: r,
+                    kind: ExportKind::Save,
+                    target,
+                    scratch_id: None,
+                    sha256: sample_hash.clone(),
+                    phase: Phase::Ready,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let state_path = d.0.join(".grimoire/writingdeck/spark/state.json");
+    assert!(
+        fs::metadata(&state_path).unwrap().len() as usize > crate::statefile::MAX_BYTES,
+        "seeded Spark state should exceed 1 MiB"
+    );
+    e.export(ExportKind::Save, None)
+        .expect("Spark export past 256 receipts and 1 MiB should succeed");
+    assert_eq!(e.state().exports.len(), 1_801);
+
+    let reloaded = d.engine(77);
+    assert_eq!(reloaded.state().exports.len(), 1_801);
+
+    let oversize = vec![b'x'; SPARK_MAX_BYTES + 1];
+    fs::write(&state_path, &oversize).unwrap();
+    let err = Engine::load(&d.0, 77, catalog().unwrap())
+        .err()
+        .expect("Spark state over 64 MiB must be refused");
+    assert!(
+        err.to_string().contains("64 MiB"),
+        "unexpected error: {err:#}"
+    );
+    assert_eq!(
+        fs::metadata(&state_path).unwrap().len() as usize,
+        oversize.len()
+    );
+}
+
+#[test]
+fn dual_export_preflight_blocks_stranded_save_when_scene_cannot_be_written() {
+    let d = Fixture::new("dual-preflight");
+    let mut e = d.engine(88);
+    let r = e.generate(Mode::Combined, &now()).unwrap();
+    let scene_target = export_path(&r.id, ExportKind::Scene, None).unwrap();
+    let save_target = export_path(&r.id, ExportKind::Save, None).unwrap();
+    // Make the Scene destination a directory so writing Scene would fail.
+    fs::create_dir_all(d.0.join(&scene_target)).unwrap();
+
+    let err = e
+        .preflight_export(&[(ExportKind::Save, None), (ExportKind::Scene, None)])
+        .expect_err("preflight must fail when Scene target cannot be written");
+    assert!(err.to_string().contains("refused"), "{err:#}");
+    assert!(
+        !d.0.join(&save_target).exists(),
+        "Save file must not be created"
+    );
+    assert!(
+        e.state().exports.is_empty(),
+        "no receipt should be recorded"
+    );
+}

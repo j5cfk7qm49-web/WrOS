@@ -357,6 +357,10 @@ mod r142_tests {
 
     #[test]
     fn rc36_cr249_029_describe_recognizes_recoverable_filed_pdf_copy() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
         let cache = temp.path().join("cache");

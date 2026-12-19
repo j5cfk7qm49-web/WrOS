@@ -464,6 +464,11 @@ fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) -> bo
     any_shortened
 }
 
+fn drop_overlong_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) {
+    items.retain(|item| !item.is_empty() && item.len() <= max_bytes);
+    items.truncate(max_items);
+}
+
 fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
     let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
     if encoded.len() <= MAX_METADATA_BYTES {
@@ -473,9 +478,7 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
 
     for (max_items, max_bytes) in [(16, 1024), (8, 512), (4, 256)] {
         shrink_vec(&mut meta.xmp.creators, max_items, max_bytes);
-        if shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes) {
-            meta.shortened.xmp_identifiers = true;
-        }
+        drop_overlong_vec(&mut meta.xmp.identifiers, max_items, max_bytes);
         if shrink_opt(&mut meta.info.keywords, max_bytes) {
             meta.shortened.info_keywords = true;
         }
@@ -906,6 +909,68 @@ fn collect_xref_chain(source: Source<'_>, start_offset: u64) -> XrefChain {
     (root, offsets)
 }
 
+fn find_indirect_object_end(buf: &[u8]) -> Option<usize> {
+    let mut idx = 0;
+    while idx < buf.len() {
+        idx = skip_pdf_ws_and_comments(buf, idx);
+        if idx >= buf.len() {
+            return None;
+        }
+        if buf[idx..].starts_with(b"endobj")
+            && buf
+                .get(idx + b"endobj".len())
+                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
+        {
+            return Some(idx + b"endobj".len());
+        }
+        let next = skip_pdf_value(buf, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    None
+}
+
+fn find_pdf_dict_start(bytes: &[u8]) -> Option<usize> {
+    let mut idx = 0;
+    while idx < bytes.len() {
+        idx = skip_pdf_ws_and_comments(bytes, idx);
+        if idx >= bytes.len() {
+            return None;
+        }
+        if bytes[idx..].starts_with(b"<<") {
+            return Some(idx);
+        }
+        let next = skip_pdf_value(bytes, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    None
+}
+
+fn parse_pdf_dict_slice(bytes: &[u8]) -> Option<(usize, usize)> {
+    let dict_start = find_pdf_dict_start(bytes)?;
+    let mut idx = dict_start + 2;
+    let mut depth = 1usize;
+    while idx < bytes.len() && depth > 0 {
+        idx = skip_pdf_ws_and_comments(bytes, idx);
+        if idx >= bytes.len() {
+            return None;
+        }
+        match bytes[idx] {
+            b'(' => idx = skip_pdf_literal_string(bytes, idx),
+            b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                depth += 1;
+                idx += 2;
+            }
+            b'<' => idx = skip_pdf_hex_string(bytes, idx),
+            b'>' if bytes.get(idx + 1) == Some(&b'>') => {
+                depth -= 1;
+                idx += 2;
+            }
+            _ => idx += 1,
+        }
+    }
+    (depth == 0).then_some((dict_start, idx))
+}
+
 fn read_indirect_object(
     source: Source<'_>,
     offsets: &std::collections::HashMap<(u32, u16), u64>,
@@ -914,7 +979,7 @@ fn read_indirect_object(
 ) -> Option<Vec<u8>> {
     if let Some(&offset) = offsets.get(&target) {
         let buf = read_slice_at(source, offset, max_len)?;
-        let end = find_bytes(&buf, b"endobj").map_or(buf.len(), |p| p + b"endobj".len());
+        let end = find_indirect_object_end(&buf).unwrap_or(buf.len());
         return Some(buf[..end].to_vec());
     }
     None
@@ -1106,17 +1171,41 @@ fn read_active_catalog_xmp(
     let (root_ref, offsets) = collect_xref_chain(source, startxref);
     let root_ref = root_ref?;
     let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
-    let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
+    let cat_dict = match parse_pdf_dict_slice(&catalog) {
+        Some((cat_start, cat_end)) => &catalog[cat_start..cat_end],
+        None => {
+            // Catalog exceeded the bounded read window; scan its top-level prefix
+            // and avoid falling back to stale raw packets if /Metadata wasn't reached.
+            let pos = find_pdf_dict_start(&catalog)?;
+            &catalog[pos..]
+        }
+    };
+    let Some(val_start) = find_top_level_dict_value(cat_dict, b"/Metadata") else {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     };
-    let &meta_offset = offsets.get(&meta_ref)?;
-    let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
-    let stream_pos = find_bytes(&meta_raw, b"stream")?;
-    let dict = &meta_raw[..stream_pos];
-    if find_bytes(dict, b"/Filter").is_some() {
+    let Some((obj, i1)) = parse_u64_at(cat_dict, val_start) else {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    };
+    let Some((gen_num, i2)) = parse_u64_at(cat_dict, i1) else {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    };
+    let i3 = skip_pdf_ws(cat_dict, i2);
+    if cat_dict.get(i3) != Some(&b'R') {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     }
-    let mut data_start = stream_pos + b"stream".len();
+    let meta_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
+    let &meta_offset = offsets.get(&meta_ref)?;
+    let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
+    let (dict_start, dict_end) = parse_pdf_dict_slice(&meta_raw)?;
+    let dict = &meta_raw[dict_start..dict_end];
+    if find_top_level_dict_value(dict, b"/Filter").is_some() {
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
+    }
+    let after_dict = skip_pdf_ws_and_comments(&meta_raw, dict_end);
+    if !meta_raw[after_dict..].starts_with(b"stream") {
+        return None;
+    }
+    let mut data_start = after_dict + b"stream".len();
     if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
         data_start += 2;
     } else if meta_raw.get(data_start) == Some(&b'\n') {
@@ -1667,7 +1756,8 @@ mod tests {
         assert!(decoded.shortened.reply);
         assert!(decoded.shortened.info_subject);
         assert!(decoded.shortened.info_keywords);
-        assert!(decoded.shortened.xmp_identifiers);
+        assert!(decoded.xmp.identifiers.is_empty());
+        assert!(!decoded.shortened.xmp_identifiers);
         assert!(!decoded.shortened.xmp_doi);
         assert!(!decoded.shortened.xmp_isbn);
         assert_eq!(decoded.xmp.doi.as_deref(), Some("10.1000/intact"));
@@ -1735,5 +1825,130 @@ mod tests {
             Ok(true)
         );
         assert_eq!(scan_visible_text_chars(0, MAX_CHARS, |_| false), Ok(false));
+    }
+
+    #[test]
+    fn cr258_4964284344_compaction_drops_overlong_identifier_and_keeps_intact_doi() {
+        let mut meta = DocumentMetadata::default();
+        // Enough long creators to exceed MAX_METADATA_BYTES and trigger compaction.
+        meta.xmp.creators = (0..90)
+            .map(|i| format!("Author {i} {}", "a".repeat(900)))
+            .collect();
+        meta.xmp.identifiers = vec!["x".repeat(1100), "10.1000/intact".into()];
+
+        let encoded = encode_metadata(meta).expect("compacted metadata");
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).expect("decode");
+        assert!(decoded.shortened.reply, "reply must be marked shortened");
+        assert!(
+            decoded
+                .xmp
+                .identifiers
+                .iter()
+                .any(|id| id == "10.1000/intact"),
+            "intact DOI must survive compaction: {:?}",
+            decoded.xmp.identifiers
+        );
+        assert!(
+            !decoded
+                .xmp
+                .identifiers
+                .iter()
+                .any(|id| id.starts_with("xxxx")),
+            "overlong identifier must be dropped rather than clipped: {:?}",
+            decoded.xmp.identifiers
+        );
+        assert!(
+            !decoded.shortened.xmp_identifiers,
+            "remaining intact identifiers must not be poisoned by xmp_identifiers=true"
+        );
+    }
+
+    #[test]
+    fn cr258_4964284361_catalog_string_containing_endobj_keeps_active_xmp() {
+        let xmp = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/after-endobj-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(
+            b"1 0 obj\n<< /Type /Catalog /Note (contains endobj inside string) /Metadata 2 0 R >>\nendobj\n",
+        );
+        let o2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/after-endobj-note"),
+            "catalog /Note containing endobj must not hide /Metadata"
+        );
+    }
+
+    #[test]
+    fn cr258_4964284377_xmp_stream_header_ignores_filter_and_stream_inside_strings() {
+        let xmp = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/unfiltered-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let o2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Note (/Filter /FlateDecode downstream) /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/unfiltered-note"),
+            "strings containing /Filter or downstream must not break XMP stream header parsing"
+        );
+    }
+
+    #[test]
+    fn find_pdf_dict_start_skips_comments() {
+        let raw = b"1 0 obj\n% << fake >>\n<< /Type /Catalog /Metadata 2 0 R";
+        let pos = find_pdf_dict_start(raw).unwrap();
+        assert!(raw[pos..].starts_with(b"<< /Type /Catalog"));
+        assert_eq!(
+            find_top_level_dict_value(&raw[pos..], b"/Metadata"),
+            Some(b"<< /Type /Catalog /Metadata ".len())
+        );
     }
 }

@@ -211,7 +211,14 @@ impl App {
         if choices.len() == merge::clashes(pieces) {
             let text = merge::assemble(pieces, choices);
             if let Some(copy) = copy.clone() {
-                self.finish_merge(copy, text, false);
+                let expected_pieces = pieces.clone();
+                let expected_choices = choices.clone();
+                self.finish_merge_checked(
+                    copy,
+                    text,
+                    false,
+                    Some((&expected_pieces, &expected_choices)),
+                );
             } else {
                 self.overlay = Overlay::Deck(wros::Page::Lesson { id: 49 });
                 self.observe_deck(Event::MergePractised);
@@ -223,38 +230,333 @@ impl App {
         }
     }
 
-    /// The merged text goes into the copy, then the copy is taken: the scene's
-    /// own words go to its history first, and one Ctrl-Z undoes it all.
+    /// Publish merged prose straight onto the scene without touching the parked
+    /// Drive copy: validate both files against the merge inputs, snapshot the
+    /// scene, save atomically with a guard, then move the unchanged copy to
+    /// Trash and record both in one undoable `Settled` step.
     pub(crate) fn finish_merge(&mut self, copy: PathBuf, text: String, automatic: bool) {
-        if let Err(e) = std::fs::write(&copy, &text) {
+        self.finish_merge_checked(copy, text, automatic, None);
+    }
+
+    fn finish_merge_checked(
+        &mut self,
+        copy: PathBuf,
+        text: String,
+        automatic: bool,
+        expected: Option<(&[Piece], &[Choice])>,
+    ) {
+        let before = self.overlay.clone();
+        let finish_overlay = |this: &mut Self, ok: bool| {
+            if automatic {
+                this.overlay = before.clone();
+            } else if !ok {
+                this.overlay = Overlay::None;
+            } else {
+                this.overlay = if this.conflicts().is_empty() {
+                    Overlay::None
+                } else {
+                    Overlay::Conflicts { sel: 0 }
+                };
+            }
+        };
+
+        self.flush();
+        if !self.commit_saves() {
+            if automatic {
+                self.overlay = before;
+            }
+            return;
+        }
+        if self.project.dirty_count() != 0 || self.tree_stale {
+            finish_overlay(self, false);
+            self.msg = "merge is waiting for saved words and source changes to be re-read".into();
+            return;
+        }
+        let Some(ci) = self.project.nodes.iter().position(|n| n.path == copy) else {
+            finish_overlay(self, false);
+            self.msg = "that copy isn't there any more".into();
+            return;
+        };
+        let Some(orig) = self.original_of(ci) else {
+            finish_overlay(self, false);
+            self.msg = "this copy can't be merged; take it, keep the scene, or keep both".into();
+            return;
+        };
+        let original = self.project.nodes[orig].path.clone();
+        let title = self.project.nodes[orig].title.clone();
+        let orig_seen = self.project.nodes[orig].seen;
+        let copy_seen = self.project.nodes[ci].seen;
+        let root = self.project.root.clone();
+
+        let Some(base_path) = self.merge_base_of(&copy) else {
+            finish_overlay(self, false);
+            self.msg = "left both as they were: shared version is unavailable".into();
+            return;
+        };
+        let base = match std::fs::read_to_string(&base_path) {
+            Ok(s) => s,
+            Err(e) => {
+                finish_overlay(self, false);
+                self.msg = format!("left both as they were: {e}");
+                return;
+            }
+        };
+        let ours = match std::fs::read_to_string(&original) {
+            Ok(s) => s,
+            Err(e) => {
+                finish_overlay(self, false);
+                self.msg = format!("left both as they were: {e}");
+                return;
+            }
+        };
+        let theirs = match std::fs::read_to_string(&copy) {
+            Ok(s) => s,
+            Err(e) => {
+                finish_overlay(self, false);
+                self.msg = format!("left both as they were: {e}");
+                return;
+            }
+        };
+
+        let orig_fp = grimoire_core::sync::Fingerprint::of(&ours);
+        let copy_fp = grimoire_core::sync::Fingerprint::of(&theirs);
+        let written = crate::app::write_stamp;
+        let now = crate::app::HeldMerge {
+            copy: copy.clone(),
+            scene: (orig_fp, written(&original)),
+            theirs: (copy_fp, written(&copy)),
+        };
+        // A hold lasts only while both files stay exactly as they were: any
+        // write, even one that puts the old text back, makes the merge new.
+        self.held_merges
+            .retain(|held| held.copy.exists() && (held.copy != copy || *held == now));
+        if automatic && self.held_merges.contains(&now) {
+            // Rolled back before with these same versions; wait for a change
+            // or for the writer to settle it in Conflicts.
+            finish_overlay(self, false);
+            return;
+        }
+        if orig_seen.is_some_and(|s| s != orig_fp) || copy_seen.is_some_and(|s| s != copy_fp) {
+            finish_overlay(self, false);
+            self.msg = format!(
+                "left both as they were: {title} or its Drive copy changed on disk — read it again first"
+            );
+            return;
+        }
+        let live_pieces = merge::three_way(&base, &ours, &theirs);
+        let inputs_match = match expected {
+            Some((pieces, choices)) => {
+                live_pieces == pieces && merge::assemble(&live_pieces, choices) == text
+            }
+            None => merge::clashes(&live_pieces) == 0 && merge::assemble(&live_pieces, &[]) == text,
+        };
+        if !inputs_match {
+            finish_overlay(self, false);
+            self.msg = format!(
+                "left both as they were: {title} or its Drive copy changed on disk — review the merge again"
+            );
+            return;
+        }
+
+        if let Err(e) = grimoire_core::history::snapshot(&root, &original, &ours, None) {
+            finish_overlay(self, false);
             self.msg = format!("left both as they were: {e}");
             return;
         }
-        let before = self.overlay.clone();
-        self.settle_copy(copy.clone(), Settle::TakeCopy);
-        if !copy.exists() {
-            let title = self
-                .project
-                .nodes
-                .iter()
-                .position(|n| n.path.with_extension("") == copy.with_extension(""))
-                .map(|i| self.project.nodes[i].title.clone());
-            let root = self.project.root.clone();
-            self.deck
-                .shell
-                .backup
-                .sync
-                .pending
-                .retain(|p| root.join(&p.parked) != copy);
-            let m = self.mod_label();
-            self.msg = format!(
-                "merged Drive's edits{} · {m}Z undoes",
-                title.map_or_else(String::new, |t| format!(" into {t}"))
-            );
+
+        let seen = orig_seen.or(Some(orig_fp));
+        match grimoire_core::sync::save_guarded(&original, &text, seen) {
+            Ok(grimoire_core::sync::SaveOutcome::Written) => {}
+            Ok(grimoire_core::sync::SaveOutcome::Conflict { .. }) => {
+                finish_overlay(self, false);
+                self.msg = format!(
+                    "left both as they were: {title} changed on disk just now — read it again first"
+                );
+                return;
+            }
+            Err(e) => {
+                finish_overlay(self, false);
+                self.msg = format!("left both as they were: {e}");
+                return;
+            }
         }
-        if automatic {
-            self.overlay = before;
+
+        enum RetireOutcome {
+            Trashed(std::path::PathBuf),
+            TrashedWithWarning(std::path::PathBuf, String),
         }
+
+        let retire_result: anyhow::Result<RetireOutcome> = (|| {
+            let live_copy = std::fs::read_to_string(&copy)?;
+            if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
+                anyhow::bail!("the Drive copy changed on disk before it could be moved");
+            }
+            // Whatever reached Trash must be the version that was reviewed. A
+            // copy that changed between our check and the rename is put back
+            // rather than settled as if it had been merged.
+            let settle_moved = |to: std::path::PathBuf,
+                                warning: Option<String>|
+             -> anyhow::Result<RetireOutcome> {
+                match std::fs::read_to_string(&to) {
+                    Ok(moved_text)
+                        if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp =>
+                    {
+                        Ok(match warning {
+                            Some(warning) => RetireOutcome::TrashedWithWarning(to, warning),
+                            None => RetireOutcome::Trashed(to),
+                        })
+                    }
+                    Ok(_) => match restore_without_clobber(&to, &copy) {
+                        Ok(()) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash"
+                            )
+                        }
+                        Err(_) => {
+                            anyhow::bail!(
+                                "the Drive copy changed on disk while being moved to Trash and couldn't be put back (kept at {})",
+                                to.display()
+                            )
+                        }
+                    },
+                    Err(err) => match restore_without_clobber(&to, &copy) {
+                        Ok(()) => Err(err.into()),
+                        Err(_) => Err(anyhow::anyhow!(
+                            "{err}; moved Drive copy kept at {}",
+                            to.display()
+                        )),
+                    },
+                }
+            };
+            match project::trash(&root, &copy) {
+                Ok(to) => settle_moved(to, None),
+                // The copy reached Trash before a later step failed. Settle
+                // the exact item that was moved, never a guess by name.
+                Err(err) => match err.downcast_ref::<project::TrashedTo>() {
+                    Some(moved) => settle_moved(moved.target.clone(), Some(format!("{err:#}"))),
+                    None => Err(err),
+                },
+            }
+        })();
+
+        let (trashed, retire_warning) = match retire_result {
+            Ok(RetireOutcome::Trashed(to)) => (to, None),
+            Ok(RetireOutcome::TrashedWithWarning(to, warn)) => (to, Some(warn)),
+            Err(e) => {
+                let merged_fp = grimoire_core::sync::Fingerprint::of(&text);
+                match grimoire_core::sync::rollback_guarded(&original, &ours, merged_fp) {
+                    Ok(grimoire_core::sync::RollbackOutcome::Restored { kept }) => {
+                        let _ = self.reload_tree();
+                        finish_overlay(self, false);
+                        self.msg = format!(
+                            "put {title} back and kept the merged text at {}: couldn't move the Drive copy to Trash ({e})",
+                            kept.display()
+                        );
+                    }
+                    Ok(grimoire_core::sync::RollbackOutcome::Unchanged { on_disk }) => {
+                        if grimoire_core::sync::Fingerprint::of(&on_disk) == merged_fp {
+                            self.record(TreeStep::Settled {
+                                what: format!("merge Drive's edits into {title}"),
+                                moves: Vec::new(),
+                                texts: vec![(original.clone(), ours, text)],
+                                links: false,
+                            });
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            let m = self.mod_label();
+                            self.msg = format!(
+                                "merged {title}, but couldn't move the Drive copy to Trash ({e}) or roll back automatically; copy kept beside scene · {m}Z undoes"
+                            );
+                        } else {
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed on disk so rollback was skipped (earlier version saved in history) — review both files"
+                            );
+                        }
+                    }
+                    Ok(grimoire_core::sync::RollbackOutcome::ExchangedWithConflict {
+                        preserved,
+                    }) => {
+                        let _ = self.reload_tree();
+                        finish_overlay(self, false);
+                        self.msg = format!(
+                            "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed during rollback — newer edit kept at {} — review both files",
+                            preserved.display()
+                        );
+                    }
+                    Err(rb_err) => {
+                        let still_merged =
+                            std::fs::read_to_string(&original).ok().is_some_and(|live| {
+                                grimoire_core::sync::Fingerprint::of(&live) == merged_fp
+                            });
+                        if still_merged {
+                            self.record(TreeStep::Settled {
+                                what: format!("merge Drive's edits into {title}"),
+                                moves: Vec::new(),
+                                texts: vec![(original.clone(), ours, text)],
+                                links: false,
+                            });
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "merged {title}, but couldn't move the Drive copy to Trash ({e}) or roll back ({rb_err}); copy kept beside scene"
+                            );
+                        } else {
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "merge incomplete: couldn't move the Drive copy to Trash ({e}) or roll back {title} ({rb_err}); earlier version saved in history — check both files"
+                            );
+                        }
+                    }
+                }
+                // Trying the same merge on every tick would keep another copy
+                // of it each time. Hold it only when the scene is back as it
+                // was and the copy is still the one reviewed; anything newer
+                // gets its own first try.
+                let fp_of = |path: &Path| {
+                    std::fs::read_to_string(path)
+                        .ok()
+                        .map(|text| grimoire_core::sync::Fingerprint::of(&text))
+                };
+                if automatic && fp_of(&original) == Some(orig_fp) && fp_of(&copy) == Some(copy_fp) {
+                    self.held_merges.push(crate::app::HeldMerge {
+                        copy: copy.clone(),
+                        scene: (orig_fp, written(&original)),
+                        theirs: (copy_fp, written(&copy)),
+                    });
+                }
+                return;
+            }
+        };
+
+        let moves = vec![(copy.clone(), trashed)];
+        self.close_beside_of(&copy);
+        self.close_if_trashed(&moves);
+        self.follow_many(&moves);
+        self.record(TreeStep::Settled {
+            what: format!("merge Drive's edits into {title}"),
+            moves,
+            texts: vec![(original.clone(), ours, text)],
+            links: false,
+        });
+        retire_pending_entry(&mut self.deck.shell.backup.sync.pending, &root, &copy);
+
+        if let Err(e) = self.reload_tree() {
+            finish_overlay(self, false);
+            self.msg =
+                format!("merged Drive's edits into {title}, but couldn't re-read the tree: {e}");
+            return;
+        }
+        finish_overlay(self, true);
+        let m = self.mod_label();
+        self.msg = match retire_warning {
+            Some(warn) => format!(
+                "merged Drive's edits into {title}; Drive copy moved to Trash, but follow-up step failed ({warn}) · {m}Z undoes"
+            ),
+            None => format!("merged Drive's edits into {title} · {m}Z undoes"),
+        };
     }
 
     fn close_beside_of(&mut self, copy: &Path) {
@@ -402,7 +704,22 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let marked = Style::default()
         .fg(t.warn)
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-    let words = marked_words(&clash.mine, &clash.theirs);
+    let whitespace_only = clash.mine.trim().is_empty() && clash.theirs.trim().is_empty();
+    let words = if whitespace_only {
+        let show_eol = eol_signature(&clash.mine) != eol_signature(&clash.theirs);
+        [
+            vec![(
+                visible_whitespace_label_with_eol(&clash.mine, show_eol),
+                true,
+            )],
+            vec![(
+                visible_whitespace_label_with_eol(&clash.theirs, show_eol),
+                true,
+            )],
+        ]
+    } else {
+        marked_words(&clash.mine, &clash.theirs)
+    };
     let mut panes = [(Rect::default(), 0); 2];
     let mut y = 2;
     for (i, name) in ["1  Yours", "2  Drive's"].into_iter().enumerate() {
@@ -713,4 +1030,162 @@ pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         t,
     ));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn retire_pending_entry(pending: &mut Vec<crate::sync_service::Pending>, root: &Path, copy: &Path) {
+    if copy.exists() {
+        // A replacement arrived at the same parked path after Trash took the
+        // verified copy: keep the conflict pending for manual settlement, but
+        // clear the stale merge base so neither manual nor automatic merge can
+        // reuse the earlier copy's base.
+        for p in pending.iter_mut() {
+            if root.join(&p.parked) == copy {
+                p.merge_base = None;
+            }
+        }
+    } else {
+        pending.retain(|p| root.join(&p.parked) != copy);
+    }
+}
+
+fn restore_without_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
+fn eol_signature(text: &str) -> (usize, usize) {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count().saturating_sub(crlf);
+    (lf, crlf)
+}
+
+#[cfg(test)]
+fn visible_whitespace_label(text: &str) -> String {
+    visible_whitespace_label_with_eol(text, false)
+}
+
+fn visible_whitespace_label_with_eol(text: &str, show_eol: bool) -> String {
+    if text.is_empty() {
+        return "(empty)".to_owned();
+    }
+    let (lf, crlf) = eol_signature(text);
+    let newlines = lf + crlf;
+    let spaces = text.chars().filter(|&c| c == ' ').count();
+    let tabs = text.chars().filter(|&c| c == '\t').count();
+    let mut parts = Vec::new();
+    if newlines > 0 {
+        if show_eol {
+            if lf > 0 {
+                parts.push(format!("{lf} LF"));
+            }
+            if crlf > 0 {
+                parts.push(format!("{crlf} CRLF"));
+            }
+        } else {
+            let word = if newlines == 1 {
+                "line break"
+            } else {
+                "line breaks"
+            };
+            parts.push(format!("{newlines} {word}"));
+        }
+    }
+    if spaces > 0 {
+        let word = if spaces == 1 { "space" } else { "spaces" };
+        parts.push(format!("{spaces} {word}"));
+    }
+    if tabs > 0 {
+        let word = if tabs == 1 { "tab" } else { "tabs" };
+        parts.push(format!("{tabs} {word}"));
+    }
+    if parts.is_empty() {
+        "(whitespace)".to_owned()
+    } else {
+        format!("({})", parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod conflict_restore_tests {
+    use super::*;
+
+    #[test]
+    fn restore_without_clobber_preserves_new_arrival() {
+        let dir = std::env::temp_dir().join(format!("wros-r264e-noclobber-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trashed = dir.join("trashed.md");
+        let parked = dir.join("parked.md");
+        std::fs::write(&trashed, "old drive").unwrap();
+        std::fs::write(&parked, "new arrival").unwrap();
+
+        assert!(restore_without_clobber(&trashed, &parked).is_err());
+        assert_eq!(std::fs::read_to_string(&parked).unwrap(), "new arrival");
+        assert_eq!(std::fs::read_to_string(&trashed).unwrap(), "old drive");
+
+        std::fs::remove_file(&parked).unwrap();
+        restore_without_clobber(&trashed, &parked).unwrap();
+        assert_eq!(std::fs::read_to_string(&parked).unwrap(), "old drive");
+        assert!(!trashed.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn retire_pending_entry_clears_base_when_replacement_exists() {
+        let dir =
+            std::env::temp_dir().join(format!("wros-r264i-retire-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("scene (from drive).md");
+        std::fs::write(&copy, "replacement copy").unwrap();
+
+        let mut pending = vec![crate::sync_service::Pending {
+            path: "scene.md".into(),
+            parked: "scene (from drive).md".into(),
+            merge_base: Some(dir.join("old-base.md").to_string_lossy().into_owned()),
+        }];
+
+        // Replacement exists at the same parked path: keep entry, clear merge_base.
+        retire_pending_entry(&mut pending, &dir, &copy);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].merge_base, None);
+
+        // No replacement at the parked path: drop the entry completely.
+        std::fs::remove_file(&copy).unwrap();
+        retire_pending_entry(&mut pending, &dir, &copy);
+        assert!(pending.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod whitespace_label_tests {
+    use super::*;
+
+    #[test]
+    fn whitespace_only_choices_render_visible_labels() {
+        assert_eq!(visible_whitespace_label(""), "(empty)");
+        assert_eq!(visible_whitespace_label("\n"), "(1 line break)");
+        assert_eq!(visible_whitespace_label("\n\n"), "(2 line breaks)");
+        assert_eq!(visible_whitespace_label("  \n"), "(1 line break, 2 spaces)");
+    }
+
+    #[test]
+    fn whitespace_labels_distinguish_lf_and_crlf_when_different() {
+        let show = eol_signature("\n\n") != eol_signature("\r\n\r\n");
+        assert!(show);
+        assert_eq!(visible_whitespace_label_with_eol("\n\n", show), "(2 LF)");
+        assert_eq!(
+            visible_whitespace_label_with_eol("\r\n\r\n", show),
+            "(2 CRLF)"
+        );
+        let same = eol_signature("\n\n") != eol_signature("\n\n");
+        assert!(!same);
+        assert_eq!(
+            visible_whitespace_label_with_eol("\n\n", same),
+            "(2 line breaks)"
+        );
+    }
 }
