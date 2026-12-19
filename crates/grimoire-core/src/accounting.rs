@@ -397,6 +397,13 @@ pub struct Ledger {
     pub complete: bool,
 }
 impl Ledger {
+    /// Whether this app session has recorded any edit yet, saved or waiting.
+    pub fn session_recorded(&self) -> bool {
+        let own = format!("{}-", self.session);
+        self.next > 1
+            || !self.pending.is_empty()
+            || self.known.iter().any(|e| e.id.starts_with(&own))
+    }
     /// Open the ledger for the app: an interrupted fold is recovered and an old
     /// day is folded when the active ledger reaches the threshold.
     pub fn load(root: &Path) -> Self {
@@ -3312,6 +3319,13 @@ mod tests {
         // without depending on finding its bytes in the archive later.
         assert!(!l.writers.contains_key(day));
         assert_eq!(l.next_part.get(day), Some(&2));
+        l.reload();
+        assert!(l.complete);
+        assert!(!l.known.iter().any(|e| e.id.starts_with(&l.session)));
+        assert!(
+            l.session_recorded(),
+            "the fold must not erase a session write"
+        );
         let t = time(1, "2026-10-20T10:05:00Z", "UTC");
         l.observe(&t, source(), Mode::Revision, count(), vec![])
             .unwrap();

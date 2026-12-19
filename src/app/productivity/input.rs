@@ -354,17 +354,18 @@ impl App {
                         // settled from a complete reading. While history is
                         // catching up, a running word count waits rather
                         // than drop them. Timers and breaks count time, and
-                        // a paused sprint has nothing left to settle.
+                        // a reopened sprint may still have pending words.
                         let settles = matches!(key, Key::Char('x') | Key::Char('p'))
                             && self.productivity.sprint.as_ref().is_some_and(|s| {
-                                s.break_timer.is_none()
-                                    && matches!(
-                                        s.kind,
-                                        SprintKind::Words
-                                            | SprintKind::Revision
-                                            | SprintKind::Challenge
-                                    )
-                                    && !s.effective_paused()
+                                (s.held_unsettled && key == Key::Char('x'))
+                                    || (s.break_timer.is_none()
+                                        && matches!(
+                                            s.kind,
+                                            SprintKind::Words
+                                                | SprintKind::Revision
+                                                | SprintKind::Challenge
+                                        )
+                                        && (!s.effective_paused() || s.held_unsettled))
                             });
                         if settles && held == Reading::Held {
                             bail!(

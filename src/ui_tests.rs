@@ -16925,6 +16925,179 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
+fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
+    use grimoire_core::accounting::{Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("sprint-partial-flush", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let sprint = settings.sprint.as_mut().unwrap();
+        sprint.advance_reading(&at, Reading::Held);
+        sprint.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    p.ledger.complete = false;
+    for i in 0..129 {
+        p.ledger
+            .observe(
+                &at,
+                Source {
+                    path: format!("manuscript/scene-{i}.md").into(),
+                    role: Role::Manuscript,
+                },
+                Mode::Drafting,
+                Mutation {
+                    origin: Origin::Typing,
+                    counts: Counts {
+                        added: 1,
+                        inserted_chars: 4,
+                        operations: 1,
+                        ..Counts::default()
+                    },
+                },
+                vec![],
+            )
+            .unwrap();
+    }
+    let blocked = d.root.join(format!(
+        ".grimoire/writingdeck/ledger/2026-10-25/{}-000002.json",
+        p.ledger.session
+    ));
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, br#"{"version":999}"#).unwrap();
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    fs::remove_file(blocked).unwrap();
+    let ledger = grimoire_core::accounting::Ledger::load(&d.root);
+    assert!(ledger.complete && ledger.known.len() == 128);
+    let mut sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    assert!(!sprint.settle_held(Reading::Complete(128), false));
+    assert_eq!(sprint.progress, 0);
+}
+
+#[test]
+fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
+    check_sprint_reopen(false);
+}
+
+#[test]
+fn complete_history_at_startup_settles_a_sprint_before_the_first_edit() {
+    check_sprint_reopen(true);
+}
+
+fn check_sprint_reopen(ready: bool) {
+    let tag = if ready {
+        "sprint-ready"
+    } else {
+        "cr264-sprint-restart"
+    };
+    let mut d = metric_writer(tag, 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if ready {
+        fs::remove_file(&archive).unwrap();
+    }
+    let reopened = {
+        let setup = Setup {
+            music: music::Config::default(),
+            theme: theme::default_theme(),
+            settings: Settings::default(),
+            background: false,
+        };
+        let mut app = App::with(Project::load(&d.root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, &d.root);
+        app
+    };
+    d.app = reopened;
+    d.app.overlay = Overlay::None;
+    let clock = metric_clock(&mut d);
+    if ready {
+        assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        d.app.paste("paused ");
+        assert!(d.app.checkpoint_productivity(true));
+        let s = d.app.productivity.sprint.as_ref().unwrap();
+        assert_eq!(s.progress, 2);
+        assert!(!s.metrics_incomplete && !s.held_unsettled);
+        return;
+    }
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.held_unsettled && s.progress == 0, "{s:?}");
+    // Resuming now would drop those words, so it waits.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused()
+    );
+    d.key(KeyCode::Char('b'));
+    metric_field(&mut d, "1");
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .break_timer
+            .is_none()
+    );
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('x'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // Once history is back, the two words count, and the sprint resumes.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.held_unsettled && !s.metrics_incomplete, "{s:?}");
+    assert_eq!(s.progress, 2, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    assert!(
+        !d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused(),
+        "{}",
+        d.app.msg
+    );
+}
+#[test]
 fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
     use grimoire_core::productivity::SprintStatus;
     let mut d = metric_writer("r264f3-sprint-held", 100, 30);

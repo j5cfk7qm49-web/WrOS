@@ -1319,6 +1319,12 @@ impl App {
             app.apply_handoff_startup();
             app.capture_productivity();
             app.refresh_productivity_snapshot();
+            if app.productivity.sprint.as_ref().is_some_and(|s| s.held_unsettled)
+                && app.productivity.ledger.complete
+            {
+                // Settle the recovered interval before the first editor input.
+                app.checkpoint_productivity(true);
+            }
             app
         })
     }

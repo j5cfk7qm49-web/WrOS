@@ -197,6 +197,26 @@ impl App {
             return true;
         }
         self.productivity.last_flush = now.mono_ms;
+        // A flush may publish a prefix before failing. Invalidate a reopened
+        // interval durably before any paused edit can reach the ledger. Keep
+        // the live interval and pending edits intact if that save fails.
+        if self.productivity.ledger.pending_count() > 0
+            && self
+                .productivity
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
+            && let Err(e) = self.productivity.update(|settings| {
+                let sprint = settings.sprint.as_mut().context("Missing pending sprint")?;
+                sprint.settle_held(Reading::Held, true);
+                Ok(())
+            })
+        {
+            self.productivity.warning = format!(
+                "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
+            );
+            return false;
+        }
         if let Err(e) = self.productivity.ledger.flush() {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
@@ -227,8 +247,18 @@ impl App {
         }
         self.refresh_productivity_snapshot();
         let reading = self.sprint_reading();
+        let session_wrote = self.productivity.ledger.session_recorded();
         if let Some(s) = &mut self.productivity.sprint {
             s.advance_reading(&now, reading);
+            // A sprint saved while history was catching up counts those
+            // words once a complete reading comes back after a restart.
+            if s.settle_held(reading, session_wrote)
+                && s.status == SprintStatus::Completed
+                && s.break_timer.is_some()
+            {
+                // Earlier checkpoints could contain a break over pending work.
+                let _ = s.skip_break(&now);
+            }
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();

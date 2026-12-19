@@ -319,6 +319,13 @@ A click on a menu row chooses it. Right-click a row in the outline to open the *
 |---|---|
 | `-` / `+` | slow down or speed up |
 
+## The export box
+
+On **How much**, `←` `→` pick the whole project, the first chapters, chapters
+X–Y or the first N words. The first digit you type replaces the suggested
+number. `Backspace` on an untouched number keeps it and only marks it changed,
+so what you type next goes on the end. The rest is in *Compile: the manuscript*.
+
 ## Export results
 
 | Key | Does |
