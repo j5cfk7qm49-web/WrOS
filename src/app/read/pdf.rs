@@ -1137,11 +1137,11 @@ impl Reader {
         };
         self.search.current = Some(index);
         self.search.active_highlight = Some((hit.page, hit.fitted_start, hit.fitted_end));
-        self.pending_scroll_to = Some((hit.page, hit.fitted_start));
         self.panel = None;
         if hit.page != self.target || self.cache.get(hit.page).is_none() {
             self.go(hit.page);
         }
+        self.pending_scroll_to = Some((hit.page, hit.fitted_start));
     }
 
     fn step_hit(&mut self, forward: bool, notice: &mut String) {

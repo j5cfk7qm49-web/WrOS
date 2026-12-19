@@ -74,7 +74,9 @@ answer, write `front ::` and put each answer line in a child note.
 - **Make card…** (`Shift-C`, **Edit › Make card…**, or `Ctrl-K`) starts a new
   card linked to the selected note without changing that note. On a PDF or EPUB
   capture, it pre-fills a clean prompt with the quote and shows a live card
-  count as you type. Saving places the new card right after the source note in
+  count as you type. If the quote contains `::`, WrOS spaces it to `: :` in the
+  prompt so it stays part of the front of the card, while the source note stays
+  unchanged. Saving places the new card right after the source note in
   an outline, or under Today when you start from Unfiled or search. Like a note
   draft, a card draft stays open across view switches and day changes, and saves
   when you quit (or closes cleanly if left blank).
@@ -100,8 +102,8 @@ answer, write `front ::` and put each answer line in a child note.
   keeping your draft
   (`E` to edit) and any unchanged no-cards pick. If the version you had
   picked was replaced, its cards are gone but your draft text stays: pick
-  a version again, or press `B` to save your draft and rebuild the cards
-  from it. Setting a conflict aside
+  a fresh version (`1`-`9`), or press `Esc`, then `B` to save your draft
+  and rebuild the cards from it. Setting a conflict aside
   drops its draft. If newer versions arrive while it is set aside, Study
   shows them in a new, empty draft. Grading a conflicted card waits
   until the conflict is resolved, and prior reviews stay attached.
@@ -114,7 +116,7 @@ Choose **File › Export Commonplace… › Markdown files** while Outline, read
 
 WrOS pre-fills the destination box with `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, which you can edit before pressing `Enter`; `Esc` closes the box without exporting. The Markdown files land in a numbered folder inside it, such as `export-0001`, and the status line shows that folder when the export finishes. If that folder holds an earlier Markdown export, WrOS asks before replacing it (`Enter` replaces it, `Esc` keeps it), and replaces only the export: a file you saved beside the numbered export folders stays, while anything saved inside an older numbered export folder is removed with it. It asks too when an interrupted export left an earlier one set aside next to that folder. If another export is saved to that folder after you choose it, the new export stops, keeps that one, and asks again. A folder that holds anything else, or a `LATEST.txt` WrOS did not write, is refused, so your own files are never replaced; choose an empty or new folder. Paths equal to, inside, or above Commonplace (`~/Documents/Commonplace`, `store/`, `files/`) or the open project folder are refused.
 
-The export runs in the background so you can keep working, and `Esc` cancels it while leaving any earlier export untouched, up until WrOS starts finishing `LATEST.txt`. While the Markdown export box is open, view switches wait until you finish or cancel, and pasting works in the destination path box rather than while confirming a replace. While the export runs, paste goes to the active view, so keep your cursor out of any open editor or card draft. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes.
+The export runs in the background so you can keep working, and `Esc` in Outline cancels it while leaving any earlier export untouched, up until WrOS starts finishing `LATEST.txt`. While the Markdown export box is open, view switches wait until you finish or cancel, and pasting works in the destination path box rather than while confirming a replace. While the export runs, paste goes to the active view, so keep your cursor out of any open editor or card draft. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes.
 
 ## Exporting and restoring Commonplace
 

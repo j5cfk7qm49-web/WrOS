@@ -93,6 +93,7 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
 pub struct ImageOnlyWatch {
     found_text: Arc<AtomicBool>,
     incomplete: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -101,6 +102,7 @@ impl ImageOnlyWatch {
         Self {
             found_text: Arc::new(AtomicBool::new(false)),
             incomplete: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -111,6 +113,10 @@ impl ImageOnlyWatch {
 
     pub fn is_incomplete(&self) -> bool {
         self.incomplete.load(Ordering::Acquire)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
     }
 
     pub fn cancel(&self) {
@@ -124,7 +130,9 @@ impl ImageOnlyWatch {
 
 impl PartialEq for ImageOnlyWatch {
     fn eq(&self, other: &Self) -> bool {
-        self.is_readable() == other.is_readable() && self.is_incomplete() == other.is_incomplete()
+        self.is_readable() == other.is_readable()
+            && self.is_incomplete() == other.is_incomplete()
+            && self.is_finished() == other.is_finished()
     }
 }
 
@@ -180,8 +188,10 @@ impl FileStatus {
                     format!("PDF ready · {pages} {unit}")
                 } else if watch.is_incomplete() {
                     format!("PDF · {pages} {unit} · text check did not finish")
-                } else {
+                } else if watch.is_finished() {
                     format!("Image-only PDF · {pages} {unit} · no selectable text")
+                } else {
+                    format!("Image-only so far · {pages} {unit} · checking the rest…")
                 }
             }
             Self::PasswordProtected => {
@@ -261,14 +271,43 @@ pub fn stage_local_media(
     source: &Path,
     cancel: &AtomicBool,
 ) -> Result<StagedMedia, String> {
+    stage_local_media_inner(library, source, None, cancel)
+}
+
+pub fn stage_local_media_named(
+    library: &Path,
+    source: &Path,
+    display_name: &str,
+    cancel: &AtomicBool,
+) -> Result<StagedMedia, String> {
+    stage_local_media_inner(library, source, Some(display_name), cancel)
+}
+
+fn stage_local_media_inner(
+    library: &Path,
+    source: &Path,
+    display_name: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<StagedMedia, String> {
     fs::create_dir_all(library).map_err(|e| e.to_string())?;
-    let pending = grimoire_brain::library::filing::stage_local_media(
-        library,
-        source.parent().ok_or("Choose a file")?,
-        source,
-        cancel,
-        |_, _| {},
-    )
+    let pending = if let Some(display_name) = display_name {
+        grimoire_brain::library::filing::stage_local_media_named(
+            library,
+            source.parent().ok_or("Choose a file")?,
+            source,
+            display_name,
+            cancel,
+            |_, _| {},
+        )
+    } else {
+        grimoire_brain::library::filing::stage_local_media(
+            library,
+            source.parent().ok_or("Choose a file")?,
+            source,
+            cancel,
+            |_, _| {},
+        )
+    }
     .map_err(|e| e.to_string())?;
     let media = pending.media().clone();
     let kind = media.kind;
@@ -670,8 +709,12 @@ where
                 }
             }
         }
-        if had_error && !worker_watch.is_cancelled() {
-            worker_watch.incomplete.store(true, Ordering::Release);
+        if !worker_watch.is_cancelled() {
+            if had_error {
+                worker_watch.incomplete.store(true, Ordering::Release);
+            } else {
+                worker_watch.finished.store(true, Ordering::Release);
+            }
         }
     }))
     .ok();
@@ -1702,6 +1745,22 @@ pub fn apply_record(
         if form.field(kind).source == FieldSource::Edited {
             continue;
         }
+        if kind == FieldKind::Isbn
+            && let Some(local) = query::isbn(&form.isbn.value)
+        {
+            let matches_any = record
+                .get("ISBN")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|item| same_isbn(item, &local))
+                });
+            if matches_any {
+                continue;
+            }
+        }
         let is_blank = form.field(kind).is_blank();
         let may_fill = overwrite_untyped || is_blank;
         if !may_fill {
@@ -2292,6 +2351,10 @@ mod tests {
 
     #[test]
     fn staging_validates_type_magic_bytes_symlinks_and_preserves_extension() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("library");
         let cancel = AtomicBool::new(false);
@@ -2744,6 +2807,10 @@ mod tests {
 
     #[test]
     fn rc36_cr249_059_rejects_text_file_renamed_to_mp3() {
+        // Media staging tests share one Commonplace staging lock; take turns.
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("library");
         let cancel = AtomicBool::new(false);
@@ -2843,7 +2910,46 @@ mod tests {
         }
         assert_eq!(
             status.summary(),
+            "Image-only so far · 6 pages · checking the rest…"
+        );
+    }
+
+    #[test]
+    fn rc36_r151c_image_only_label_distinguishes_checking_finished_and_incomplete() {
+        // 1. While the background scan is still running, say checking the rest.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (status, handle) = spawn_image_only_scan(3, 6, move |page, _watch| {
+            if page == 3 {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            }
+            PageTextProbe::NoText
+        });
+        let _ = started_rx.recv();
+        assert_eq!(
+            status.summary(),
+            "Image-only so far · 6 pages · checking the rest…"
+        );
+        // 2. Once all remaining pages finish with no text, show the final image-only label.
+        let _ = release_tx.send(());
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
             "Image-only PDF · 6 pages · no selectable text"
+        );
+        // 3. When the scan stops early, keep the text check did not finish label.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::SessionLost
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
         );
     }
 

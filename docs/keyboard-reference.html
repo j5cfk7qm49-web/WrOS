@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="ec49256e79bbd87b1c22dac0a5842381742cd5861cca1588bc1227b16219e2a6">
+<meta name="source-sha256" content="a31dab4512768ba32b04a7285be6af0731e0d249e1de3e2dfca2ebf054091057">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -24,12 +24,12 @@
 <tr><td><kbd>Super+2</kbd></td><td>switch to read</td></tr>
 <tr><td><kbd>Super+3</kbd></td><td>switch to Outline</td></tr>
 <tr><td><kbd>Super+4</kbd></td><td>switch to Study</td></tr>
-<tr><td><kbd>Tab</kbd></td><td>the next pane; <kbd>Shift-Tab</kbd> the one before</td></tr>
+<tr><td><kbd>Tab</kbd></td><td>the next pane; <kbd>Shift-Tab</kbd> the one before (in an open EPUB, choose links)</td></tr>
 <tr><td><kbd>Ctrl-S</kbd></td><td>save now (autosave already does)</td></tr>
 <tr><td><kbd>Ctrl-Q</kbd></td><td>quit in a desktop session; installed WrOS keeps the writing app open</td></tr>
 <tr><td><kbd>Ctrl-Z</kbd></td><td>undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change</td></tr>
 <tr><td><kbd>Ctrl-Y</kbd></td><td>redo in the same places</td></tr>
-<tr><td><kbd>Ctrl-F</kbd></td><td>find in the scene; again for the whole project</td></tr>
+<tr><td><kbd>Ctrl-F</kbd></td><td>find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book)</td></tr>
 <tr><td><kbd>Ctrl-D</kbd></td><td>focus mode</td></tr>
 <tr><td><kbd>Ctrl-V</kbd></td><td>paste, from the computer&#x27;s clipboard</td></tr>
 <tr><td><kbd>Ctrl-A</kbd></td><td>select the whole scene</td></tr>
@@ -123,9 +123,14 @@
 </table>
 <p>The same scrolling keys move through pictures and fixed pages. The text</p>
 <p>console shows the caption or description in the reading flow.</p>
-<p>In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll</p>
-<p>within a page. Page Up and Page Down scroll a screen, and Home and End</p>
-<p>go to the first and last lines. Press g for **Go to page…**, then enter a</p>
+<p>In a PDF, [ and ] always turn file pages. With no selection, Left and Right</p>
+<p>turn pages when the page fits the pane width, and pan when zoomed wider than</p>
+<p>the pane. Up and Down scroll within a page. In **Fitted text**, Page Up and Page Down</p>
+<p>scroll only within the current page and do not turn pages, even on a one-line</p>
+<p>page; with no selection, use [ and ] or Left and Right to turn pages. In</p>
+<p>**Original page**, Page Up and Page Down scroll a screen when the page is taller</p>
+<p>than the pane, or turn pages when it fits, and</p>
+<p>Home and End go to the first and last lines. Press g for **Go to page…**, then enter a</p>
 <p>file page number or a PDF page label. Use the arrows and Enter to choose</p>
 <p>between pages that share a label. Press b for **Bookmarks** and Shift-B</p>
 <p>to add one. In Bookmarks, Enter jumps, e renames and Delete opens a</p>
@@ -133,8 +138,10 @@
 <p>bookmark name boxes. Esc cancels a box or goes back to the edition.</p>
 <p>On the graphical desk, a PDF opens in **Original page**. Press o to switch</p>
 <p>between **Original page** and **Fitted text**. Press + or = to zoom in, - to</p>
-<p>zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,</p>
-<p>Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the</p>
+<p>zoom out, and 0 to fit to the pane. When zoomed in with no selection, Left and Right pan only when the page is</p>
+<p>wider than the pane (otherwise they turn pages), Page Up and Page Down pan</p>
+<p>only when the page is taller than the pane (otherwise they turn pages), Up,</p>
+<p>Down, Home, End and the scroll wheel pan, and [ and ] always turn pages. Drag with the</p>
 <p>pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,</p>
 <p>and Esc to clear a selection before leaving the PDF. While you select, Home</p>
 <p>and End move the caret along its row instead. End stops just after the</p>
@@ -144,10 +151,13 @@
 <p>highlight, a to add a Brain note, q to quote or c to cite a page. With no</p>
 <p>results or with a selection, n also adds a note. Ctrl-H toggles line-end</p>
 <p>hyphens in a capture. Use Shift-H in a quote preview.</p>
-<p>In **File › Review drops…**, r refreshes, n and p change pages and Enter</p>
-<p>reviews a copy. When reviewing a new work, e edits a field, Tab changes</p>
-<p>its source, l previews a lookup and c shows candidates. Press k to keep</p>
-<p>a blocked PDF. Enter or s saves the review. See *Read a PDF*.</p>
+<p>In **File › Review drops…**, r refreshes, n and p (or Page Up and Page Down</p>
+<p>when another page exists) change pages, clicking a visible file or review</p>
+<p>action selects it, and Enter confirms or reviews it. When reviewing a PDF or audio drop, e edits a field, Tab</p>
+<p>changes its source, l previews a lookup and c shows candidates. Press k to</p>
+<p>keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops</p>
+<p>open the separate EPUB review, where e edits a field and Enter confirms the</p>
+<p>import (s does not). See *Read a PDF* and *Read an EPUB*.</p>
 <p>On the graphical desk with two to four views open, Ctrl-Alt-Left,</p>
 <p>Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile</p>
 <p>in that direction,</p>
@@ -185,24 +195,26 @@
 <p>each answer line in a child note. Press <kbd>Shift-C</kbd> (**Make card…**) on any note or</p>
 <p>capture to start a separate linked card draft without changing the note.</p>
 <p>When a card has conflicting versions from sync, Study lists them numbered</p>
-<p>with device and time so you can pick one, press <kbd>e</kbd> to edit, or press <kbd>s</kbd></p>
-<p>to set the conflict aside for this session and study ready cards. Press</p>
-<p><kbd>s</kbd> again to bring back set-aside conflicts that match your current filter;</p>
-<p>clear or change the filter with <kbd>f</kbd> to reach the others. Picking a version</p>
+<p>with device and time. Press <kbd>1</kbd> to <kbd>9</kbd> to pick a version (which opens it for</p>
+<p>editing), <kbd>e</kbd> to edit the draft directly, or <kbd>s</kbd> to set the conflict aside</p>
+<p>for this session and study ready cards. While editing a conflict, press</p>
+<p><kbd>Enter</kbd> or <kbd>Ctrl-S</kbd> to save the resolution and <kbd>Esc</kbd> to return to version</p>
+<p>selection. Press <kbd>s</kbd> again to bring back set-aside conflicts that match your</p>
+<p>current filter; clear or change the filter with <kbd>f</kbd> to reach the others. Picking a version</p>
 <p>keeps its cards (including a blank no-cards version, which you can save</p>
 <p>directly), and puts back the note text they were made from. If newer</p>
 <p>versions arrive before you save, Study reloads the list while keeping your</p>
 <p>draft (<kbd>e</kbd> to edit) and any unchanged no-cards pick. If the version you</p>
-<p>picked was replaced, pick again or press <kbd>b</kbd> to rebuild the cards from your</p>
-<p>draft.</p>
+<p>picked was replaced, pick a fresh version (<kbd>1</kbd>-<kbd>9</kbd>), or press <kbd>Esc</kbd>, then</p>
+<p><kbd>b</kbd> to save your draft and rebuild the cards from it.</p>
 <table>
 <tr><td>Key</td><td>Does</td></tr>
-<tr><td><kbd>Enter</kbd> or <kbd>Space</kbd></td><td>reveal the answer</td></tr>
+<tr><td><kbd>Enter</kbd> or <kbd>Space</kbd></td><td>reveal the answer; during conflict editing, Enter (or Ctrl-S) saves the resolution</td></tr>
 <tr><td><kbd>0</kbd> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd></td><td>grade how well you remembered the answer</td></tr>
 <tr><td><kbd>f</kbd></td><td>filter by #tag or saved search title. Enter an empty filter for all cards</td></tr>
 <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>scroll long cards</td></tr>
 <tr><td><kbd>r</kbd></td><td>check for cards that have come due</td></tr>
-<tr><td><kbd>Esc</kbd></td><td>cancel the filter or open the menu</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>return to version selection during conflict editing, cancel the filter, or open the menu</td></tr>
 </table>
 <h2>The outline</h2>
 <table>

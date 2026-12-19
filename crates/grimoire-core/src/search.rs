@@ -8,6 +8,7 @@
 //! paragraphs, and positions are char indices so they line up with the editor.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::project::{Kind, Project};
 
@@ -144,7 +145,7 @@ pub struct Hit {
     pub line: usize,
     pub start: usize,
     pub end: usize,
-    pub text: String,
+    pub text: Arc<str>,
 }
 
 /// Where a node lives, by its containers' names.
@@ -189,14 +190,19 @@ fn walk(
     if n.kind == Kind::Scene {
         let place = place_of(p, parents, idx);
         for (li, line) in n.body.split('\n').enumerate() {
-            for (s, e) in matches_with(line, query, opts) {
+            let found = matches_with(line, query, opts);
+            if found.is_empty() {
+                continue;
+            }
+            let shared: Arc<str> = Arc::from(line);
+            for (s, e) in found {
                 out.push(Hit {
                     path: n.path.clone(),
                     place: place.clone(),
                     line: li,
                     start: s,
                     end: e,
-                    text: line.to_string(),
+                    text: Arc::clone(&shared),
                 });
             }
         }
@@ -283,6 +289,7 @@ pub fn drift(
         }
         let place = place_of(p, parents, i);
         for (li, line) in n.body.split('\n').enumerate() {
+            let mut shared: Option<Arc<str>> = None;
             for (s, e, word) in capitalised_words(line) {
                 if word.chars().count() < 4 || single.iter().any(|x| x.name == word) || known(&word)
                 {
@@ -295,13 +302,14 @@ pub fn drift(
                 else {
                     continue;
                 };
+                let text = Arc::clone(shared.get_or_insert_with(|| Arc::from(line)));
                 let hit = Hit {
                     path: n.path.clone(),
                     place: place.clone(),
                     line: li,
                     start: s,
                     end: e,
-                    text: line.to_string(),
+                    text,
                 };
                 match out
                     .iter_mut()
@@ -572,5 +580,58 @@ mod tests {
         assert_eq!((hits[1].line, hits[1].start), (1, 12));
         assert_eq!(hits[0].place, "Act One › Chapter One › Ashfall");
         fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn dense_hits_share_line() {
+        let dir =
+            std::env::temp_dir().join(format!("grimoire-search-dense-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let scene = dir.join("manuscript/01-Chapter/01-Scene.md");
+        let note = dir.join("notes/Characters/Kaelen.md");
+        fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+
+        // Scaled Unicode paragraph with repeated whole-word matches and name drift.
+        let chunk = "“café” a Kaelan ";
+        let repeat = 200;
+        let paragraph = chunk.repeat(repeat);
+        fs::write(&scene, &paragraph).unwrap();
+        fs::write(
+            &note,
+            "A notebook entry.
+",
+        )
+        .unwrap();
+
+        let proj = Project::load(&dir).unwrap();
+        let parents = proj.parents();
+        let hits = book(&proj, &parents, "a", Opts::default());
+        assert_eq!(hits.len(), repeat);
+        let chunk_chars = chunk.chars().count();
+        assert_eq!((hits[0].start, hits[0].end), (7, 8));
+        assert_eq!(
+            (hits[repeat - 1].start, hits[repeat - 1].end),
+            (
+                (repeat - 1) * chunk_chars + 7,
+                (repeat - 1) * chunk_chars + 8
+            )
+        );
+        assert_eq!(
+            hits[0].text.as_ptr(),
+            hits[repeat - 1].text.as_ptr(),
+            "dense book hits in one paragraph must share one line allocation"
+        );
+
+        let ns = names(&proj, &parents);
+        let drifts = drift(&proj, &parents, &ns, &|_| false);
+        let kaelan = drifts.iter().find(|d| d.variant == "Kaelan").unwrap();
+        assert_eq!(kaelan.hits.len(), repeat);
+        assert_eq!(
+            kaelan.hits[0].text.as_ptr(),
+            kaelan.hits[repeat - 1].text.as_ptr(),
+            "dense drift hits in one paragraph must share one line allocation"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

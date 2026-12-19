@@ -90,7 +90,7 @@ The manuscript's format, also in *Settings › Writing › Manuscript › Manusc
 
 ## Author details…
 
-Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so.
+Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so. If saving would alter unrelated settings or hits an ambiguous header-like line inside a multiline string, WrOS refuses and leaves the file unchanged.
 
 ## PDF
 

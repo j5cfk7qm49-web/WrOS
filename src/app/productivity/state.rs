@@ -59,11 +59,7 @@ impl Productivity {
     pub fn load(root: &Path) -> Self {
         let clock: Box<dyn Clock> = Box::<SystemClock>::default();
         let now = clock.now();
-        let (store, config, warning) = match Store::load(
-            root,
-            Path::new(".grimoire/writingdeck/productivity.json"),
-            model::Settings::default(),
-        ) {
+        let (store, config, warning) = match model::Settings::load(root) {
             Ok(s) => {
                 let c = s.value.clone();
                 (Some(s), c, String::new())

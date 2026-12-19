@@ -9,12 +9,11 @@ use pdf_reader::{Error, Failure, MAX_FILE_BYTES, Reply, Request, Session, Tile};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-// The helper permit is one process-wide flag, so these tests share the module's own lock: a test
-// holding a different lock could take the permit while the module's tests expect it free.
-static TEST_WORKER: &Mutex<()> = &pdf_reader::PDF_TEST_LOCK;
+// One lock for every test that takes the PDF helper permit, shared with the
+// module's own tests (cr258_arch_3) so they never hold the permit at once.
+use pdf_reader::PDF_TEST_LOCK as TEST_WORKER;
 const SHORT: Duration = Duration::from_millis(350);
 const NORMAL: Duration = Duration::from_secs(5);
 
@@ -101,7 +100,7 @@ fn healthy() {
 
 #[test]
 fn accepts_page_facts_source_offsets_and_bgra() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let mut session = fixture("ok", NORMAL).unwrap();
     assert_eq!(session.page_count(), 1);
     assert!(matches!(fixture("ok", NORMAL), Err(Error::Busy)));
@@ -165,7 +164,7 @@ fn rejects_oversized_and_writable_descriptors_before_spawn() {
 
 #[test]
 fn bad_lengths_versions_geometry_and_offsets_retire_the_session() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     for (mode, request) in [
         ("oversize", Request::Text(0)),
         ("version", Request::Page(0)),
@@ -188,7 +187,7 @@ fn bad_lengths_versions_geometry_and_offsets_retire_the_session() {
 
 #[test]
 fn stalled_open_and_stalled_page_have_deadlines() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     assert!(matches!(fixture("open-hang", SHORT), Err(Error::TimedOut)));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -204,7 +203,7 @@ fn stalled_open_and_stalled_page_have_deadlines() {
 
 #[test]
 fn cancelling_an_in_flight_request_allows_an_explicit_reopen() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let mut session = fixture("hang", NORMAL).unwrap();
     let start = Instant::now();
     assert!(matches!(
@@ -218,7 +217,7 @@ fn cancelling_an_in_flight_request_allows_an_explicit_reopen() {
 
 #[test]
 fn partial_reply_followed_by_exit_allows_an_explicit_reopen() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let mut session = fixture("exit", NORMAL).unwrap();
     assert!(matches!(
         session.request(Request::Page(0), || false),
@@ -287,7 +286,7 @@ fn real_fixtures_preserve_order_accents_ligatures_tables_hanzi_rotation_and_hyph
     if !has_pdfium() {
         return;
     }
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
 
     // 01: LaTeX single column with accents, ligatures, and soft hyphens.
     {
@@ -592,7 +591,7 @@ fn synthetic_crop_uncertain_order_bounded_hyphens_and_anchor_coalescing() {
 }
 #[test]
 fn metadata_rejects_oversize_frames_fields_and_lists() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     for mode in ["oversize", "long-field", "long-list"] {
         let mut session = fixture(mode, NORMAL).unwrap();
         assert!(matches!(
@@ -604,7 +603,7 @@ fn metadata_rejects_oversize_frames_fields_and_lists() {
 
 #[test]
 fn metadata_request_accepts_valid_json_and_rejects_control_chars() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let mut session = fixture("ok", NORMAL).unwrap();
     let Reply::Metadata(meta) = session.request(Request::Metadata, || false).unwrap() else {
         panic!("missing metadata reply");
@@ -699,7 +698,7 @@ fn synthetic_pdf_with_metadata(info: Option<&str>, xmp: Option<&str>, image_only
 
 #[test]
 fn real_helper_reads_info_xmp_contradictions_and_image_only_flag() {
-    let _serial = TEST_WORKER.lock().unwrap();
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     if !has_pdfium() {
         return;
     }
