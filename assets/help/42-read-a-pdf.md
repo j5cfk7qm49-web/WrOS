@@ -29,7 +29,8 @@ page is checked with no text. If later pages have selectable text, the
 status switches to **PDF ready**. If the background check cannot finish,
 WrOS says the text check did not finish. Audio files are
 checked against their format header and rejected if the header does not
-match.
+match. An .m4a or .m4b file that only names a general MP4 type must hold
+a sound track and no video track, so a renamed video stays out.
 
 With online catalogues on, press l for **Look up details…**. Check the
 query and providers before you press Enter to send it. The file stays
@@ -37,11 +38,12 @@ here. Press c to see candidates. Your own edits take priority, and
 automatic prefill keeps your current Type until you apply a candidate
 or edit Type yourself.
 
-Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, or if WrOS could not verify
-that the PDF opens, press k for **Keep file** first. You can keep it
-even if it won't open. If only the metadata check fails or times out
-after the PDF opened, WrOS leaves metadata unavailable and lets you fill
-in details and save without pressing **Keep file**.
+Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, press k for **Keep file** first.
+You can keep it even if it won't open. If the PDF helper can't open the
+file at all (it's busy, missing, stopped or too slow), WrOS can't check
+it, so press k for **Keep file** before you save. If the helper opened
+the file but stopped while reading its details, the details stay empty
+and you can fill them in and save without **Keep file**.
 If another edition already has the file, you can open that edition or
 attach a reference to the same copy. If that edition's stored copy is gone,
 opening it tells you the stored file is missing. The original stays in the drop folder. Your copy stays in Commonplace,
@@ -98,8 +100,11 @@ a timeout status and keeps every match from the pages it finished.
 ## Select and copy text
 
 Press v to place the reading caret on the current page. Use the arrows,
-Home and End to move it (End places a visible caret cell at the end of
-the row), and hold Shift with an arrow to select text.
+Home and End to move it, and hold Shift with an arrow to select text.
+End puts the caret just after the last letter of its row, so Home then
+takes you back to the start of that same row. Moving right past the last
+letter goes to the start of the next row instead, and Home works from
+there.
 Selections stay on one page. You can also drag across words on the
 original page. Press Ctrl-C or y to copy.
 Copy keeps visible line-end hyphens and joins the broken word. Press Esc
@@ -142,7 +147,8 @@ or your note looks like card syntax.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page
-and selection, or Shift-E to edit the displayed details without moving the
+and selection. The saved highlight comes back selected and scrolled into
+view, even far down a long page. Or press Shift-E to edit the displayed details without moving the
 link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.

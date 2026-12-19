@@ -164,7 +164,17 @@ impl App {
             Overlay::None => !self.focus.is_editor(),
             Overlay::Deck(super::super::wros::Page::KeyboardTest { .. }) => false,
             Overlay::Deck(super::super::wros::Page::Settings)
-                if self.deck.shell.nav.current() == super::super::shell::Route::MusicServerForm =>
+                if matches!(
+                    self.deck.shell.nav.current(),
+                    super::super::shell::Route::MusicServerForm
+                        | super::super::shell::Route::ChangePassword
+                        | super::super::shell::Route::WifiConnect
+                        | super::super::shell::Route::BackupForm
+                        | super::super::shell::Route::UpdateBundleForm
+                        | super::super::shell::Route::ManualClock
+                        | super::super::shell::Route::KeyboardWizard
+                        | super::super::shell::Route::Timezones
+                ) =>
             {
                 false
             }
@@ -950,5 +960,257 @@ mod tests {
             tile: None,
         };
         assert_eq!(app.help_context(), "read-a-pdf");
+    }
+    #[test]
+    fn nrev_143_001_masked_forms_keep_question_mark_and_allow_f1() {
+        use crate::app::backup::FormKind;
+        use crate::app::shell::Route;
+        use crate::app::wros::Page as DeckPage;
+        use crate::backup_service::Request as BackupRequest;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::sync::{Arc, Mutex};
+        use wros_sys::{Backend, Reply, Request as SysRequest, Simulated};
+
+        struct RecordingBackend {
+            inner: Simulated,
+            seen: Arc<Mutex<Vec<SysRequest>>>,
+        }
+        impl Backend for RecordingBackend {
+            fn request(&mut self, request: SysRequest) -> anyhow::Result<Reply> {
+                self.seen.lock().unwrap().push(request.clone());
+                self.inner.request(request)
+            }
+            fn simulated(&self) -> bool {
+                true
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("manuscript/01-chapter")).unwrap();
+        std::fs::write(
+            dir.path().join("manuscript/01-chapter/01-scene.md"),
+            "Draft text.\n",
+        )
+        .unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        app.deck.use_test_backend(Box::new(RecordingBackend {
+            inner: Simulated::laptop(),
+            seen: Arc::clone(&seen),
+        }));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, app: &mut App| -> String {
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, app, None);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let wait_deck = |app: &mut App| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while app.deck.busy && std::time::Instant::now() < end {
+                app.tick_deck();
+                std::thread::yield_now();
+            }
+            assert!(!app.deck.busy);
+        };
+        let send_text = |app: &mut App, text: &str| {
+            let mut confirm_quit = false;
+            for ch in text.chars() {
+                let mods = if ch == '?' {
+                    KeyModifiers::SHIFT
+                } else {
+                    KeyModifiers::NONE
+                };
+                crate::on_key(
+                    app,
+                    KeyEvent::new(KeyCode::Char(ch), mods),
+                    &mut confirm_quit,
+                );
+            }
+        };
+
+        // 1. ChangePassword masked form
+        app.open_settings();
+        app.deck.shell.nav.open(Route::LocalAccounts);
+        for _ in 0..8 {
+            let screen = render(&mut terminal, &mut app);
+            if screen.contains("› Change your password") {
+                break;
+            }
+            app.on_settings_key(Key::Down);
+        }
+        app.on_settings_key(Key::Enter);
+        assert_eq!(app.deck.shell.nav.current(), Route::ChangePassword);
+        send_text(&mut app, "abc?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(
+            app.overlay,
+            Overlay::Deck(DeckPage::Settings),
+            "Shift-? must not open Help on ChangePassword"
+        );
+        assert_eq!(app.deck.shell.nav.current(), Route::ChangePassword);
+        assert!(
+            !screen.contains("tail"),
+            "secret suffix leaked onto screen:\n{screen}"
+        );
+        // Independent F1 opens Help and Esc returns to the form.
+        let mut confirm_quit = false;
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        // Complete and submit to verify full secret value with '?'.
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        send_text(&mut app, "new?tail1");
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        send_text(&mut app, "new?tail1");
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        wait_deck(&mut app);
+        let pw_req = seen.lock().unwrap().iter().find_map(|r| match r {
+            SysRequest::ChangePassword { current, new } => Some((
+                current.as_ref().map(|s| s.as_str().to_owned()),
+                new.as_ref().map(|s| s.as_str().to_owned()),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            pw_req,
+            Some((Some("abc?tail".into()), Some("new?tail1".into())))
+        );
+
+        // 2. WifiConnect masked form
+        app.open_settings();
+        app.open_wifi_network(wros_sys::WifiNetwork {
+            ssid: "Studio-WPA".into(),
+            security: "WPA2".into(),
+            signal: 80,
+            in_use: false,
+        });
+        assert_eq!(app.deck.shell.nav.current(), Route::WifiConnect);
+        send_text(&mut app, "net?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        assert_eq!(app.deck.shell.nav.current(), Route::WifiConnect);
+        assert_eq!(
+            app.deck.shell.wifi_form.as_ref().unwrap().password.as_str(),
+            "net?tail"
+        );
+        assert!(!screen.contains("tail"));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+
+        // 3. BackupForm masked form
+        app.open_settings();
+        app.deck.shell.nav.open(Route::Backups);
+        app.open_backup_form(FormKind::Google, String::new());
+        assert_eq!(app.deck.shell.nav.current(), Route::BackupForm);
+        send_text(&mut app, "key?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        assert_eq!(app.deck.shell.nav.current(), Route::BackupForm);
+        assert!(!screen.contains("tail"));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        let req = app
+            .deck
+            .shell
+            .backup
+            .form
+            .take()
+            .unwrap()
+            .request(dir.path());
+        match req {
+            BackupRequest::ConnectGoogle { authorization } => {
+                assert_eq!(authorization.0.as_str(), "key?tail");
+            }
+            _ => panic!("unexpected backup request"),
+        }
+
+        // 4. Audit the remaining Settings text-input routes.
+        for route in [
+            Route::MusicServerForm,
+            Route::UpdateBundleForm,
+            Route::ManualClock,
+            Route::KeyboardWizard,
+            Route::Timezones,
+        ] {
+            app.open_settings();
+            app.deck.shell.nav.open(route);
+            assert!(
+                !app.question_opens_help(),
+                "Shift-? must not open Help on {route:?}"
+            );
+        }
     }
 }

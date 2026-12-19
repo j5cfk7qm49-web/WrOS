@@ -27,12 +27,14 @@ Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around i
 
 WrOS reads with whatever voice your computer has, and nothing leaves your computer:
 
-- **On a Mac** and **on Windows**, the computer's own voice, already there. On Windows, if the voice stops unexpectedly, WrOS stops reading and shows `the voice stopped`. Put the cursor on the last sentence you heard and start the same reading again (*Read aloud*, *Read chapter aloud* or *Read manuscript aloud*), so you don't miss the one it was partway through. A chapter or manuscript reading picks up the scenes after this one again.
+- **On a Mac** and **on Windows**, the computer's own voice, already there.
 - **On WrOS**, eSpeak NG, which WrOS includes.
 - **On other Linux desktops**, Speech Dispatcher or eSpeak if either is installed (`sudo apt install espeak-ng`, `sudo dnf install espeak-ng`).
 - **Piper** is optional and is not included in the WrOS image. A custom build needs a `piper` executable and a voice model with its matching `.onnx.json` file. WrOS searches `~/.local/share/piper-voices` for models. The supplied WrOS voice is eSpeak NG.
 
 When there's more than one, WrOS picks the most natural. *Settings › Writing › Reading voice…* chooses a different one.
+
+If a voice stops unexpectedly, WrOS stops reading and shows `the voice stopped` instead of skipping ahead. Put the cursor on the last sentence you heard and start the same reading again (*Read aloud*, *Read chapter aloud* or *Read manuscript aloud*), so you don't miss the one it was partway through. A chapter or manuscript reading picks up the scenes after this one again.
 
 ## Other passes
 

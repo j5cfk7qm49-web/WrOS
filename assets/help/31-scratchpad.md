@@ -14,7 +14,7 @@ Scratchpad is a collection of ordinary original Notes, not a parallel manuscript
 | Tab | Active / archived / trashed references |
 | a / Delete | Archive or restore / Trash reference; never delete its original |
 | PgUp / PgDn, Home / End | Scroll this preview only |
-| r | Explicitly reload metadata/source references |
+| r | Reload the notes and their sources. WrOS goes back to the note last saved as picked, which another open WrOS may have changed. If that note is now hidden, it picks the first one you can see |
 | Esc | Leave reader |
 
 There's no limit on how many notes Scratchpad keeps. Its index, `workflow.json`, can grow to 64 MiB. If you go back to rc35, it can't open an index with more than 256 notes or over 1 MiB. Your notes and the index stay safe, and rc36 opens them again.

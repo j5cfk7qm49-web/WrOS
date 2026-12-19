@@ -5433,6 +5433,21 @@ fn desk_round7_help_gives_narrow_boxes_the_keys_that_work() {
 }
 
 #[test]
+fn cr261_review_credential_help_says_the_check_covers_only_the_part_before_the_at() {
+    let help = include_str!("../assets/help/18-compile.md");
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("password before the @"), "{flat}");
+    assert!(
+        flat.contains("That check only covers the part before the @."),
+        "{flat}"
+    );
+    assert!(
+        flat.contains("`?username=…&password=…`, is sent as typed"),
+        "{flat}"
+    );
+}
+
+#[test]
 fn desk_review_help_uses_current_layout_path_and_topic() {
     for topic in crate::help::TOPICS {
         assert!(!topic.body.contains("desk-pairs/"), "{}", topic.name);
@@ -16600,6 +16615,19 @@ fn cr262_4975348052_help_separates_a_taken_epub_name_from_a_lost_record() {
     }
 }
 
+#[test]
+fn cr261_review_key_reference_lists_home_and_end_while_selecting_in_a_pdf() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    let flat = keys.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("While you select, Home and End move the caret along its row instead."),
+        "{flat}"
+    );
+    assert!(
+        flat.contains("Home then goes back to the start of that same row"),
+        "{flat}"
+    );
+}
 fn r148_large_settings(root: &std::path::Path) -> usize {
     let mut store = grimoire_core::productivity::Settings::load(root).unwrap();
     store

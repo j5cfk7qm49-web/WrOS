@@ -81,7 +81,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn shown_marks(&self) -> Vec<RangeInclusive<(usize, usize)>> {
+    pub(super) fn shown_marks(&self) -> Vec<RangeInclusive<capture::SpanPoint>> {
         self.places()
             .iter()
             .filter_map(|place| match place {
@@ -93,14 +93,15 @@ impl Reader {
 
     /// The note of the mark under the caret or overlapping the selection.
     pub(super) fn mark_at_caret(&self) -> Option<NodeId> {
+        let model = &self.chapter.as_ref()?.model;
         let range = match (&self.caret, &self.selection) {
             (Some(a), Some(b)) => {
-                let pa = (a.block_index, a.byte_offset);
-                let pb = (b.block_index, b.byte_offset);
+                let pa = capture::point(model, a);
+                let pb = capture::point(model, b);
                 if pa <= pb { (pa, pb) } else { (pb, pa) }
             }
             (Some(a), None) | (None, Some(a)) => {
-                let pa = (a.block_index, a.byte_offset);
+                let pa = capture::point(model, a);
                 (pa, pa)
             }
             (None, None) => return None,

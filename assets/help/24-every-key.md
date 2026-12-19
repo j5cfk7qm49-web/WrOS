@@ -12,7 +12,7 @@ Hold an editing key to repeat it.
 |---|---|
 | `Esc` | the menu, or first, closes a note or scene beside, or lets go of a selection |
 | `F1` | this help, on the topic for where you are |
-| `?` | this help too, wherever you aren't typing; on the page it's a question mark |
+| `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
 | `Super` tap | open Find anything beneath the menu bar |
 | `Super+1` | switch to Write |
@@ -22,7 +22,7 @@ Hold an editing key to repeat it.
 | `Tab` | the next pane; `Shift-Tab` the one before (in an open EPUB, choose links) |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
-| `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change |
+| `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, a Markdown export destination box, or a source editor, or undo an outline change |
 | `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |
@@ -150,7 +150,9 @@ wider than the pane (otherwise they turn pages), Page Up and Page Down pan
 only when the page is taller than the pane (otherwise they turn pages), Up,
 Down, Home, End and the scroll wheel pan, and [ and ] always turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
-and Esc to clear a selection before leaving the PDF.
+and Esc to clear a selection before leaving the PDF. While you select, Home
+and End move the caret along its row instead. End stops just after the
+row's last letter, and Home then goes back to the start of that same row.
 
 Press Ctrl-F for **Find in book…** and Enter to search or open a result.
 With no selection, n and Shift-N step through results. Press h to save a
@@ -215,9 +217,16 @@ current filter; clear or change the filter with `f` to reach the others. Picking
 keeps its cards (including a blank no-cards version, which you can save
 directly), and puts back the note text they were made from. If newer
 versions arrive before you save, Study reloads the list while keeping your
-draft (`e` to edit) and any unchanged no-cards pick. If an earlier version pick
-was superseded, `e` then `Enter` refuses to save it; pick a fresh version
-(`1`-`9`), or press `Esc`, then `b` to save your draft and rebuild cards.
+draft (`e` to edit) and any unchanged no-cards pick. If the version you
+picked was replaced, the hint line shows what you can do. When it offers
+**B Rebuild cards**, pick a fresh version (`1`-`9`) or press `b` to save your
+draft and rebuild the cards from it (if you're still editing, press `Esc`
+first). If every saved version has no cards, the item stays card-free.
+If the hint doesn't
+offer `b`, press `e` and save your draft as usual. If Study kept your
+unchanged blank draft when a no-cards version was replaced, `b` can
+save it. If Study refuses a blank draft, add text or pick a fresh
+version.
 
 | Key | Does |
 |---|---|

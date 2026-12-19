@@ -352,9 +352,21 @@ fn id3v2_payload_prefix(mut file: &File, buf: &[u8]) -> Option<[u8; 4]> {
     (n >= 2).then_some(out)
 }
 
-fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
+/// What an MP4 `ftyp` box says about the file.
+#[derive(Debug, PartialEq, Eq)]
+enum Mp4Brand {
+    /// An audio brand (M4A, M4B or M4P).
+    Audio,
+    /// A generic ISO brand that audio and video both use. Only the tracks
+    /// can tell them apart.
+    Generic,
+    /// Not audio, or not MP4 at all.
+    Other,
+}
+
+fn mp4_brand(buf: &[u8]) -> Mp4Brand {
     if buf.len() < 12 || &buf[4..8] != b"ftyp" {
-        return false;
+        return Mp4Brand::Other;
     }
     let major = &buf[8..12];
     let non_audio_major = matches!(
@@ -371,13 +383,10 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
             | b"qt  "
     );
     if non_audio_major {
-        return false;
+        return Mp4Brand::Other;
     }
-    if matches!(
-        major,
-        b"M4A " | b"M4B " | b"M4P " | b"isom" | b"iso2" | b"mp41" | b"mp42"
-    ) {
-        return true;
+    if matches!(major, b"M4A " | b"M4B " | b"M4P ") {
+        return Mp4Brand::Audio;
     }
     let box_size = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let end = if box_size >= 16 {
@@ -385,19 +394,158 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     } else {
         buf.len()
     };
-    let mut has_audio_brand = false;
-    if end >= 20 {
-        for brand in buf[16..end].as_chunks::<4>().0 {
-            if matches!(
-                brand,
-                b"M4A " | b"M4B " | b"M4P " | b"isom" | b"iso2" | b"mp41" | b"mp42"
-            ) {
-                has_audio_brand = true;
-                break;
-            }
-        }
+    let compatible: &[[u8; 4]] = if end >= 20 {
+        buf[16..end].as_chunks::<4>().0
+    } else {
+        &[]
+    };
+    if compatible
+        .iter()
+        .any(|brand| matches!(brand, b"M4A " | b"M4B " | b"M4P "))
+    {
+        return Mp4Brand::Audio;
     }
-    has_audio_brand
+    // A generic brand, as the major brand or only among the compatible
+    // brands, says nothing about the tracks, so it goes to the track check.
+    let generic = is_generic_brand(major) || compatible.iter().any(|brand| is_generic_brand(brand));
+    if generic && !compatible.iter().any(is_picture_or_video_brand) {
+        Mp4Brand::Generic
+    } else {
+        Mp4Brand::Other
+    }
+}
+
+/// Brands any MP4 muxer may write, whatever the file holds.
+fn is_generic_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"isom"
+            | b"iso2"
+            | b"iso3"
+            | b"iso4"
+            | b"iso5"
+            | b"iso6"
+            | b"iso7"
+            | b"iso8"
+            | b"iso9"
+            | b"mp41"
+            | b"mp42"
+            | b"dash"
+    )
+}
+
+fn is_picture_or_video_brand(brand: &[u8; 4]) -> bool {
+    matches!(
+        brand,
+        b"avc1"
+            | b"avc2"
+            | b"avc3"
+            | b"hvc1"
+            | b"hev1"
+            | b"av01"
+            | b"M4V "
+            | b"M4VH"
+            | b"M4VP"
+            | b"qt  "
+            | b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"avif"
+            | b"avis"
+            | b"mif1"
+            | b"msf1"
+            | b"jp2 "
+    )
+}
+
+/// The most MP4 boxes the track check looks at before it gives up.
+const MP4_BOX_LIMIT: usize = 4096;
+
+/// Whether the file's `moov` box holds a sound track and no video track,
+/// read from each `trak/mdia/hdlr` handler type. Boxes are skipped by their
+/// sizes, so a large `mdat` before `moov` costs one seek. A file whose
+/// `moov` is missing, malformed or past the box limit is not audio.
+fn mp4_tracks_are_audio_only(mut file: &File) -> bool {
+    use std::io::{Seek, SeekFrom};
+
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return false;
+    };
+    let mut budget = MP4_BOX_LIMIT;
+    let found = mp4_handlers(file, 0, len, &mut budget);
+    let _ = file.seek(SeekFrom::Start(0));
+    found.is_some_and(|(sound, video)| sound && !video)
+}
+
+/// One box header at `at`: its type, where its contents start and where it ends.
+fn mp4_box(mut file: &File, at: u64, end: u64) -> Option<([u8; 4], u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut header = [0u8; 16];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut header[..8]).ok()?;
+    let kind: [u8; 4] = header[4..8].try_into().ok()?;
+    let (size, contents) = match u32::from_be_bytes(header[..4].try_into().ok()?) {
+        0 => (end - at, at + 8),
+        1 => {
+            file.read_exact(&mut header[8..16]).ok()?;
+            (u64::from_be_bytes(header[8..16].try_into().ok()?), at + 16)
+        }
+        size => (u64::from(size), at + 8),
+    };
+    let box_end = at.checked_add(size)?;
+    (size >= contents - at && box_end <= end).then_some((kind, contents, box_end))
+}
+
+/// Walks `moov/trak/mdia/hdlr` below `[start, end)` and reports whether a
+/// sound (`soun`) and a video (`vide`) handler were seen.
+fn mp4_handlers(file: &File, start: u64, end: u64, budget: &mut usize) -> Option<(bool, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut at = start;
+    while at < end {
+        *budget = budget.checked_sub(1)?;
+        let (kind, contents, box_end) = mp4_box(file, at, end)?;
+        if &kind == b"moov" {
+            let mut found = (false, false);
+            let mut trak = contents;
+            while trak < box_end {
+                *budget = budget.checked_sub(1)?;
+                let (kind, contents, trak_end) = mp4_box(file, trak, box_end)?;
+                if &kind == b"trak" {
+                    let mut mdia = contents;
+                    while mdia < trak_end {
+                        *budget = budget.checked_sub(1)?;
+                        let (kind, contents, mdia_end) = mp4_box(file, mdia, trak_end)?;
+                        if &kind == b"mdia" {
+                            let mut hdlr = contents;
+                            while hdlr < mdia_end {
+                                *budget = budget.checked_sub(1)?;
+                                let (kind, contents, hdlr_end) = mp4_box(file, hdlr, mdia_end)?;
+                                if &kind == b"hdlr" && hdlr_end - contents >= 12 {
+                                    let mut handler = [0u8; 12];
+                                    let mut reader = file;
+                                    reader.seek(SeekFrom::Start(contents)).ok()?;
+                                    reader.read_exact(&mut handler).ok()?;
+                                    match &handler[8..12] {
+                                        b"soun" => found.0 = true,
+                                        b"vide" => found.1 = true,
+                                        _ => {}
+                                    }
+                                }
+                                hdlr = hdlr_end;
+                            }
+                        }
+                        mdia = mdia_end;
+                    }
+                }
+                trak = trak_end;
+            }
+            return Some(found);
+        }
+        at = box_end;
+    }
+    None
 }
 
 fn ogg_first_page_payload(buf: &[u8]) -> Option<&[u8]> {
@@ -431,7 +579,11 @@ fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> 
                     && (buf[1] & 0x18) != 0x08
                     && (buf[1] & 0x06) != 0x00)
         }
-        "m4a" | "m4b" => is_audio_mp4_ftyp(buf),
+        "m4a" | "m4b" => match mp4_brand(buf) {
+            Mp4Brand::Audio => true,
+            Mp4Brand::Generic => mp4_tracks_are_audio_only(file),
+            Mp4Brand::Other => false,
+        },
         "aac" => {
             buf.starts_with(b"ADIF")
                 || is_adts_sync(buf)
@@ -1023,6 +1175,24 @@ impl ReviewForm {
         true
     }
 
+    /// The role `to_edition` saves the publisher under: an edited publisher
+    /// follows the source type (an article's goes to `container-title`), an
+    /// unedited one keeps the role it came with.
+    fn saved_publisher_role(&self) -> PublisherRole {
+        if self.publisher.source != FieldSource::Edited {
+            return self.publisher_role;
+        }
+        let source_type = match self.source_type.value.trim() {
+            "" => "book",
+            other => other,
+        };
+        if source_type.starts_with("article") || source_type == "paper-conference" {
+            PublisherRole::Container
+        } else {
+            PublisherRole::Publisher
+        }
+    }
+
     pub fn to_edition(&self, now_ts: i64) -> Result<Edition, String> {
         let title = self.title.value.trim();
         if title.is_empty() {
@@ -1078,16 +1248,9 @@ impl ReviewForm {
         }
 
         if !self.publisher.value.trim().is_empty() {
-            let key = if self.publisher.source == FieldSource::Edited {
-                if source_type.starts_with("article") || source_type == "paper-conference" {
-                    "container-title"
-                } else {
-                    "publisher"
-                }
-            } else if self.publisher_role == PublisherRole::Container {
-                "container-title"
-            } else {
-                "publisher"
+            let key = match self.saved_publisher_role() {
+                PublisherRole::Container => "container-title",
+                PublisherRole::Publisher => "publisher",
             };
             record.insert(key.into(), json!(self.publisher.value.trim()));
         }
@@ -1780,7 +1943,7 @@ fn evaluate_candidate_with_snapshot(
             } else {
                 PublisherRole::Publisher
             };
-            if new_role != form.publisher_role {
+            if new_role != form.saved_publisher_role() {
                 let role_label = match new_role {
                     PublisherRole::Container => "container",
                     PublisherRole::Publisher => "publisher",
@@ -3205,6 +3368,106 @@ mod tests {
     }
 
     #[test]
+    fn cr261_4967621038_generic_brand_m4a_imports_but_video_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            validate_audio_header(&File::open(&path).unwrap(), name)
+        };
+        // What an mp4 muxer writes for AAC audio: generic major, no audio
+        // brand, one sound track, with media data before the movie box.
+        let generic = b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41";
+        let talk = mp4(generic, &[b"soun"], true);
+        assert!(check("talk.m4a", &talk).is_ok());
+        let book = mp4(
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+            &[b"soun"],
+            false,
+        );
+        assert!(check("book.m4b", &book).is_ok());
+        // The same brands with a video track, renamed .m4a, fail.
+        assert!(check("movie.m4a", &mp4(generic, &[b"vide", b"soun"], true)).is_err());
+        assert!(check("silent.m4a", &mp4(generic, &[b"vide"], false)).is_err());
+        // Generic brands with no movie box, or no sound track, fail.
+        assert!(check("bare.m4a", generic).is_err());
+        assert!(check("text.m4a", &mp4(generic, &[b"text"], false)).is_err());
+        // A movie box past the box limit fails.
+        let mut far = generic.to_vec();
+        for _ in 0..MP4_BOX_LIMIT {
+            far.extend_from_slice(b"\x00\x00\x00\x08free");
+        }
+        far.extend_from_slice(&mp4(b"", &[b"soun"], false));
+        assert!(check("far.m4a", &far).is_err());
+        // A video brand named .m4a still fails before any track check.
+        assert!(
+            check(
+                "clip.m4a",
+                &mp4(
+                    b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41",
+                    &[b"soun"],
+                    false
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            check(
+                "clip.m4b",
+                b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00M4V mp42"
+            )
+            .is_err()
+        );
+        // An unknown major brand with a generic compatible brand gets the
+        // same track check: sound only passes, video fails.
+        let compatible_only = b"\x00\x00\x00\x18ftypXYZ1\x00\x00\x00\x00XYZ1isom";
+        assert!(check("compat.m4a", &mp4(compatible_only, &[b"soun"], true)).is_ok());
+        assert!(
+            check(
+                "compat.m4b",
+                &mp4(compatible_only, &[b"vide", b"soun"], false)
+            )
+            .is_err()
+        );
+        // Picture majors still fail, whatever the compatible brands say.
+        assert!(
+            check(
+                "photo.m4a",
+                b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00isommp41"
+            )
+            .is_err()
+        );
+    }
+
+    /// An MP4 file: `ftyp`, an optional `mdat`, then a `moov` holding one
+    /// `trak/mdia/hdlr` per handler type.
+    fn mp4(ftyp: &[u8], handlers: &[&[u8; 4]], media_first: bool) -> Vec<u8> {
+        fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        let mut moov = boxed(b"mvhd", &[0; 100]);
+        for handler in handlers {
+            let mut hdlr = vec![0; 8];
+            hdlr.extend_from_slice(*handler);
+            hdlr.extend_from_slice(&[0; 13]);
+            let mut mdia = boxed(b"mdhd", &[0; 24]);
+            mdia.extend(boxed(b"hdlr", &hdlr));
+            let mut trak = boxed(b"tkhd", &[0; 84]);
+            trak.extend(boxed(b"mdia", &mdia));
+            moov.extend(boxed(b"trak", &trak));
+        }
+        let mut out = ftyp.to_vec();
+        if media_first {
+            out.extend(boxed(b"mdat", &[7; 4096]));
+        }
+        out.extend(boxed(b"moov", &moov));
+        out
+    }
+
+    #[test]
     fn cr258_4964284261_validate_audio_header_rejects_mismatched_containers() {
         let dir = tempfile::tempdir().unwrap();
 
@@ -3258,6 +3521,44 @@ mod tests {
         let valid_aac = dir.path().join("valid.aac");
         std::fs::write(&valid_aac, &id3_aac).unwrap();
         assert!(validate_audio_header(&File::open(&valid_aac).unwrap(), "valid.aac").is_ok());
+    }
+
+    #[test]
+    fn cr261_4985410607_an_edited_article_publisher_compares_as_the_container_it_saves() {
+        let hit_with = |key: &str| {
+            let mut rec = sources::Record::new();
+            rec.insert("title".into(), serde_json::json!("Paper"));
+            rec.insert(key.into(), serde_json::json!("Nature"));
+            Hit {
+                record: rec,
+                work: None,
+                authors: Vec::new(),
+                editions: None,
+            }
+        };
+        let query = LookupQueryKind::TitleAuthor("Paper".into());
+        let publisher_diff = |form: &ReviewForm, key: &str| {
+            evaluate_candidate(&hit_with(key), form, &query)
+                .differences
+                .iter()
+                .any(|d| d.field == FieldKind::Publisher)
+        };
+        let mut article = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        article.source_type.value = "article-journal".into();
+        article.title.value = "Paper".into();
+        article.publisher_role = PublisherRole::Publisher;
+        article.edit_field(FieldKind::Publisher, "Nature").unwrap();
+        // Saved as container-title, so a container-title candidate matches.
+        assert!(!publisher_diff(&article, "container-title"));
+        assert!(publisher_diff(&article, "publisher"));
+        // An edited book publisher stays a publisher.
+        let mut book = ReviewForm::from_local("book.pdf", MediaKind::Pdf, None);
+        book.source_type.value = "book".into();
+        book.title.value = "Paper".into();
+        book.publisher_role = PublisherRole::Container;
+        book.edit_field(FieldKind::Publisher, "Nature").unwrap();
+        assert!(!publisher_diff(&book, "publisher"));
+        assert!(publisher_diff(&book, "container-title"));
     }
 
     #[test]

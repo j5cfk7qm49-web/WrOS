@@ -35,7 +35,7 @@ and learns your own from your brightness adjustments. WrOS uses screen
 contents again if the camera is unavailable. Turning automatic
 brightness off also turns the webcam off.
 
-The *Settings* menu opens Settings on one of its six groups, in a box over the page: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, and Music. `Esc` steps back a page, and closes it from the first. Switches stay on screen to show their new state, and each row says what it does while it's highlighted. The mouse works here too: click a row, or click outside the box to close it. These rows from older versions now live in Settings' pages:
+The *Settings* menu opens Settings on one of its six groups, in a box over the page: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, and Music. `Esc` steps back a page, and closes it from the first. Switches stay on screen to show their new state, and each row says what it does while it's highlighted. The mouse works here too: click a row, or click outside the box to close it. Press `F1` for help in Settings; `?` does not open help on Settings screens where text entry can happen. These rows from older versions now live in Settings' pages:
 
 - **Themes…**: the twenty themes, including **Daylight Slate** for daytime writing, and your own (see *Themes*). Open *Settings › Look and keyboard › Look › Themes…* or press `F9`, move to **Daylight Slate** to preview it live, and press `Enter` to keep it. Start-up, sign-in and the lock screen stay dark.
 - **Music** in *Settings › Music* cycles sources and signs in to your Jellyfin or Plex server. The Music view in the clearing does the same (see *Music*).

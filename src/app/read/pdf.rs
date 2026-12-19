@@ -1096,7 +1096,14 @@ impl Reader {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
-            self.pending_scroll_to = None;
+            // Keep a reveal queued for the page being opened (a search hit on
+            // another page); drop one left over from any other page.
+            if self
+                .pending_scroll_to
+                .is_some_and(|(page, _)| page != index)
+            {
+                self.pending_scroll_to = None;
+            }
             if self
                 .pending_restore
                 .as_ref()
@@ -1478,7 +1485,7 @@ impl Reader {
                     && sel.page == page.index
                 {
                     sel.move_caret(page, code, shift);
-                    let row = page.row_for_unit(sel.caret);
+                    let row = sel.caret_row(page);
                     if row < self.top {
                         self.top = row;
                     } else if row >= self.top + self.rows {
@@ -2465,6 +2472,126 @@ mod tests {
     }
 
     #[test]
+    fn cr261_review_end_caret_stays_in_a_one_row_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs, _events) = reader_with_mock_worker(dir.path(), edition);
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 600.0,
+                top: 800.0,
+            },
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "alpha beta gamma"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: u32::try_from(i).unwrap(),
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        // Row 0: "alpha " (0..6), Row 1: "beta " (6..11), Row 2: "gamma".
+        page.ensure_wrapped(10);
+        reader.selection = SelectionState::enter(&page, 0);
+        reader.cache.insert(page, 0, 0);
+        reader.count = Some(1);
+        reader.target = 0;
+        reader.rows = 1;
+        reader.top = 0;
+
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::End), &mut notice);
+        let sel = reader.selection.as_ref().expect("still selecting");
+        assert_eq!(sel.caret, 6, "End lands at the end of row 0");
+        let page = reader.cache.get(0).unwrap();
+        assert_eq!(sel.caret_row(page), 0);
+        assert_eq!(
+            reader.top, 0,
+            "the row that owns the End caret stays in view"
+        );
+    }
+
+    fn reader_with_mock_worker(
+        dir: &Path,
+        edition: EditionKey,
+    ) -> (Reader, mpsc::Receiver<Job>, mpsc::SyncSender<Event>) {
+        let (jobs_tx, jobs_rx) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
+        let (events_tx, events_rx) = mpsc::sync_channel(32);
+        let media = Media {
+            kind: MediaKind::Pdf,
+            name: "Sample.pdf".into(),
+            sha256: "a".repeat(64),
+            size: 1024,
+        };
+        let path = dir.join("sample-record.json");
+        let record = Record::load(&path, media.sha256.clone());
+        let reader = Reader {
+            edition,
+            media,
+            title: "Sample.pdf".into(),
+            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
+            count: None,
+            target: 0,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            scan_id: 0,
+            top: 0,
+            max_top: 0,
+            rows: 20,
+            path,
+            record,
+            dirty: false,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode: ViewMode::Fitted,
+            marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        };
+        (reader, jobs_rx, events_tx)
+    }
+
+    #[test]
     fn rc36_cr249_039_cancelled_label_lookup_does_not_complete_next_lookup() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut store =
@@ -2793,6 +2920,49 @@ mod tests {
             pan_y > 0,
             "Original view must pan vertically to reveal an offscreen search hit"
         );
+    }
+
+    #[test]
+    fn cr261_4967620966_search_hit_on_another_page_keeps_its_reveal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(3)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 0);
+
+        reader.search.hits.push(super::text::SearchHit {
+            page: 2,
+            label: None,
+            fitted_start: 40,
+            fitted_end: 46,
+            source_start: 40,
+            source_end: 46,
+            snippet: "needle".into(),
+        });
+        reader.jump_to_hit(0);
+        assert_eq!(reader.target, 2);
+        assert_eq!(
+            reader.pending_scroll_to,
+            Some((2, 40)),
+            "a search hit on another page must still be revealed once that page loads"
+        );
+
+        // A reveal left over from another page is still dropped on a page change.
+        reader.pending_scroll_to = Some((2, 40));
+        reader.go(1);
+        assert!(reader.pending_scroll_to.is_none());
     }
 
     #[test]

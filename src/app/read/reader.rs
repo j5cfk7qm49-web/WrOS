@@ -293,7 +293,7 @@ impl Reader {
         };
         let a = self.selection.as_ref()?;
         let b = self.caret.as_ref()?;
-        let (start, end) = if position_order(a) <= position_order(b) {
+        let (start, end) = if position_order(model, a) <= position_order(model, b) {
             (a.clone(), b.clone())
         } else {
             (b.clone(), a.clone())
@@ -1155,7 +1155,8 @@ impl Reader {
             return;
         };
         let layout = &chapter.layout;
-        let order = position_order(caret);
+        let model = &chapter.model;
+        let order = position_order(model, caret);
         let row = layout.cell_for_position(caret).map(|(line, _)| line);
         let backward = matches!(key.code, KeyCode::Up | KeyCode::Left);
         let next = match key.code {
@@ -1167,9 +1168,13 @@ impl Reader {
                 };
                 let find = |line: &grimoire_core::epub::DisplayLine| {
                     line.cells.iter().any(|cell| {
-                        row.is_some()
-                            || ((line.block_index, cell.byte_offset()) < order) == backward
-                                && (line.block_index, cell.byte_offset()) != order
+                        let cell_pos = capture::cell_point(
+                            model,
+                            line.block_index,
+                            line.cell_anchor(cell),
+                            cell.byte_offset(),
+                        );
+                        row.is_some() || (cell_pos < order) == backward && cell_pos != order
                     })
                 };
                 let lines = &layout.lines[range];
@@ -1197,7 +1202,14 @@ impl Reader {
                 let cell_order = |(line, cell): &(
                     &grimoire_core::epub::DisplayLine,
                     &grimoire_core::epub::CellMapping,
-                )| { (line.block_index, cell.byte_offset()) };
+                )| {
+                    capture::cell_point(
+                        model,
+                        line.block_index,
+                        line.cell_anchor(cell),
+                        cell.byte_offset(),
+                    )
+                };
                 let candidate = if backward {
                     cells
                         .filter(|cell| cell_order(cell) < order)
@@ -1369,7 +1381,10 @@ impl Reader {
             .as_ref()
             .zip(self.caret.as_ref())
             .map(|(a, b)| {
-                let (a, b) = (position_order(a), position_order(b));
+                let (a, b) = (
+                    position_order(&chapter.model, a),
+                    position_order(&chapter.model, b),
+                );
                 a.min(b)..=a.max(b)
             });
         let marks = self.shown_marks();
@@ -1416,7 +1431,12 @@ impl Reader {
             }
             let mut marked = false;
             for cell in &line.cells {
-                let pos = (line.block_index, cell.byte_offset());
+                let pos = capture::cell_point(
+                    &chapter.model,
+                    line.block_index,
+                    line.cell_anchor(cell),
+                    cell.byte_offset(),
+                );
                 if marks.iter().any(|range| range.contains(&pos)) {
                     marked = true;
                     let x = start.saturating_add(to_u16(cell.start_cell()));
@@ -1430,7 +1450,7 @@ impl Reader {
                 if self
                     .caret
                     .as_ref()
-                    .is_some_and(|caret| position_order(caret) == pos)
+                    .is_some_and(|caret| position_order(&chapter.model, caret) == pos)
                     || selection.as_ref().is_some_and(|range| range.contains(&pos))
                 {
                     let x = start.saturating_add(to_u16(cell.start_cell()));
@@ -1555,8 +1575,8 @@ impl Drop for Reader {
     }
 }
 
-fn position_order(position: &LogicalPosition) -> (usize, usize) {
-    (position.block_index, position.byte_offset)
+fn position_order(chapter: &ChapterStream, position: &LogicalPosition) -> capture::SpanPoint {
+    capture::point(chapter, position)
 }
 
 fn combine_notices(primary: Option<String>, secondary: Option<String>) -> Option<String> {
@@ -2107,7 +2127,11 @@ mod tests {
             let before = reader.caret.clone().unwrap();
             press(&mut reader, KeyCode::Up, KeyModifiers::SHIFT);
             settle(&mut reader);
-            assert!(position_order(reader.caret.as_ref().unwrap()) < position_order(&before));
+            let model = &reader.chapter.as_ref().unwrap().model;
+            assert!(
+                position_order(model, reader.caret.as_ref().unwrap())
+                    < position_order(model, &before)
+            );
         }
         let chapter = reader.chapter.as_ref().unwrap();
         assert!(chapter.layout.row_range.start < window.start);
@@ -2341,12 +2365,12 @@ mod tests {
         reader.selection = Some(LogicalPosition {
             block_index: first.0,
             anchor: anchor_first,
-            byte_offset: first.1.saturating_sub(1),
+            byte_offset: first.2.saturating_sub(1),
         });
         reader.caret = Some(LogicalPosition {
             block_index: last.0,
             anchor: anchor_last,
-            byte_offset: last.1 + 1,
+            byte_offset: last.2 + 1,
         });
         assert_eq!(
             reader.mark_at_caret(),
@@ -2533,6 +2557,149 @@ Beta passage in the hills.
             reader.capture(true).ok().and_then(|c| c.quote).as_deref(),
             Some("Beta passage"),
             "second highlight must be selected after superseding an unresolved first locator"
+        );
+    }
+
+    #[test]
+    fn nrev_140_006_figure_description_and_caption_stay_distinct() {
+        use grimoire_core::epub::layout::ChapterRows;
+        use grimoire_core::epub::{BlockKind, parse_xhtml_chapter};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let xhtml = r#"<html><body><figure><img src="map.png" alt="Map"/><figcaption>Figure: Sea</figcaption></figure></body></html>"#;
+        let model = parse_xhtml_chapter("ch1.xhtml", xhtml, false, &Default::default())
+            .expect("parse chapter with figure");
+        let check = || Ok(());
+        let rows = ChapterRows::new(&model, 76, &check).unwrap();
+        let total_rows = rows.len();
+        let layout = rows.window(&model, 0, total_rows, &check).unwrap();
+
+        let (desc_row, desc_line) = layout
+            .lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.plain_text() == "[Image: Map]")
+            .expect("figure description line");
+        let (cap_row, cap_line) = layout
+            .lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.plain_text() == "Figure: Sea")
+            .expect("figure caption line");
+
+        let block_index = desc_line.block_index;
+        assert_eq!(cap_line.block_index, block_index);
+        assert!(matches!(
+            model.blocks[block_index].kind,
+            BlockKind::Figure(_)
+        ));
+
+        let desc_cells: Vec<_> = desc_line
+            .cells
+            .iter()
+            .filter(|cell| (8..=10).contains(&cell.byte_offset()))
+            .collect();
+        let cap_cells: Vec<_> = cap_line
+            .cells
+            .iter()
+            .filter(|cell| (8..=10).contains(&cell.byte_offset()))
+            .collect();
+        assert_eq!(desc_cells.len(), 3, "expected 3 cells for Map");
+        assert_eq!(cap_cells.len(), 3, "expected 3 cells for Sea");
+
+        let desc_start = desc_line.logical_position(desc_cells[0]);
+        let desc_end = desc_line.logical_position(desc_cells[2]);
+        let cap_start = cap_line.logical_position(cap_cells[0]);
+        let cap_end = cap_line.logical_position(cap_cells[2]);
+
+        let desc_cell_xs: Vec<usize> = desc_cells.iter().map(|c| c.start_cell()).collect();
+        let cap_cell_xs: Vec<usize> = cap_cells.iter().map(|c| c.start_cell()).collect();
+        let measure = layout.measure;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "Placeholder.");
+        let chapter = Chapter {
+            model: Arc::new(model),
+            layout,
+            heading: None,
+            note: false,
+            total_rows,
+        };
+        let theme = crate::theme::default_theme();
+
+        // 1. Selecting description "Map" highlights only "Map", never "Sea".
+        reader.selection = Some(desc_start.clone());
+        reader.caret = Some(desc_end.clone());
+        reader.top = 0;
+        let mut terminal = Terminal::new(TestBackend::new(76, 4)).unwrap();
+        terminal
+            .draw(|frame| reader.draw_text(frame, frame.area(), &theme, &chapter))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let gutter = (76u16.saturating_sub(to_u16(measure))) / 2;
+        for start_cell in &desc_cell_xs {
+            let x = gutter + to_u16(*start_cell);
+            assert_eq!(
+                buf[(x, to_u16(desc_row))].bg,
+                theme.sel,
+                "Map cell must be highlighted"
+            );
+        }
+        for start_cell in &cap_cell_xs {
+            let x = gutter + to_u16(*start_cell);
+            assert_ne!(
+                buf[(x, to_u16(cap_row))].bg,
+                theme.sel,
+                "Sea cell must not be highlighted"
+            );
+        }
+
+        // 2. Capture, save, and reopen description mark -> "Map".
+        let (desc_loc, desc_quote) =
+            capture::capture_span(&chapter.model, &desc_start, &desc_end).unwrap();
+        assert_eq!(desc_quote, "Map");
+        assert_eq!(desc_loc.span.as_ref().unwrap().prefix, "[Image: ");
+        assert_eq!(desc_loc.span.as_ref().unwrap().suffix, "]");
+        assert_eq!(
+            capture::resolve(&chapter.model, &desc_loc),
+            capture::Resolution::Exact {
+                start: desc_start.clone(),
+                end: Some(desc_end.clone()),
+            }
+        );
+        assert_eq!(
+            capture::place_mark(&chapter.model, &desc_loc),
+            capture::MarkPlace::Shown(
+                capture::point(&chapter.model, &desc_start),
+                capture::point(&chapter.model, &desc_end),
+            )
+        );
+
+        // 3. Repeat for caption "Sea".
+        let (cap_loc, cap_quote) =
+            capture::capture_span(&chapter.model, &cap_start, &cap_end).unwrap();
+        assert_eq!(cap_quote, "Sea");
+        assert_eq!(cap_loc.span.as_ref().unwrap().prefix, "Figure: ");
+        assert_eq!(cap_loc.span.as_ref().unwrap().suffix, "");
+        assert_eq!(
+            capture::resolve(&chapter.model, &cap_loc),
+            capture::Resolution::Exact {
+                start: cap_start.clone(),
+                end: Some(cap_end.clone()),
+            }
+        );
+        assert_eq!(
+            capture::place_mark(&chapter.model, &cap_loc),
+            capture::MarkPlace::Shown(
+                capture::point(&chapter.model, &cap_start),
+                capture::point(&chapter.model, &cap_end),
+            )
+        );
+
+        // 4. Cross-slice span (description -> caption) is refused explicitly.
+        assert!(
+            capture::capture_span(&chapter.model, &desc_start, &cap_end).is_err(),
+            "cross-slice selection between description and caption must be refused"
         );
     }
 }
