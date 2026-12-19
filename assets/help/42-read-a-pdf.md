@@ -10,7 +10,9 @@ To attach a local PDF, choose an edition, press M and enter the full path.
 
 Put a PDF, EPUB or audio file in `~/Documents/Library Drop` or in
 `WrOS/Library Drop` on Google Drive. In Library, choose **File › Review drops…**.
-Press r to refresh or n and p to change pages. WrOS checks the top level
+Press r to refresh, n and p (or Page Up and Page Down when another page
+exists) to change pages, or click a visible file or review action to select it
+before pressing Enter. WrOS checks the top level
 of each folder. If two Drive files share a name, rename one and refresh.
 
 Press Enter on a file to check a copy. For a PDF or audio file, choose
@@ -21,9 +23,11 @@ values. Press e to edit a field and Enter to finish editing. The date
 someone made the file may differ from the publication date.
 
 For PDFs, WrOS checks the first few pages for text right away and scans
-the rest in the background. If later pages have selectable text, the
+the rest in the background. While the scan runs, it says **Image-only so
+far · checking the rest…**. It says **Image-only PDF** only after every
+page is checked with no text. If later pages have selectable text, the
 status switches to **PDF ready**. If the background check cannot finish,
-WrOS tells you instead of calling the file image-only. Audio files are
+WrOS says the text check did not finish. Audio files are
 checked against their format header and rejected if the header does not
 match.
 
@@ -33,10 +37,11 @@ here. Press c to see candidates. Your own edits take priority, and
 automatic prefill keeps your current Type until you apply a candidate
 or edit Type yourself.
 
-Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, press k for **Keep file** first.
-You can keep it even if it won't open. If the PDF helper fails or times
-out while reading metadata, WrOS leaves metadata unavailable and lets
-you fill in details and save without pressing **Keep file**.
+Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, or if WrOS could not verify
+that the PDF opens, press k for **Keep file** first. You can keep it
+even if it won't open. If only the metadata check fails or times out
+after the PDF opened, WrOS leaves metadata unavailable and lets you fill
+in details and save without pressing **Keep file**.
 If another edition already has the file, you can open that edition or
 attach a reference to the same copy. If that edition's stored copy is gone,
 opening it tells you the stored file is missing. The original stays in the drop folder. Your copy stays in Commonplace,

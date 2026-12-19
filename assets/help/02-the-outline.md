@@ -21,11 +21,11 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 
 ## Renaming and deleting
 
-- `r` renames what's selected. The file is renamed to match, and keeps its number and place. WrOS updates `[[links]]` to it in the project.
+- `r` renames what's selected. The file is renamed to match, and keeps its number and place. WrOS updates `[[links]]` to it in real files inside the project, skipping linked files and folders.
 - `d` deletes it. WrOS asks first, by name, and moves it to the **Trash** section at the bottom of the outline.
 - Deleting something that is **already in the Trash** removes it for good. That one asks too.
 - `d` on the **Trash** itself empties it: the items counted in the confirmation go for good.
-- `u` on something in the Trash **restores** it: back to its old folder under its old name (*Restore from the Trash* in *Project* and `Ctrl-K` too). If its folder has gone since, it's made again when restoring the whole item. Unfold a deleted chapter and press `u` on a scene to restore just that scene. If its folder is gone, the scene returns to the top of its section.
+- `u` on something in the Trash **restores** it: back to its old folder under its old name (*Restore from the Trash* in *Project* and `Ctrl-K` too). If its folder has gone since, it's made again when restoring the whole item. Unfold a deleted chapter and press `u` on a scene to restore just that scene. If its folder is gone, the scene returns to the top of its section. WrOS refuses to restore through linked folders or from a record pointing outside the project, leaving the item and its record in the Trash.
 
 ## Details
 
@@ -39,14 +39,14 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 
 On a note in the notebook, `i` sets its **other names**, with commas between (*Kae, the Wren*). The notebook lights those up in your prose too.
 
-`↑` `↓` move between them, `Enter` saves, and `Esc` leaves everything as it was. It's all kept in the scene's frontmatter, the same lines you could write by hand.
+`↑` `↓` move between them, `Enter` saves, and `Esc` leaves everything as it was. It's all kept in the scene's frontmatter, the same lines you could write by hand. Read-only or unread scenes refuse detail edits instead of claiming they saved.
 
 ## Moving things
 
 - `K` and `J`, or `Alt-↑` and `Alt-↓`, move the selected scene or folder up and down (*Move up* and *Move down* in `Ctrl-K`). At the ends of a chapter a scene crosses into the next one.
 - You can also **drag** a row with the mouse.
-- On a section heading (Characters, Places…), the same keys change the order of the sections.
-- `[[links]]` in your notes follow a scene when it moves.
+- On a section heading (Characters, Places…), the same keys change the order of the sections. WrOS leaves unrelated settings untouched and refuses to rewrite an unreadable or unusual `sections` layout.
+- `[[links]]` in your notes follow a scene when it moves. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.
 
 ## Taking it back
 

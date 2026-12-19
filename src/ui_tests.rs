@@ -3236,6 +3236,45 @@ fn name_fixes_can_be_undone_across_open_and_closed_scenes() {
 }
 
 #[test]
+fn cr264_4974106422_a_cancelled_name_fix_keeps_its_row() {
+    use grimoire_core::search::{Drift, Name};
+    let root = book("name-fix-cancelled", true);
+    let first = first_scene(&root);
+    let second = first.with_file_name("02-Second.md");
+    fs::write(&first, "Wrenn's coat was wet.").unwrap();
+    fs::write(&second, "Wrenn left before dawn.").unwrap();
+    // A file where the second scene's history folder goes stops the fix.
+    let blocker = root
+        .join(".grimoire/history")
+        .join(second.strip_prefix(&root).unwrap().with_extension(""));
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    fs::write(&blocker, "blocker").unwrap();
+    let mut d = Desk::open(root, 120, 35);
+    d.app.focus = Focus::Editor;
+    d.app.overlay = Overlay::Names {
+        drifts: vec![Drift {
+            variant: "Wrenn".into(),
+            name: Name {
+                name: "Wren".into(),
+                section: "Characters".into(),
+            },
+            hits: vec![],
+        }],
+        sel: 0,
+    };
+    d.key(KeyCode::Char('f'));
+    assert!(d.app.msg.contains("replace cancelled"), "{}", d.app.msg);
+    let Overlay::Names { drifts, sel } = &d.app.overlay else {
+        panic!("Check names closed after a cancelled fix");
+    };
+    assert_eq!((drifts.len(), *sel), (1, 0));
+    assert_eq!(
+        fs::read_to_string(&second).unwrap().trim(),
+        "Wrenn left before dawn."
+    );
+}
+
+#[test]
 fn name_and_session_lists_keep_a_far_selection_on_screen() {
     use grimoire_core::search::{Drift, Name};
     use grimoire_core::sessions::{Change, ChangeKind, Session};
@@ -4327,6 +4366,322 @@ fn deleting_a_scene_takes_its_copies_to_the_trash_and_undo_brings_all_back() {
     assert!(in_trash(&root, "left at dawn") && in_trash(&root, "from the laptop"));
     d.ctrl('z');
     assert!(scene.exists() && copy.exists(), "one undo brings both back");
+}
+
+#[test]
+fn merge_preserves_both_inputs_through_undo() {
+    let root = book("merge-undo", true);
+    let scene = first_scene(&root);
+    let base = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dawn.\n";
+    let mine = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dusk, under rain.\n";
+    let theirs = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at noon, from Drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+
+    let pending = || crate::sync_service::Pending {
+        path: scene
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        parked: copy
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        merge_base: Some(base_path.to_string_lossy().into_owned()),
+    };
+
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    assert!(d.app.beside.as_ref().is_some_and(|b| b.path == copy));
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    d.key(KeyCode::Char('1')); // choose Yours
+
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(!copy.exists(), "unchanged Drive copy moved to Trash");
+    assert!(
+        in_trash(&root, "from Drive"),
+        "Trash holds the unchanged Drive copy"
+    );
+    assert!(d.app.beside.is_none(), "secondary pane closes after merge");
+    assert!(d.app.deck.shell.backup.sync.pending.is_empty());
+
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(copy.exists(), "undo brings the Drive copy back");
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        theirs,
+        "undo must restore the exact original Drive paragraph"
+    );
+
+    // Stale copy changed on disk while the merge overlay is open.
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    let changed_theirs =
+        "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at midnight, revised on Drive.\n";
+    fs::write(&copy, changed_theirs).unwrap();
+    d.key(KeyCode::Char('1'));
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), changed_theirs);
+    assert!(
+        !d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed merge must keep pending state"
+    );
+    assert!(
+        d.app.msg.contains("left both as they were"),
+        "unexpected message: {}",
+        d.app.msg
+    );
+
+    // Automatic merge: failed Trash move rolls back scene, retains pending, and retries cleanly.
+    let auto_root = book("merge-auto-fail", true);
+    let auto_scene = first_scene(&auto_root);
+    let auto_base = "First.\n\nSecond.\n";
+    let auto_mine = "First local.\n\nSecond.\n";
+    let auto_theirs = "First.\n\nSecond drive.\n";
+    let auto_merged = "First local.\n\nSecond drive.\n";
+    fs::write(&auto_scene, auto_mine).unwrap();
+    let auto_copy = auto_scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&auto_copy, auto_theirs).unwrap();
+    let auto_base_path = auto_root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(auto_base_path.parent().unwrap()).unwrap();
+    fs::write(&auto_base_path, auto_base).unwrap();
+
+    let trash_path = auto_root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+
+    let mut auto_d = Desk::open(auto_root.clone(), 140, 42);
+    auto_d
+        .app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: auto_scene
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: auto_copy
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(auto_base_path.to_string_lossy().into_owned()),
+        });
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    if fs::read_to_string(&auto_scene).unwrap() != auto_mine {
+        // Without atomic exchange the merge stays in the scene, the Drive copy
+        // stays where it was, and Undo puts the scene back.
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+        assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+        auto_d.ctrl('z');
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+        return;
+    }
+    assert_eq!(
+        fs::read_to_string(&auto_scene).unwrap(),
+        auto_mine,
+        "failed Trash move must roll back the scene"
+    );
+    assert_eq!(
+        fs::read_to_string(&auto_copy).unwrap(),
+        auto_theirs,
+        "failed Trash move must leave the Drive copy intact"
+    );
+    assert!(
+        !auto_d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed automatic merge must keep pending for retry"
+    );
+    assert!(
+        auto_d.app.msg.contains("kept the merged text at"),
+        "unexpected message: {}",
+        auto_d.app.msg
+    );
+    // The exchanged-out merge is kept under a conflict-copy name, never deleted.
+    let kept_merge = fs::read_dir(auto_scene.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path != &auto_scene && fs::read_to_string(path).ok().as_deref() == Some(auto_merged)
+        });
+    let kept_merge = kept_merge.expect("the merged text is kept beside the scene");
+    fs::remove_file(&kept_merge).unwrap();
+
+    fs::remove_file(&trash_path).unwrap();
+    // The same versions aren't merged automatically again; settling the copy
+    // by hand still works.
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), false);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+    assert!(!auto_copy.exists() && in_trash(&auto_root, "Second drive."));
+    assert!(auto_d.app.deck.shell.backup.sync.pending.is_empty());
+    auto_d.ctrl('z');
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+
+    // Merge practice still works without touching project files.
+    auto_d.app.open_merge_practice();
+    assert!(matches!(
+        auto_d.app.overlay,
+        Overlay::Merge { copy: None, .. }
+    ));
+    auto_d.key(KeyCode::Char('1'));
+    assert!(auto_d.app.msg.contains("Practice result:"));
+}
+
+#[test]
+fn cr264_4986407927_redo_of_keep_both_survives_a_renumbered_link() {
+    let root = book("keep-both-redo-link", true);
+    let scene = first_scene(&root);
+    let dir = scene.parent().unwrap().to_path_buf();
+    let next = dir.join("02-Next.md");
+    fs::write(&next, "Next.\n").unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(
+        &copy,
+        "---\ntitle: \"Scene One\"\n---\n\nDrive version. See [[02-Next]].\n",
+    )
+    .unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .settle_copy(copy.clone(), grimoire_core::project::Settle::KeepBoth);
+    let moved = dir.join("03-Next.md");
+    assert!(moved.is_file() && !copy.exists(), "{}", d.app.msg);
+    d.ctrl('z');
+    assert!(next.is_file() && copy.is_file(), "{}", d.app.msg);
+    d.ctrl('y');
+    assert!(
+        moved.is_file() && !copy.exists(),
+        "redo settles it again: {}",
+        d.app.msg
+    );
+}
+
+#[test]
+fn cr264_4986194906_a_reload_keeps_the_title_of_unsaved_front_matter() {
+    let root = book("reload-kept-front", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 140, 42);
+    let at = |d: &Desk| {
+        d.app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap()
+    };
+    let i = at(&d);
+    let n = &mut d.app.project.nodes[i];
+    n.front = Some("title: \"Kept Title\"\n".into());
+    n.dirty = true;
+    let _ = d.app.reload_tree();
+    let i = at(&d);
+    assert_eq!(d.app.project.nodes[i].title, "Kept Title");
+}
+
+#[test]
+fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
+    let root = book("merge-auto-held", true);
+    let scene = first_scene(&root);
+    let base = "First.\n\nSecond.\n";
+    let mine = "First local.\n\nSecond.\n";
+    let theirs = "First.\n\nSecond drive.\n";
+    let merged = "First local.\n\nSecond drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+    let trash_path = root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: scene
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: copy
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(base_path.to_string_lossy().into_owned()),
+        });
+    let kept = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path != &scene && fs::read_to_string(path).ok().as_deref() == Some(merged)
+            })
+            .count()
+    };
+    let dir = scene.parent().unwrap().to_path_buf();
+    d.app.tick_sync();
+    if fs::read_to_string(&scene).unwrap() != mine {
+        return; // no atomic exchange here: the merge stays in the scene
+    }
+    assert_eq!(kept(&dir), 1, "{}", d.app.msg);
+    for _ in 0..3 {
+        d.app.tick_sync();
+    }
+    assert_eq!(
+        kept(&dir),
+        1,
+        "the same merge isn't tried again on every tick"
+    );
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    // Writing the scene again, even with the same words, ends the hold, and
+    // with Trash back the merge goes through.
+    // That holds even when the modified time is put back afterwards, as a
+    // sync client might.
+    fs::remove_file(&trash_path).unwrap();
+    let modified = fs::metadata(&scene).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&scene, "First changed.\n\nSecond.\n").unwrap();
+    fs::write(&scene, mine).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&scene)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(fs::metadata(&scene).unwrap().modified().unwrap(), modified);
+    d.app.tick_sync();
+    assert_eq!(fs::read_to_string(&scene).unwrap(), merged, "{}", d.app.msg);
+    assert!(!copy.exists());
 }
 
 // ---- files a sync client hasn't delivered -----------------------------------
@@ -6000,7 +6355,23 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     assert_eq!(log[0]["folder"], "drive:WrOS");
     assert_eq!(log[1]["operation"], "drive-materialize");
     assert_eq!(log[1]["remote"], "drive:WrOS/Clip says Hello World.");
-    assert_eq!(log[1]["destination"], dest.to_string_lossy().as_ref());
+    // Drive books are materialized in a private staging folder beside the
+    // destination, then renamed into place.
+    let staged = std::path::PathBuf::from(log[1]["destination"].as_str().unwrap());
+    let stage_dir = staged.parent().unwrap();
+    assert_eq!(
+        stage_dir.parent(),
+        Some(crate::books::documents().as_path())
+    );
+    assert!(
+        stage_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".wros-import-drive-")
+    );
+    assert_eq!(staged.file_name(), dest.file_name());
+    assert!(!stage_dir.exists(), "the staging folder must be removed");
     assert_eq!(
         log[2],
         serde_json::json!({
@@ -16227,4 +16598,454 @@ fn cr262_4975348052_help_separates_a_taken_epub_name_from_a_lost_record() {
         assert!(!flat.contains("If that name is taken, WrOS picks a free one"));
         assert!(!flat.contains("opening it gives the name back, or a free one"));
     }
+}
+
+fn r148_large_settings(root: &std::path::Path) -> usize {
+    let mut store = grimoire_core::productivity::Settings::load(root).unwrap();
+    store
+        .update(|s| {
+            let calendar = grimoire_core::productivity::Schedule::november(2026)?;
+            let each = serde_json::to_vec_pretty(&calendar)?.len();
+            let count = grimoire_core::statefile::MAX_BYTES / each + 1;
+            s.schedule_history
+                .extend(std::iter::repeat_n(calendar, count));
+            Ok(())
+        })
+        .unwrap();
+    store.value.schedule_history.len()
+}
+fn r148_tree(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(
+        root: &std::path::Path,
+        at: &std::path::Path,
+        out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    ) {
+        for e in fs::read_dir(at).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let p = e.path();
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(&p).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+#[test]
+fn r148_reload_reads_progress_settings_saved_past_1_mib() {
+    let mut d = metric_writer("r148-reload-large", 100, 30);
+    metric_clock(&mut d);
+    let calendars = r148_large_settings(&d.root);
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    assert!(fs::metadata(&file).unwrap().len() as usize > grimoire_core::statefile::MAX_BYTES);
+    d.app.reload_productivity();
+    assert_eq!(d.app.productivity.config.schedule_history.len(), calendars);
+    assert_eq!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+}
+#[test]
+fn r148_reload_does_not_report_success_while_history_is_incomplete() {
+    let mut d = metric_writer("r148-reload-incomplete", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    let ledger = d.root.join(".grimoire/writingdeck/ledger");
+    assert!(ledger.is_dir());
+    // Something the ledger can't account for makes history incomplete.
+    fs::write(ledger.join("stray.json"), b"{}").unwrap();
+    d.app.reload_productivity();
+    assert!(!d.app.productivity.ledger.complete);
+    assert_ne!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+    assert_eq!(d.app.msg, d.app.productivity.ledger.warning);
+}
+#[test]
+fn r148_check_config_accepts_large_settings_and_leaves_files_unchanged() {
+    // check-config also reads the personal diagnostic profile under HOME, so run
+    // with a private HOME instead of the developer's own settings.
+    if !shelf_home("r148_check_config_accepts_large_settings_and_leaves_files_unchanged") {
+        return;
+    }
+    let mut d = metric_writer("r148-check-config", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    r148_large_settings(&d.root);
+    let day = fs::read_dir(d.root.join(".grimoire/writingdeck/ledger"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // An interrupted fold that never published its marker: the audit reads the
+    // originals in place and must not tidy it up.
+    fs::write(day.join("fold.pending"), b"").unwrap();
+    let before = r148_tree(&d.root);
+    crate::wros_cli::command(
+        vec![
+            "check-config".to_owned(),
+            d.root.to_string_lossy().into_owned(),
+        ]
+        .into_iter(),
+    )
+    .expect("check-config accepts what the app saved");
+    assert_eq!(r148_tree(&d.root), before);
+}
+#[test]
+fn r264f2_a_fold_that_fails_at_a_checkpoint_marks_history_incomplete() {
+    let mut d = metric_writer("r264f2-checkpoint-fold", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    assert!(d.app.productivity.ledger.complete);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    assert!(
+        d.app.checkpoint_productivity(true),
+        "the save itself succeeded"
+    );
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(
+        d.app.productivity.ledger.warning.contains("incomplete"),
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once the fold can finish, the next checkpoint reads history again.
+    fs::remove_file(&archive).unwrap();
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+
+/// A day's interrupted fold of two empty parts that stopped after archiving the
+/// first; `staged` says whether its replacement survived.
+fn r264f3_interrupted_fold(root: &std::path::Path, day: &str, staged: bool) -> PathBuf {
+    let day_path = root.join(format!(".grimoire/writingdeck/ledger/{day}"));
+    let archive = root.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
+    fs::create_dir_all(&day_path).unwrap();
+    fs::create_dir_all(&archive).unwrap();
+    for s in ["sx1", "sx2"] {
+        fs::write(
+            day_path.join(format!("{s}-000001.json")),
+            format!(r#"{{"version":1,"session":"{s}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    fs::write(
+        day_path.join("fold.pending"),
+        r#"{"originals":["sx1-000001.json","sx2-000001.json"],"folded":["fx-000001.json"]}"#,
+    )
+    .unwrap();
+    fs::rename(
+        day_path.join("sx1-000001.json"),
+        archive.join("sx1-000001.json"),
+    )
+    .unwrap();
+    if staged {
+        r264f3_stage_replacement(&day_path);
+    }
+    day_path
+}
+fn r264f3_stage_replacement(day_path: &std::path::Path) {
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        r#"{"version":1,"session":"fx","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+}
+#[test]
+fn r264f3_a_recovery_that_fails_while_saving_marks_history_incomplete() {
+    let mut d = metric_writer("r264f3-flush-recovery", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.snapshot.complete);
+    // The Edits overview is open while history is still complete.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Overview);
+    assert!(
+        !d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
+    );
+    // Today's fold stopped after archiving a part, and its replacement is gone.
+    let day_path = r264f3_interrupted_fold(&d.root, "2026-10-25", false);
+    let page = std::mem::replace(&mut d.app.overlay, Overlay::None);
+    d.typed("second ");
+    d.app.overlay = page;
+    assert!(
+        !d.app.checkpoint_productivity(true),
+        "the new group is not saved"
+    );
+    // The open page shows the warning at once, not the old complete rows.
+    assert!(
+        d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
+    );
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(!d.app.productivity.snapshot.complete);
+    assert!(
+        d.app.productivity.summary.contains("unavailable"),
+        "{}",
+        d.app.productivity.summary
+    );
+    // Retrying while the replacement is still missing stays incomplete.
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once recovery can finish, the next checkpoint saves and rereads history.
+    r264f3_stage_replacement(&day_path);
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
+    use grimoire_core::accounting::{Ledger, Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    let mut d = metric_writer("r264f3-flush-reread", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    // A second window saves a group today after this one loaded its ledger.
+    let mut other = Ledger::load(&d.root);
+    let now = d.app.productivity.clock.now();
+    other
+        .observe(
+            &now,
+            Source {
+                path: "manuscript/other.md".into(),
+                role: Role::Manuscript,
+            },
+            Mode::Drafting,
+            Mutation {
+                origin: Origin::Typing,
+                counts: Counts {
+                    added: 7,
+                    inserted_chars: 28,
+                    operations: 1,
+                    ..Counts::default()
+                },
+            },
+            vec![],
+        )
+        .unwrap();
+    other.flush().unwrap();
+    // A fold of that window's part stopped after archiving it; its staged
+    // replacement carries the group under the fold's own ID.
+    let day_path = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
+    let archive = d
+        .root
+        .join(".grimoire/writingdeck/ledger-archive/2026-10-25");
+    fs::create_dir_all(&archive).unwrap();
+    let theirs = format!("{}-000001.json", other.session);
+    let mut part: serde_json::Value =
+        serde_json::from_slice(&fs::read(day_path.join(&theirs)).unwrap()).unwrap();
+    part["session"] = "fx".into();
+    part["entries"][0]["id"] = "fx-1".into();
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        serde_json::to_vec_pretty(&part).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("sx1-000001.json"),
+        r#"{"version":1,"session":"sx1","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("fold.pending"),
+        format!(r#"{{"originals":["sx1-000001.json","{theirs}"],"folded":["fx-000001.json"]}}"#),
+    )
+    .unwrap();
+    fs::rename(day_path.join(&theirs), archive.join(&theirs)).unwrap();
+    d.typed("second ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        !day_path.join("fold.pending").exists(),
+        "the save finished the fold"
+    );
+    assert!(
+        d.app
+            .productivity
+            .ledger
+            .known
+            .iter()
+            .any(|e| e.id == "fx-1"),
+        "the other window's group is counted"
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
+    use grimoire_core::productivity::SprintStatus;
+    let mut d = metric_writer("r264f3-sprint-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Running);
+    assert!(
+        !s.metrics_incomplete,
+        "every edit was recorded, so the sprint only waits"
+    );
+    // Pausing now couldn't count "one two", so it waits too.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.effective_paused(), "{}", d.app.msg);
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // So does starting a break, which pauses the work sprint.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.break_timer.is_none() && !s.metrics_incomplete,
+        "{}",
+        d.app.msg
+    );
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    d.key(KeyCode::Esc);
+    d.app.paste("three ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    // Once the fold can finish, the words written meanwhile count.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Completed, "{s:?}");
+}
+#[test]
+fn cr264_4985956295_a_timed_sprint_pauses_and_stops_while_history_is_incomplete() {
+    let mut d = metric_writer("cr264-timed-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 0, "5");
+    d.key(KeyCode::Esc);
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    // A break starts right away too, and doesn't count history that's only
+    // catching up as lost.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.break_timer.is_some(), "{}", d.app.msg);
+    assert!(!s.metrics_incomplete, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.effective_paused(),
+        "a timer pauses right away: {}",
+        d.app.msg
+    );
+    d.key(KeyCode::Char('x'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(
+        s.status,
+        grimoire_core::productivity::SprintStatus::Stopped,
+        "{}",
+        d.app.msg
+    );
+}
+#[test]
+fn r264f3_progress_help_gives_commands_a_writer_can_run() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    // The executable is grimoire, and the audit needs a project.
+    assert!(!help.contains("`wros "), "a bare wros command can't be run");
+    assert!(help.contains("`grimoire wros check-config PROJECT`"));
+}
+#[test]
+fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    let folding = help
+        .split("\n\n")
+        .find(|p| p.contains("ledger-archive"))
+        .expect("the folding paragraph");
+    // The same paragraph says totals stay the same, so it names the exception.
+    assert!(folding.contains("stay the same"));
+    assert!(
+        folding.contains("rc35 can show smaller totals"),
+        "{folding}"
+    );
 }

@@ -5,12 +5,10 @@ use grimoire_core::{
     accounting::{Role, Source, Totals},
     editor::Editor,
     measure::{Counts, Mutation, Origin},
-    productivity::{self as model, Metric, Snapshot, SprintKind, SprintStatus},
+    productivity::{self as model, Metric, Reading, Snapshot, SprintKind, SprintStatus},
     project::Kind,
-    statefile::Store,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// Every real source editor opts in; App applies disabled/unavailable policy
 /// before routing another input. Programmatic loads never enqueue input.
@@ -174,6 +172,21 @@ impl App {
             },
         );
     }
+    /// What the current sprint reads now. History that is only temporarily
+    /// incomplete (maintenance that can't finish yet, with every edit still
+    /// recorded or queued) is held, so the sprint keeps its baseline; only
+    /// edits that couldn't be recorded count as lost.
+    pub(super) fn sprint_reading(&self) -> Reading {
+        let p = &self.productivity;
+        let Some(s) = &p.sprint else {
+            return Reading::Lost;
+        };
+        match p.snapshot.lifetime(s.metric(), s.mode, s.include_footnotes) {
+            Some(r) => Reading::Complete(r),
+            None if !p.ledger.complete && p.unrecorded == Counts::default() => Reading::Held,
+            None => Reading::Lost,
+        }
+    }
     /// Debounced metadata checkpoints are independent of prose saves. A normal
     /// quit/book switch refuses to discard pending records; force quit remains
     /// an explicit, separately labelled user choice.
@@ -187,16 +200,35 @@ impl App {
         if let Err(e) = self.productivity.ledger.flush() {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
+            // A recovery that failed inside the save marks history incomplete;
+            // show that now instead of the last complete totals, on an open
+            // Edits page too.
+            self.refresh_productivity_snapshot();
+            if let Overlay::Productivity { page, sel, .. } = self.overlay {
+                self.productivity.build_rows(page, sel);
+            }
             return false;
         }
+        // The save above stands either way. Maintenance that fails, even after
+        // moving files, makes history incomplete rather than leaving the old
+        // complete flag in place; a later checkpoint rereads it. A save that
+        // finished an interrupted fold also rereads, like a fold here would.
+        let reread = self.productivity.ledger.take_reread();
+        match self.productivity.ledger.fold_if_needed(&now.day()) {
+            Ok(changed) if changed || reread || !self.productivity.ledger.complete => {
+                self.productivity.ledger.reload();
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.productivity.ledger.complete = false;
+                self.productivity.ledger.warning =
+                    format!("Ledger unavailable/incomplete: {e:#}; originals preserved");
+            }
+        }
         self.refresh_productivity_snapshot();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();
@@ -292,16 +324,12 @@ impl App {
             self.checkpoint_productivity(true);
             return;
         }
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         let finished = self
             .productivity
             .sprint
             .as_mut()
-            .is_some_and(|s| s.advance(&now, reading));
+            .is_some_and(|s| s.advance_reading(&now, reading));
         if finished
             || self.productivity.ledger.pending_count() > 0
             || self.productivity.sprint.as_ref().is_some_and(|s| {
@@ -336,20 +364,12 @@ impl App {
         // Materialize the live monotonic segment before comparing serialized
         // state: an un-ticked running timer is still unsaved local work.
         let now = self.productivity.clock.now();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
         }
         let root = self.project.root.clone();
-        match Store::load(
-            &root,
-            Path::new(".grimoire/writingdeck/productivity.json"),
-            model::Settings::default(),
-        ) {
+        match model::Settings::load(&root) {
             Ok(s) => {
                 let before = serde_json::to_value(&self.productivity.config.sprint).ok();
                 let incoming = serde_json::to_value(&s.value.sprint).ok();
@@ -378,8 +398,11 @@ impl App {
         self.productivity.day = None;
         self.productivity.activity.pause();
         self.capture_productivity();
-        if self.checkpoint_productivity(true) {
+        let checkpointed = self.checkpoint_productivity(true);
+        if checkpointed && self.productivity.ledger.complete {
             self.msg = "Recorded metadata explicitly reloaded/retried; prose never replaced".into();
+        } else if !self.productivity.ledger.complete {
+            self.msg = self.productivity.ledger.warning.clone();
         } else {
             self.msg = self.productivity.warning.clone();
         }

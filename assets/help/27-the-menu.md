@@ -19,7 +19,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## File
 
-- **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read. See *Read an EPUB*.
+- **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read (close an open PDF by returning to Library first). See *Read an EPUB*.
 - **Review drops…** checks `~/Documents/Library Drop`, and `WrOS/Library Drop` on Google Drive when Google Drive is connected, from the Library in read (close an open PDF or EPUB first). See *Read a PDF*.
 - **Export Commonplace…** (when Outline, read or Study is showing, or the Commonplace side pane is open): opens a two-choice box for **Markdown files** (readable Markdown files in a folder you choose, defaulting to `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`) or **WrOS library bundle** (a self-contained portable copy of Commonplace in a new folder, defaulting to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`). Both exports are also in `Ctrl-K` as **Export Markdown…** and **Export WrOS library…**. See *Outline notes and their places* and *On disk*.
 - **Settle conflicts…**: only there when a sync service has left two copies of a scene that disagree. See *Sync & conflicts*.

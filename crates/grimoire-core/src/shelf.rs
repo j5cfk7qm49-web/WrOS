@@ -96,12 +96,33 @@ pub struct Facts {
 /// path inside the book, whether it is a directory). Grimoire's own leftovers that a copy
 /// has no use for are left out: temporary files mid-save, and the words
 /// recovery is holding (they're in the scenes once they're saved).
+fn default_read_dir(dir: &Path) -> io::Result<Vec<io::Result<fs::DirEntry>>> {
+    Ok(fs::read_dir(dir)?.collect())
+}
+
+#[allow(dead_code)]
 fn entries_of(root: &Path) -> Result<Vec<(PathBuf, String, bool)>> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String, bool)>) -> Result<()> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .with_context(|| format!("reading {}", dir.display()))?
-            .flatten()
-            .collect();
+    entries_of_with(root, &default_read_dir)
+}
+
+fn entries_of_with<F>(root: &Path, read_dir: &F) -> Result<Vec<(PathBuf, String, bool)>>
+where
+    F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+{
+    fn walk<F>(
+        root: &Path,
+        dir: &Path,
+        read_dir: &F,
+        out: &mut Vec<(PathBuf, String, bool)>,
+    ) -> Result<()>
+    where
+        F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+    {
+        let mut entries = Vec::new();
+        for item in read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = item.with_context(|| format!("reading an entry in {}", dir.display()))?;
+            entries.push(entry);
+        }
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let path = e.path();
@@ -119,32 +140,71 @@ fn entries_of(root: &Path) -> Result<Vec<(PathBuf, String, bool)>> {
             {
                 continue;
             }
-            // A link is followed only to a file: a folder linked from
-            // somewhere else isn't part of the book.
-            let kind = e.file_type()?;
-            if kind.is_dir() {
+            // Refuse linked files and folders so outside bytes are never packed
+            // into a shared copy.
+            let kind = e
+                .file_type()
+                .with_context(|| format!("checking {}", path.display()))?;
+            if kind.is_symlink() {
+                bail!(
+                    "can't save a copy while {} is a link; replace it with a real file or remove it first",
+                    inside.join("/")
+                );
+            } else if kind.is_dir() {
                 out.push((path.clone(), inside.join("/"), true));
-                walk(root, &path, out)?;
-            } else if path.is_file() {
+                walk(root, &path, read_dir, out)?;
+            } else if kind.is_file() {
+                // Verify regular-file metadata is readable instead of swallowing errors.
+                fs::symlink_metadata(&path)
+                    .with_context(|| format!("checking {}", path.display()))?;
                 out.push((path, inside.join("/"), false));
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, root, &mut out)?;
+    walk(root, root, read_dir, &mut out)?;
     Ok(out)
 }
 
 /// How many files the book is and how much room they take.
+///
+/// Unlike [`entries_of`] (which refuses symlinks for ZIP creation), this
+/// inventory skips symlinks so an in-project alias does not make a nonempty
+/// project look empty in `grimoire where`.
 pub fn facts(root: &Path) -> Facts {
-    let mut f = Facts::default();
-    for (path, _, directory) in entries_of(root).unwrap_or_default() {
-        if !directory {
-            f.files += 1;
-            f.bytes += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    fn walk_facts(root: &Path, dir: &Path, f: &mut Facts) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let inside: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if inside.first().map(String::as_str) == Some(".git") {
+                continue;
+            }
+            if inside.first().map(String::as_str) == Some(".grimoire")
+                && inside.get(1).map(String::as_str) == Some("recovery")
+            {
+                continue;
+            }
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            } else if kind.is_dir() {
+                walk_facts(root, &path, f);
+            } else if kind.is_file() {
+                f.files += 1;
+                f.bytes += fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+            }
         }
     }
+    let mut f = Facts::default();
+    walk_facts(root, root, &mut f);
     f
 }
 
@@ -180,11 +240,34 @@ pub fn save_copy(
     into: &Path,
     today: chrono::NaiveDate,
 ) -> Result<PathBuf> {
+    save_copy_with(root, title, into, today, MOST, &default_read_dir)
+}
+
+fn save_copy_with<F>(
+    root: &Path,
+    title: &str,
+    into: &Path,
+    today: chrono::NaiveDate,
+    max_unpacked: u64,
+    read_dir: &F,
+) -> Result<PathBuf>
+where
+    F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+{
     use zip::CompressionMethod;
     use zip::write::SimpleFileOptions;
 
     if !is_book(root) {
         bail!("{} isn't a project", root.display());
+    }
+    let canon_root =
+        fs::canonicalize(root).with_context(|| format!("checking {}", root.display()))?;
+    let canon_into = canonical_or_ancestor(into)?;
+    if canon_into == canon_root || canon_into.starts_with(&canon_root) {
+        bail!(
+            "can't save a copy into the project's own folder ({}); move this project outside Copies first",
+            into.display()
+        );
     }
     fs::create_dir_all(into).with_context(|| format!("creating {}", into.display()))?;
     let name = file_name_for(title, root);
@@ -194,7 +277,7 @@ pub fn save_copy(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| name.clone());
 
-    let mut entries = entries_of(root)?;
+    let mut entries = entries_of_with(root, read_dir)?;
     // A portable copy must not claim the original project's Drive folder.
     entries.retain(|(_, inside, _)| !inside.eq_ignore_ascii_case(".grimoire/sync.json"));
     let mut tmp = tempfile::Builder::new()
@@ -205,26 +288,53 @@ pub fn save_copy(
     {
         let mut z = zip::ZipWriter::new(io::BufWriter::new(tmp.as_file_mut()));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut written_total: u64 = 0;
         for (path, inside, directory) in &entries {
             let name = format!("{folder}/{inside}");
             if *directory {
                 z.add_directory(name, opts)?;
             } else {
-                let mut file =
-                    fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+                let file = open_regular_nofollow(path)?;
+                let remaining = max_unpacked.saturating_sub(written_total);
+                let mut limited = io::Read::take(file, remaining.saturating_add(1));
                 z.start_file(name, opts)?;
-                io::copy(&mut file, &mut z)?;
+                let copied = io::copy(&mut limited, &mut z)?;
+                written_total = written_total
+                    .checked_add(copied)
+                    .filter(|&sum| sum <= max_unpacked)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "this project is too big to save as a single copy (exceeds the {} byte unpacked limit)",
+                            max_unpacked
+                        )
+                    })?;
             }
         }
         z.finish()?.flush()?;
     }
-    // Checked before it's given its name: every entry is in it.
-    let kept = fs::File::open(tmp.path())
+    // Checked before it's given its name: every entry is in it, and the actual
+    // unpacked ZIP total stays within the same budget `open_copy` enforces.
+    let mut archive = fs::File::open(tmp.path())
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
-        .map(|z| z.len());
-    if kept != Some(entries.len()) {
+        .ok_or_else(|| anyhow::anyhow!("the copy came out incomplete, so it wasn't kept"))?;
+    if archive.len() != entries.len() {
         bail!("the copy came out incomplete, so it wasn't kept");
+    }
+    let mut unpacked_total: u64 = 0;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .with_context(|| "the copy came out incomplete, so it wasn't kept")?;
+        unpacked_total = unpacked_total
+            .checked_add(entry.size())
+            .filter(|&sum| sum <= max_unpacked)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "this project is too big to save as a single copy (exceeds the {} byte unpacked limit)",
+                    max_unpacked
+                )
+            })?;
     }
     // The temporary name is removed on drop, after the copy is published.
     publish_copy(
@@ -233,6 +343,61 @@ pub fn save_copy(
         &name_with_date,
         unique(into, &name_with_date),
     )
+}
+
+fn canonical_or_ancestor(path: &Path) -> Result<PathBuf> {
+    let mut cur =
+        std::path::absolute(path).with_context(|| format!("checking {}", path.display()))?;
+    let mut suffix = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = if cur.exists() {
+        fs::canonicalize(&cur).with_context(|| format!("checking {}", cur.display()))?
+    } else {
+        cur
+    };
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    Ok(base)
+}
+
+fn open_regular_nofollow(path: &Path) -> Result<fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .with_context(|| format!("reading {}", path.display()))?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta =
+            fs::symlink_metadata(path).with_context(|| format!("checking {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!("can't read {} because it is a link", path.display());
+        }
+        fs::File::open(path).with_context(|| format!("reading {}", path.display()))?
+    };
+    let meta = file
+        .metadata()
+        .with_context(|| format!("checking {}", path.display()))?;
+    if !meta.is_file() {
+        bail!(
+            "can't pack {} because it isn't a regular file",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 fn publish_copy(tmp: &Path, into: &Path, name: &str, mut dest: PathBuf) -> Result<PathBuf> {
@@ -843,5 +1008,207 @@ mod tests {
         let twin = book(&d.join("elsewhere"), "Ash and Ember");
         let moved = move_to(&twin, &home).unwrap();
         assert_eq!(moved.file_name().unwrap(), "Ash and Ember 2");
+    }
+
+    #[test]
+    fn rc36_maj_c_001() {
+        let d = tmp("maj-c-001");
+        let root = book(&d, "Ash and Ember");
+        let into = d.join("Copies");
+        let chapter = root.join("manuscript/01-Act-One/01-Chapter-One");
+        fs::write(chapter.join("02-Second.md"), "Second scene.\n").unwrap();
+        // Intentional skips remain skipped when no error occurs.
+        fs::write(chapter.join("scratch.tmp"), "temp").unwrap();
+        fs::write(chapter.join(".DS_Store"), "finder").unwrap();
+
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let chapter_err = chapter.clone();
+        let err = save_copy_with(&root, "Ash and Ember", &into, today, MOST, &|dir| {
+            let mut items: Vec<io::Result<fs::DirEntry>> = fs::read_dir(dir)?.collect();
+            if dir == chapter_err {
+                let mid = items.len() / 2;
+                items.insert(mid, Err(io::Error::other("injected EIO")));
+            }
+            Ok(items)
+        });
+        assert!(
+            err.is_err(),
+            "middle read_dir error must fail save_copy instead of publishing a shortened ZIP"
+        );
+        let zips: Vec<_> = fs::read_dir(&into)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "no named ZIP may be published on error: {zips:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_risk_c_001() {
+        let d = tmp("risk-c-001");
+        let root = book(&d, "Budget Book");
+        let into = d.join("Copies");
+        let home = d.join("Opened");
+        let ch = root.join("manuscript/01-Act-One/01-Chapter-One");
+        fs::write(ch.join("02-Extra.md"), "1234567890").unwrap();
+
+        let exact_bytes = facts(&root).bytes;
+        let today = day();
+
+        // Exact budget: accepted and reopens cleanly.
+        let ok_zip = save_copy_with(
+            &root,
+            "Budget Book",
+            &into,
+            today,
+            exact_bytes,
+            &default_read_dir,
+        )
+        .expect("copy at exact budget must succeed");
+        let reopened = open_copy(&ok_zip, &home).expect("accepted copy must reopen");
+        assert!(
+            reopened
+                .join("manuscript/01-Act-One/01-Chapter-One/02-Extra.md")
+                .is_file()
+        );
+
+        // One byte over budget (across the two files): refused and nothing new published.
+        let into_over = d.join("CopiesOver");
+        let err = save_copy_with(
+            &root,
+            "Budget Book",
+            &into_over,
+            today,
+            exact_bytes - 1,
+            &default_read_dir,
+        );
+        assert!(
+            err.is_err(),
+            "copy exceeding unpacked budget by one byte must be refused"
+        );
+        let zips: Vec<_> = fs::read_dir(&into_over)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "oversized copy must not be published: {zips:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rc36_maj_c_004() {
+        use std::os::unix::fs::symlink;
+
+        let d = tmp("maj-c-004");
+        let root = book(&d, "Linked Book");
+        let into = d.join("Copies");
+        let secret = d.join("private-sentinel.txt");
+        fs::write(&secret, "TOP-SECRET-SENTINEL").unwrap();
+
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let link = notes.join("link.md");
+        symlink(&secret, &link).unwrap();
+
+        let err = save_copy(&root, "Linked Book", &into, day());
+        assert!(
+            err.is_err(),
+            "save_copy must refuse a linked file instead of packing outside bytes"
+        );
+        let zips: Vec<_> = fs::read_dir(&into)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "no final archive may be published when a link is present: {zips:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&secret).unwrap(),
+            "TOP-SECRET-SENTINEL",
+            "outside target must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn copy_refuses_its_own_output_folder() {
+        let d = tmp("maj-c-021");
+        let root = book(&d, "Copies");
+        let private_zip = root.join("Other Private Book 2026-11-16.zip");
+        fs::write(&private_zip, b"PRIVATE-ZIP-BYTES").unwrap();
+
+        // 1. Equal destination (saving into the project folder itself).
+        let err = save_copy(&root, "Copies", &root, day())
+            .expect_err("destination equal to project folder must be refused")
+            .to_string();
+        assert!(
+            err.contains("outside Copies"),
+            "error should explain moving outside Copies: {err}"
+        );
+        assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+
+        // 2. Nested destination inside the project (not yet created).
+        let nested = root.join("sub/output");
+        assert!(
+            save_copy(&root, "Copies", &nested, day()).is_err(),
+            "nested destination inside project must be refused"
+        );
+        assert!(
+            !nested.exists(),
+            "refused nested destination must not be created"
+        );
+        assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+
+        // 3. Aliased destination (symlink pointing to the project folder).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias = d.join("copies-alias");
+            symlink(&root, &alias).unwrap();
+            assert!(
+                save_copy(&root, "Copies", &alias, day()).is_err(),
+                "aliased destination to project folder must be refused"
+            );
+            assert!(
+                save_copy(&root, "Copies", &alias.join("nested"), day()).is_err(),
+                "nested destination under project alias must be refused"
+            );
+            assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+        }
+
+        // 4. Separate directory round-trips cleanly and keeps unrelated ZIP attachments intact.
+        let outside = d.join("SafeCopies");
+        let saved = save_copy(&root, "Copies", &outside, day())
+            .expect("saving to a separate folder must succeed");
+        let home = d.join("Opened");
+        let reopened = open_copy(&saved, &home).expect("copy must reopen cleanly");
+        assert_eq!(
+            fs::read(reopened.join("Other Private Book 2026-11-16.zip")).unwrap(),
+            b"PRIVATE-ZIP-BYTES"
+        );
+    }
+
+    #[test]
+    fn cr264_4974106402_canonical_or_ancestor_absolutizes_relative_nonexistent_path() {
+        let rel = Path::new("nonexistent-copies-dir-cr264");
+        let resolved = canonical_or_ancestor(rel).unwrap();
+        assert!(
+            resolved.is_absolute(),
+            "expected absolute path, got {resolved:?}"
+        );
+        assert!(resolved.ends_with(rel));
     }
 }
