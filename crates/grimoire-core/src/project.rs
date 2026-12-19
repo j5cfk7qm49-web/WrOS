@@ -1380,9 +1380,18 @@ impl Project {
                 }
                 continue;
             }
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                on_disk.insert(path.clone());
-                list_tree(&path, &self.root, &mut on_disk);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    on_disk.insert(path.clone());
+                    list_tree(&path, &self.root, &mut on_disk);
+                }
+                // `load` keeps a section it can't look at as an unavailable
+                // row, so count it here too. Once it can be read again, the
+                // check below asks for a fresh read.
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    on_disk.insert(path.clone());
+                }
+                _ => {}
             }
         }
         let in_tree: std::collections::BTreeSet<PathBuf> =
@@ -2930,10 +2939,22 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         .find(|(f, _)| f == path)
         .map_or(path.to_path_buf(), |(_, t)| t.clone());
     let siblings = tree_entries_in(&parent, Some(root));
-    let pos = siblings
-        .iter()
-        .position(|p| p == path)
-        .context("it isn't in its folder any more")?;
+    let Some(pos) = siblings.iter().position(|p| p == path) else {
+        // Numbering can leave an alias pointing at a name that's gone, so it
+        // drops out of the listing. Put the names back rather than leave
+        // renames nobody can undo.
+        if !numbering.is_empty() {
+            let back: Vec<(PathBuf, PathBuf)> = numbering
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()))
+                .collect();
+            rename_all(&back)
+                .context("it isn't in its folder any more, and numbering couldn't be put back")?;
+            rewrite_links(root, &back);
+        }
+        anyhow::bail!("it isn't in its folder any more");
+    };
     let neighbour = if up {
         pos.checked_sub(1)
     } else {
@@ -5332,6 +5353,28 @@ mod tests {
             "---\r\ntitle: \"Gravel Lot\"\r\ncompile: false\r\n---\r\n\r\nThe lot was empty.\r\n"
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4986194904_a_move_that_breaks_an_alias_puts_the_numbers_back() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir("cr264-alias-numbering");
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("Target.md"), "Target.\n").unwrap();
+        symlink("Target.md", notes.join("Alias.md")).unwrap();
+        assert!(move_item(&root, &notes.join("Alias.md"), false).is_err());
+        assert!(
+            notes.join("Target.md").is_file(),
+            "the target keeps its name"
+        );
+        assert!(
+            notes.join("Alias.md").symlink_metadata().is_ok(),
+            "the alias keeps its name"
+        );
+        assert!(!notes.join("01-Alias.md").exists() && !notes.join("02-Target.md").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

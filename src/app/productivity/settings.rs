@@ -74,6 +74,20 @@ impl App {
             && let Some(s) = &self.productivity.sprint
             && !matches!(s.status, SprintStatus::Completed | SprintStatus::Stopped)
         {
+            // A break pauses the work sprint, so it waits for a complete
+            // reading just like pausing does.
+            if s.break_timer.is_none()
+                && matches!(
+                    s.kind,
+                    SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
+                )
+                && !s.effective_paused()
+                && self.sprint_reading() == grimoire_core::productivity::Reading::Held
+            {
+                bail!(
+                    "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try the break again in a moment"
+                );
+            }
             let now = self.productivity.clock.now();
             let reading =
                 self.productivity

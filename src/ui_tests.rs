@@ -4553,6 +4553,28 @@ fn merge_preserves_both_inputs_through_undo() {
 }
 
 #[test]
+fn cr264_4986194906_a_reload_keeps_the_title_of_unsaved_front_matter() {
+    let root = book("reload-kept-front", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 140, 42);
+    let at = |d: &Desk| {
+        d.app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap()
+    };
+    let i = at(&d);
+    let n = &mut d.app.project.nodes[i];
+    n.front = Some("title: \"Kept Title\"\n".into());
+    n.dirty = true;
+    let _ = d.app.reload_tree();
+    let i = at(&d);
+    assert_eq!(d.app.project.nodes[i].title, "Kept Title");
+}
+
+#[test]
 fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
     let root = book("merge-auto-held", true);
     let scene = first_scene(&root);
@@ -4613,15 +4635,14 @@ fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
         "the same merge isn't tried again on every tick"
     );
     assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
-    // A change to the scene lets the merge be tried again.
-    d.app.msg.clear();
-    fs::write(&scene, "First local, again.\n\nSecond.\n").unwrap();
+    // Writing the scene again, even with the same words, ends the hold, and
+    // with Trash back the merge goes through.
+    fs::remove_file(&trash_path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&scene, mine).unwrap();
     d.app.tick_sync();
-    assert!(
-        d.app.msg.contains("Scene One"),
-        "the changed scene is looked at again: {}",
-        d.app.msg
-    );
+    assert_eq!(fs::read_to_string(&scene).unwrap(), merged, "{}", d.app.msg);
+    assert!(!copy.exists());
 }
 
 // ---- files a sync client hasn't delivered -----------------------------------
@@ -16873,6 +16894,16 @@ fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
     d.key(KeyCode::Char('p'));
     let s = d.app.productivity.sprint.as_ref().unwrap();
     assert!(!s.effective_paused(), "{}", d.app.msg);
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // So does starting a break, which pauses the work sprint.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.break_timer.is_none() && !s.metrics_incomplete,
+        "{}",
+        d.app.msg
+    );
     assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
     d.key(KeyCode::Esc);
     d.app.paste("three ");

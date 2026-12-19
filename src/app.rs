@@ -205,6 +205,21 @@ type PdfJob = (
     Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>,
 );
 
+/// An automatic merge left alone after a rollback: the copy, and the scene
+/// and copy as they stood then (contents and when each was last written).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HeldMerge {
+    pub copy: PathBuf,
+    pub scene: (
+        grimoire_core::sync::Fingerprint,
+        Option<std::time::SystemTime>,
+    ),
+    pub theirs: (
+        grimoire_core::sync::Fingerprint,
+        Option<std::time::SystemTime>,
+    ),
+}
+
 pub struct App {
     pub productivity: productivity::Productivity,
     pub spark: spark::Spark,
@@ -396,13 +411,9 @@ pub struct App {
     /// as nothing unsaved is at risk.
     tree_stale: bool,
     /// Automatic Drive merges rolled back because the copy couldn't go to
-    /// Trash, by copy and the scene and copy versions left on disk. Not tried
-    /// again until one of them changes, so copies don't pile up.
-    held_merges: Vec<(
-        PathBuf,
-        grimoire_core::sync::Fingerprint,
-        grimoire_core::sync::Fingerprint,
-    )>,
+    /// Trash. Not tried again until the scene or the copy is written again,
+    /// so copies don't pile up.
+    held_merges: Vec<HeldMerge>,
     /// The sync service the book's folder is in, if any (said at launch).
     pub cloud: Option<grimoire_core::cloud::Client>,
     /// The project whose file names were last checked (rc22 renamed them), and whether
@@ -5401,7 +5412,7 @@ impl App {
         let _ = self.reload_tree();
     }
 
-    fn reload_tree(&mut self) -> Result<()> {
+    pub(crate) fn reload_tree(&mut self) -> Result<()> {
         self.flush();
         let unsaved: Vec<project::Node> = self
             .project
@@ -5445,7 +5456,9 @@ impl App {
             match self.project.nodes.iter().position(|n| n.path == old.path) {
                 Some(i) => {
                     let n = &mut self.project.nodes[i];
-                    n.front = old.front;
+                    // The title and other fields follow the kept front matter,
+                    // not what's on disk.
+                    Self::apply_frontmatter(n, old.front);
                     n.body = old.body;
                     n.seen = old.seen;
                     n.stat = None;

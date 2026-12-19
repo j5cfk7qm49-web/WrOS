@@ -320,8 +320,17 @@ impl App {
 
         let orig_fp = grimoire_core::sync::Fingerprint::of(&ours);
         let copy_fp = grimoire_core::sync::Fingerprint::of(&theirs);
-        self.held_merges.retain(|(held, _, _)| held.exists());
-        if automatic && self.held_merges.contains(&(copy.clone(), orig_fp, copy_fp)) {
+        let written = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let now = crate::app::HeldMerge {
+            copy: copy.clone(),
+            scene: (orig_fp, written(&original)),
+            theirs: (copy_fp, written(&copy)),
+        };
+        // A hold lasts only while both files stay exactly as they were: any
+        // write, even one that puts the old text back, makes the merge new.
+        self.held_merges
+            .retain(|held| held.copy.exists() && (held.copy != copy || *held == now));
+        if automatic && self.held_merges.contains(&now) {
             // Rolled back before with these same versions; wait for a change
             // or for the writer to settle it in Conflicts.
             finish_overlay(self, false);
@@ -502,19 +511,21 @@ impl App {
                         }
                     }
                 }
-                if automatic
-                    && let (Ok(scene_now), Ok(copy_now)) = (
-                        std::fs::read_to_string(&original),
-                        std::fs::read_to_string(&copy),
-                    )
-                {
-                    // Trying the same merge on every tick would keep another
-                    // copy of it each time.
-                    self.held_merges.push((
-                        copy.clone(),
-                        grimoire_core::sync::Fingerprint::of(&scene_now),
-                        grimoire_core::sync::Fingerprint::of(&copy_now),
-                    ));
+                // Trying the same merge on every tick would keep another copy
+                // of it each time. Hold it only when the scene is back as it
+                // was and the copy is still the one reviewed; anything newer
+                // gets its own first try.
+                let fp_of = |path: &Path| {
+                    std::fs::read_to_string(path)
+                        .ok()
+                        .map(|text| grimoire_core::sync::Fingerprint::of(&text))
+                };
+                if automatic && fp_of(&original) == Some(orig_fp) && fp_of(&copy) == Some(copy_fp) {
+                    self.held_merges.push(crate::app::HeldMerge {
+                        copy: copy.clone(),
+                        scene: (orig_fp, written(&original)),
+                        theirs: (copy_fp, written(&copy)),
+                    });
                 }
                 return;
             }
