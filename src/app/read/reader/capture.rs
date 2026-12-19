@@ -256,6 +256,12 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
             found = Some(((index, true, byte), (last_idx, true, last_byte)));
         }
     }
+    // A match in the reading text (a paragraph or a caption) wins over any
+    // figure description, so a highlight saved before descriptions could be
+    // highlighted recovers as it always did.
+    if found.is_some() {
+        return found;
+    }
     for (index, block) in chapter.blocks.iter().enumerate() {
         let BlockKind::Figure(fig) = &block.kind else {
             continue;
@@ -263,11 +269,6 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
         let Some(desc) = figure_description(fig) else {
             continue;
         };
-        // A caption match wins over the same figure's description, so don't
-        // scan a description whose matches would only be thrown away.
-        if matches!(found, Some(((f_idx, true, _), _)) if f_idx == index) {
-            continue;
-        }
         for (byte, _) in desc.grapheme_indices(true) {
             let rest = &desc[byte..];
             if !rest.starts_with(&span.exact_quote)
@@ -1318,6 +1319,24 @@ mod tests {
                 assert_eq!(resolved_start.anchor, caption_anchor);
             }
             other => panic!("expected recovered caption resolution, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cr260_arch_a_paragraph_highlight_recovers_past_a_matching_description() {
+        let words = "Harbour at dawn.";
+        let book = chapter(&format!(
+            r#"<p>{words}</p><figure id="f1"><img src="h.png" alt="{words}"/><figcaption>Plate one</figcaption></figure>"#
+        ));
+        let start = at(&book, 0, "Harbour");
+        let end = at(&book, 0, ".");
+        let (locator, quote) = capture_span(&book, &start, &end).expect("capture paragraph");
+        assert_eq!(quote, words);
+        let mut moved = book.clone();
+        moved.version = moved.version.saturating_add(1);
+        match resolve(&moved, &locator) {
+            Resolution::Recovered { start: found, .. } => assert_eq!(found.block_index, 0),
+            other => panic!("the paragraph should be recovered, got {other:?}"),
         }
     }
 

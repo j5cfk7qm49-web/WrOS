@@ -605,12 +605,17 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 dim,
             )));
         }
+        // Two short rows, so both steps still show in a narrow terminal.
         pinned.push(Line::from(Span::styled(
             format!(
-                " {} TK{} still in the text · x again exports anyway, Esc then ^T finds them",
+                " {} TK{} still in the text · x again exports anyway",
                 found.len(),
                 if found.len() == 1 { " is" } else { "s are" }
             ),
+            Style::default().fg(t.warn),
+        )));
+        pinned.push(Line::from(Span::styled(
+            " To find them: Esc, then Ctrl-T on the writing desk",
             Style::default().fg(t.warn),
         )));
     }
@@ -1008,7 +1013,11 @@ mod tests {
     }
 
     fn render_export(app: &App) -> String {
-        let backend = TestBackend::new(80, 24);
+        render_export_at(app, 80)
+    }
+
+    fn render_export_at(app: &App, width: u16) -> String {
+        let backend = TestBackend::new(width, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         let theme = crate::theme::default_theme();
         terminal
@@ -1046,6 +1055,11 @@ mod tests {
             assert!(
                 screen.contains("TK is still in the text"),
                 "TK warning must be visible at 80x24 with 12 parts (start_on_button={start_on_button}):\n{screen}"
+            );
+            let narrow = render_export_at(&app, 68);
+            assert!(
+                narrow.contains("Esc, then Ctrl-T on the writing desk"),
+                "how to find the TKs stays visible at 68 columns:\n{narrow}"
             );
         }
     }
