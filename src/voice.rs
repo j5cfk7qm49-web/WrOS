@@ -421,8 +421,16 @@ fn one_at_a_time(
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("couldn't start the voice ({e})"))?;
-        if let Some(mut input) = child.stdin.take() {
-            let _ = writeln!(input, "{text}");
+        let Some(mut input) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("no input to the voice".into());
+        };
+        if let Err(e) = writeln!(input, "{text}").and_then(|()| input.flush()) {
+            drop(input);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("the voice stopped ({e})"));
         }
         Ok(child)
     };
@@ -467,11 +475,24 @@ fn one_at_a_time(
             let _ = events.send(Event::Reading(i));
             child = Some(spawn(&texts[i])?);
         }
-        if let Some(c) = &mut child
-            && c.try_wait().ok().flatten().is_some()
-        {
-            child = None;
-            i += 1;
+        if let Some(c) = &mut child {
+            match c.try_wait() {
+                Ok(Some(status)) => {
+                    child = None;
+                    if !status.success() {
+                        return Err(match status.code() {
+                            Some(code) => format!("the voice stopped (exit {code})"),
+                            None => "the voice stopped".into(),
+                        });
+                    }
+                    i += 1;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    hush(&mut child);
+                    return Err(format!("the voice stopped ({e})"));
+                }
+            }
         }
         std::thread::sleep(POLL);
     }
@@ -905,4 +926,174 @@ fn poll_done_errors_when_voice_channel_disconnects() {
     assert_eq!(poll_done(&rx), Ok(true));
     drop(tx);
     assert!(poll_done(&rx).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct PathGuard(Option<std::ffi::OsString>);
+    impl Drop for PathGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("PATH", prev),
+                    None => std::env::remove_var("PATH"),
+                }
+            }
+        }
+    }
+
+    let bin_dir = tempfile::tempdir().unwrap();
+    let fake = bin_dir.path().join("espeak-ng");
+    std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
+    let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake, perms).unwrap();
+
+    let prev_path = std::env::var_os("PATH");
+    let mut joined = bin_dir.path().as_os_str().to_os_string();
+    if let Some(ref prev) = prev_path {
+        joined.push(":");
+        joined.push(prev);
+    }
+    let _guard = PathGuard(prev_path);
+    unsafe {
+        std::env::set_var("PATH", &joined);
+    }
+
+    // 1. Direct Reader check: two sentences with fake espeak-ng exiting 1.
+    let texts = vec![
+        "First sentence.".to_string(),
+        "Second sentence.".to_string(),
+    ];
+    let reader = Reader::start(Engine::Espeak, texts.clone(), 0, 1.0);
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        for ev in reader.events() {
+            let terminal = matches!(ev, Event::Done | Event::Failed(_));
+            seen.push(ev);
+            if terminal {
+                break;
+            }
+        }
+        if seen
+            .iter()
+            .any(|ev| matches!(ev, Event::Done | Event::Failed(_)))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        seen.iter().any(|ev| matches!(ev, Event::Failed(_))),
+        "expected Event::Failed from nonzero espeak-ng exit, got {seen:?}"
+    );
+    assert!(
+        !seen.contains(&Event::Reading(1)),
+        "must fail before second sentence, got {seen:?}"
+    );
+    assert!(
+        !seen.contains(&Event::Done),
+        "must not emit Event::Done on failure, got {seen:?}"
+    );
+
+    // 2. End-to-end App check: two sentences plus a queued scene stay on scene 1.
+    let proj_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(proj_dir.path().join("manuscript/01-chapter")).unwrap();
+    std::fs::write(
+        proj_dir.path().join("manuscript/01-chapter/01-scene.md"),
+        "First sentence. Second sentence.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj_dir.path().join("manuscript/01-chapter/02-scene.md"),
+        "Next scene.\n",
+    )
+    .unwrap();
+    let project = grimoire_core::project::Project::load(proj_dir.path()).unwrap();
+    let mut app = crate::app::App::with(
+        project,
+        crate::app::Setup {
+            music: crate::music::Config::default(),
+            theme: crate::theme::default_theme(),
+            settings: grimoire_core::settings::Settings::default(),
+            background: false,
+        },
+    )
+    .unwrap();
+    let scene1 = app
+        .project
+        .nodes
+        .iter()
+        .position(|n| n.path.ends_with("01-scene.md"))
+        .unwrap();
+    assert_eq!(app.open, Some(scene1));
+    app.start_manuscript_reading();
+    let reading = app.reading.as_mut().unwrap();
+    assert_eq!(reading.queue.len(), 1);
+    reading.engine = Engine::Espeak;
+    reading.reader = Reader::start(Engine::Espeak, texts, 0, 1.0);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while app.reading.is_some() && std::time::Instant::now() < deadline {
+        app.tick_reading();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.reading.is_none(), "reading should stop after failure");
+    assert_eq!(
+        app.open,
+        Some(scene1),
+        "original scene must remain open when voice fails"
+    );
+    assert!(
+        app.msg.contains("the voice stopped"),
+        "expected failure message, got {:?}",
+        app.msg
+    );
+
+    // 3. Intentional pause, jump and stop never emit Event::Failed.
+    std::fs::write(
+        &fake,
+        "#!/bin/sh
+cat >/dev/null
+sleep 5
+",
+    )
+    .unwrap();
+    let mut reader = Reader::start(
+        Engine::Espeak,
+        vec!["First sentence.".into(), "Second sentence.".into()],
+        0,
+        1.0,
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut started = false;
+    while !started && std::time::Instant::now() < deadline {
+        for ev in reader.events() {
+            assert!(
+                !matches!(ev, Event::Failed(_)),
+                "unexpected failure: {ev:?}"
+            );
+            if ev == Event::Reading(0) {
+                started = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(started, "expected Reading(0) before pause/jump/stop");
+    reader.pause_or_resume();
+    reader.jump(1);
+    reader.pause_or_resume();
+    std::thread::sleep(Duration::from_millis(60));
+    let _ = reader.tx.send(Cmd::Stop);
+    std::thread::sleep(Duration::from_millis(60));
+    for ev in reader.events() {
+        assert!(
+            !matches!(ev, Event::Failed(_)),
+            "intentional pause/jump/stop must not emit Event::Failed, got {ev:?}"
+        );
+    }
 }

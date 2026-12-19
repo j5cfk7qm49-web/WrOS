@@ -71,6 +71,8 @@ fn status(store: &mut PagedBrain, reference: &EpubSourceReference) -> anyhow::Re
 #[cfg(target_os = "linux")]
 pub(in crate::app) struct EpubEdit {
     node: grimoire_brain::model::NodeId,
+    original_note: String,
+    original_reference: EpubSourceReference,
     form: super::reader::capture::EpubCaptureForm,
 }
 
@@ -322,6 +324,8 @@ mod desk {
                     if let Some(slot) = self.commonplace.epub_edit() {
                         *slot = Some(EpubEdit {
                             node,
+                            original_note: user_note.clone(),
+                            original_reference: (*reference).clone(),
                             form: EpubCaptureForm::for_existing(&user_note, &reference),
                         });
                         self.msg.clear();
@@ -349,6 +353,8 @@ mod desk {
                 return;
             }
             let node = edit.node;
+            let original_note = edit.original_note.clone();
+            let original_reference = edit.original_reference.clone();
             let (note, reference) = edit.form.reference();
             let result = self
                 .commonplace
@@ -356,8 +362,35 @@ mod desk {
                 .as_mut()
                 .context("Commonplace is unavailable.")
                 .and_then(|store| {
+                    let current = store
+                        .note(node)
+                        .map_err(anyhow::Error::msg)?
+                        .context("That Brain note is gone, so there is nothing to update.")?;
+                    let ParsedEpubNote::Valid {
+                        user_note: now_note,
+                        reference: now,
+                        ..
+                    } = parse_note_body(&current)
+                    else {
+                        anyhow::bail!(
+                            "That Brain note changed while you edited it. Your draft is still open."
+                        );
+                    };
+                    if now.capture != original_reference.capture {
+                        anyhow::bail!(
+                            "That Brain note changed while you edited it. Your draft is still open."
+                        );
+                    }
+                    let (final_note, merged) = super::merge_epub_edit(
+                        &original_note,
+                        &original_reference,
+                        &note,
+                        &reference,
+                        &now_note,
+                        *now,
+                    )?;
                     store
-                        .update_epub_capture(node, &note, &reference)
+                        .update_epub_capture(node, &final_note, &merged)
                         .map_err(anyhow::Error::msg)
                 });
             match result {
@@ -486,5 +519,142 @@ mod desk {
             }
             Ok(Ok(reason.notice().to_owned()))
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn merge_epub_edit(
+    original_note: &str,
+    original_reference: &EpubSourceReference,
+    edited_note: &str,
+    edited_reference: &EpubSourceReference,
+    now_note: &str,
+    mut now: EpubSourceReference,
+) -> anyhow::Result<(String, EpubSourceReference)> {
+    const CONFLICT: &str = "That Brain note changed while you edited it. Your draft is still open.";
+    if now_note != original_note && edited_note != original_note && edited_note != now_note {
+        anyhow::bail!("{CONFLICT}");
+    }
+    if now.display.section != original_reference.display.section
+        && edited_reference.display.section != original_reference.display.section
+        && edited_reference.display.section != now.display.section
+    {
+        anyhow::bail!("{CONFLICT}");
+    }
+    if now.display.quote != original_reference.display.quote
+        && edited_reference.display.quote != original_reference.display.quote
+        && edited_reference.display.quote != now.display.quote
+    {
+        anyhow::bail!("{CONFLICT}");
+    }
+    if edited_reference.display.title != original_reference.display.title {
+        now.display.title = edited_reference.display.title.clone();
+    }
+    if edited_reference.display.credits != original_reference.display.credits {
+        now.display.credits = edited_reference.display.credits.clone();
+    }
+    if edited_reference.display.section != original_reference.display.section {
+        now.display.section = edited_reference.display.section.clone();
+    }
+    if edited_reference.display.quote != original_reference.display.quote {
+        now.display.quote = edited_reference.display.quote.clone();
+    }
+    let final_note = if edited_note != original_note {
+        edited_note.to_owned()
+    } else {
+        now_note.to_owned()
+    };
+    Ok((final_note, now))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use grimoire_brain::epub_reference::{
+        EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceTarget, LOCATOR_VERSION,
+        RECORD_VERSION,
+    };
+    use grimoire_brain::library::EditionKey;
+    use grimoire_brain::model::{NodeId, OpId};
+
+    fn sample_ref(section: &str, quote: &str) -> EpubSourceReference {
+        EpubSourceReference {
+            version: RECORD_VERSION,
+            target: EpubSourceTarget {
+                edition: EditionKey {
+                    work: NodeId::Note(OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    edition: OpId {
+                        clock: 2,
+                        device: 1,
+                    },
+                },
+                media_sha256: "a".repeat(64),
+            },
+            display: EpubSourceDisplay {
+                title: "Estuary".into(),
+                credits: "Author".into(),
+                section: Some(section.into()),
+                quote: Some(quote.into()),
+            },
+            locator: EpubLocator {
+                locator_version: LOCATOR_VERSION,
+                start: EpubPlace {
+                    href: "ch1.xhtml".into(),
+                    version: 1,
+                    block: 0,
+                    grapheme: 0,
+                    element: vec![1],
+                    cfi: None,
+                    before: String::new(),
+                    excerpt: "tide".into(),
+                    after: String::new(),
+                },
+                span: None,
+            },
+            capture: String::new(),
+        }
+    }
+
+    #[test]
+    fn cr260_4965546416_shift_e_section_and_quote_conflicts_keep_draft_open() {
+        let orig = sample_ref("Chapter 1", "Original quote");
+
+        // Concurrent section change + writer section edit must conflict.
+        let edited_sec = sample_ref("My edited section", "Original quote");
+        let now_sec = sample_ref("Retargeted section", "Original quote");
+        let err = merge_epub_edit("note", &orig, "note", &edited_sec, "note", now_sec)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "That Brain note changed while you edited it. Your draft is still open."
+        );
+
+        // Concurrent quote change + writer quote edit must conflict.
+        let edited_quote = sample_ref("Chapter 1", "My edited quote");
+        let now_quote = sample_ref("Chapter 1", "Retargeted quote");
+        let err = merge_epub_edit("note", &orig, "note", &edited_quote, "note", now_quote)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "That Brain note changed while you edited it. Your draft is still open."
+        );
+
+        // Non-overlapping edit (writer edits section, retarget edits quote) still merges cleanly.
+        let (_, merged) = merge_epub_edit(
+            "note",
+            &orig,
+            "note",
+            &edited_sec,
+            "note",
+            sample_ref("Chapter 1", "Retargeted quote"),
+        )
+        .unwrap();
+        assert_eq!(merged.display.section.as_deref(), Some("My edited section"));
+        assert_eq!(merged.display.quote.as_deref(), Some("Retargeted quote"));
     }
 }

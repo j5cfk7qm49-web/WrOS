@@ -440,6 +440,7 @@ impl App {
 
     pub(crate) fn paired_epub_blocks_setup_restore(&self) -> bool {
         self.commonplace.read.epub.active()
+            || self.commonplace.read.epub.capture.is_some()
             || self
                 .commonplace
                 .read
@@ -1300,6 +1301,109 @@ mod tests {
                 .unwrap(),
             "setup restore must wait while EPUB quote confirmation overlay is open"
         );
+    }
+
+    #[test]
+    fn nrev_140_005_setup_restore_waits_for_epub_brain_note_draft() {
+        use crate::app::{layout::Layout, outline::DeskView};
+        use crate::display::desk::Desk;
+        for save in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = make_test_app(dir.path());
+            app.pair
+                .use_project(&app.project.root, "laptop:1280x800".into());
+            app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+
+            let store = app.commonplace.store.as_mut().unwrap();
+            let staged = stage_test_epub(dir.path(), store);
+            let ed = suggest_edition(&staged);
+            let key = match store
+                .import_epub(EpubDestination::New(ed), &staged, false)
+                .unwrap()
+            {
+                EpubImport::Saved { key, .. } => key,
+                _ => panic!("expected Saved"),
+            };
+            let file = store
+                .epub_attachments(key)
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            app.commonplace
+                .read
+                .select_epub_edition(store, key)
+                .unwrap();
+            app.commonplace.read.open_attached_epub(store, key, &file);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if let Some(book) = &mut app.commonplace.read.epub.book {
+                    book.tick();
+                    if book.can_request_quote() {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if let Some(book) = &mut app.commonplace.read.epub.book {
+                let mut msg = String::new();
+                book.key(
+                    KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                    &mut msg,
+                );
+                book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+                book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+            }
+            app.open_epub_capture(false);
+            assert!(
+                app.commonplace.read.epub.capture.is_some(),
+                "expected EPUB Brain note capture form, got msg={:?}",
+                app.msg
+            );
+            for ch in "My note".chars() {
+                app.on_epub_capture_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            }
+            assert!(!app.commonplace.read.epub.book.as_ref().unwrap().has_panel());
+
+            let mut desk = Desk::default();
+            assert!(
+                !desk
+                    .load_project(&mut app, "dock:1920x1080".into())
+                    .unwrap(),
+                "setup restore must wait while an EPUB Brain note draft is open (save={save})"
+            );
+            assert_eq!(app.pair.setup_key, "laptop:1280x800");
+            assert!(app.commonplace.read.epub.book.is_some());
+            app.on_epub_capture_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+            assert_eq!(
+                app.commonplace
+                    .read
+                    .epub
+                    .capture
+                    .as_ref()
+                    .unwrap()
+                    .reference()
+                    .0,
+                "My note!"
+            );
+
+            let finish = if save {
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+            } else {
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+            };
+            app.on_epub_capture_key(finish);
+            assert!(
+                app.commonplace.read.epub.capture.is_none(),
+                "expected capture form to close (save={save}, msg={:?})",
+                app.msg
+            );
+            desk.tick_state(&mut app);
+            assert_eq!(
+                app.pair.setup_key, "dock:1920x1080",
+                "pending setup must apply after capture form closes (save={save})"
+            );
+        }
     }
 
     #[test]

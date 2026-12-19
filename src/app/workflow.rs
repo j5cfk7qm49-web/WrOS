@@ -44,12 +44,19 @@ impl Workflow {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("Workflow original preserved: {e:#}")),
         };
-        let selected = store.as_ref().and_then(|s| s.state.selected);
+        let life = Life::Active;
+        let selected = store.as_ref().and_then(|s| {
+            let visible = |id| s.state.notes.iter().any(|n| n.id == id && n.life == life);
+            s.state
+                .selected
+                .filter(|&id| visible(id))
+                .or_else(|| s.state.notes.iter().find(|n| n.life == life).map(|n| n.id))
+        });
         Self {
             store,
             warning,
             selected,
-            life: Life::Active,
+            life,
             scroll: 0,
             width: std::cell::Cell::new(40),
             sources: BTreeMap::new(),
@@ -180,6 +187,14 @@ impl App {
             })
             .unwrap_or_default()
     }
+    fn sync_scratch_selection(&mut self) -> Option<u64> {
+        let ids = self.scratch_ids();
+        if !self.workflow.selected.is_some_and(|id| ids.contains(&id)) {
+            self.workflow.selected = ids.first().copied();
+            self.workflow.scroll = 0;
+        }
+        self.workflow.selected
+    }
     pub fn scratch_body(&self, id: u64) -> Result<&str> {
         let source = self
             .workflow
@@ -237,10 +252,7 @@ impl App {
         self.tree_drag = None;
         self.refresh_workflow_sources();
         self.overlay = Overlay::Scratchpad;
-        let ids = self.scratch_ids();
-        if !self.workflow.selected.is_some_and(|id| ids.contains(&id)) {
-            self.workflow.selected = ids.first().copied();
-        }
+        self.sync_scratch_selection();
         self.workflow.scroll = 0;
         self.msg="Scratchpad · original Notes sources · n new · l link scene · p promote saved snapshot; original always kept".into();
     }
@@ -281,8 +293,7 @@ impl App {
             self.workflow_prepare()?;
             self.refresh_workflow_sources();
             let id = self
-                .workflow
-                .selected
+                .sync_scratch_selection()
                 .context("n creates a new original note")?;
             let source = self
                 .workflow
@@ -297,7 +308,7 @@ impl App {
         }
     }
     pub fn scratch_link_picker(&mut self) {
-        let Some(id) = self.workflow.selected else {
+        let Some(id) = self.sync_scratch_selection() else {
             return;
         };
         let entries = self
@@ -367,8 +378,7 @@ impl App {
             self.workflow_prepare()?;
             self.refresh_workflow_sources();
             let id = self
-                .workflow
-                .selected
+                .sync_scratch_selection()
                 .context("Choose a scratchpad first")?;
             let i = self.workflow_node(
                 self.workflow
@@ -537,6 +547,7 @@ impl App {
             Err(e) => self.msg = format!("Workflow not reloaded: {e:#}; original retained"),
         };
         self.refresh_workflow_sources();
+        self.sync_scratch_selection();
         self.overlay = overlay;
     }
     pub fn on_workflow_key(&mut self, key: Key) {
@@ -598,7 +609,7 @@ impl App {
             Key::Char('n' | 'N') if !handoff => self.new_scratchpad(key == Key::Char('N')),
             Key::Char('l') if !handoff => self.scratch_link_picker(),
             Key::Char('v') if !handoff => {
-                let path = self.workflow.selected.and_then(|id| {
+                let path = self.sync_scratch_selection().and_then(|id| {
                     self.workflow
                         .state()?
                         .note(id)
@@ -615,7 +626,7 @@ impl App {
             }
             Key::Char('x') if !handoff => {
                 let result = (|| -> Result<()> {
-                    let id = self.workflow.selected.context("Choose a note")?;
+                    let id = self.sync_scratch_selection().context("Choose a note")?;
                     self.workflow
                         .store
                         .as_mut()
@@ -630,8 +641,7 @@ impl App {
             Key::Char('p') if !handoff => self.promote_scratchpad(),
             Key::Char('g') if !handoff => {
                 let relative = self
-                    .workflow
-                    .selected
+                    .sync_scratch_selection()
                     .and_then(|id| self.workflow.state()?.note(id).ok()?.scene.clone());
                 if let Some(path) = relative
                     && let Err(e) = self.workflow_open_path(&path, "manuscript")
@@ -640,7 +650,7 @@ impl App {
                 }
             }
             Key::Char('a') | Key::Delete if !handoff => {
-                if let Some(id) = self.workflow.selected {
+                if let Some(id) = self.sync_scratch_selection() {
                     let life = if key == Key::Delete {
                         Life::Trashed
                     } else if self.workflow.life == Life::Active {
@@ -675,7 +685,10 @@ impl App {
             // handoff below is a page of text that scrolls rather than a list.
             Key::Up | Key::Down if !handoff => {
                 let ids = self.scratch_ids();
-                if !ids.is_empty() {
+                if ids.is_empty() {
+                    self.workflow.selected = None;
+                    self.workflow.scroll = 0;
+                } else {
                     let index = ids
                         .iter()
                         .position(|id| Some(*id) == self.workflow.selected)
@@ -773,10 +786,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             app.workflow.life
         )));
         let ids = app.scratch_ids();
-        let chosen = ids
-            .iter()
-            .position(|id| Some(*id) == app.workflow.selected)
-            .unwrap_or(0);
+        let selected = app.workflow.selected.filter(|id| ids.contains(id));
+        let chosen = ids.iter().position(|id| Some(*id) == selected).unwrap_or(0);
         let available = (inner.height as usize / 3).clamp(1, 8);
         let start = chosen.saturating_sub(available - 1);
         for id in ids.iter().skip(start).take(available) {
@@ -789,11 +800,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 .unwrap_or("original unavailable");
             top.push(Line::from(format!(
                 "{} #{id} {title}",
-                if Some(*id) == app.workflow.selected {
-                    "›"
-                } else {
-                    " "
-                }
+                if Some(*id) == selected { "›" } else { " " }
             )));
         }
         if ids.is_empty() && app.workflow.state().is_some() {
@@ -801,11 +808,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 "No references in this view; n explicitly creates an original note.",
             ));
         }
-        if let Some(n) = app
-            .workflow
-            .selected
-            .and_then(|id| app.workflow.state()?.note(id).ok())
-        {
+        if let Some(n) = selected.and_then(|id| app.workflow.state()?.note(id).ok()) {
             top.push(Line::from(format!(
                 "Scene: {}",
                 n.scene
@@ -841,8 +844,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             "r explicitly reloads metadata; no missing source guessed or recreated"
         ))
     } else {
+        let ids = app.scratch_ids();
         app.workflow
             .selected
+            .filter(|id| ids.contains(id))
             .context("n creates an original note")
             .and_then(|id| app.scratch_body(id))
     };
@@ -884,4 +889,142 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         .style(Style::default().fg(t.dim)),
         Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn test_app() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("manuscript/01-chapter")).unwrap();
+        std::fs::write(
+            dir.path().join("manuscript/01-chapter/01-scene.md"),
+            "Opening scene.\n",
+        )
+        .unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        (dir, app)
+    }
+
+    fn render_workflow(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let theme = crate::theme::default_theme();
+        terminal
+            .draw(|frame| draw(frame, app, frame.area(), &theme))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn nrev_143_003_reload_revalidates_selection_against_visible_lifecycle() {
+        let (dir, mut app) = test_app();
+        app.open_scratchpad();
+
+        // Create note A and give it distinct body text.
+        app.new_scratchpad(true);
+        let id_a = app.workflow.selected.unwrap();
+        let rel_a = app
+            .workflow
+            .state()
+            .unwrap()
+            .note(id_a)
+            .unwrap()
+            .source
+            .clone();
+        std::fs::write(dir.path().join(&rel_a), "Body of note Alpha.\n").unwrap();
+        app.reload_tree().unwrap();
+
+        // Create note B (becomes the persisted store.state.selected) and give it distinct body text.
+        app.open_scratchpad();
+        app.new_scratchpad(true);
+        let id_b = app.workflow.selected.unwrap();
+        assert_ne!(id_a, id_b);
+        let rel_b = app
+            .workflow
+            .state()
+            .unwrap()
+            .note(id_b)
+            .unwrap()
+            .source
+            .clone();
+        std::fs::write(dir.path().join(&rel_b), "Body of note Beta.\n").unwrap();
+        app.reload_tree().unwrap();
+
+        // Open Scratchpad on Active with B selected, archive B, then reload (r) on Active.
+        app.open_scratchpad();
+        app.workflow.selected = Some(id_b);
+        app.on_workflow_key(Key::Char('a'));
+        assert_eq!(app.workflow.life, Life::Active);
+        assert_eq!(
+            app.workflow.state().unwrap().note(id_b).unwrap().life,
+            Life::Archived
+        );
+
+        app.on_workflow_key(Key::Char('r'));
+        let screen = render_workflow(&app);
+        assert_eq!(
+            app.workflow.selected,
+            Some(id_a),
+            "reload on Active must not restore archived note B as selection"
+        );
+        assert!(
+            screen.contains("Body of note Alpha"),
+            "preview should show active note A:\n{screen}"
+        );
+        assert!(
+            !screen.contains("Body of note Beta"),
+            "preview must not show archived note B:\n{screen}"
+        );
+
+        // Delete on Active must trash A, leaving archived B untouched.
+        app.on_workflow_key(Key::Delete);
+        assert_eq!(
+            app.workflow.state().unwrap().note(id_a).unwrap().life,
+            Life::Trashed
+        );
+        assert_eq!(
+            app.workflow.state().unwrap().note(id_b).unwrap().life,
+            Life::Archived
+        );
+
+        // Active is now empty; reload must clear selection and block hidden actions.
+        app.on_workflow_key(Key::Char('r'));
+        assert_eq!(
+            app.workflow.selected, None,
+            "reload on empty Active must clear selection"
+        );
+        app.on_workflow_key(Key::Delete);
+        app.on_workflow_key(Key::Char('p'));
+        let note_b = app.workflow.state().unwrap().note(id_b).unwrap();
+        assert_eq!(
+            note_b.life,
+            Life::Archived,
+            "Delete on empty Active must not alter archived note B"
+        );
+        assert!(
+            note_b.promotion.is_none(),
+            "Promote on empty Active must not promote archived note B"
+        );
+    }
 }
