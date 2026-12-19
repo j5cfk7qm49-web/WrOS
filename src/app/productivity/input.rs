@@ -352,14 +352,20 @@ impl App {
                         }
                         // Words written before a pause or stop can only be
                         // settled from a complete reading. While history is
-                        // catching up, wait rather than drop them.
-                        let settles = key == Key::Char('x')
-                            || (key == Key::Char('p')
-                                && self
-                                    .productivity
-                                    .sprint
-                                    .as_ref()
-                                    .is_some_and(|s| !s.effective_paused()));
+                        // catching up, a running word count waits rather
+                        // than drop them. Timers and breaks count time, and
+                        // a paused sprint has nothing left to settle.
+                        let settles = matches!(key, Key::Char('x') | Key::Char('p'))
+                            && self.productivity.sprint.as_ref().is_some_and(|s| {
+                                s.break_timer.is_none()
+                                    && matches!(
+                                        s.kind,
+                                        SprintKind::Words
+                                            | SprintKind::Revision
+                                            | SprintKind::Challenge
+                                    )
+                                    && !s.effective_paused()
+                            });
                         if settles && held == Reading::Held {
                             bail!(
                                 "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try again in a moment"

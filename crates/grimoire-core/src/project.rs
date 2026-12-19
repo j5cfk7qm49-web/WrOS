@@ -2509,12 +2509,35 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
         target = dir.join(format!("{stamp}-{n}-{name}"));
         n += 1;
     }
-    crate::review_notes::tracked_rename(path, &target)
+    let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
         .with_context(|| format!("moving {} to the trash", path.display()))?;
+    fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
     // Where it came from, so Restore can put it back there. A hidden file,
     // so the Trash section never shows it.
     note_trash_origin(root, &target, path);
+    crate::review_notes::MoveGuard::finish(guard).map_err(|e| {
+        e.context(TrashedTo {
+            target: target.clone(),
+        })
+    })?;
     Ok(target)
+}
+
+/// The error `trash` returns when the item did reach the Trash but a later
+/// step failed: `target` is where it went.
+#[derive(Debug)]
+pub struct TrashedTo {
+    pub target: PathBuf,
+}
+
+impl std::fmt::Display for TrashedTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "moved to {} but not fully recorded",
+            self.target.display()
+        )
+    }
 }
 
 /// Remember that `went` (at the top of the Trash) came from `from`, so

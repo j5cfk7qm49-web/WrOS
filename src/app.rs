@@ -395,6 +395,14 @@ pub struct App {
     /// Files were added, removed or parked on disk: re-read the tree as soon
     /// as nothing unsaved is at risk.
     tree_stale: bool,
+    /// Automatic Drive merges rolled back because the copy couldn't go to
+    /// Trash, by copy and the scene and copy versions left on disk. Not tried
+    /// again until one of them changes, so copies don't pile up.
+    held_merges: Vec<(
+        PathBuf,
+        grimoire_core::sync::Fingerprint,
+        grimoire_core::sync::Fingerprint,
+    )>,
     /// The sync service the book's folder is in, if any (said at launch).
     pub cloud: Option<grimoire_core::cloud::Client>,
     /// The project whose file names were last checked (rc22 renamed them), and whether
@@ -1208,6 +1216,7 @@ impl App {
             sprint: None,
             last_disk_check: None,
             tree_stale: false,
+            held_merges: Vec::new(),
             cloud: None,
             names_checked: None,
             names_held: false,

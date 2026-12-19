@@ -320,6 +320,13 @@ impl App {
 
         let orig_fp = grimoire_core::sync::Fingerprint::of(&ours);
         let copy_fp = grimoire_core::sync::Fingerprint::of(&theirs);
+        self.held_merges.retain(|(held, _, _)| held.exists());
+        if automatic && self.held_merges.contains(&(copy.clone(), orig_fp, copy_fp)) {
+            // Rolled back before with these same versions; wait for a change
+            // or for the writer to settle it in Conflicts.
+            finish_overlay(self, false);
+            return;
+        }
         if orig_seen.is_some_and(|s| s != orig_fp) || copy_seen.is_some_and(|s| s != copy_fp) {
             finish_overlay(self, false);
             self.msg = format!(
@@ -375,10 +382,6 @@ impl App {
             if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
                 anyhow::bail!("the Drive copy changed on disk before it could be moved");
             }
-            let holds_reviewed = |path: &Path| {
-                std::fs::read_to_string(path)
-                    .is_ok_and(|text| grimoire_core::sync::Fingerprint::of(&text) == copy_fp)
-            };
             // Whatever reached Trash must be the version that was reviewed. A
             // copy that changed between our check and the rename is put back
             // rather than settled as if it had been merged.
@@ -416,52 +419,14 @@ impl App {
                     },
                 }
             };
-            let trash_dir = project::trash_dir(&root);
-            let before_trash: std::collections::HashSet<_> = std::fs::read_dir(&trash_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .collect();
             match project::trash(&root, &copy) {
                 Ok(to) => settle_moved(to, None),
-                Err(err) => {
-                    if copy.exists() {
-                        return Err(err);
-                    }
-                    // The copy left its place, so the move may have finished
-                    // before a later bookkeeping step failed. Only a new Trash
-                    // item that holds the reviewed version is the one we moved;
-                    // a name match alone could be someone else's item.
-                    let arrived: Vec<_> = std::fs::read_dir(&trash_dir)
-                        .ok()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e.ok().map(|e| e.path()))
-                        .filter(|p| {
-                            !before_trash.contains(p)
-                                && p.file_name().is_some_and(|n| {
-                                    copy.file_name().is_some_and(|cn| {
-                                        n.to_string_lossy()
-                                            .ends_with(&cn.to_string_lossy().to_string())
-                                    })
-                                })
-                        })
-                        .collect();
-                    if let Some(moved) = arrived.iter().find(|p| holds_reviewed(p)) {
-                        // Finish settlement instead of rolling back the
-                        // reviewed merge, and report the step that failed.
-                        return Ok(RetireOutcome::TrashedWithWarning(
-                            moved.clone(),
-                            err.to_string(),
-                        ));
-                    }
-                    if let [moved] = arrived.as_slice() {
-                        // A newer version was moved: put it back and roll back.
-                        return settle_moved(moved.clone(), Some(err.to_string()));
-                    }
-                    Err(err)
-                }
+                // The copy reached Trash before a later step failed. Settle
+                // the exact item that was moved, never a guess by name.
+                Err(err) => match err.downcast_ref::<project::TrashedTo>() {
+                    Some(moved) => settle_moved(moved.target.clone(), Some(format!("{err:#}"))),
+                    None => Err(err),
+                },
             }
         })();
 
@@ -536,6 +501,20 @@ impl App {
                             );
                         }
                     }
+                }
+                if automatic
+                    && let (Ok(scene_now), Ok(copy_now)) = (
+                        std::fs::read_to_string(&original),
+                        std::fs::read_to_string(&copy),
+                    )
+                {
+                    // Trying the same merge on every tick would keep another
+                    // copy of it each time.
+                    self.held_merges.push((
+                        copy.clone(),
+                        grimoire_core::sync::Fingerprint::of(&scene_now),
+                        grimoire_core::sync::Fingerprint::of(&copy_now),
+                    ));
                 }
                 return;
             }

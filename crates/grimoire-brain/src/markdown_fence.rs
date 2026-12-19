@@ -53,6 +53,8 @@ pub(crate) fn unclosed_fence(body: &str) -> Option<String> {
 /// whatever is written after `body` lands inside the block. Blocks that end at
 /// a blank line need nothing, and neither do blocks in a quote or list item.
 pub(crate) fn unclosed_html(body: &str) -> Option<String> {
+    let normalized = trailing_tabs_as_spaces(body);
+    let body = normalized.as_str();
     let mut containers = 0usize;
     let mut open = None;
     for (event, range) in Parser::new_ext(body, Options::empty()).into_offset_iter() {
@@ -75,18 +77,20 @@ pub(crate) fn unclosed_html(body: &str) -> Option<String> {
 fn html_block_end(block: &str) -> Option<String> {
     let start = block.trim_start_matches(' ');
     let lower = start.to_ascii_lowercase();
-    let marker = |open: usize, end: &str| (!lower[open..].contains(end)).then(|| end.to_owned());
+    // The end may overlap the opening (`<!-->`, `<!--->`, `<?>`), so look in
+    // the whole block. No opening below contains its own end.
+    let marker = |end: &str| (!lower.contains(end)).then(|| end.to_owned());
     if lower.starts_with("<!--") {
-        return marker(4, "-->");
+        return marker("-->");
     }
     if lower.starts_with("<?") {
-        return marker(2, "?>");
+        return marker("?>");
     }
     if lower.starts_with("<![cdata[") {
-        return marker(9, "]]>");
+        return marker("]]>");
     }
     if lower.starts_with("<!") && lower.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic) {
-        return marker(2, ">");
+        return marker(">");
     }
     for tag in ["pre", "script", "style", "textarea"] {
         let open = format!("<{tag}");
@@ -94,7 +98,7 @@ fn html_block_end(block: &str) -> Option<String> {
         if lower.starts_with(&open)
             && follows.is_none_or(|b| matches!(b, b'>' | b' ' | b'\t' | b'\n' | b'\r'))
         {
-            return marker(open.len(), &format!("</{tag}>"));
+            return marker(&format!("</{tag}>"));
         }
     }
     None
@@ -248,6 +252,22 @@ mod tests {
         assert_eq!(unclosed_html("<div>\nblock"), None);
         assert_eq!(unclosed_html("> <!--\n> quoted"), None);
         assert_eq!(unclosed_html("Plain text."), None);
+    }
+
+    #[test]
+    fn cr264_4985956282_a_tab_after_a_closing_fence_still_lets_html_count() {
+        assert_eq!(
+            unclosed_html("```\na\n```\t\n<!--\nhidden").as_deref(),
+            Some("-->")
+        );
+    }
+
+    #[test]
+    fn cr264_4985956286_a_block_whose_end_overlaps_its_opening_is_closed() {
+        assert_eq!(unclosed_html("<!-->\n"), None);
+        assert_eq!(unclosed_html("<!--->\n"), None);
+        assert_eq!(unclosed_html("<?>\n"), None);
+        assert_eq!(unclosed_html("Root\n\n<?php\nx").as_deref(), Some("?>"));
     }
 
     #[test]

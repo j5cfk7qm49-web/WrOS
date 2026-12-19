@@ -4526,9 +4526,15 @@ fn merge_preserves_both_inputs_through_undo() {
     fs::remove_file(&kept_merge).unwrap();
 
     fs::remove_file(&trash_path).unwrap();
+    // The same versions aren't merged automatically again; settling the copy
+    // by hand still works.
     auto_d
         .app
         .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), false);
     assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
     assert!(!auto_copy.exists() && in_trash(&auto_root, "Second drive."));
     assert!(auto_d.app.deck.shell.backup.sync.pending.is_empty());
@@ -4544,6 +4550,78 @@ fn merge_preserves_both_inputs_through_undo() {
     ));
     auto_d.key(KeyCode::Char('1'));
     assert!(auto_d.app.msg.contains("Practice result:"));
+}
+
+#[test]
+fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
+    let root = book("merge-auto-held", true);
+    let scene = first_scene(&root);
+    let base = "First.\n\nSecond.\n";
+    let mine = "First local.\n\nSecond.\n";
+    let theirs = "First.\n\nSecond drive.\n";
+    let merged = "First local.\n\nSecond drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+    let trash_path = root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: scene
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: copy
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(base_path.to_string_lossy().into_owned()),
+        });
+    let kept = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path != &scene && fs::read_to_string(path).ok().as_deref() == Some(merged)
+            })
+            .count()
+    };
+    let dir = scene.parent().unwrap().to_path_buf();
+    d.app.tick_sync();
+    if fs::read_to_string(&scene).unwrap() != mine {
+        return; // no atomic exchange here: the merge stays in the scene
+    }
+    assert_eq!(kept(&dir), 1, "{}", d.app.msg);
+    for _ in 0..3 {
+        d.app.tick_sync();
+    }
+    assert_eq!(
+        kept(&dir),
+        1,
+        "the same merge isn't tried again on every tick"
+    );
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    // A change to the scene lets the merge be tried again.
+    d.app.msg.clear();
+    fs::write(&scene, "First local, again.\n\nSecond.\n").unwrap();
+    d.app.tick_sync();
+    assert!(
+        d.app.msg.contains("Scene One"),
+        "the changed scene is looked at again: {}",
+        d.app.msg
+    );
 }
 
 // ---- files a sync client hasn't delivered -----------------------------------
@@ -16812,6 +16890,47 @@ fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
     );
     let s = d.app.productivity.sprint.as_ref().unwrap();
     assert_eq!(s.status, SprintStatus::Completed, "{s:?}");
+}
+#[test]
+fn cr264_4985956295_a_timed_sprint_pauses_and_stops_while_history_is_incomplete() {
+    let mut d = metric_writer("cr264-timed-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 0, "5");
+    d.key(KeyCode::Esc);
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.effective_paused(),
+        "a timer pauses right away: {}",
+        d.app.msg
+    );
+    d.key(KeyCode::Char('x'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(
+        s.status,
+        grimoire_core::productivity::SprintStatus::Stopped,
+        "{}",
+        d.app.msg
+    );
 }
 #[test]
 fn r264f3_progress_help_gives_commands_a_writer_can_run() {

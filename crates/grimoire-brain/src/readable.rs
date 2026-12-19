@@ -271,10 +271,21 @@ fn export(
             dir.remove_file(&file_name)?;
             ensure_dir_unchanged(&dir, directory)?;
         }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_ACK.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
         db.prepare_cached("DELETE FROM readable_pending WHERE page=?1 AND stamp=?2")?
             .execute(params![page, stamp])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs once just before a page's pending job is acknowledged.
+    static BEFORE_ACK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn stamp_text(stamp: &[u8]) -> String {
@@ -1141,5 +1152,70 @@ mod cr264h_dir_tests {
             ensure_dir_unchanged(&opened, &dir_path).is_err(),
             "moved directory must fail identity check so pending job is not acknowledged"
         );
+
+        // 4. The directory moves after the last check, just before the ack.
+        // The next wake still rebuilds every root page in the replacement.
+        drop(opened);
+        let second_id = NodeId::Note(crate::model::OpId {
+            clock: 2,
+            device: 1,
+        });
+        let second_key = serde_json::to_string(&second_id).expect("json");
+        let db = Connection::open(&db_path).expect("open db");
+        db.execute(
+            "INSERT INTO live_notes VALUES (?1, ?2)",
+            params![&second_key, "Second\nMore text"],
+        )
+        .expect("note");
+        db.execute(
+            "INSERT INTO live_outline VALUES ('', ?1, 1)",
+            params![&second_key],
+        )
+        .expect("outline");
+        db.execute(
+            "INSERT INTO readable_pending VALUES (?1, ?2)",
+            params![&second_key, &stamp],
+        )
+        .expect("pending");
+        drop(db);
+        let mut last_dir = None;
+        export(&db_path, &dir_path, &stop, true, &mut last_dir).expect("export before move");
+        let raced = dir_path.clone();
+        let moved3 = tmp.path().join("readable-moved-3");
+        let db = Connection::open(&db_path).expect("open db");
+        db.execute(
+            "INSERT INTO readable_pending VALUES (?1, ?2)",
+            params![&second_key, &stamp],
+        )
+        .expect("pending again");
+        drop(db);
+        BEFORE_ACK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::rename(&raced, &moved3).expect("rename 3");
+                fs::create_dir(&raced).expect("recreate 3");
+            }));
+        });
+        let _ = export(&db_path, &dir_path, &stop, false, &mut last_dir);
+        assert!(
+            BEFORE_ACK.with(|hook| hook.borrow().is_none()),
+            "the move ran"
+        );
+        export(&db_path, &dir_path, &stop, false, &mut last_dir).expect("next wake");
+        let second_name = format!("{}.md", second_id.external_id());
+        assert!(
+            dir_path.join(&expected_name).is_file(),
+            "an earlier page is rebuilt in the replacement"
+        );
+        assert!(
+            dir_path.join(&second_name).is_file(),
+            "the page acknowledged after the move is rebuilt too"
+        );
+        let db = Connection::open(&db_path).expect("open db");
+        let left: i64 = db
+            .query_row("SELECT COUNT(*) FROM readable_pending", [], |row| {
+                row.get(0)
+            })
+            .expect("count");
+        assert_eq!(left, 0, "nothing is left waiting");
     }
 }
