@@ -222,8 +222,11 @@ picked was replaced, the hint line shows what you can do. When it offers
 **B Rebuild cards**, pick a fresh version (`1`-`9`) or press `b` to save your
 draft and rebuild the cards from it (if you're still editing, press `Esc`
 first). If every saved version has no cards, the item stays card-free.
-Otherwise press `e` and save your draft as usual, after adding text if it's
-blank.
+If the hint doesn't
+offer `b`, press `e` and save your draft as usual. If Study kept your
+unchanged blank draft when a no-cards version was replaced, `b` can
+save it. If Study refuses a blank draft, add text or pick a fresh
+version.
 
 | Key | Does |
 |---|---|
