@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="9470bae05a06d00e38f7e8b85981274782ff8e14e87a82eaed44d11176104c9a">
+<meta name="source-sha256" content="47be318651d8f77b679e8b362592e007888858d2e8a732550cb1ab88bee4ac44">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -143,7 +143,9 @@
 <p>only when the page is taller than the pane (otherwise they turn pages), Up,</p>
 <p>Down, Home, End and the scroll wheel pan, and [ and ] always turn pages. Drag with the</p>
 <p>pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,</p>
-<p>and Esc to clear a selection before leaving the PDF.</p>
+<p>and Esc to clear a selection before leaving the PDF. While you select, Home</p>
+<p>and End move the caret along its row instead. End stops just after the</p>
+<p>row&#x27;s last letter, and Home then goes back to the start of that same row.</p>
 <p>Press Ctrl-F for **Find in book…** and Enter to search or open a result.</p>
 <p>With no selection, n and Shift-N step through results. Press h to save a</p>
 <p>highlight, a to add a Brain note, q to quote or c to cite a page. With no</p>
@@ -202,9 +204,16 @@
 <p>keeps its cards (including a blank no-cards version, which you can save</p>
 <p>directly), and puts back the note text they were made from. If newer</p>
 <p>versions arrive before you save, Study reloads the list while keeping your</p>
-<p>draft (<kbd>e</kbd> to edit) and any unchanged no-cards pick. If an earlier version pick</p>
-<p>was superseded, <kbd>e</kbd> then <kbd>Enter</kbd> refuses to save it; pick a fresh version</p>
-<p>(<kbd>1</kbd>-<kbd>9</kbd>), or press <kbd>Esc</kbd>, then <kbd>b</kbd> to save your draft and rebuild cards.</p>
+<p>draft (<kbd>e</kbd> to edit) and any unchanged no-cards pick. If the version you</p>
+<p>picked was replaced, the hint line shows what you can do. When it offers</p>
+<p>**B Rebuild cards**, pick a fresh version (<kbd>1</kbd>-<kbd>9</kbd>) or press <kbd>b</kbd> to save your</p>
+<p>draft and rebuild the cards from it (if you&#x27;re still editing, press <kbd>Esc</kbd></p>
+<p>first). If every saved version has no cards, the item stays card-free.</p>
+<p>If the hint doesn&#x27;t</p>
+<p>offer <kbd>b</kbd>, press <kbd>e</kbd> and save your draft as usual. If Study kept your</p>
+<p>unchanged blank draft when a no-cards version was replaced, <kbd>b</kbd> can</p>
+<p>save it. If Study refuses a blank draft, add text or pick a fresh</p>
+<p>version.</p>
 <table>
 <tr><td>Key</td><td>Does</td></tr>
 <tr><td><kbd>Enter</kbd> or <kbd>Space</kbd></td><td>reveal the answer; during conflict editing, Enter (or Ctrl-S) saves the resolution</td></tr>

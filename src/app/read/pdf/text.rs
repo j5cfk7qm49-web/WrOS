@@ -649,11 +649,13 @@ pub(super) fn render_page_lines(
                 sel_style
             } else if hit_range.is_some_and(|(lo, hi)| idx >= lo && idx < hi) {
                 hit_style
+            } else if full_width_trailing_caret && idx + 1 == line.end {
+                // End on a full-width row has nowhere else to draw, so it
+                // wins over a saved highlight on that last cell.
+                caret_style
             } else if marks.iter().any(|&(a, b)| idx >= a && idx < b) {
                 base.fg(theme.accent)
-            } else if (caret_pos == Some(idx) && caret_row == Some(row))
-                || (full_width_trailing_caret && idx + 1 == line.end)
-            {
+            } else if caret_pos == Some(idx) && caret_row == Some(row) {
                 caret_style
             } else {
                 base
@@ -1168,6 +1170,69 @@ mod tests {
         assert!(
             has_visible_caret,
             "End on a full-width final row must render a visible caret cell inside the 5-col viewport"
+        );
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn cr261_4967620995_end_caret_on_full_width_row_shows_over_a_saved_highlight() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "a abcde"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: u32::try_from(i).unwrap(),
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(5);
+        assert_eq!(page.wrapped_lines().len(), 2);
+
+        // Move to End on the full-width final row ("abcde" at width 5).
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        // Render into a 5x2 TestBackend and verify a REVERSED caret cell is visible inside 0..5.
+        let theme = crate::theme::default_theme();
+        // A saved highlight covers the whole page, the full-width row included.
+        let marks = [(0, page.fitted.units.len())];
+        let lines = render_page_lines(&page, Some(&sel), None, &marks, &theme);
+        let backend = ratatui::backend::TestBackend::new(5, 2);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(ratatui::widgets::Paragraph::new(lines), f.area());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let has_visible_caret =
+            (0..5u16).any(|x| buf[(x, 1)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            has_visible_caret,
+            "End on a full-width row under a saved highlight must still show its caret"
         );
     }
 
