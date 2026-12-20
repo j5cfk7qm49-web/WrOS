@@ -17027,13 +17027,19 @@ fn check_failed_settlement(other_saved: bool) {
                         .sprint
                         .as_mut()
                         .unwrap()
-                        .settle_held(Reading::Complete(0), false)
+                        .settle_held(Reading::Complete(19), false)
                 );
                 Ok(())
             })
             .unwrap();
         d.app.reload_productivity();
         assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().segment_start,
+            Some(19)
+        );
+        #[cfg(unix)]
+        fs::File::open(&d.root).unwrap().try_lock().unwrap();
     } else {
         fs::write(&file, saved).unwrap();
         assert!(d.app.checkpoint_productivity(true));
@@ -17062,6 +17068,12 @@ fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
     .unwrap();
     let path = d.root.join(".grimoire/writingdeck/productivity.json");
     let valid = fs::read(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
     fs::write(&path, b"invalid").unwrap();
     d.app.paste("paused ");
     assert!(!d.app.checkpoint_productivity(true));
@@ -17247,6 +17259,19 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
     }
     assert_eq!(d.app.productivity.ledger.pending_count(), 1);
     if !paused && !fail_settings {
+        // An unavailable marker must not let more groups reach the
+        // ledger behind the saved exact count.
+        let settings = d.root.join(".grimoire/writingdeck/productivity.json");
+        let original = fs::read(&settings).unwrap();
+        let mut changed = original.clone();
+        changed.push(b' ');
+        fs::write(&settings, changed).unwrap();
+        fs::remove_file(&blocked).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+        assert!(!blocked.exists());
+        fs::write(&blocked, br#"{"version":999}"#).unwrap();
+        fs::write(settings, original).unwrap();
         // The blocked part is now first. A zero-group retry must put
         // back the exact saved gain before we simulate force quit.
         assert!(!d.app.checkpoint_productivity(true));

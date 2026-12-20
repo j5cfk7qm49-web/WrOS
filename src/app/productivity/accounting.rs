@@ -261,6 +261,14 @@ impl App {
             // settings are stale or unwritable. Report the failed checkpoint.
             match result {
                 Ok(()) => marker_saved = true,
+                Err(e) if saved_pending => {
+                    // The last saved interval would otherwise look exact
+                    // despite omitting these new groups on restart.
+                    self.productivity.warning = format!(
+                        "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
+                    );
+                    return false;
+                }
                 Err(e) => {
                     marker_error = Some(format!(
                         "Sprint checkpoint not recorded: {e:#}; r reload/retry"
@@ -498,8 +506,15 @@ impl App {
                             current.id == old.id
                                 && current.anchor_ms.is_none()
                                 && !current.held_unsettled
+                                && s.value.sprint.as_ref().is_some_and(|saved| {
+                                    // A paused sprint takes a fresh baseline on resume.
+                                    // Other windows may have advanced lifetime totals.
+                                    let mut settled = current.clone();
+                                    settled.segment_start = saved.segment_start;
+                                    &settled == saved
+                                })
                         })
-                }) && self.productivity.sprint == s.value.sprint;
+                });
                 if incoming != before && !same_settlement && (live != before || pending_sprint_work)
                 {
                     self.productivity.warning="Conflicting external and uncheckpointed local sprint states; both originals retained, no automatic merge/overwrite".into();
@@ -511,15 +526,7 @@ impl App {
                 }
                 self.productivity.config = s.value.clone();
                 self.productivity.store = Some(s);
-                if !self
-                    .productivity
-                    .config
-                    .sprint
-                    .as_ref()
-                    .is_some_and(|s| s.held_unsettled)
-                {
-                    self.productivity.following_sprint = false;
-                }
+                self.productivity.release_settled_sprint();
             }
             Err(e) => {
                 self.productivity.warning =

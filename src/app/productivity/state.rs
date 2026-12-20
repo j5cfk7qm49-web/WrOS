@@ -137,6 +137,8 @@ impl Productivity {
         {
             return Ok(());
         }
+        // Only contention on this attempt authorizes independent writes.
+        let followed = std::mem::take(&mut self.following_sprint);
         if let Err(e) = self.claim_pending() {
             if matches!(
                 e.downcast_ref::<std::fs::TryLockError>(),
@@ -151,17 +153,14 @@ impl Productivity {
         // this window never observed contention. Never replace local work.
         if self.unchanged_recovery() {
             let store = model::Settings::load(root).inspect_err(|_| self.sprint_owner = None)?;
-            if self.following_sprint || store.value != self.config {
+            if followed || store.value != self.config {
                 self.config = store.value.clone();
                 self.sprint = self.config.sprint.clone();
                 self.store = Some(store);
             }
             self.ledger.reload();
-            if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {
-                self.sprint_owner = None;
-            }
+            self.release_settled_sprint();
         }
-        self.following_sprint = false;
         Ok(())
     }
 
@@ -212,10 +211,20 @@ impl Productivity {
         self.following_sprint = false;
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
-        if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {
-            self.sprint_owner = None;
-        }
+        self.release_settled_sprint();
         Ok(result)
+    }
+
+    pub(super) fn release_settled_sprint(&mut self) {
+        if !self
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled)
+        {
+            self.sprint_owner = None;
+            self.following_sprint = false;
+        }
     }
     pub(super) fn record(&mut self, source: Source, mutation: Mutation) {
         if !self.tracking() {
