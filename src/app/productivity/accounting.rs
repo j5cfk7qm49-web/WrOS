@@ -239,6 +239,20 @@ impl App {
         if let Err(e) = flushed {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
+            // A force quit can skip the next checkpoint. Save the local
+            // gain for the published prefix without crediting pending edits.
+            if self.productivity.ledger.known.len() > first
+                && self
+                    .productivity
+                    .sprint
+                    .as_ref()
+                    .is_some_and(|s| s.held_unsettled)
+                && let Err(error) = self.productivity.update(|_| Ok(()))
+            {
+                self.productivity
+                    .warning
+                    .push_str(&format!("; sprint checkpoint not recorded: {error:#}"));
+            }
             // A recovery that failed inside the save marks history incomplete;
             // show that now instead of the last complete totals, on an open
             // Edits page too.

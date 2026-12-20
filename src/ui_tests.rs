@@ -17011,23 +17011,42 @@ fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved()
 
 #[test]
 fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
+    check_partial_sprint_flush(true);
+}
+
+#[test]
+fn running_sprint_recovers_only_the_published_prefix_after_force_quit() {
+    check_partial_sprint_flush(false);
+}
+
+fn check_partial_sprint_flush(paused: bool) {
     use grimoire_core::accounting::{Mode, Role, Source};
     use grimoire_core::measure::{Counts, Mutation, Origin};
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
-    let mut d = metric_writer("sprint-partial-flush", 100, 30);
+    let mut d = metric_writer(
+        if paused {
+            "sprint-partial-flush"
+        } else {
+            "running-partial-flush"
+        },
+        100,
+        30,
+    );
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
     let p = &mut d.app.productivity;
     let at = p.clock.now();
-    p.update(|settings| {
-        let sprint = settings.sprint.as_mut().unwrap();
-        sprint.advance_reading(&at, Reading::Held);
-        sprint.anchor_ms = None;
-        Ok(())
-    })
-    .unwrap();
-    p.ledger.complete = false;
+    if paused {
+        p.update(|settings| {
+            let sprint = settings.sprint.as_mut().unwrap();
+            sprint.advance_reading(&at, Reading::Held);
+            sprint.anchor_ms = None;
+            Ok(())
+        })
+        .unwrap();
+        p.ledger.complete = false;
+    }
     for i in 0..129 {
         p.ledger
             .observe(
@@ -17062,9 +17081,14 @@ fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
     let ledger = grimoire_core::accounting::Ledger::load(&d.root);
     assert!(ledger.complete && ledger.known.len() == 128);
     let mut sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
-    assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    if paused {
+        assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    } else {
+        assert!(sprint.held_unsettled);
+        assert!(sprint.settle_held(Reading::Complete(128), false));
+    }
     assert!(!sprint.settle_held(Reading::Complete(128), false));
-    assert_eq!(sprint.progress, 0);
+    assert_eq!(sprint.progress, if paused { 0 } else { 128 });
 }
 
 #[test]
