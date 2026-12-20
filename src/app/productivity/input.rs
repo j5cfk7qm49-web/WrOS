@@ -333,7 +333,10 @@ impl App {
                     }
                     Key::Char('b') => {
                         self.productivity_number(
-                            Input::Sprint(SprintKind::Break),
+                            Input::Sprint(
+                                SprintKind::Break,
+                                self.productivity.sprint.as_ref().map(|s| s.id),
+                            ),
                             page,
                             "5".into(),
                         );
@@ -418,7 +421,7 @@ impl App {
                     if key == Key::Enter || key == Key::Char(' ') {
                         let (kind, _, value) = SPRINTS[sel.min(SPRINTS.len() - 1)];
                         self.productivity_number(
-                            Input::Sprint(kind),
+                            Input::Sprint(kind, self.productivity.sprint.as_ref().map(|s| s.id)),
                             Page::Sprints,
                             value.to_string(),
                         );
@@ -665,7 +668,12 @@ impl App {
                             })?;
                             self.productivity.activity.pause();
                         }
-                        Input::Sprint(kind) => {
+                        Input::Sprint(kind, selected) => {
+                            if self.productivity.sprint.as_ref().map(|s| s.id) != selected {
+                                bail!(
+                                    "The sprint changed in another window. Reopen the prompt for the current sprint."
+                                );
+                            }
                             self.checkpoint_sprint_action()?;
                             let n: u64 = text.parse().context("enter a positive sprint target")?;
                             if n == 0

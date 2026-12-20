@@ -17029,6 +17029,11 @@ fn check_failed_settlement(other_saved: bool) {
                         .unwrap()
                         .settle_held(Reading::Complete(19), false)
                 );
+                settings
+                    .sprint
+                    .as_mut()
+                    .unwrap()
+                    .stop_reading(&at, Reading::Complete(19));
                 Ok(())
             })
             .unwrap();
@@ -17037,6 +17042,10 @@ fn check_failed_settlement(other_saved: bool) {
         assert_eq!(
             d.app.productivity.sprint.as_ref().unwrap().segment_start,
             Some(19)
+        );
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().status,
+            grimoire_core::productivity::SprintStatus::Stopped
         );
         #[cfg(unix)]
         fs::File::open(&d.root).unwrap().try_lock().unwrap();
@@ -17125,8 +17134,25 @@ fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
 
 #[test]
 fn stop_cannot_target_a_successor_adopted_during_the_command() {
+    check_sprint_successor(false);
+}
+
+#[test]
+fn a_break_prompt_cannot_target_a_successor_adopted_before_submission() {
+    check_sprint_successor(true);
+}
+
+fn check_sprint_successor(prompt: bool) {
     use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
-    let mut d = metric_writer("sprint-successor", 100, 30);
+    let mut d = metric_writer(
+        if prompt {
+            "break-successor"
+        } else {
+            "sprint-successor"
+        },
+        100,
+        30,
+    );
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
@@ -17150,6 +17176,9 @@ fn stop_cannot_target_a_successor_adopted_during_the_command() {
         })
         .unwrap();
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    if prompt {
+        d.key(KeyCode::Char('b'));
+    }
     let successor = store
         .update(|settings| {
             let id = settings.allocate()?;
@@ -17157,7 +17186,12 @@ fn stop_cannot_target_a_successor_adopted_during_the_command() {
             Ok(id)
         })
         .unwrap();
-    d.key(KeyCode::Char('x'));
+    if prompt {
+        assert!(d.app.checkpoint_productivity(true));
+        metric_field(&mut d, "1");
+    } else {
+        d.key(KeyCode::Char('x'));
+    }
     assert!(
         d.app.msg.contains("changed in another window"),
         "{}",
@@ -17165,6 +17199,7 @@ fn stop_cannot_target_a_successor_adopted_during_the_command() {
     );
     let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
     assert_eq!(sprint.id, successor);
+    assert!(sprint.break_timer.is_none());
     assert_eq!(
         sprint.status,
         grimoire_core::productivity::SprintStatus::Running

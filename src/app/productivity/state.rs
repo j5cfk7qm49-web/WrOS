@@ -29,13 +29,14 @@ pub enum Input {
     ScheduleEnd,
     ScheduleTarget,
     Idle,
-    Sprint(SprintKind),
+    Sprint(SprintKind, Option<u64>),
 }
 pub struct Productivity {
     #[cfg(unix)]
     project_root: std::path::PathBuf,
     sprint_owner: Option<std::fs::File>,
     pub(super) following_sprint: bool,
+    pub(super) unsaved_settlement: Option<Sprint>,
     #[cfg(test)]
     pub(crate) after_sprint_flush: Option<Box<dyn FnOnce() + Send>>,
     pub(super) render_fit: std::cell::Cell<(usize, usize)>,
@@ -90,6 +91,7 @@ impl Productivity {
             project_root: root.to_owned(),
             sprint_owner: None,
             following_sprint: false,
+            unsaved_settlement: None,
             #[cfg(test)]
             after_sprint_flush: None,
             render_fit: std::cell::Cell::new((0, 0)),
@@ -209,6 +211,7 @@ impl Productivity {
         self.following_sprint = false;
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
+        self.unsaved_settlement = None;
         self.release_settled_sprint();
         Ok(result)
     }

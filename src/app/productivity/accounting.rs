@@ -344,12 +344,14 @@ impl App {
             s.advance_reading(&now, reading);
             // A sprint saved while history was catching up counts those
             // words once a complete reading comes back after a restart.
-            if s.settle_held(reading, false)
-                && s.status == SprintStatus::Completed
-                && s.break_timer.is_some()
-            {
-                // Earlier checkpoints could contain a break over pending work.
-                let _ = s.skip_break(&now);
+            if s.settle_held(reading, false) {
+                if s.status == SprintStatus::Completed && s.break_timer.is_some() {
+                    // Earlier checkpoints could contain a break over pending work.
+                    let _ = s.skip_break(&now);
+                }
+                // A failed automatic checkpoint is derived from the shared
+                // snapshot. Remember it separately from subsequent user work.
+                self.productivity.unsaved_settlement = Some(s.clone());
             }
         }
         if self.productivity.store.is_some() {
@@ -500,28 +502,31 @@ impl App {
                     && self.productivity.sprint.is_some()
                     && (self.productivity.ledger.pending_count() > 0
                         || self.productivity.unrecorded != Counts::default());
-                let same_settlement = self.productivity.config.sprint.as_ref().is_some_and(|old| {
-                    old.held_unsettled
-                        && self.productivity.sprint.as_ref().is_some_and(|current| {
-                            current.id == old.id
-                                && current.anchor_ms.is_none()
-                                && !current.held_unsettled
-                                && s.value.sprint.as_ref().is_some_and(|saved| {
-                                    // A paused sprint takes a fresh baseline on resume.
-                                    // Other windows may have advanced lifetime totals.
-                                    let mut settled = current.clone();
-                                    settled.segment_start = saved.segment_start;
-                                    &settled == saved
-                                })
-                        })
-                });
-                if incoming != before && !same_settlement && (live != before || pending_sprint_work)
+                // A second window may have settled, resumed, or finished
+                // the sprint. Its progress can legitimately change. Only a
+                // pristine automatic result can yield to that saved state.
+                let recovered_elsewhere = self
+                    .productivity
+                    .unsaved_settlement
+                    .as_ref()
+                    .is_some_and(|auto| {
+                        self.productivity.sprint.as_ref() == Some(auto)
+                            && s.value
+                                .sprint
+                                .iter()
+                                .chain(&s.value.sprint_history)
+                                .any(|saved| saved.id == auto.id && saved.kind == auto.kind)
+                    });
+                if incoming != before
+                    && !recovered_elsewhere
+                    && (live != before || pending_sprint_work)
                 {
                     self.productivity.warning="Conflicting external and uncheckpointed local sprint states; both originals retained, no automatic merge/overwrite".into();
                     self.msg = self.productivity.warning.clone();
                     return;
                 }
                 if incoming != before {
+                    self.productivity.unsaved_settlement = None;
                     self.productivity.sprint = s.value.sprint.clone();
                 }
                 self.productivity.config = s.value.clone();
