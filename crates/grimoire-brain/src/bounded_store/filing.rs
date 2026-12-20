@@ -6,7 +6,9 @@ use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{
+    DirBuilderExt, DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+};
 use std::path::Path;
 
 use grimoire_core::epub_names::{self, AuthorName, collision_key};
@@ -1562,6 +1564,7 @@ fn verify_backup(
 std::thread_local! {
     static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static AFTER_PRIVATE_RENAME: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_FINAL_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_LINK_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -1723,8 +1726,93 @@ fn settle_media_detach(
     Ok(())
 }
 
-// Claim the checked name again after potentially slow hashing. The final
-// slot is exact and recoverable from the intent without scanning siblings.
+// Each intent identifies one directory. Its single, fresh leaf is never
+// used as a public or restore path. No recursive deletion or prefix scan.
+fn finish_cleanup(folder: &Directory<'_>, stage: &Directory<'_>, slot: &str) -> io::Result<()> {
+    stage.file.sync_all()?;
+    folder.file.sync_all()?;
+    let path = folder.fd_path().join(slot);
+    let current = fs::symlink_metadata(&path)?;
+    let owned = stage.file.metadata()?;
+    if !current.is_dir() || current.dev() != owned.dev() || current.ino() != owned.ino() {
+        return Err(io::Error::other("Library cleanup directory changed"));
+    }
+    fs::remove_dir(path)?;
+    folder.file.sync_all()
+}
+
+fn recover_cleanup(
+    folder: &Directory<'_>,
+    private: &str,
+    target: &str,
+    preserve: &impl Fn(&str, bool) -> Result<()>,
+) -> Result<()> {
+    let slot = format!("{private}.cleanup");
+    let stage = match folder.child(OsStr::new(&slot), false) {
+        Ok(stage) => stage,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut entries = fs::read_dir(stage.fd_path())?;
+    if let Some(entry) = entries.next().transpose()? {
+        let leaf = entry.file_name().into_string().map_err(|_| OCCUPIED)?;
+        if entries.next().is_some()
+            || leaf.len() != 32
+            || !leaf.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(OCCUPIED.into());
+        }
+        // Replay checks the contents again, never unlink a recovered name.
+        match stage.rename_unsynced(&leaf, folder, target) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                preserve(target, true)?;
+                stage.rename_unsynced(&leaf, folder, target)?;
+            }
+            result => result?,
+        }
+    }
+    finish_cleanup(folder, &stage, &slot)?;
+    Ok(())
+}
+
+pub(super) fn retire_detach(
+    folder: &Directory<'_>,
+    private: &str,
+    device: u64,
+    number: u64,
+    require_other: bool,
+) -> io::Result<bool> {
+    let mut random = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let leaf = format!("{:032x}", u128::from_ne_bytes(random));
+    let slot = format!("{private}.cleanup");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(folder.fd_path().join(&slot))?;
+    let stage = folder.child(OsStr::new(&slot), false)?;
+    folder.file.sync_all()?;
+    let path = stage.fd_path().join(&leaf);
+    folder.rename_unsynced(private, &stage, &leaf)?;
+    #[cfg(test)]
+    run_test_hook(&AFTER_PRIVATE_RENAME);
+    // Linux lacks inode-conditional unlink. Only this fresh leaf in a
+    // descriptor-pinned private directory is ever unlinked. A restore may
+    // replace any predictable path without redirecting this operation.
+    let moved = fs::symlink_metadata(&path)?;
+    let ours = moved.is_file()
+        && moved.dev() == device
+        && moved.ino() == number
+        && (!require_other || moved.nlink() > 1);
+    if ours {
+        fs::remove_file(path)?;
+    } else {
+        stage.rename_unsynced(&leaf, folder, private)?;
+    }
+    finish_cleanup(folder, &stage, &slot)?;
+    Ok(ours)
+}
+
+// Old intents may already have an entry under the former .unlink name.
 pub(super) fn clean_detach(
     folder: &Directory<'_>,
     private: &str,
@@ -1734,6 +1822,7 @@ pub(super) fn clean_detach(
     preserve: impl Fn(&str, bool) -> Result<()>,
 ) -> Result<()> {
     let final_name = format!("{private}.unlink");
+    recover_cleanup(folder, private, &final_name, &preserve)?;
     match folder.rename_unsynced(&final_name, folder, private) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -1771,16 +1860,8 @@ pub(super) fn clean_detach(
             .transpose()?
             .as_ref()
             .is_some_and(matches);
-        let path = folder.fd_path().join(&final_name);
-        folder.rename_unsynced(private, folder, &final_name)?;
-        // Linux has no inode-conditional unlink. A writer targeting the
-        // exact recovery slot can still race this last stat. Keep all other
-        // I/O before the rename and preserve anything that fails the check.
-        let moved = fs::symlink_metadata(&path)?;
-        if verified && matches(&moved) && (meta.nlink() == 1 || moved.nlink() > 1) {
-            fs::remove_file(path)?;
-        } else {
-            preserve(&final_name, true)?;
+        if !verified || !retire_detach(folder, private, device, number, meta.nlink() > 1)? {
+            preserve(private, true)?;
         }
     }
     folder.file.sync_all()?;
@@ -1997,6 +2078,14 @@ mod tests {
             }],
             moves: Vec::new(),
         };
+        let stage = public.with_file_name(format!("{private}.cleanup"));
+        fs::create_dir(&stage).unwrap();
+        fs::hard_link(&backup, stage.join("0123456789abcdef0123456789abcdef")).unwrap();
+        write_intent(&root, &intent).unwrap();
+        brain.reconcile_media(&root, &intent).unwrap();
+        assert!(!stage.exists() && public.exists());
+        assert_eq!(fs::metadata(&backup).unwrap().nlink(), 3);
+
         for slot in [private.clone(), format!("{private}.unlink")] {
             let path = public.with_file_name(slot);
             fs::hard_link(&backup, &path).unwrap();
@@ -3772,6 +3861,29 @@ mod tests {
             .unwrap(),
             b"outside replacement"
         );
+    }
+
+    #[test]
+    fn final_cleanup_never_unlinks_a_replacement_at_either_predictable_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = Directory::open(temp.path()).unwrap();
+        let private = temp.path().join("detached");
+        let old_slot = temp.path().join("detached.unlink");
+        fs::write(&private, b"original").unwrap();
+        let file = File::open(&private).unwrap();
+        let inode = Inode::of(&file).unwrap();
+        let (replacement, other) = (private.clone(), old_slot.clone());
+        AFTER_PRIVATE_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(replacement, b"outside").unwrap();
+                fs::write(other, b"restored").unwrap();
+            }));
+        });
+        assert!(retire_detach(&folder, "detached", inode.device, inode.number, false).unwrap());
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        assert_eq!(fs::read(private).unwrap(), b"outside");
+        assert_eq!(fs::read(old_slot).unwrap(), b"restored");
+        assert!(!temp.path().join("detached.cleanup").exists());
     }
 
     #[test]
