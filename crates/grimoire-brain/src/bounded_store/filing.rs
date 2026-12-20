@@ -1065,7 +1065,11 @@ impl PagedBrain {
     }
 }
 
-fn rehydrate_unlinked_source(root: &Directory<'_>, source: &File, media: &Media) -> Result<File> {
+pub(super) fn rehydrate_unlinked_source(
+    root: &Directory<'_>,
+    source: &File,
+    media: &Media,
+) -> Result<File> {
     crate::library::epub::ensure_space(&root.file, media.size)?;
     let mut stage = OpenOptions::new()
         .read(true)
