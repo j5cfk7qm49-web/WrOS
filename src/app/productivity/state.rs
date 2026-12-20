@@ -35,6 +35,7 @@ pub struct Productivity {
     #[cfg(unix)]
     project_root: std::path::PathBuf,
     sprint_owner: Option<std::fs::File>,
+    pub(super) following_sprint: bool,
     #[cfg(test)]
     pub(crate) after_sprint_flush: Option<Box<dyn FnOnce() + Send>>,
     pub(super) render_fit: std::cell::Cell<(usize, usize)>,
@@ -88,6 +89,7 @@ impl Productivity {
             #[cfg(unix)]
             project_root: root.to_owned(),
             sprint_owner: None,
+            following_sprint: false,
             #[cfg(test)]
             after_sprint_flush: None,
             render_fit: std::cell::Cell::new((0, 0)),
@@ -117,9 +119,47 @@ impl Productivity {
     pub fn tracking(&self) -> bool {
         self.store.is_some() && self.config.tracking
     }
+    pub(super) fn unchanged_follower(&self) -> bool {
+        self.following_sprint
+            && self.sprint == self.config.sprint
+            && self.sprint.as_ref().is_some_and(|s| s.anchor_ms.is_none())
+    }
+
+    pub(super) fn prepare_recovery(&mut self, root: &Path) -> Result<()> {
+        if !self
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled)
+        {
+            return Ok(());
+        }
+        if let Err(e) = self.claim_pending() {
+            self.following_sprint = true;
+            return Err(e);
+        }
+        if self.following_sprint {
+            // Reload under ownership. Edits made while another window owned
+            // the sprint are independent, even if they are still queued.
+            if !self.unchanged_follower() {
+                self.sprint_owner = None;
+                bail!("Unsaved local sprint state");
+            }
+            let store = model::Settings::load(root).inspect_err(|_| self.sprint_owner = None)?;
+            self.config = store.value.clone();
+            self.sprint = self.config.sprint.clone();
+            self.store = Some(store);
+            self.following_sprint = false;
+            if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {
+                self.sprint_owner = None;
+            }
+        }
+        Ok(())
+    }
+
     // A pending interval still belongs to its live writer. Use a separate
     // directory from the ledger lock so other windows can publish edits.
-    pub(super) fn claim_pending(&mut self) -> Result<()> {
+    fn claim_pending(&mut self) -> Result<()> {
         #[cfg(unix)]
         if self.sprint_owner.is_none() {
             let file = std::fs::File::open(&self.project_root)?;
@@ -133,6 +173,7 @@ impl Productivity {
     }
 
     pub fn update<R>(&mut self, f: impl FnOnce(&mut model::Settings) -> Result<R>) -> Result<R> {
+        let owned = self.sprint_owner.is_some();
         let runtime = self.sprint.clone();
         if runtime.as_ref().is_some_and(|s| s.held_unsettled)
             || self
@@ -151,11 +192,16 @@ impl Productivity {
             s.sprint = runtime;
             f(s)
         });
-        if result.is_err() && self.sprint.as_ref().is_none_or(|s| s.anchor_ms.is_none()) {
+        if result.is_err()
+            && (!owned
+                || self.sprint.as_ref().is_none_or(|s| s.anchor_ms.is_none())
+                || store.verify().is_err())
+        {
             // A failed recovery must not strand ownership in a stale window.
             self.sprint_owner = None;
         }
         let result = result?;
+        self.following_sprint = false;
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
         if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {

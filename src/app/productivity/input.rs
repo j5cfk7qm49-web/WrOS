@@ -372,22 +372,25 @@ impl App {
                                 "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try again in a moment"
                             );
                         }
-                        let sprint = self
-                            .productivity
-                            .sprint
-                            .as_mut()
-                            .context("Current sprint unavailable")?;
-                        if key == Key::Char('x') {
-                            sprint.stop_reading(&now, held);
-                        } else if key == Key::Char('k') {
-                            sprint.skip_break(&now)?;
-                        } else if sprint.effective_paused() {
-                            sprint.resume(&now, reading)?;
-                        } else {
-                            sprint.pause_reading(&now, held);
-                        }
+                        // A refused save must not leave a Stop or Pause queued
+                        // in live state for a later checkpoint to apply.
+                        self.productivity.update(|settings| {
+                            let sprint = settings
+                                .sprint
+                                .as_mut()
+                                .context("Current sprint unavailable")?;
+                            if key == Key::Char('x') {
+                                sprint.stop_reading(&now, held);
+                            } else if key == Key::Char('k') {
+                                sprint.skip_break(&now)?;
+                            } else if sprint.effective_paused() {
+                                sprint.resume(&now, reading)?;
+                            } else {
+                                sprint.pause_reading(&now, held);
+                            }
+                            Ok(())
+                        })?;
                         self.productivity.activity.pause();
-                        self.productivity.update(|_| Ok(()))?;
                         self.msg =
                             "Sprint state recorded; no text deleted or edits suppressed".into();
                     }

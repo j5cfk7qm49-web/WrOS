@@ -202,16 +202,17 @@ impl App {
         // the live interval and pending edits intact if that save fails.
         // A previous settings save may have failed after a clean settlement.
         // Retry that exact result before flushing, without counting it twice.
+        let deferred = self
+            .productivity
+            .prepare_recovery(&self.project.root)
+            .err()
+            .map(|e| format!("Sprint recovery deferred: {e:#}; r reload/retry"));
         let saved_pending = self
             .productivity
             .config
             .sprint
             .as_ref()
             .is_some_and(|s| s.held_unsettled);
-        let mut deferred = None;
-        if saved_pending && let Err(e) = self.productivity.claim_pending() {
-            deferred = Some(format!("Sprint recovery deferred: {e:#}; r reload/retry"));
-        }
         let needs_checkpoint = self.productivity.sprint.as_ref().is_some_and(|s| {
             if s.held_unsettled {
                 s.anchor_ms.is_none()
@@ -233,6 +234,8 @@ impl App {
             );
             return false;
         }
+        let mut marker_saved = false;
+        let mut marker_error = None;
         if self.productivity.ledger.pending_count() > 0
             && let Some(marker) = self
                 .productivity
@@ -243,11 +246,15 @@ impl App {
             let live = self.productivity.sprint.replace(marker);
             let result = self.productivity.update(|_| Ok(()));
             self.productivity.sprint = live;
-            if let Err(e) = result {
-                self.productivity.warning = format!(
-                    "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
-                );
-                return false;
+            // Independent ledger edits must still be written if sprint
+            // settings are stale or unwritable. Report the failed checkpoint.
+            match result {
+                Ok(()) => marker_saved = true,
+                Err(e) => {
+                    marker_error = Some(format!(
+                        "Sprint checkpoint not recorded: {e:#}; r reload/retry"
+                    ))
+                }
             }
         }
         // flush appends only this writer's published groups to known, even
@@ -267,12 +274,9 @@ impl App {
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
             // A force quit can skip the next checkpoint. Save the local
             // gain for the published prefix without crediting pending edits.
-            if self.productivity.ledger.known.len() > first
-                && self
-                    .productivity
-                    .sprint
-                    .as_ref()
-                    .is_some_and(|s| s.held_unsettled)
+            // Even a zero-length prefix must restore the prior exact gain.
+            if (marker_saved
+                || (self.productivity.ledger.known.len() > first && marker_error.is_some()))
                 && let Err(error) = self.productivity.update(|_| Ok(()))
             {
                 self.productivity
@@ -305,6 +309,10 @@ impl App {
             }
         }
         self.refresh_productivity_snapshot();
+        if let Some(warning) = marker_error {
+            self.productivity.warning = warning;
+            return false;
+        }
         if let Some(warning) = deferred {
             self.productivity.warning = warning;
             return self.productivity.unrecorded == Counts::default();
@@ -467,7 +475,8 @@ impl App {
                 let before = serde_json::to_value(&self.productivity.config.sprint).ok();
                 let incoming = serde_json::to_value(&s.value.sprint).ok();
                 let live = serde_json::to_value(&self.productivity.sprint).ok();
-                let pending_sprint_work = self.productivity.sprint.is_some()
+                let pending_sprint_work = !self.productivity.unchanged_follower()
+                    && self.productivity.sprint.is_some()
                     && (self.productivity.ledger.pending_count() > 0
                         || self.productivity.unrecorded != Counts::default());
                 if incoming != before && (live != before || pending_sprint_work) {
@@ -480,6 +489,15 @@ impl App {
                 }
                 self.productivity.config = s.value.clone();
                 self.productivity.store = Some(s);
+                if !self
+                    .productivity
+                    .config
+                    .sprint
+                    .as_ref()
+                    .is_some_and(|s| s.held_unsettled)
+                {
+                    self.productivity.following_sprint = false;
+                }
             }
             Err(e) => {
                 self.productivity.warning =

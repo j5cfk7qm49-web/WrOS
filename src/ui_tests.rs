@@ -17010,6 +17010,29 @@ fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved()
 }
 
 #[test]
+fn refused_sprint_marker_still_records_edits_and_releases_ownership() {
+    let mut d = metric_writer("sprint-marker-conflict", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let mut changed = fs::read(&path).unwrap();
+    changed.push(b' ');
+    fs::write(&path, &changed).unwrap();
+    d.app.paste("record me ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        !grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    assert_eq!(fs::read(path).unwrap(), changed);
+    #[cfg(unix)]
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
+#[test]
 fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
     check_partial_sprint_flush(true, false);
 }
@@ -17100,6 +17123,12 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
         );
     }
     assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    if !paused && !fail_settings {
+        // The blocked part is now first. A zero-group retry must put
+        // back the exact saved gain before we simulate force quit.
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    }
     fs::remove_file(blocked).unwrap();
     let ledger = grimoire_core::accounting::Ledger::load(&d.root);
     assert!(ledger.complete && ledger.known.len() == 128);
@@ -17171,7 +17200,7 @@ fn check_sprint_reopen(ready: bool) {
         app
     };
     #[cfg(unix)]
-    if ready {
+    let follower = if ready {
         let path = d.root.join(".grimoire/writingdeck/productivity.json");
         let before = fs::read(&path).unwrap();
         let mut second = open_window(&d.root);
@@ -17182,7 +17211,16 @@ fn check_sprint_reopen(ready: bool) {
         assert!(second.checkpoint_productivity(true));
         assert_eq!(second.productivity.ledger.pending_count(), 0);
         assert_eq!(fs::read(&path).unwrap(), before);
-    }
+        second.open_productivity(crate::app::productivity::Page::Sprints);
+        std::mem::swap(&mut d.app, &mut second);
+        d.key(KeyCode::Char('x'));
+        std::mem::swap(&mut d.app, &mut second);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        Some(second)
+    } else {
+        None
+    };
     // Drop the first window's ownership before simulating a restart.
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     d.app = open_window(&d.root);
@@ -17190,6 +17228,18 @@ fn check_sprint_reopen(ready: bool) {
     let clock = metric_clock(&mut d);
     if ready {
         assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        #[cfg(unix)]
+        if let Some(mut second) = follower {
+            second.overlay = Overlay::None;
+            second.paste("another edit ");
+            assert!(
+                second.checkpoint_productivity(true),
+                "{}",
+                second.productivity.warning
+            );
+            assert_eq!(second.productivity.ledger.pending_count(), 0);
+            assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        }
         d.app.paste("paused ");
         assert!(d.app.checkpoint_productivity(true));
         let s = d.app.productivity.sprint.as_ref().unwrap();
