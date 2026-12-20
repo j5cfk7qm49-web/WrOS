@@ -978,7 +978,15 @@ impl PagedBrain {
                                 .iter()
                                 .any(|file| file.sha256 == link.media.sha256))
                 });
-                if referenced {
+                // A pre-existing backup may have been hard-linked here
+                // by a restore before our no-replace link ever succeeded.
+                // The plan alone cannot prove we created that public name.
+                let backup = backup_path(&link.media.sha256);
+                if referenced
+                    || (link.path != backup
+                        && !intent.links.iter().any(|planned| planned.path == backup)
+                        && name_holds(root, &backup, &link.inode)? == Some(true))
+                {
                     continue;
                 }
                 // An unrelated file that took the planned name is not ours to
@@ -1531,27 +1539,14 @@ fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bo
             return Ok(());
         };
         let private = detach_name(name, inode);
-        match fs::symlink_metadata(folder.fd_path().join(&private)) {
-            Ok(meta)
-                if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number =>
-            {
-                if meta.nlink() == 1 {
-                    match folder.verify(&private, media) {
-                        Ok(file) if Inode::of(&file)? == *inode => {
-                            fs::remove_file(folder.fd_path().join(&private))?
-                        }
-                        Err(e) if e.to_string() != Directory::DIFFERS => return Err(e),
-                        _ => set_aside(root, &folder, &private, name)?,
-                    }
-                } else {
-                    fs::remove_file(folder.fd_path().join(&private))?;
-                }
-            }
-            Ok(_) => set_aside(root, &folder, &private, name)?,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err.into()),
-        }
-        sync_after_detach(&folder)?;
+        super::filing::clean_detach(
+            &folder,
+            &private,
+            inode.device,
+            inode.number,
+            media,
+            |entry, _| set_aside(root, &folder, entry, name),
+        )?;
         Ok(())
     };
     for step in &intent.moves {
@@ -2461,6 +2456,42 @@ mod tests {
         brain.reconcile_epub(&root, &intent).unwrap();
         assert!(library.join(before).is_file());
         assert!(!library.join(after).exists());
+        assert!(!library.join(INTENT).exists());
+    }
+
+    #[test]
+    fn rollback_keeps_an_outside_link_to_a_preexisting_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let (key, media) = imported(&mut brain, &library, &fixture(temp.path()));
+        let backup = library.join(backup_path(&media.sha256));
+        let planned = "Books/Rao_Mira/Restored.epub";
+        let root = Directory::open(&library).unwrap();
+        let file = File::open(&backup).unwrap();
+        let intent = Intent {
+            key,
+            before: Some(fingerprint(&brain.edition(key).unwrap().unwrap()).unwrap()),
+            after: "not committed".into(),
+            links: vec![Link {
+                media,
+                path: planned.into(),
+                inode: Inode::of(&file).unwrap(),
+            }],
+            moves: Vec::new(),
+        };
+        write_intent(&root, &intent).unwrap();
+        fs::hard_link(&backup, library.join(planned)).unwrap();
+        let (folder, name) = parent(&root, planned, false).unwrap().unwrap();
+        assert_eq!(
+            folder.link(&file, name).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert_eq!(
+            fs::metadata(library.join(planned)).unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
         assert!(!library.join(INTENT).exists());
     }
 

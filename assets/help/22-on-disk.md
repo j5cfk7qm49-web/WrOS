@@ -73,7 +73,9 @@ If renaming a book was cut short just as another file took its old name,
 check the old name first. If WrOS had to put the book back there or
 found the other file under a temporary name, look in `.wros-damaged-epub/`.
 If both readable names point to the same EPUB after an interrupted rename,
-WrOS keeps both when it cannot tell who made the second link.
+WrOS keeps both when it cannot tell who made the second link. This also
+applies if a restore links a new readable name to an existing backup while
+WrOS is trying to file it.
 If both names are missing, choosing the original restores them when they
 are free. If the two names point to separate copies, move the readable
 copy aside and try the repair again.

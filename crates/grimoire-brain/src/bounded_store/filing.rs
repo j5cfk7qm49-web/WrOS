@@ -1031,7 +1031,15 @@ impl PagedBrain {
                                 .iter()
                                 .any(|file| file.sha256 == link.media.sha256))
                 });
-                if referenced {
+                // A pre-existing backup may have been hard-linked here
+                // by a restore before our no-replace link ever succeeded.
+                // The plan alone cannot prove we created that public name.
+                let backup = backup_path(&link.media.sha256);
+                if referenced
+                    || (link.path != backup
+                        && !intent.links.iter().any(|planned| planned.path == backup)
+                        && name_holds(root, &backup, &link.inode)? == Some(true))
+                {
                     continue;
                 }
                 rollback_link(root, link)?;
@@ -1512,6 +1520,7 @@ fn verify_backup(
 std::thread_local! {
     static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static BEFORE_FINAL_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_LINK_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -1653,34 +1662,79 @@ fn settle_media_detach(
     inode: &Inode,
     media: &Media,
 ) -> Result<()> {
-    let path = folder.fd_path().join(private);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number => {
-            // A crash can leave the last link under this private name.
-            // Its inode survives an in-place edit, so check the bytes too.
-            if meta.nlink() == 1 {
-                match folder.verify_with_limit_until(
-                    private,
-                    media,
-                    max_bytes_for(media.kind),
-                    || false,
-                ) {
-                    Ok(file) if Inode::of(&file)? == *inode => fs::remove_file(path)?,
-                    Err(e) if !is_unrelated(e.as_ref()) => return Err(e),
-                    _ => keep_replacement(root, folder, private, &media.sha256)?,
+    clean_detach(
+        folder,
+        private,
+        inode.device,
+        inode.number,
+        media,
+        |entry, changed| {
+            if !changed {
+                match folder.rename_unsynced(entry, folder, name) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    result => return Ok(result?),
                 }
-            } else {
-                fs::remove_file(path)?;
             }
-        }
-        Ok(_) => match folder.rename_unsynced(private, folder, name) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                keep_replacement(root, folder, private, &media.sha256)?
-            }
-            result => result?,
+            keep_replacement(root, folder, entry, &media.sha256)
         },
+    )?;
+    Ok(())
+}
+
+// Claim the checked name again after potentially slow hashing. The final
+// slot is exact and recoverable from the intent without scanning siblings.
+pub(super) fn clean_detach(
+    folder: &Directory<'_>,
+    private: &str,
+    device: u64,
+    number: u64,
+    media: &Media,
+    preserve: impl Fn(&str, bool) -> Result<()>,
+) -> Result<()> {
+    let final_name = format!("{private}.unlink");
+    match folder.rename_unsynced(&final_name, folder, private) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            preserve(&final_name, true)?;
+            folder.file.sync_all()?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let matches = |m: &fs::Metadata| m.is_file() && m.dev() == device && m.ino() == number;
+    let meta = match fs::symlink_metadata(folder.fd_path().join(private)) {
+        Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
+    };
+    if !matches(&meta) {
+        preserve(private, false)?;
+    } else {
+        let checked = if meta.nlink() == 1 {
+            match folder
+                .verify_with_limit_until(private, media, max_bytes_for(media.kind), || false)
+            {
+                Ok(file) => Some(file),
+                Err(e) if is_unrelated(e.as_ref()) => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            Some(folder.open_file(OsStr::new(private))?)
+        };
+        #[cfg(test)]
+        run_test_hook(&BEFORE_FINAL_DETACH);
+        folder.rename_unsynced(private, folder, &final_name)?;
+        let path = folder.fd_path().join(&final_name);
+        let moved = fs::symlink_metadata(&path)?;
+        if let Some(file) = checked
+            && matches(&file.metadata()?)
+            && matches(&moved)
+            && (meta.nlink() == 1 || moved.nlink() > 1)
+        {
+            fs::remove_file(path)?;
+        } else {
+            preserve(&final_name, true)?;
+        }
     }
     folder.file.sync_all()?;
     Ok(())
@@ -3537,6 +3591,50 @@ mod tests {
         rollback_link(&root, &link).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"outside");
         assert!(!private.exists());
+    }
+
+    #[test]
+    fn media_rollback_reclaims_interrupted_cleanup_and_keeps_a_swap_after_verification() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "rollback");
+        let staged = stage(&library, &pdf);
+        let root = Directory::open(&library).unwrap();
+        let link = Link {
+            path: backup_path(&staged.media().sha256),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: staged.media().clone(),
+        };
+        link_entry(&root, &link, Some(&staged.file)).unwrap();
+        let path = library.join(&link.path);
+        let private = path.with_file_name(media_detach(
+            path.file_name().unwrap().to_str().unwrap(),
+            &link.inode,
+        ));
+        let final_name = private.with_file_name(format!(
+            "{}.unlink",
+            private.file_name().unwrap().to_str().unwrap()
+        ));
+        fs::rename(&path, &final_name).unwrap();
+        let swap = private.clone();
+        BEFORE_FINAL_DETACH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&swap).unwrap();
+                fs::write(swap, b"outside replacement").unwrap();
+            }));
+        });
+        rollback_link(&root, &link).unwrap();
+        assert!(!final_name.exists() && !private.exists());
+        assert_eq!(
+            fs::read(
+                library
+                    .join(DAMAGED)
+                    .join(format!("{}.0", link.media.sha256))
+            )
+            .unwrap(),
+            b"outside replacement"
+        );
     }
 
     #[test]
