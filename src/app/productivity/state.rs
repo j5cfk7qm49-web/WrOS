@@ -182,19 +182,17 @@ impl Productivity {
     pub fn update<R>(&mut self, f: impl FnOnce(&mut model::Settings) -> Result<R>) -> Result<R> {
         let owned = self.sprint_owner.is_some();
         let runtime = self.sprint.clone();
-        if runtime.as_ref().is_some_and(|s| s.held_unsettled)
-            || self
-                .config
-                .sprint
-                .as_ref()
-                .is_some_and(|s| s.held_unsettled)
-        {
-            self.claim_pending()?;
+        // Even an unrelated setting rewrites the whole sprint snapshot.
+        // Serialize the fingerprint check and replacement with the first
+        // recovery marker, releasing ownership after ordinary saves.
+        if self.store.is_none() {
+            bail!("productivity metadata unavailable; original preserved; reload explicitly");
         }
+        self.claim_pending()?;
         let store = self
             .store
             .as_mut()
-            .context("productivity metadata unavailable; original preserved; reload explicitly")?;
+            .context("productivity metadata unavailable")?;
         let result = store.update(|s| {
             s.sprint = runtime;
             f(s)

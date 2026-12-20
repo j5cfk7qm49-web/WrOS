@@ -17050,6 +17050,32 @@ fn check_failed_settlement(other_saved: bool) {
     assert_eq!(sprint.progress, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
+    let mut d = metric_writer("sprint-settings-lock", 100, 30);
+    let p = &mut d.app.productivity;
+    let old = p.config.idle_seconds;
+    let owner = fs::File::open(&d.root).unwrap();
+    owner.try_lock().unwrap();
+    assert!(
+        p.update(|settings| {
+            settings.idle_seconds = 42;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(p.config.idle_seconds, old);
+    drop(owner);
+    p.update(|settings| {
+        settings.idle_seconds = 42;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(p.config.idle_seconds, 42);
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
 #[test]
 fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
     use grimoire_core::productivity::Reading;
@@ -17068,6 +17094,7 @@ fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
     .unwrap();
     let path = d.root.join(".grimoire/writingdeck/productivity.json");
     let valid = fs::read(&path).unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     #[cfg(unix)]
     {
         let owner = fs::File::open(&d.root).unwrap();

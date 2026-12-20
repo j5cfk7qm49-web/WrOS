@@ -662,7 +662,7 @@ impl Sprint {
         if self.held_unsettled {
             self.metrics_incomplete = true;
             self.held_unsettled = false;
-            self.held_gain = None;
+            self.credit_confirmed_gain();
         }
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
@@ -682,10 +682,14 @@ impl Sprint {
         // A crash before the first publication cannot run the error path.
         // Keep the exact prior gain in the saved copy, leaving only this
         // new interval uncertain. The live sprint still holds its own gain.
-        marker.progress = marker
-            .progress
-            .saturating_add(marker.held_gain.take().unwrap_or_default());
+        marker.credit_confirmed_gain();
         Some(marker)
+    }
+
+    fn credit_confirmed_gain(&mut self) {
+        self.progress = self
+            .progress
+            .saturating_add(self.held_gain.take().unwrap_or_default());
     }
 
     fn is_measured(&self) -> bool {
@@ -726,8 +730,8 @@ impl Sprint {
     }
 
     /// On restart the lifetime reading includes other windows. Use it as
-    /// the next baseline only. Credit the saved local gain once, provided
-    /// this session has not written while waiting for history.
+    /// the next baseline only. Even an incomplete interval keeps its
+    /// previously confirmed local gain, without crediting new paused edits.
     pub fn settle_held(&mut self, reading: Reading, session_wrote: bool) -> bool {
         if !self.held_unsettled
             || self.anchor_ms.is_some()
@@ -738,18 +742,19 @@ impl Sprint {
         match reading {
             Reading::Held if !session_wrote => return false,
             Reading::Complete(r) if !session_wrote && self.held_gain.is_some() => {
-                let gained = self.held_gain.unwrap_or_default();
-                self.progress = self.progress.saturating_add(gained);
+                self.credit_confirmed_gain();
                 self.segment_start = Some(r);
                 if !self.metrics_incomplete && self.progress >= self.target as i128 {
                     self.status = SprintStatus::Completed;
                 }
             }
             // Persist ambiguity now. A later restart has a fresh ledger session.
-            Reading::Held | Reading::Complete(_) | Reading::Lost => self.metrics_incomplete = true,
+            Reading::Held | Reading::Complete(_) | Reading::Lost => {
+                self.credit_confirmed_gain();
+                self.metrics_incomplete = true;
+            }
         }
         self.held_unsettled = false;
-        self.held_gain = None;
         true
     }
     pub fn effective_paused(&self) -> bool {
@@ -1450,7 +1455,7 @@ mod tests {
         // so the sprint is marked incomplete instead of guessing.
         let mut back = reopened(&s);
         assert!(back.settle_held(Reading::Complete(109), true));
-        assert_eq!(back.progress, 0);
+        assert_eq!(back.progress, 5);
         assert!(back.metrics_incomplete && !back.held_unsettled);
         let mut back = reopened(&s);
         assert!(
@@ -1462,7 +1467,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
         assert!(!again.settle_held(Reading::Complete(115), false));
         assert!(again.metrics_incomplete && !again.held_unsettled);
-        assert_eq!(again.progress, 0);
+        assert_eq!(again.progress, 5);
         // A sprint with nothing held saves without the field.
         let plain = Sprint::new(2, SprintKind::Words, 10, &now(0), Some(0), false).unwrap();
         assert!(
