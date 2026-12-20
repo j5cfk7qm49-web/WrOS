@@ -1634,13 +1634,19 @@ impl App {
                 }) {
                 Ok(notice) => {
                     self.overlay = Overlay::None;
-                    review
+                    let status = if review
                         .staged
                         .entry
-                        .record_saved(store, &review.staged.sha256);
+                        .try_record_saved(store, &review.staged.sha256)
+                        .is_ok()
+                    {
+                        "Already in Library"
+                    } else {
+                        "Edition selected. Drop receipt not saved. The file may appear again"
+                    };
                     match notice {
-                        Some(note) => format!("{note} · Already in Library · {title}"),
-                        None => format!("Already in Library · {title}"),
+                        Some(note) => format!("{note} · {status} · {title}"),
+                        None => format!("{status} · {title}"),
                     }
                 }
                 Err(e) => e.to_string(),
@@ -1724,6 +1730,19 @@ impl DropEntry {
             receipts.record(self, hash);
             let _ = receipts.save(lib);
         }
+    }
+
+    fn try_record_saved(&self, store: &PagedBrain, hash: &str) -> anyhow::Result<()> {
+        let lib = store.library_root().map_err(anyhow::Error::msg)?;
+        let mut receipts = ReceiptStore::load(lib);
+        receipts.record(self, hash);
+        // A verified read without a backup link is enough to select the
+        // edition, but a subsequent scan cannot recognize that receipt.
+        if receipts.match_entry(self, lib).as_deref() != Some(hash) {
+            anyhow::bail!("Drop receipt cannot be matched");
+        }
+        receipts.save(lib)?;
+        Ok(())
     }
 }
 
@@ -2041,6 +2060,15 @@ mod tests {
 
     #[test]
     fn opening_a_duplicate_drop_shows_the_readable_copy_warning() {
+        check_duplicate_drop(false);
+    }
+
+    #[test]
+    fn a_verified_read_without_a_backup_does_not_confirm_a_drop_receipt() {
+        check_duplicate_drop(true);
+    }
+
+    fn check_duplicate_drop(blocked_repair: bool) {
         let temp = tempfile::tempdir().unwrap();
         let drop_dir = temp.path().join("Library Drop");
         let library = temp.path().join("Commonplace");
@@ -2105,8 +2133,14 @@ mod tests {
                 .as_ref()
                 .unwrap(),
         );
-        fs::remove_file(&filed).unwrap();
-        fs::write(&filed, b"outside").unwrap();
+        let backup = library.join("files").join(&staged.sha256);
+        if blocked_repair {
+            fs::remove_file(&backup).unwrap();
+            fs::write(library.join(".wros-epub-publication-v1"), b"interrupted").unwrap();
+        } else {
+            fs::remove_file(&filed).unwrap();
+            fs::write(&filed, b"outside").unwrap();
+        }
         let dir = tempfile::TempDir::new().unwrap();
         grimoire_core::project::scaffold(dir.path()).unwrap();
         let project = grimoire_core::project::Project::load(dir.path()).unwrap();
@@ -2126,6 +2160,18 @@ mod tests {
             existing: Some((key, "Estuary".into())),
             choice: 0,
         });
+        let receipts = ReceiptStore::load(&library);
+        if blocked_repair {
+            assert!(app.msg.contains("Drop receipt not saved"), "{}", app.msg);
+            assert!(app.msg.contains("EPUB recovery"));
+            assert!(!app.msg.contains("Already in Library"));
+            assert!(receipts.receipts.is_empty());
+            assert!(!backup.exists());
+            assert_eq!(fs::read(filed).unwrap(), payload);
+            assert_eq!(fs::read(source_file).unwrap(), payload);
+            return;
+        }
+        assert!(receipts.match_entry(&entry, &library).is_some());
         assert!(
             app.msg
                 .contains(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS),
