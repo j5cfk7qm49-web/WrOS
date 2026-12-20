@@ -667,6 +667,22 @@ impl Sprint {
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
     }
+    /// Save this copy before publishing groups. If the exact gain cannot
+    /// be checkpointed afterwards, restart reports an incomplete interval.
+    pub fn publication_marker(&self) -> Option<Self> {
+        if !self.is_measured()
+            || self.status != SprintStatus::Running
+            || self.anchor_ms.is_none()
+            || self.break_timer.is_some()
+        {
+            return None;
+        }
+        let mut marker = self.clone();
+        marker.held_unsettled = true;
+        marker.held_gain = None;
+        Some(marker)
+    }
+
     fn is_measured(&self) -> bool {
         matches!(
             self.kind,

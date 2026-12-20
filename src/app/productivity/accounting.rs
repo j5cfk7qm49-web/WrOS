@@ -208,6 +208,10 @@ impl App {
             .sprint
             .as_ref()
             .is_some_and(|s| s.held_unsettled);
+        let mut deferred = None;
+        if saved_pending && let Err(e) = self.productivity.claim_pending() {
+            deferred = Some(format!("Sprint recovery deferred: {e:#}; r reload/retry"));
+        }
         let needs_checkpoint = self.productivity.sprint.as_ref().is_some_and(|s| {
             if s.held_unsettled {
                 s.anchor_ms.is_none()
@@ -216,6 +220,7 @@ impl App {
             }
         });
         if self.productivity.ledger.pending_count() > 0
+            && deferred.is_none()
             && needs_checkpoint
             && let Err(e) = self.productivity.update(|settings| {
                 let sprint = settings.sprint.as_mut().context("Missing pending sprint")?;
@@ -228,11 +233,32 @@ impl App {
             );
             return false;
         }
+        if self.productivity.ledger.pending_count() > 0
+            && let Some(marker) = self
+                .productivity
+                .sprint
+                .as_ref()
+                .and_then(|s| s.publication_marker())
+        {
+            let live = self.productivity.sprint.replace(marker);
+            let result = self.productivity.update(|_| Ok(()));
+            self.productivity.sprint = live;
+            if let Err(e) = result {
+                self.productivity.warning = format!(
+                    "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
+                );
+                return false;
+            }
+        }
         // flush appends only this writer's published groups to known, even
         // when a later part fails. Capture that prefix before folding or
         // reloading can mix in another window's edits.
         let first = self.productivity.ledger.known.len();
         let flushed = self.productivity.ledger.flush();
+        #[cfg(test)]
+        if let Some(hook) = self.productivity.after_sprint_flush.take() {
+            hook();
+        }
         if let Some(sprint) = &mut self.productivity.sprint {
             sprint.record_published(&self.productivity.ledger.known[first..]);
         }
@@ -279,6 +305,10 @@ impl App {
             }
         }
         self.refresh_productivity_snapshot();
+        if let Some(warning) = deferred {
+            self.productivity.warning = warning;
+            return self.productivity.unrecorded == Counts::default();
+        }
         let reading = self.sprint_reading();
         let session_wrote = self.productivity.ledger.session_recorded();
         if let Some(s) = &mut self.productivity.sprint {

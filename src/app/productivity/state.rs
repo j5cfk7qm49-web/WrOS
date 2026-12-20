@@ -32,6 +32,11 @@ pub enum Input {
     Sprint(SprintKind),
 }
 pub struct Productivity {
+    #[cfg(unix)]
+    project_root: std::path::PathBuf,
+    sprint_owner: Option<std::fs::File>,
+    #[cfg(test)]
+    pub(crate) after_sprint_flush: Option<Box<dyn FnOnce() + Send>>,
     pub(super) render_fit: std::cell::Cell<(usize, usize)>,
     pub store: Option<Store<model::Settings>>,
     pub config: model::Settings,
@@ -80,6 +85,11 @@ impl Productivity {
         };
         let sprint = config.sprint.clone();
         Self {
+            #[cfg(unix)]
+            project_root: root.to_owned(),
+            sprint_owner: None,
+            #[cfg(test)]
+            after_sprint_flush: None,
             render_fit: std::cell::Cell::new((0, 0)),
             store,
             config,
@@ -107,8 +117,32 @@ impl Productivity {
     pub fn tracking(&self) -> bool {
         self.store.is_some() && self.config.tracking
     }
+    // A pending interval still belongs to its live writer. Use a separate
+    // directory from the ledger lock so other windows can publish edits.
+    pub(super) fn claim_pending(&mut self) -> Result<()> {
+        #[cfg(unix)]
+        if self.sprint_owner.is_none() {
+            let file = std::fs::File::open(&self.project_root)?;
+            file.try_lock()
+                .context("Sprint busy in another window or unavailable")?;
+            // Store::update verifies the fingerprint before every write.
+            // A stale snapshot is a save conflict, not a busy window.
+            self.sprint_owner = Some(file);
+        }
+        Ok(())
+    }
+
     pub fn update<R>(&mut self, f: impl FnOnce(&mut model::Settings) -> Result<R>) -> Result<R> {
         let runtime = self.sprint.clone();
+        if runtime.as_ref().is_some_and(|s| s.held_unsettled)
+            || self
+                .config
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled)
+        {
+            self.claim_pending()?;
+        }
         let store = self
             .store
             .as_mut()
@@ -116,9 +150,17 @@ impl Productivity {
         let result = store.update(|s| {
             s.sprint = runtime;
             f(s)
-        })?;
+        });
+        if result.is_err() && self.sprint.as_ref().is_none_or(|s| s.anchor_ms.is_none()) {
+            // A failed recovery must not strand ownership in a stale window.
+            self.sprint_owner = None;
+        }
+        let result = result?;
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
+        if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {
+            self.sprint_owner = None;
+        }
         Ok(result)
     }
     pub(super) fn record(&mut self, source: Source, mutation: Mutation) {

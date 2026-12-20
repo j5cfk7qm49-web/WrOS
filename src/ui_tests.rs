@@ -17011,20 +17011,27 @@ fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved()
 
 #[test]
 fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
-    check_partial_sprint_flush(true);
+    check_partial_sprint_flush(true, false);
 }
 
 #[test]
 fn running_sprint_recovers_only_the_published_prefix_after_force_quit() {
-    check_partial_sprint_flush(false);
+    check_partial_sprint_flush(false, false);
 }
 
-fn check_partial_sprint_flush(paused: bool) {
+#[test]
+fn interrupted_sprint_publication_without_a_final_checkpoint_is_incomplete() {
+    check_partial_sprint_flush(false, true);
+}
+
+fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
     use grimoire_core::accounting::{Mode, Role, Source};
     use grimoire_core::measure::{Counts, Mutation, Origin};
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
     let mut d = metric_writer(
-        if paused {
+        if fail_settings {
+            "failed-settings-partial-flush"
+        } else if paused {
             "sprint-partial-flush"
         } else {
             "running-partial-flush"
@@ -17075,7 +17082,23 @@ fn check_partial_sprint_flush(paused: bool) {
     ));
     fs::create_dir_all(blocked.parent().unwrap()).unwrap();
     fs::write(&blocked, br#"{"version":999}"#).unwrap();
+    if fail_settings {
+        let file = d.root.join(".grimoire/writingdeck/productivity.json");
+        p.after_sprint_flush = Some(Box::new(move || {
+            let mut bytes = fs::read(&file).unwrap();
+            bytes.push(b' ');
+            fs::write(file, bytes).unwrap();
+        }));
+    }
     assert!(!d.app.checkpoint_productivity(true));
+    if fail_settings {
+        assert!(
+            d.app
+                .productivity
+                .warning
+                .contains("sprint checkpoint not recorded")
+        );
+    }
     assert_eq!(d.app.productivity.ledger.pending_count(), 1);
     fs::remove_file(blocked).unwrap();
     let ledger = grimoire_core::accounting::Ledger::load(&d.root);
@@ -17088,7 +17111,11 @@ fn check_partial_sprint_flush(paused: bool) {
         assert!(sprint.settle_held(Reading::Complete(128), false));
     }
     assert!(!sprint.settle_held(Reading::Complete(128), false));
-    assert_eq!(sprint.progress, if paused { 0 } else { 128 });
+    assert_eq!(sprint.metrics_incomplete, paused || fail_settings);
+    assert_eq!(
+        sprint.progress,
+        if paused || fail_settings { 0 } else { 128 }
+    );
 }
 
 #[test]
@@ -17132,18 +17159,33 @@ fn check_sprint_reopen(ready: bool) {
     if ready {
         fs::remove_file(&archive).unwrap();
     }
-    let reopened = {
+    let open_window = |root: &std::path::Path| {
         let setup = Setup {
             music: music::Config::default(),
             theme: theme::default_theme(),
             settings: Settings::default(),
             background: false,
         };
-        let mut app = App::with(Project::load(&d.root).unwrap(), setup).unwrap();
-        isolate_desk_storage(&mut app, &d.root);
+        let mut app = App::with(Project::load(root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, root);
         app
     };
-    d.app = reopened;
+    #[cfg(unix)]
+    if ready {
+        let path = d.root.join(".grimoire/writingdeck/productivity.json");
+        let before = fs::read(&path).unwrap();
+        let mut second = open_window(&d.root);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        second.overlay = Overlay::None;
+        second.paste("other window ");
+        assert!(second.checkpoint_productivity(true));
+        assert_eq!(second.productivity.ledger.pending_count(), 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    // Drop the first window's ownership before simulating a restart.
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    d.app = open_window(&d.root);
     d.app.overlay = Overlay::None;
     let clock = metric_clock(&mut d);
     if ready {
