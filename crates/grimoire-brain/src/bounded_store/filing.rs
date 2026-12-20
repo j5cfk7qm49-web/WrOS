@@ -163,7 +163,6 @@ impl PagedBrain {
         hash: &str,
         cancelled: impl Fn() -> bool,
     ) -> Result<File> {
-        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -177,12 +176,20 @@ impl PagedBrain {
         let file = match verify_path_until(&root, path, &attachment.media, &cancelled)? {
             Some(file) => file,
             None if path != backup => {
-                let _guard = self.journal.lock_library_publication()?;
+                let guard = match self.recover_epub_publication() {
+                    Ok(()) => Some(self.journal.lock_library_publication()?),
+                    Err(_) => {
+                        self.journal.require_healthy()?;
+                        None
+                    }
+                };
                 let file = verify_path_until(&root, &backup, &attachment.media, &cancelled)?
                     .ok_or(MISSING_ATTACHMENT)?;
-                let (folder, name) =
-                    parent(&root, path, true)?.ok_or("Missing Library media folder")?;
-                folder.link(&file, name)?;
+                if let Some(_guard) = guard {
+                    let (folder, name) =
+                        parent(&root, path, true)?.ok_or("Missing Library media folder")?;
+                    folder.link(&file, name)?;
+                }
                 file
             }
             None => return Err(MISSING_ATTACHMENT.into()),
@@ -194,6 +201,10 @@ impl PagedBrain {
             && let Some((owner, mut edition)) =
                 self.media_owner(hash, attachment.media.kind, false)?
         {
+            if self.recover_epub_publication().is_err() {
+                self.journal.require_healthy()?;
+                return Ok(file);
+            }
             set_filing(&mut edition, &attachment.media, &found);
             let edit = self.local_edit(Change::PutEdition {
                 key: owner,
@@ -216,7 +227,6 @@ impl PagedBrain {
         key: EditionKey,
         hash: &str,
     ) -> Result<Option<&'static str>> {
-        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -231,6 +241,7 @@ impl PagedBrain {
             let filed_file = open_existing(&root, filed)?;
             match (backup_file, filed_file) {
                 (None, Some(_)) => {
+                    self.recover_epub_publication()?;
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
@@ -240,7 +251,16 @@ impl PagedBrain {
                         folder.link(&readable, name)?;
                     }
                 }
-                (Some(_), None) => {
+                (Some(stored), None) => {
+                    if self.recover_epub_publication().is_err() {
+                        self.journal.require_healthy()?;
+                        if stored.metadata()?.len() != attachment.media.size {
+                            return Err(Directory::DIFFERS.into());
+                        }
+                        return Ok(Some(
+                            "Restoring the readable name must wait for EPUB recovery.",
+                        ));
+                    }
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
@@ -977,6 +997,9 @@ impl PagedBrain {
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
+        // Replay can change filing state. A read with no media intent
+        // needs EPUB recovery only if it actually has a link to repair.
+        self.recover_epub_publication()?;
         let root = Directory::open(location)?;
         let _guard = self.journal.lock_library_publication()?;
         let file = root.open_file(OsStr::new(INTENT))?;
@@ -1876,6 +1899,42 @@ mod tests {
             } => (key, media, already_attached),
             MediaImport::Duplicate { .. } => panic!("expected saved media"),
         }
+    }
+
+    #[test]
+    fn interrupted_epub_filing_allows_independent_pdf_reads_but_defers_repairs() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "independent");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        let marker = library.join(".wros-epub-publication-v1");
+        fs::write(&marker, b"interrupted").unwrap();
+        let hash = &media.sha256;
+        assert_eq!(brain.ensure_media_available(key, hash).unwrap(), None);
+        let backup = library.join(backup_path(hash));
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&readable).unwrap();
+        assert!(brain.ensure_media_available(key, hash).unwrap().is_some());
+        let file = brain.open_filed_media(key, hash, || false).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().ino(),
+            fs::metadata(&backup).unwrap().ino()
+        );
+        assert!(!readable.exists());
+        fs::rename(&backup, &readable).unwrap();
+        assert!(brain.ensure_media_available(key, hash).is_err());
+        assert!(!backup.exists());
+        assert_eq!(fs::read(marker).unwrap(), b"interrupted");
     }
 
     #[test]
