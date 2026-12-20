@@ -1034,12 +1034,7 @@ impl PagedBrain {
                 if referenced {
                     continue;
                 }
-                if holds_inode(root, &link.path, &link.media, &link.inode)? {
-                    let (folder, name) =
-                        parent(root, &link.path, false)?.ok_or("Missing Library directory")?;
-                    fs::remove_file(folder.fd_path().join(name))?;
-                    sync(&folder.file)?;
-                }
+                rollback_link(root, link)?;
             }
         }
         for path in intent
@@ -1387,8 +1382,24 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
     Ok(true)
 }
 
-fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
-    Ok(held_file(root, path, media, inode)?.is_some())
+fn rollback_link(root: &Directory<'_>, link: &Link) -> Result<()> {
+    let Some((folder, name)) = parent(root, &link.path, false)? else {
+        return Ok(());
+    };
+    let private = media_detach(name, &link.inode);
+    let settle = || settle_media_detach(root, &folder, &private, name, &link.inode, &link.media);
+    // Finish an interrupted detach even when the public name is gone.
+    settle()?;
+    if let Some(_held) = held_file(root, &link.path, &link.media, &link.inode)? {
+        #[cfg(test)]
+        run_test_hook(&BEFORE_LINK_DETACH);
+        match folder.rename_unsynced(name, &folder, &private) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        }
+        settle()?;
+    }
+    Ok(())
 }
 
 fn held_file(
@@ -1501,6 +1512,7 @@ fn verify_backup(
 std::thread_local! {
     static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static BEFORE_LINK_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     static FAIL_SYNC_AFTER_SWAP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
@@ -1596,12 +1608,12 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     for path in [from, to] {
         if let Some((folder, name)) = parent(root, path, false)? {
             let private = media_detach(name, &step.inode);
-            settle_media_detach(root, &folder, &private, name, step)?;
+            settle_media_detach(root, &folder, &private, name, &step.inode, &step.media)?;
             // If the target already existed we cannot prove the other
             // public name belongs to this move. Only clean private detaches.
             if !at_target && path == from && name_holds(root, from, &step.inode)? == Some(true) {
                 folder.rename_unsynced(name, &folder, &private)?;
-                settle_media_detach(root, &folder, &private, name, step)?;
+                settle_media_detach(root, &folder, &private, name, &step.inode, &step.media)?;
             }
         }
     }
@@ -1638,20 +1650,17 @@ fn settle_media_detach(
     folder: &Directory<'_>,
     private: &str,
     name: &str,
-    step: &Move,
+    inode: &Inode,
+    media: &Media,
 ) -> Result<()> {
     let path = folder.fd_path().join(private);
     match fs::symlink_metadata(&path) {
-        Ok(meta)
-            if meta.is_file()
-                && meta.dev() == step.inode.device
-                && meta.ino() == step.inode.number =>
-        {
+        Ok(meta) if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number => {
             fs::remove_file(path)?
         }
         Ok(_) => match folder.rename_unsynced(private, folder, name) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                keep_replacement(root, folder, private, &step.media.sha256)?
+                keep_replacement(root, folder, private, &media.sha256)?
             }
             result => result?,
         },
@@ -3479,6 +3488,40 @@ mod tests {
             err.to_string().to_lowercase().contains("missing"),
             "expected missing-attachment error, got: {err}"
         );
+    }
+
+    #[test]
+    fn media_rollback_preserves_a_late_replacement_and_recovers_a_detach() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "rollback");
+        let staged = stage(&library, &pdf);
+        let root = Directory::open(&library).unwrap();
+        let link = Link {
+            path: backup_path(&staged.media().sha256),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: staged.media().clone(),
+        };
+        link_entry(&root, &link, Some(&staged.file)).unwrap();
+        let path = library.join(&link.path);
+        let late = path.clone();
+        BEFORE_LINK_DETACH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&late).unwrap();
+                fs::write(late, b"outside").unwrap();
+            }));
+        });
+        rollback_link(&root, &link).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"outside");
+        let private = path.with_file_name(media_detach(
+            path.file_name().unwrap().to_str().unwrap(),
+            &link.inode,
+        ));
+        fs::rename(&path, &private).unwrap();
+        rollback_link(&root, &link).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"outside");
+        assert!(!private.exists());
     }
 
     #[test]
