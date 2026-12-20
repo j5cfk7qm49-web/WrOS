@@ -940,7 +940,7 @@ impl PagedBrain {
     ) -> Result<(bool, Option<String>)> {
         let snapshot = self.journal.project()?;
         let current = snapshot
-            .library_editions()
+            .recovery_editions()
             .find(|(key, _)| *key == intent.key)
             .map(|(_, edition)| fingerprint(edition))
             .transpose()?;
@@ -953,7 +953,12 @@ impl PagedBrain {
         }
         if committed {
             for step in &intent.moves {
-                move_file(root, step, true)?;
+                // A committed destination proves the move completed, not who
+                // recreated the source name. Leave that name alone and settle
+                // only the private detach below.
+                if !matches_inode(root, &step.after, &step.media, &step.inode)? {
+                    move_file(root, step, true)?;
+                }
             }
             settle_leftover_detaches(root, intent, true)?;
             for link in &intent.links {
@@ -965,7 +970,7 @@ impl PagedBrain {
             }
             settle_leftover_detaches(root, intent, false)?;
             for link in intent.links.iter().rev() {
-                let referenced = snapshot.library_editions().any(|(_, edition)| {
+                let referenced = snapshot.recovery_editions().any(|(_, edition)| {
                     filing(edition, &link.media.sha256) == Some(link.path.as_str())
                         || (link.path == backup_path(&link.media.sha256)
                             && edition
@@ -1905,6 +1910,24 @@ mod tests {
         assert!(!library.join(&old).exists());
         assert!(library.join(&new).is_file());
         assert_eq!(brain.edition(key).unwrap(), Some(corrected));
+        // A crash left a private detach and another writer restored the old
+        // public name. Replaying again must not detach that name a second time.
+        let old_path = library.join(&old);
+        let private = old_path.with_file_name(detach_name(
+            old_path.file_name().unwrap().to_str().unwrap(),
+            &intent.moves[0].inode,
+        ));
+        fs::hard_link(library.join(&new), &private).unwrap();
+        fs::hard_link(library.join(&new), &old_path).unwrap();
+        write_intent(&root, &intent).unwrap();
+        drop(brain);
+        let _reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(!private.exists());
+        assert!(!library.join(INTENT).exists());
+        assert_eq!(
+            fs::metadata(old_path).unwrap().ino(),
+            intent.moves[0].inode.number
+        );
         assert_eq!(
             fs::metadata(library.join(&new)).unwrap().ino(),
             fs::metadata(library.join(backup_path(&media.sha256)))
@@ -3948,7 +3971,22 @@ mod tests {
             fs::metadata(library.join(filed)).unwrap().ino()
         );
 
-        // Reopening reconciles against the committed edition and clears the intent.
+        // Hiding a work before cleanup must not turn a committed import
+        // into a rollback. Both deletion paths must still allow restoration.
+        let record = fs::read(library.join(INTENT)).unwrap();
+        let deletion = brain.delete_note(key.work).unwrap();
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(!library.join(INTENT).exists());
+        brain.restore_deletion(deletion).unwrap();
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+        fs::write(library.join(INTENT), record).unwrap();
+        brain.delete_everywhere(key.work).unwrap();
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(!library.join(INTENT).exists());
+        brain.restore_item(key.work).unwrap();
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
         drop(brain);
         let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
         assert!(!library.join(INTENT).exists());

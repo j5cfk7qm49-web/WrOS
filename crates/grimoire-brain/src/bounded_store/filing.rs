@@ -1000,7 +1000,7 @@ impl PagedBrain {
     ) -> Result<()> {
         let snapshot = self.journal.project()?;
         let current = snapshot
-            .library_editions()
+            .recovery_editions()
             .find(|(key, _)| *key == intent.key)
             .map(|(_, edition)| fingerprint(edition))
             .transpose()?;
@@ -1023,7 +1023,7 @@ impl PagedBrain {
                 move_file(root, step, false)?;
             }
             for link in intent.links.iter().rev() {
-                let referenced = snapshot.library_editions().any(|(_, edition)| {
+                let referenced = snapshot.recovery_editions().any(|(_, edition)| {
                     filing(edition, &link.media) == Some(link.path.as_str())
                         || (link.path == backup_path(&link.media.sha256)
                             && edition
@@ -1597,7 +1597,9 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
         if let Some((folder, name)) = parent(root, path, false)? {
             let private = media_detach(name, &step.inode);
             settle_media_detach(root, &folder, &private, name, step)?;
-            if path == from && name_holds(root, from, &step.inode)? == Some(true) {
+            // If the target already existed we cannot prove the other
+            // public name belongs to this move. Only clean private detaches.
+            if !at_target && path == from && name_holds(root, from, &step.inode)? == Some(true) {
                 folder.rename_unsynced(name, &folder, &private)?;
                 settle_media_detach(root, &folder, &private, name, step)?;
             }
@@ -1811,7 +1813,11 @@ mod tests {
         folder.link(&staged.file, name).unwrap();
         folder.link(&staged.file, "New.pdf").unwrap();
         move_file(&root, &step, false).unwrap();
-        assert!(!library.join(&step.after).exists());
+        require_inode(&root, &step.after, &step.media, &step.inode).unwrap();
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        move_file(&root, &step, true).unwrap();
+        require_inode(&root, &step.before, &step.media, &step.inode).unwrap();
+        fs::remove_file(library.join(&step.after)).unwrap();
         move_file(&root, &step, true).unwrap();
         fs::write(library.join(&step.before), b"outside").unwrap();
         move_file(&root, &step, true).unwrap();

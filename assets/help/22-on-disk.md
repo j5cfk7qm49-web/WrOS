@@ -93,6 +93,8 @@ filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
 If a PDF or audio rename was interrupted and another file took the old
 name, check that name and then `.wros-damaged-media/` for the other file.
+As with EPUBs, recovery keeps both names if it cannot tell who made the
+second link.
 
 If a PDF's `files/` backup link goes missing while its filed copy in
 `Books/<Author>/<Title>.pdf` is still intact, opening the source recreates
