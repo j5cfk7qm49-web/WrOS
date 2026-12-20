@@ -10,6 +10,26 @@ use grimoire_core::{
 use std::collections::BTreeSet;
 
 impl App {
+    fn checkpoint_sprint_action(&mut self) -> Result<()> {
+        let selected = self.productivity.sprint.as_ref().map(|s| s.id);
+        if !self.checkpoint_productivity(true) {
+            bail!("checkpoint pending records before changing sprint state");
+        }
+        if self.productivity.sprint.as_ref().map(|s| s.id) != selected {
+            bail!("The sprint changed in another window. Check the current sprint and try again.");
+        }
+        if self.productivity.following_sprint
+            || self
+                .productivity
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
+        {
+            bail!("Sprint recovery is still catching up. Try again after it finishes.");
+        }
+        Ok(())
+    }
+
     pub fn open_productivity(&mut self, page: Page) {
         self.flush();
         self.productivity.activity.pause();
@@ -321,9 +341,7 @@ impl App {
                     }
                     Key::Char('p' | 'x' | 'k') => {
                         self.flush();
-                        if !self.checkpoint_productivity(true) {
-                            bail!("checkpoint pending records before changing sprint state");
-                        }
+                        self.checkpoint_sprint_action()?;
                         let now = self.productivity.clock.now();
                         let sprint = self
                             .productivity
@@ -648,9 +666,7 @@ impl App {
                             self.productivity.activity.pause();
                         }
                         Input::Sprint(kind) => {
-                            if !self.checkpoint_productivity(true) {
-                                bail!("recorded metrics checkpoint unavailable");
-                            }
+                            self.checkpoint_sprint_action()?;
                             let n: u64 = text.parse().context("enter a positive sprint target")?;
                             if n == 0
                                 || n > 1_000_000

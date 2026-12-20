@@ -202,6 +202,8 @@ impl App {
         // the live interval and pending edits intact if that save fails.
         // A previous settings save may have failed after a clean settlement.
         // Retry that exact result before flushing, without counting it twice.
+        let independent_edits =
+            self.productivity.following_sprint && self.productivity.unchanged_recovery();
         let deferred = self
             .productivity
             .prepare_recovery(&self.project.root)
@@ -222,6 +224,7 @@ impl App {
         });
         if self.productivity.ledger.pending_count() > 0
             && deferred.is_none()
+            && !independent_edits
             && needs_checkpoint
             && let Err(e) = self.productivity.update(|settings| {
                 let sprint = settings.sprint.as_mut().context("Missing pending sprint")?;
@@ -318,12 +321,14 @@ impl App {
             return self.productivity.unrecorded == Counts::default();
         }
         let reading = self.sprint_reading();
-        let session_wrote = self.productivity.ledger.session_recorded();
+        // Pending edits from this recovery interval were handled before
+        // flush. Earlier groups in this session may have been published
+        // independently while another window owned the sprint.
         if let Some(s) = &mut self.productivity.sprint {
             s.advance_reading(&now, reading);
             // A sprint saved while history was catching up counts those
             // words once a complete reading comes back after a restart.
-            if s.settle_held(reading, session_wrote)
+            if s.settle_held(reading, false)
                 && s.status == SprintStatus::Completed
                 && s.break_timer.is_some()
             {
@@ -475,7 +480,7 @@ impl App {
                 let before = serde_json::to_value(&self.productivity.config.sprint).ok();
                 let incoming = serde_json::to_value(&s.value.sprint).ok();
                 let live = serde_json::to_value(&self.productivity.sprint).ok();
-                let pending_sprint_work = !self.productivity.unchanged_follower()
+                let pending_sprint_work = !self.productivity.unchanged_recovery()
                     && self.productivity.sprint.is_some()
                     && (self.productivity.ledger.pending_count() > 0
                         || self.productivity.unrecorded != Counts::default());

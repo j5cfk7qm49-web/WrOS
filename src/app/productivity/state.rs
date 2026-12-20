@@ -119,10 +119,12 @@ impl Productivity {
     pub fn tracking(&self) -> bool {
         self.store.is_some() && self.config.tracking
     }
-    pub(super) fn unchanged_follower(&self) -> bool {
-        self.following_sprint
-            && self.sprint == self.config.sprint
-            && self.sprint.as_ref().is_some_and(|s| s.anchor_ms.is_none())
+    pub(super) fn unchanged_recovery(&self) -> bool {
+        self.sprint == self.config.sprint
+            && self
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
     }
 
     pub(super) fn prepare_recovery(&mut self, root: &Path) -> Result<()> {
@@ -131,6 +133,7 @@ impl Productivity {
             .sprint
             .as_ref()
             .is_some_and(|s| s.held_unsettled)
+            || self.sprint_owner.is_some()
         {
             return Ok(());
         }
@@ -138,22 +141,22 @@ impl Productivity {
             self.following_sprint = true;
             return Err(e);
         }
-        if self.following_sprint {
-            // Reload under ownership. Edits made while another window owned
-            // the sprint are independent, even if they are still queued.
-            if !self.unchanged_follower() {
-                self.sprint_owner = None;
-                bail!("Unsaved local sprint state");
-            }
+        // The previous owner may have finished before our first attempt.
+        // Read the settings and ledger together under ownership, even if
+        // this window never observed contention. Never replace local work.
+        if self.unchanged_recovery() {
             let store = model::Settings::load(root).inspect_err(|_| self.sprint_owner = None)?;
-            self.config = store.value.clone();
-            self.sprint = self.config.sprint.clone();
-            self.store = Some(store);
-            self.following_sprint = false;
+            if self.following_sprint || store.value != self.config {
+                self.config = store.value.clone();
+                self.sprint = self.config.sprint.clone();
+                self.store = Some(store);
+            }
+            self.ledger.reload();
             if !self.sprint.as_ref().is_some_and(|s| s.held_unsettled) {
                 self.sprint_owner = None;
             }
         }
+        self.following_sprint = false;
         Ok(())
     }
 

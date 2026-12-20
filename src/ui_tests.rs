@@ -17010,6 +17010,54 @@ fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved()
 }
 
 #[test]
+fn stop_cannot_target_a_successor_adopted_during_the_command() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer("sprint-successor", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    let mut store = SprintSettings::load(&d.root).unwrap();
+    store
+        .update(|settings| {
+            let mut held = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                4,
+                &at,
+                Some(0),
+                false,
+            )?;
+            held.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(held);
+            Ok(())
+        })
+        .unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    let successor = store
+        .update(|settings| {
+            let id = settings.allocate()?;
+            settings.sprint = Some(Sprint::new(id, SprintKind::Words, 5, &at, Some(0), false)?);
+            Ok(id)
+        })
+        .unwrap();
+    d.key(KeyCode::Char('x'));
+    assert!(
+        d.app.msg.contains("changed in another window"),
+        "{}",
+        d.app.msg
+    );
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert_eq!(sprint.id, successor);
+    assert_eq!(
+        sprint.status,
+        grimoire_core::productivity::SprintStatus::Running
+    );
+}
+
+#[test]
 fn refused_sprint_marker_still_records_edits_and_releases_ownership() {
     let mut d = metric_writer("sprint-marker-conflict", 100, 30);
     metric_clock(&mut d);
@@ -17157,8 +17205,20 @@ fn complete_history_at_startup_settles_a_sprint_before_the_first_edit() {
     check_sprint_reopen(true);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_follower_recovers_the_saved_gain_after_recording_independent_edits() {
+    check_sprint_handoff(true, true);
+}
+
 fn check_sprint_reopen(ready: bool) {
-    let tag = if ready {
+    check_sprint_handoff(ready, false);
+}
+
+fn check_sprint_handoff(ready: bool, take_over: bool) {
+    let tag = if take_over {
+        "sprint-takeover"
+    } else if ready {
         "sprint-ready"
     } else {
         "cr264-sprint-restart"
@@ -17223,11 +17283,39 @@ fn check_sprint_reopen(ready: bool) {
     };
     // Drop the first window's ownership before simulating a restart.
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    #[cfg(unix)]
+    if take_over {
+        let mut second = follower.unwrap();
+        second.overlay = Overlay::None;
+        assert!(second.checkpoint_productivity(true));
+        let sprint = second.productivity.sprint.as_ref().unwrap();
+        assert_eq!(sprint.progress, 2);
+        assert!(!sprint.metrics_incomplete && !sprint.held_unsettled);
+        second.reload_productivity();
+        assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        return;
+    }
+    let mut stale = ready.then(|| open_window(&d.root));
+    if let Some(window) = stale.as_mut() {
+        // Simulate loading the settings before another window settled,
+        // without first observing a busy lock.
+        std::mem::swap(&mut window.productivity, &mut d.app.productivity);
+    }
     d.app = open_window(&d.root);
     d.app.overlay = Overlay::None;
     let clock = metric_clock(&mut d);
     if ready {
         assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        let mut stale = stale.unwrap();
+        stale.overlay = Overlay::None;
+        stale.paste("queued before handoff ");
+        assert!(
+            stale.checkpoint_productivity(true),
+            "{}",
+            stale.productivity.warning
+        );
+        assert_eq!(stale.productivity.ledger.pending_count(), 0);
+        assert_eq!(stale.productivity.sprint.as_ref().unwrap().progress, 2);
         #[cfg(unix)]
         if let Some(mut second) = follower {
             second.overlay = Overlay::None;
