@@ -159,7 +159,7 @@ it is. If WrOS can't save your current PDF place or bookmarks, it keeps
 the open PDF until the save works.
 
 In an open Library, an unfinished EPUB repair still lets you read a PDF
-from its intact backup. Restoring missing PDF links waits for EPUB recovery.
+from either intact copy. Restoring missing PDF links waits for EPUB recovery.
 
 If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)

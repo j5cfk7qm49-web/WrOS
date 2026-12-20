@@ -227,6 +227,16 @@ impl PagedBrain {
         key: EditionKey,
         hash: &str,
     ) -> Result<Option<&'static str>> {
+        self.prepare_media_read(key, hash).map(|(notice, _)| notice)
+    }
+
+    /// A missing backup normally gets repaired. If EPUB recovery prevents
+    /// that write, hand the reader the verified file without reopening a name.
+    pub fn prepare_media_read(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<(Option<&'static str>, Option<File>)> {
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -241,7 +251,15 @@ impl PagedBrain {
             let filed_file = open_existing(&root, filed)?;
             match (backup_file, filed_file) {
                 (None, Some(_)) => {
-                    self.recover_epub_publication()?;
+                    if self.recover_epub_publication().is_err() {
+                        self.journal.require_healthy()?;
+                        let readable = verify_path(&root, filed, &attachment.media)?
+                            .ok_or(MISSING_ATTACHMENT)?;
+                        return Ok((
+                            Some("Restoring the backup link must wait for EPUB recovery."),
+                            Some(readable),
+                        ));
+                    }
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
@@ -257,8 +275,9 @@ impl PagedBrain {
                         if stored.metadata()?.len() != attachment.media.size {
                             return Err(Directory::DIFFERS.into());
                         }
-                        return Ok(Some(
-                            "Restoring the readable name must wait for EPUB recovery.",
+                        return Ok((
+                            Some("Restoring the readable name must wait for EPUB recovery."),
+                            None,
                         ));
                     }
                     let _guard = self.journal.lock_library_publication()?;
@@ -277,7 +296,7 @@ impl PagedBrain {
                     if Inode::of(&backup_file)? != Inode::of(&filed_file)?
                         && filed_file.metadata()?.len() != attachment.media.size
                     {
-                        return Ok(Some(READABLE_COPY_DIFFERS));
+                        return Ok((Some(READABLE_COPY_DIFFERS), None));
                     }
                 }
                 (None, None) => return Err(MISSING_ATTACHMENT.into()),
@@ -288,7 +307,7 @@ impl PagedBrain {
                 return Err(Directory::DIFFERS.into());
             }
         }
-        Ok(None)
+        Ok((None, None))
     }
 
     /// The readable copy that background work should still compare with the
@@ -1932,7 +1951,15 @@ mod tests {
         );
         assert!(!readable.exists());
         fs::rename(&backup, &readable).unwrap();
-        assert!(brain.ensure_media_available(key, hash).is_err());
+        let (notice, source) = brain.prepare_media_read(key, hash).unwrap();
+        assert!(notice.unwrap().contains("EPUB recovery"));
+        let mut source = source.unwrap();
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, vec![b'x'; media.size as usize]).unwrap();
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, fs::read(pdf).unwrap());
+        assert!(brain.prepare_media_read(key, hash).is_err());
         assert!(!backup.exists());
         assert_eq!(fs::read(marker).unwrap(), b"interrupted");
     }

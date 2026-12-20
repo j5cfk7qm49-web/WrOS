@@ -101,11 +101,16 @@ impl ActiveSearch {
 }
 
 impl Worker {
-    /// Opens `media` from its backup under `root`. When `readable` names a
+    /// Opens the verified fallback or the backup under `root`. When `readable` names a
     /// separate readable copy of the right size, a second background thread
     /// hashes it and sends [`Event::Notice`] if its bytes differ, so a damaged
     /// copy is reported without hashing on the desk thread or delaying pages.
-    pub fn start(root: PathBuf, media: Media, readable: Option<String>) -> std::io::Result<Self> {
+    pub fn start(
+        root: PathBuf,
+        media: Media,
+        readable: Option<String>,
+        verified: Option<std::fs::File>,
+    ) -> std::io::Result<Self> {
         let (jobs, requests) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
         let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
@@ -115,7 +120,7 @@ impl Worker {
             .name("PDF reader".into())
             .spawn(move || {
                 let cancelled = || stop.load(Ordering::Relaxed);
-                let mut session = match open(root, &media, cancelled) {
+                let mut session = match open(root, &media, verified, cancelled) {
                     Ok(session) => session,
                     Err(message) => {
                         let _ = replies.send(Event::Failed(message));
@@ -402,20 +407,29 @@ fn ingest_job(
     }
 }
 
-fn open(root: PathBuf, media: &Media, cancelled: impl Fn() -> bool) -> Result<Session, String> {
+fn open(
+    root: PathBuf,
+    media: &Media,
+    verified: Option<std::fs::File>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Session, String> {
     if media.size > MAX_FILE_BYTES {
         return Err(message(Error::Pdf(Failure::Limit)).into());
     }
-    let source = open_hashed_media(&root, media, MAX_FILE_BYTES, &cancelled).map_err(|error| {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            "The stored PDF is missing".into()
-        } else {
-            format!("Could not read the stored PDF · {error}")
-        }
-    })?;
+    let source = if let Some(file) = verified {
+        file
+    } else {
+        open_hashed_media(&root, media, MAX_FILE_BYTES, &cancelled).map_err(|error| {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                "The stored PDF is missing".into()
+            } else {
+                format!("Could not read the stored PDF · {error}")
+            }
+        })?
+    };
     // A just-closed reader may still be reaping its helper.
     let until = Instant::now() + Duration::from_secs(1);
     loop {

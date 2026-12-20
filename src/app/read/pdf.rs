@@ -123,10 +123,20 @@ impl ReadPdf {
         self.book.as_mut()?.poll_visible(store, visible)
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn open_at_source(
         &mut self,
         store: &mut PagedBrain,
         reference: &PdfSourceReference,
+    ) -> anyhow::Result<()> {
+        self.open_prepared_source(store, reference, None)
+    }
+
+    pub(in crate::app) fn open_prepared_source(
+        &mut self,
+        store: &mut PagedBrain,
+        reference: &PdfSourceReference,
+        verified: Option<std::fs::File>,
     ) -> anyhow::Result<()> {
         let edition = store
             .edition(reference.target.edition)
@@ -141,7 +151,8 @@ impl ReadPdf {
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        let mut reader = Reader::open(root, reference.target.edition, media, None, &data)?;
+        let mut reader =
+            Reader::open(root, reference.target.edition, media, None, verified, &data)?;
         reader.pending_restore = Some(capture::PendingRestore {
             reference: reference.clone(),
         });
@@ -363,7 +374,7 @@ impl ReadPdf {
         let media = edition
             .and_then(|edition| edition.files.into_iter().find(|media| media == file))
             .context("This PDF is no longer attached")?;
-        let note = match store.ensure_media_available(edition_key, &media.sha256) {
+        let (note, verified) = match store.prepare_media_read(edition_key, &media.sha256) {
             Ok(note) => note,
             Err(err) if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT => {
                 anyhow::bail!("The PDF's stored file is missing.");
@@ -381,7 +392,14 @@ impl ReadPdf {
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        self.book = Some(Reader::open(root, edition_key, media, readable, &data)?);
+        self.book = Some(Reader::open(
+            root,
+            edition_key,
+            media,
+            readable,
+            verified,
+            &data,
+        )?);
         Ok(note)
     }
 
@@ -927,12 +945,13 @@ impl Reader {
         edition: EditionKey,
         media: Media,
         readable: Option<String>,
+        verified: Option<std::fs::File>,
         data: &Path,
     ) -> anyhow::Result<Self> {
         let path = Record::path(data, &media.sha256).context("Invalid stored PDF identity")?;
         let record = Record::load(&path, media.sha256.clone());
         let title = media.name.clone();
-        let worker = Some(Worker::start(root, media.clone(), readable)?);
+        let worker = Some(Worker::start(root, media.clone(), readable, verified)?);
         let view_mode = record.graphical_view.unwrap_or(ViewMode::Original);
         Ok(Self {
             edition,

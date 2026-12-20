@@ -2118,7 +2118,7 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
-                        let note = match store.ensure_media_available(
+                        let (note, verified) = match store.prepare_media_read(
                             reference.target.edition,
                             &reference.target.media_sha256,
                         ) {
@@ -2135,10 +2135,11 @@ impl App {
                             Err(err) => return Err(anyhow::Error::msg(err)),
                         };
                         let root = store.library_root().map_err(anyhow::Error::msg)?;
-                        if !root
-                            .join("files")
-                            .join(&reference.target.media_sha256)
-                            .is_file()
+                        if verified.is_none()
+                            && !root
+                                .join("files")
+                                .join(&reference.target.media_sha256)
+                                .is_file()
                         {
                             return Ok(Err(
                                 "Unresolved source: the stored PDF file is missing. Your note and quote are intact."
@@ -2149,7 +2150,7 @@ impl App {
                             return Ok(Err(notice));
                         }
                         let mut next = self.commonplace.read.pdf.empty_like();
-                        next.open_at_source(store, &reference)?;
+                        next.open_prepared_source(store, &reference, verified)?;
                         self.commonplace.read.pdf = next;
                         return Ok(Ok(note));
                     }
