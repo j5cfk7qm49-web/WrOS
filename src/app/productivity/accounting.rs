@@ -228,6 +228,18 @@ impl App {
             );
             return false;
         }
+        // Another window may have saved a held sprint since we loaded the
+        // project. Do not let this window's groups enter its recovery delta.
+        if self.productivity.ledger.pending_count() > 0
+            && let Some(store) = &self.productivity.store
+            && store.verify().is_err()
+            // Unreadable optional metadata alone must not block ledger saves.
+            && let Ok(current) = model::Settings::load(&self.project.root)
+            && current.value.sprint.as_ref().is_some_and(|s| s.held_unsettled)
+        {
+            self.productivity.warning = "Another window has pending sprint words. Let it finish counting, then press r to reload/retry. Edit groups retained.".into();
+            return false;
+        }
         if let Err(e) = self.productivity.ledger.flush() {
             self.productivity.warning =
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");

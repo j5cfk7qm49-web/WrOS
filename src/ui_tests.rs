@@ -16925,6 +16925,49 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
+fn a_window_opened_before_a_sprint_cannot_publish_edits_into_its_held_interval() {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer("sprint-second-window", 100, 30);
+    metric_clock(&mut d);
+    let at = d.app.productivity.clock.now();
+    assert!(d.app.productivity.sprint.is_none());
+    let mut other = SprintSettings::load(&d.root).unwrap();
+    other
+        .update(|settings| {
+            let mut sprint = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                3,
+                &at,
+                Some(0),
+                false,
+            )?;
+            sprint.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(sprint);
+            Ok(())
+        })
+        .unwrap();
+    d.app.paste("three unrelated words ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.warning.contains("pending sprint words"));
+    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert!(Ledger::load(&d.root).known.is_empty());
+    let mut back = SprintSettings::load(&d.root).unwrap();
+    back.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        assert!(s.settle_held(Reading::Complete(0), false));
+        assert_eq!(s.progress, 0);
+        Ok(())
+    })
+    .unwrap();
+    d.app.reload_productivity();
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
+}
+
+#[test]
 fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved() {
     use grimoire_core::accounting::Ledger;
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
