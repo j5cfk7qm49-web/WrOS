@@ -1626,15 +1626,22 @@ impl App {
                         anyhow::Error::msg(err)
                     }
                 })
-                .and_then(|_| self.commonplace.read.select_filed_edition(store, key))
-            {
-                Ok(()) => {
+                .and_then(|notice| {
+                    self.commonplace
+                        .read
+                        .select_filed_edition(store, key)
+                        .map(|()| notice)
+                }) {
+                Ok(notice) => {
                     self.overlay = Overlay::None;
                     review
                         .staged
                         .entry
                         .record_saved(store, &review.staged.sha256);
-                    format!("Already in Library · {title}")
+                    match notice {
+                        Some(note) => format!("{note} · Already in Library · {title}"),
+                        None => format!("Already in Library · {title}"),
+                    }
                 }
                 Err(e) => e.to_string(),
             };
@@ -2030,6 +2037,103 @@ mod tests {
         // Source file stays untouched and no leftover staging directories remain.
         assert_eq!(fs::read(&file).unwrap(), sample_pdf(b"initial-more-bytes"));
         assert_eq!(fs::read_dir(&library).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn opening_a_duplicate_drop_shows_the_readable_copy_warning() {
+        let temp = tempfile::tempdir().unwrap();
+        let drop_dir = temp.path().join("Library Drop");
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        fs::create_dir_all(&drop_dir).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let payload = sample_pdf(b"confirmed-paper-bytes");
+        let source_file = drop_dir.join("Estuary.pdf");
+        fs::write(&source_file, &payload).unwrap();
+
+        let scan = scan_local_inbox(&drop_dir, Some(&library), 0, 50);
+        let entry = scan.entries[0].clone();
+        let staged = match stage_drop_entry_with_reserve(
+            &library,
+            entry.clone(),
+            temp.path().join("backup-state"),
+            None,
+            &AtomicBool::new(false),
+            service::Shared::default(),
+            0,
+        )
+        .unwrap()
+        {
+            StagedDropResult::Media(media) => media,
+            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => {
+                panic!("expected pdf")
+            }
+        };
+
+        // Confirm import into Commonplace store.
+        let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+        let key = store
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, &staged.proposed_title, &[]),
+                    1,
+                ),
+            )
+            .unwrap();
+
+        let pending = grimoire_brain::library::filing::stage_local_media(
+            &library,
+            &drop_dir,
+            &source_file,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        store
+            .import_media_staged(
+                grimoire_brain::bounded_store::MediaDestination::Existing(key),
+                &pending,
+                false,
+            )
+            .unwrap();
+        let filed = library.join(
+            store.media_attachments(key).unwrap()[0]
+                .filed_path
+                .as_ref()
+                .unwrap(),
+        );
+        fs::remove_file(&filed).unwrap();
+        fs::write(&filed, b"outside").unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.commonplace.store = Some(store);
+        app.confirm_drop_review(DropReview {
+            staged,
+            existing: Some((key, "Estuary".into())),
+            choice: 0,
+        });
+        assert!(
+            app.msg
+                .contains(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS),
+            "{}",
+            app.msg
+        );
+        assert!(app.msg.contains("Already in Library"));
+        assert_eq!(fs::read(filed).unwrap(), b"outside");
     }
 
     #[test]

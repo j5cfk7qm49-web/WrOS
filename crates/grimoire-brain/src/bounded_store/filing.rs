@@ -1035,14 +1035,11 @@ impl PagedBrain {
                 // by a restore before our no-replace link ever succeeded.
                 // The plan alone cannot prove we created that public name.
                 let backup = backup_path(&link.media.sha256);
-                if referenced
+                let retain_public = referenced
                     || (link.path != backup
                         && !intent.links.iter().any(|planned| planned.path == backup)
-                        && name_holds(root, &backup, &link.inode)? == Some(true))
-                {
-                    continue;
-                }
-                rollback_link(root, link)?;
+                        && name_holds(root, &backup, &link.inode)? == Some(true));
+                rollback_link(root, link, retain_public)?;
             }
         }
         for path in intent
@@ -1390,7 +1387,7 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
     Ok(true)
 }
 
-fn rollback_link(root: &Directory<'_>, link: &Link) -> Result<()> {
+fn rollback_link(root: &Directory<'_>, link: &Link, retain_public: bool) -> Result<()> {
     let Some((folder, name)) = parent(root, &link.path, false)? else {
         return Ok(());
     };
@@ -1398,6 +1395,9 @@ fn rollback_link(root: &Directory<'_>, link: &Link) -> Result<()> {
     let settle = || settle_media_detach(root, &folder, &private, name, &link.inode, &link.media);
     // Finish an interrupted detach even when the public name is gone.
     settle()?;
+    if retain_public {
+        return Ok(());
+    }
     if let Some(_held) = held_file(root, &link.path, &link.media, &link.inode)? {
         #[cfg(test)]
         run_test_hook(&BEFORE_LINK_DETACH);
@@ -1723,14 +1723,19 @@ pub(super) fn clean_detach(
         };
         #[cfg(test)]
         run_test_hook(&BEFORE_FINAL_DETACH);
-        folder.rename_unsynced(private, folder, &final_name)?;
+        let verified = checked
+            .as_ref()
+            .map(File::metadata)
+            .transpose()?
+            .as_ref()
+            .is_some_and(matches);
         let path = folder.fd_path().join(&final_name);
+        folder.rename_unsynced(private, folder, &final_name)?;
+        // Linux has no inode-conditional unlink. A writer targeting the
+        // exact recovery slot can still race this last stat. Keep all other
+        // I/O before the rename and preserve anything that fails the check.
         let moved = fs::symlink_metadata(&path)?;
-        if let Some(file) = checked
-            && matches(&file.metadata()?)
-            && matches(&moved)
-            && (meta.nlink() == 1 || moved.nlink() > 1)
-        {
+        if verified && matches(&moved) && (meta.nlink() == 1 || moved.nlink() > 1) {
             fs::remove_file(path)?;
         } else {
             preserve(&final_name, true)?;
@@ -1870,6 +1875,52 @@ mod tests {
                 already_attached,
             } => (key, media, already_attached),
             MediaImport::Duplicate { .. } => panic!("expected saved media"),
+        }
+    }
+
+    #[test]
+    fn media_rollback_settles_private_slots_while_retaining_a_restored_public_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "restore");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        let root = Directory::open(&library).unwrap();
+        let backup = library.join(backup_path(&media.sha256));
+        let inode = Inode::of(&File::open(&backup).unwrap()).unwrap();
+        let public = library.join("Books/Rao_Mira/Restored.pdf");
+        fs::hard_link(&backup, &public).unwrap();
+        let private = media_detach("Restored.pdf", &inode);
+        let intent = Intent {
+            key,
+            before: Some(fingerprint(&brain.edition(key).unwrap().unwrap()).unwrap()),
+            after: "not committed".into(),
+            links: vec![Link {
+                media,
+                path: "Books/Rao_Mira/Restored.pdf".into(),
+                inode,
+            }],
+            moves: Vec::new(),
+        };
+        for slot in [private.clone(), format!("{private}.unlink")] {
+            let path = public.with_file_name(slot);
+            fs::hard_link(&backup, &path).unwrap();
+            write_intent(&root, &intent).unwrap();
+            brain.reconcile_media(&root, &intent).unwrap();
+            assert!(!path.exists() && !library.join(INTENT).exists());
+            assert_eq!(
+                fs::metadata(&public).unwrap().ino(),
+                fs::metadata(&backup).unwrap().ino()
+            );
         }
     }
 
@@ -3581,14 +3632,14 @@ mod tests {
                 fs::write(late, b"outside").unwrap();
             }));
         });
-        rollback_link(&root, &link).unwrap();
+        rollback_link(&root, &link, false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"outside");
         let private = path.with_file_name(media_detach(
             path.file_name().unwrap().to_str().unwrap(),
             &link.inode,
         ));
         fs::rename(&path, &private).unwrap();
-        rollback_link(&root, &link).unwrap();
+        rollback_link(&root, &link, false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"outside");
         assert!(!private.exists());
     }
@@ -3624,7 +3675,7 @@ mod tests {
                 fs::write(swap, b"outside replacement").unwrap();
             }));
         });
-        rollback_link(&root, &link).unwrap();
+        rollback_link(&root, &link, false).unwrap();
         assert!(!final_name.exists() && !private.exists());
         assert_eq!(
             fs::read(
@@ -3661,7 +3712,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(&private, &changed).unwrap();
-        rollback_link(&root, &link).unwrap();
+        rollback_link(&root, &link, false).unwrap();
         assert_eq!(
             fs::read(
                 library

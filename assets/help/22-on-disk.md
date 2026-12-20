@@ -55,8 +55,10 @@ Before rc22, this file was `novel.toml`. WrOS still reads that name and renames 
 EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
-rc35 can still use the attachment. If an EPUB rename was interrupted, make
-sure the Library opens successfully in rc36 before going back to rc35.
+rc35 can still use the attachment. If a rename or automatic refiling while
+opening an EPUB was interrupted, make sure the Library opens successfully
+in rc36 before going back to rc35. Otherwise rc35 may remove a restored
+readable name even when it opens the Library successfully.
 Readable filenames can be
 restored from those verified bytes. Opening a book does this by itself
 when its readable file is simply gone, for example after restoring a
@@ -107,7 +109,9 @@ the backup link from that filed copy.
 
 Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
 WrOS leaves the originals there. Commonplace keeps a receipt for each
-confirmed drop so you can see which copies you already have.
+confirmed drop so you can see which copies you already have. Choosing
+**Open existing copy in Library** also shows a warning if the readable
+PDF or audio copy has a different size from the saved file.
 
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
