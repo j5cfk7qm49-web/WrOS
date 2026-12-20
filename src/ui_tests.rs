@@ -17142,6 +17142,40 @@ fn a_break_prompt_cannot_target_a_successor_adopted_before_submission() {
     check_sprint_successor(true);
 }
 
+#[test]
+fn a_break_to_pause_work_cannot_become_standalone_when_recovery_finishes() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, SprintStatus};
+    let mut d = metric_writer("break-completed", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    d.app
+        .productivity
+        .update(|settings| {
+            let s = settings.sprint.as_mut().unwrap();
+            s.advance_reading(&at, Reading::Held);
+            s.progress = s.target as i128;
+            s.anchor_ms = None;
+            Ok(())
+        })
+        .unwrap();
+    let id = d.app.productivity.sprint.as_ref().unwrap().id;
+    d.key(KeyCode::Char('b'));
+    metric_field(&mut d, "1");
+    assert!(
+        d.app.msg.contains("Reopen the break prompt"),
+        "{}",
+        d.app.msg
+    );
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert_eq!(sprint.id, id);
+    assert_eq!(sprint.status, SprintStatus::Completed);
+    assert!(sprint.break_timer.is_none());
+}
+
 fn check_sprint_successor(prompt: bool) {
     use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
     let mut d = metric_writer(

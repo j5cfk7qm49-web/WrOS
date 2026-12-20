@@ -5,11 +5,23 @@ use chrono::{Datelike, Duration as CivilDuration, Months};
 use grimoire_core::{
     accounting::Mode as WorkMode,
     challenges::{Category, Evidence},
-    productivity::{Reading, Schedule, SprintKind},
+    productivity::{Reading, Schedule, SprintKind, SprintStatus},
 };
 use std::collections::BTreeSet;
 
 impl App {
+    fn sprint_prompt(&self, kind: SprintKind) -> Input {
+        let current = self.productivity.sprint.as_ref();
+        Input::Sprint {
+            kind,
+            selected: current.map(|s| s.id),
+            pause_work: kind == SprintKind::Break
+                && current.is_some_and(|s| {
+                    !matches!(s.status, SprintStatus::Completed | SprintStatus::Stopped)
+                }),
+        }
+    }
+
     fn checkpoint_sprint_action(&mut self) -> Result<()> {
         let selected = self.productivity.sprint.as_ref().map(|s| s.id);
         if !self.checkpoint_productivity(true) {
@@ -333,10 +345,7 @@ impl App {
                     }
                     Key::Char('b') => {
                         self.productivity_number(
-                            Input::Sprint(
-                                SprintKind::Break,
-                                self.productivity.sprint.as_ref().map(|s| s.id),
-                            ),
+                            self.sprint_prompt(SprintKind::Break),
                             page,
                             "5".into(),
                         );
@@ -421,7 +430,7 @@ impl App {
                     if key == Key::Enter || key == Key::Char(' ') {
                         let (kind, _, value) = SPRINTS[sel.min(SPRINTS.len() - 1)];
                         self.productivity_number(
-                            Input::Sprint(kind, self.productivity.sprint.as_ref().map(|s| s.id)),
+                            self.sprint_prompt(kind),
                             Page::Sprints,
                             value.to_string(),
                         );
@@ -668,13 +677,18 @@ impl App {
                             })?;
                             self.productivity.activity.pause();
                         }
-                        Input::Sprint(kind, selected) => {
+                        request @ Input::Sprint { kind, selected, .. } => {
                             if self.productivity.sprint.as_ref().map(|s| s.id) != selected {
                                 bail!(
                                     "The sprint changed in another window. Reopen the prompt for the current sprint."
                                 );
                             }
                             self.checkpoint_sprint_action()?;
+                            if request != self.sprint_prompt(kind) {
+                                bail!(
+                                    "The sprint changed. Reopen the break prompt to confirm the new timer."
+                                );
+                            }
                             let n: u64 = text.parse().context("enter a positive sprint target")?;
                             if n == 0
                                 || n > 1_000_000

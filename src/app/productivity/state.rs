@@ -29,7 +29,11 @@ pub enum Input {
     ScheduleEnd,
     ScheduleTarget,
     Idle,
-    Sprint(SprintKind, Option<u64>),
+    Sprint {
+        kind: SprintKind,
+        selected: Option<u64>,
+        pause_work: bool,
+    },
 }
 pub struct Productivity {
     #[cfg(unix)]
