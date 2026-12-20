@@ -149,6 +149,9 @@ impl Snapshot {
             mode.is_none_or(|m| m == e.mode) && source.is_none_or(|p| *p == e.source.path)
         });
         let t = Totals::collect(entries, from, to, Role::Manuscript);
+        Self::recorded_value(&t, metric, footnotes)
+    }
+    fn recorded_value(t: &Totals, metric: Metric, footnotes: bool) -> Option<i128> {
         if (matches!(
             metric,
             Metric::InputAdded | Metric::TypedAdded | Metric::FootnoteAdded | Metric::NetInput
@@ -397,6 +400,10 @@ pub struct Sprint {
     /// Written only while true, so most saved sprints look as they did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_unsettled: bool,
+    /// This sprint's own published gain since the last complete reading.
+    /// Only saved with a pending interval. Other windows share the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_gain: Option<i128>,
     #[serde(skip)]
     pub anchor_ms: Option<u64>,
 }
@@ -440,6 +447,7 @@ impl Sprint {
             break_timer: None,
             breaks: vec![],
             held_unsettled: false,
+            held_gain: None,
             anchor_ms: Some(at.mono_ms),
         };
         s.validate()?;
@@ -519,6 +527,11 @@ impl Sprint {
             self.progress = progress;
         }
         self.held_unsettled = held && self.is_measured();
+        if self.held_unsettled {
+            self.held_gain.get_or_insert(0);
+        } else {
+            self.held_gain = None;
+        }
         self.last_checkpoint = now.stamp();
         let done = match self.kind {
             SprintKind::Break | SprintKind::Timed | SprintKind::NoEditing => {
@@ -649,6 +662,7 @@ impl Sprint {
         if self.held_unsettled {
             self.metrics_incomplete = true;
             self.held_unsettled = false;
+            self.held_gain = None;
         }
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
@@ -659,12 +673,40 @@ impl Sprint {
             SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
         )
     }
-    /// Count words held back when WrOS closed while history was catching up.
-    /// The sprint reopens paused, so the first complete reading after that,
-    /// taken before anything new is written, holds exactly those words. If
-    /// this session has already written something, the two can't be told
-    /// apart, so the sprint is marked incomplete instead of guessing. Returns
-    /// whether anything changed.
+    /// Track only this window's published groups. A complete checkpoint
+    /// consumes the normal lifetime reading and clears this provisional sum.
+    pub fn record_published(&mut self, entries: &[Entry]) {
+        if entries.is_empty()
+            || !self.is_measured()
+            || self.anchor_ms.is_none()
+            || self.status != SprintStatus::Running
+            || self.break_timer.is_some()
+        {
+            return;
+        }
+        let entries = entries
+            .iter()
+            .filter(|e| self.mode.is_none_or(|mode| e.mode == mode));
+        let totals = Totals::collect(entries, "0001-01-01", "9999-12-31", Role::Manuscript);
+        let metric = self.metric();
+        // Only additive operation metrics can be summed across flushes.
+        if matches!(
+            metric,
+            Metric::ActiveMinutes | Metric::SceneWords | Metric::ManuscriptWords
+        ) {
+            return;
+        }
+        if let Some(gain) = Snapshot::recorded_value(&totals, metric, self.include_footnotes) {
+            self.held_gain = Some(self.held_gain.unwrap_or(0).saturating_add(gain));
+            self.held_unsettled = true;
+        } else {
+            self.metrics_incomplete = true;
+        }
+    }
+
+    /// On restart the lifetime reading includes other windows. Use it as
+    /// the next baseline only. Credit the saved local gain once, provided
+    /// this session has not written while waiting for history.
     pub fn settle_held(&mut self, reading: Reading, session_wrote: bool) -> bool {
         if !self.held_unsettled
             || self.anchor_ms.is_some()
@@ -674,8 +716,8 @@ impl Sprint {
         }
         match reading {
             Reading::Held if !session_wrote => return false,
-            Reading::Complete(r) if !session_wrote => {
-                let gained = self.segment_start.map_or(0, |b| r.saturating_sub(b));
+            Reading::Complete(r) if !session_wrote && self.held_gain.is_some() => {
+                let gained = self.held_gain.unwrap_or_default();
                 self.progress = self.progress.saturating_add(gained);
                 self.segment_start = Some(r);
                 if !self.metrics_incomplete && self.progress >= self.target as i128 {
@@ -686,6 +728,7 @@ impl Sprint {
             Reading::Held | Reading::Complete(_) | Reading::Lost => self.metrics_incomplete = true,
         }
         self.held_unsettled = false;
+        self.held_gain = None;
         true
     }
     pub fn effective_paused(&self) -> bool {
@@ -1356,16 +1399,24 @@ mod tests {
             back
         };
         let mut s = Sprint::new(1, SprintKind::Words, 10, &now(0), Some(100), false).unwrap();
+        s.record_published(&[entry(
+            Origin::Typing,
+            Mode::Drafting,
+            Counts {
+                added: 5,
+                ..Counts::default()
+            },
+        )]);
         s.advance_reading(&now(100), Reading::Held);
         let mut back = reopened(&s);
         // Still catching up after the restart: nothing changes, and resuming
         // would drop the words, so it waits.
         assert!(!back.settle_held(Reading::Held, false));
         assert!(back.resume(&now(200), Some(105)).is_err());
-        // History is back before anything new was written: the five count.
-        assert!(back.settle_held(Reading::Complete(105), false));
+        // Five local words and twenty from a different window.
+        assert!(back.settle_held(Reading::Complete(125), false));
         assert_eq!(back.progress, 5);
-        assert_eq!(back.segment_start, Some(105));
+        assert_eq!(back.segment_start, Some(125));
         assert!(!back.held_unsettled && !back.metrics_incomplete);
         back.resume(&now(300), Some(105)).unwrap();
         // Something was written after the restart first: it can't be split,

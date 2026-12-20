@@ -16925,7 +16925,7 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     assert!(d.app.productivity.snapshot.complete);
 }
 #[test]
-fn a_window_opened_before_a_sprint_cannot_publish_edits_into_its_held_interval() {
+fn another_window_saves_its_edits_without_adding_to_recovered_sprint_progress() {
     use grimoire_core::accounting::Ledger;
     use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
     let mut d = metric_writer("sprint-second-window", 100, 30);
@@ -16949,22 +16949,18 @@ fn a_window_opened_before_a_sprint_cannot_publish_edits_into_its_held_interval()
         })
         .unwrap();
     d.app.paste("three unrelated words ");
-    assert!(!d.app.checkpoint_productivity(true));
-    assert!(d.app.productivity.warning.contains("pending sprint words"));
-    assert!(d.app.productivity.ledger.pending_count() > 0);
-    assert!(Ledger::load(&d.root).known.is_empty());
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
     let mut back = SprintSettings::load(&d.root).unwrap();
     back.update(|settings| {
         let s = settings.sprint.as_mut().unwrap();
-        assert!(s.settle_held(Reading::Complete(0), false));
+        assert!(s.settle_held(Reading::Complete(3), false));
         assert_eq!(s.progress, 0);
+        assert!(!s.metrics_incomplete);
         Ok(())
     })
     .unwrap();
-    d.app.reload_productivity();
-    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
-    assert!(!Ledger::load(&d.root).known.is_empty());
-    assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
 }
 
 #[test]
