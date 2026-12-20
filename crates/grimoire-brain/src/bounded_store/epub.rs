@@ -1526,7 +1526,7 @@ fn detach_name(name: &str, inode: &Inode) -> String {
 }
 
 fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bool) -> Result<()> {
-    let settle = |path: &str, inode: &Inode| -> Result<()> {
+    let settle = |path: &str, inode: &Inode, media: &Media| -> Result<()> {
         let Some((folder, name)) = parent(root, path, false)? else {
             return Ok(());
         };
@@ -1535,7 +1535,17 @@ fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bo
             Ok(meta)
                 if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number =>
             {
-                fs::remove_file(folder.fd_path().join(&private))?;
+                if meta.nlink() == 1 {
+                    match folder.verify(&private, media) {
+                        Ok(file) if Inode::of(&file)? == *inode => {
+                            fs::remove_file(folder.fd_path().join(&private))?
+                        }
+                        Err(e) if e.to_string() != Directory::DIFFERS => return Err(e),
+                        _ => set_aside(root, &folder, &private, name)?,
+                    }
+                } else {
+                    fs::remove_file(folder.fd_path().join(&private))?;
+                }
             }
             Ok(_) => set_aside(root, &folder, &private, name)?,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
@@ -1549,12 +1559,12 @@ fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bo
         if name_holds(root, kept, &step.inode)? != Some(true) {
             return Err(OCCUPIED.into());
         }
-        settle(&step.before, &step.inode)?;
-        settle(&step.after, &step.inode)?;
+        settle(&step.before, &step.inode, &step.media)?;
+        settle(&step.after, &step.inode, &step.media)?;
     }
     if !committed {
         for link in &intent.links {
-            settle(&link.path, &link.inode)?;
+            settle(&link.path, &link.inode, &link.media)?;
         }
     }
     Ok(())

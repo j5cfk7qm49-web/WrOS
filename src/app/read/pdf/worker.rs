@@ -109,22 +109,7 @@ impl Worker {
         let (jobs, requests) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
         let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
-        if let Some(path) = readable {
-            let (root, media, replies) = (root.clone(), media.clone(), replies.clone());
-            let stop = Arc::clone(&closed);
-            std::thread::Builder::new()
-                .name("PDF readable copy check".into())
-                .spawn(move || {
-                    let cancelled = || stop.load(Ordering::Relaxed);
-                    if let Ok(false) = readable_copy_matches(&root, &path, &media, cancelled)
-                        && !stop.load(Ordering::Relaxed)
-                    {
-                        let _ = replies.send(Event::Notice(
-                            grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
-                        ));
-                    }
-                })?;
-        }
+        let comparison = readable.map(|path| (path, root.clone(), media.clone(), replies.clone()));
         let stop = Arc::clone(&closed);
         std::thread::Builder::new()
             .name("PDF reader".into())
@@ -142,6 +127,22 @@ impl Worker {
                 }
                 run_loop(&mut session, &requests, &replies, &cancelled);
             })?;
+        // A resource limit may leave room for only the reader thread.
+        if let Some((path, root, media, replies)) = comparison {
+            let stop = Arc::clone(&closed);
+            let _ = std::thread::Builder::new()
+                .name("PDF readable copy check".into())
+                .spawn(move || {
+                    let cancelled = || stop.load(Ordering::Relaxed);
+                    if let Ok(false) = readable_copy_matches(&root, &path, &media, cancelled)
+                        && !stop.load(Ordering::Relaxed)
+                    {
+                        let _ = replies.send(Event::Notice(
+                            grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
+                        ));
+                    }
+                });
+        }
         Ok(Self {
             jobs,
             events,

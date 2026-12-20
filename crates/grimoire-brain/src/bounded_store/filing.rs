@@ -1656,7 +1656,22 @@ fn settle_media_detach(
     let path = folder.fd_path().join(private);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number => {
-            fs::remove_file(path)?
+            // A crash can leave the last link under this private name.
+            // Its inode survives an in-place edit, so check the bytes too.
+            if meta.nlink() == 1 {
+                match folder.verify_with_limit_until(
+                    private,
+                    media,
+                    max_bytes_for(media.kind),
+                    || false,
+                ) {
+                    Ok(file) if Inode::of(&file)? == *inode => fs::remove_file(path)?,
+                    Err(e) if !is_unrelated(e.as_ref()) => return Err(e),
+                    _ => keep_replacement(root, folder, private, &media.sha256)?,
+                }
+            } else {
+                fs::remove_file(path)?;
+            }
         }
         Ok(_) => match folder.rename_unsynced(private, folder, name) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -3522,6 +3537,42 @@ mod tests {
         rollback_link(&root, &link).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"outside");
         assert!(!private.exists());
+    }
+
+    #[test]
+    fn media_rollback_preserves_an_in_place_edit_to_the_last_detached_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "rollback");
+        let staged = stage(&library, &pdf);
+        let root = Directory::open(&library).unwrap();
+        let link = Link {
+            path: backup_path(&staged.media().sha256),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: staged.media().clone(),
+        };
+        link_entry(&root, &link, Some(&staged.file)).unwrap();
+        let path = library.join(&link.path);
+        let private = path.with_file_name(media_detach(
+            path.file_name().unwrap().to_str().unwrap(),
+            &link.inode,
+        ));
+        fs::rename(&path, &private).unwrap();
+        let changed = vec![b'x'; link.media.size as usize];
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&private, &changed).unwrap();
+        rollback_link(&root, &link).unwrap();
+        assert_eq!(
+            fs::read(
+                library
+                    .join(DAMAGED)
+                    .join(format!("{}.0", link.media.sha256))
+            )
+            .unwrap(),
+            changed
+        );
     }
 
     #[test]
