@@ -138,7 +138,12 @@ impl Productivity {
             return Ok(());
         }
         if let Err(e) = self.claim_pending() {
-            self.following_sprint = true;
+            if matches!(
+                e.downcast_ref::<std::fs::TryLockError>(),
+                Some(std::fs::TryLockError::WouldBlock)
+            ) {
+                self.following_sprint = true;
+            }
             return Err(e);
         }
         // The previous owner may have finished before our first attempt.

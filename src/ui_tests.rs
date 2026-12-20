@@ -16965,9 +16965,26 @@ fn another_window_saves_its_edits_without_adding_to_recovered_sprint_progress() 
 
 #[test]
 fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved() {
+    check_failed_settlement(false);
+}
+
+#[test]
+fn reload_accepts_the_same_sprint_settlement_saved_in_another_window() {
+    check_failed_settlement(true);
+}
+
+fn check_failed_settlement(other_saved: bool) {
     use grimoire_core::accounting::Ledger;
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
-    let mut d = metric_writer("sprint-settlement-retry", 100, 30);
+    let mut d = metric_writer(
+        if other_saved {
+            "matching-settlement"
+        } else {
+            "sprint-settlement-retry"
+        },
+        100,
+        30,
+    );
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
@@ -17001,12 +17018,70 @@ fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved()
     assert!(d.app.productivity.ledger.pending_count() > 0);
     assert!(Ledger::load(&d.root).known.is_empty());
     assert_eq!(fs::read(&file).unwrap(), changed);
-    fs::write(&file, saved).unwrap();
-    assert!(d.app.checkpoint_productivity(true));
+    if other_saved {
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|settings| {
+                assert!(
+                    settings
+                        .sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(0), false)
+                );
+                Ok(())
+            })
+            .unwrap();
+        d.app.reload_productivity();
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    } else {
+        fs::write(&file, saved).unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
     assert!(!Ledger::load(&d.root).known.is_empty());
     let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
     assert!(!sprint.held_unsettled && !sprint.metrics_incomplete);
     assert_eq!(sprint.progress, 0);
+}
+
+#[test]
+fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
+    use grimoire_core::productivity::Reading;
+    let mut d = metric_writer("invalid-sprint-reload", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let valid = fs::read(&path).unwrap();
+    fs::write(&path, b"invalid").unwrap();
+    d.app.paste("paused ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert!(
+        grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    fs::write(path, valid).unwrap();
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .metrics_incomplete
+    );
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
 }
 
 #[test]

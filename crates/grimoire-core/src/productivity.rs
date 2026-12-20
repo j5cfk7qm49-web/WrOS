@@ -679,7 +679,12 @@ impl Sprint {
         }
         let mut marker = self.clone();
         marker.held_unsettled = true;
-        marker.held_gain = None;
+        // A crash before the first publication cannot run the error path.
+        // Keep the exact prior gain in the saved copy, leaving only this
+        // new interval uncertain. The live sprint still holds its own gain.
+        marker.progress = marker
+            .progress
+            .saturating_add(marker.held_gain.take().unwrap_or_default());
         Some(marker)
     }
 
@@ -1424,6 +1429,12 @@ mod tests {
             },
         )]);
         s.advance_reading(&now(100), Reading::Held);
+        let mut interrupted = reopened(&s.publication_marker().unwrap());
+        assert!(interrupted.settle_held(Reading::Complete(105), false));
+        assert!(interrupted.metrics_incomplete);
+        assert_eq!(interrupted.progress, 5);
+        assert!(!interrupted.settle_held(Reading::Complete(105), false));
+        assert_eq!(interrupted.progress, 5);
         let mut back = reopened(&s);
         // Still catching up after the restart: nothing changes, and resuming
         // would drop the words, so it waits.

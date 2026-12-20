@@ -209,6 +209,14 @@ impl App {
             .prepare_recovery(&self.project.root)
             .err()
             .map(|e| format!("Sprint recovery deferred: {e:#}; r reload/retry"));
+        // Only a confirmed follower may publish independently. A failed
+        // settings read must leave the owner's invalidation armed for retry.
+        if !self.productivity.following_sprint
+            && let Some(warning) = &deferred
+        {
+            self.productivity.warning = warning.clone();
+            return false;
+        }
         let saved_pending = self
             .productivity
             .config
@@ -484,7 +492,16 @@ impl App {
                     && self.productivity.sprint.is_some()
                     && (self.productivity.ledger.pending_count() > 0
                         || self.productivity.unrecorded != Counts::default());
-                if incoming != before && (live != before || pending_sprint_work) {
+                let same_settlement = self.productivity.config.sprint.as_ref().is_some_and(|old| {
+                    old.held_unsettled
+                        && self.productivity.sprint.as_ref().is_some_and(|current| {
+                            current.id == old.id
+                                && current.anchor_ms.is_none()
+                                && !current.held_unsettled
+                        })
+                }) && self.productivity.sprint == s.value.sprint;
+                if incoming != before && !same_settlement && (live != before || pending_sprint_work)
+                {
                     self.productivity.warning="Conflicting external and uncheckpointed local sprint states; both originals retained, no automatic merge/overwrite".into();
                     self.msg = self.productivity.warning.clone();
                     return;
