@@ -174,76 +174,74 @@ impl PagedBrain {
         if attachment.filed_path.is_none()
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
-            if file.metadata()?.nlink() > 1
-                && let Some(path) = existing_readable(&root, &file)?
-            {
-                // Settle any pending edition change before either filing write.
-                if let Err(error) = self.recover_media_publication() {
-                    return Ok((
-                        file,
-                        Some(format!(
-                            "Reading the saved EPUB; filing must wait for media recovery · {error}"
-                        )),
-                    ));
+            let surviving = if file.metadata()?.nlink() > 1 {
+                existing_readable(&root, &file)?
+            } else {
+                None
+            };
+            if surviving.is_none() && !self.epub_was_filed(hash)? {
+                // A legacy book has no readable name to restore.
+                return Ok((file, None));
+            }
+            if let Err(error) = self.recover_media_publication() {
+                return Ok((
+                    file,
+                    Some(format!(
+                        "Reading the saved EPUB; filing must wait for media recovery · {error}"
+                    )),
+                ));
+            }
+            // This only adds an optional link to a durable attachment. No
+            // rollback intent is needed: a surviving link is rediscovered on
+            // the next open, even if syncing it or recording its name failed.
+            let refile = (|| -> Result<()> {
+                let guard = self.journal.lock_library_publication()?;
+                let inode = Inode::of(&file)?;
+                if name_holds(&root, &backup, &inode)? != Some(true) {
+                    return Err(OCCUPIED.into());
                 }
-                // rc35 may have rewritten the edition without the private field.
-                // The surviving name must be a link to the verified backup inode.
-                set_filing(&mut edition, hash, &path);
+                let filed = match surviving {
+                    Some(path) => {
+                        let (folder, _) =
+                            parent(&root, &path, false)?.ok_or("Missing EPUB folder")?;
+                        folder.file.sync_all()?;
+                        path
+                    }
+                    None => {
+                        let path = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
+                        let (folder, name) =
+                            parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
+                        folder.link(&file, name)?;
+                        #[cfg(test)]
+                        if FAIL_REFILE_AFTER_LINK.with(|fail| fail.replace(false)) {
+                            return Err(io::Error::other("injected refile sync failure").into());
+                        }
+                        path
+                    }
+                };
+                if name_holds(&root, &filed, &inode)? != Some(true) {
+                    return Err(OCCUPIED.into());
+                }
+                set_filing(&mut edition, hash, &filed);
                 let edit = self.local_edit(Change::PutEdition {
                     key: owner,
                     edition,
                 })?;
-                self.append(edit)?;
-            } else if self.epub_was_filed(hash)? {
-                if let Err(error) = self.recover_media_publication() {
-                    return Ok((
-                        file,
-                        Some(format!(
-                            "Reading the saved EPUB; filing must wait for media recovery · {error}"
-                        )),
-                    ));
+                let before = self.projection_stamp();
+                let update = self.journal.append_with_publication(edit.clone(), &guard)?;
+                if !update.is_empty() {
+                    let _ = self.advance_projection(&before, &edit);
                 }
-                // No readable name survived the restore: file the verified
-                // backup again at a collision-safe path under the publication lock.
-                // A legacy EPUB that was never filed stays hash-only until the
-                // writer imports it again.
-                let refile = (|| -> Result<()> {
-                    let before = Some(fingerprint(&edition)?);
-                    let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
-                    set_filing(&mut edition, hash, &filed);
-                    let after = fingerprint(&edition)?;
-                    let inode = Inode::of(&file)?;
-                    let edit = self.local_edit(Change::PutEdition {
-                        key: owner,
-                        edition,
-                    })?;
-                    self.publish_epub(
-                        &root,
-                        Intent {
-                            key: owner,
-                            before,
-                            after,
-                            links: vec![Link {
-                                media: attachment.media.clone(),
-                                path: filed,
-                                inode,
-                            }],
-                            moves: Vec::new(),
-                        },
-                        edit,
-                        Some(&file),
-                    )
-                })();
-                if let Err(error) = refile {
-                    self.journal.require_healthy()?;
-                    self.recover_epub_publication()?;
-                    return Ok((
-                        file,
-                        Some(format!(
-                            "Reading the saved EPUB; could not restore its readable name · {error}"
-                        )),
-                    ));
-                }
+                Ok(())
+            })();
+            if let Err(error) = refile {
+                self.journal.require_healthy()?;
+                return Ok((
+                    file,
+                    Some(format!(
+                        "Reading the saved EPUB; could not restore its readable name · {error}"
+                    )),
+                ));
             }
         }
         Ok((file, None))
@@ -1378,6 +1376,7 @@ std::thread_local! {
     static BEFORE_MOVE_LINK: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_DETACH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static FAIL_REFILE_AFTER_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_SYNC_AFTER_DETACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -3873,6 +3872,19 @@ mod tests {
         assert!(!library.join(INTENT).exists());
         fs::remove_file(&books).unwrap();
         fs::rename(&moved, &books).unwrap();
+        FAIL_REFILE_AFTER_LINK.with(|fail| fail.set(true));
+        let (opened, notice) = brain
+            .open_epub_file_with_notice(key, &media.sha256)
+            .unwrap();
+        assert!(notice.unwrap().contains("injected refile sync failure"));
+        assert_eq!(
+            opened.metadata().unwrap().ino(),
+            fs::metadata(&backed).unwrap().ino()
+        );
+        assert!(!library.join(INTENT).exists());
+        assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
         assert!(brain.open_epub(key, &media.sha256).is_ok());
         let refiled = brain.epub_attachments(key).unwrap()[0]
             .filed_path

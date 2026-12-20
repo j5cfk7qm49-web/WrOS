@@ -1621,7 +1621,15 @@ impl App {
                 .ensure_media_available(key, &review.staged.sha256)
                 .map_err(|err| {
                     if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
-                        anyhow::anyhow!(missing_stored_file(review.staged.kind))
+                        let stored = store.media_attachments(key).ok().and_then(|files| {
+                            files
+                                .into_iter()
+                                .find(|f| f.media.sha256 == review.staged.sha256)
+                        });
+                        match stored {
+                            Some(file) => anyhow::anyhow!(missing_stored_file(file.media.kind)),
+                            None => anyhow::Error::msg(err),
+                        }
                     } else {
                         anyhow::Error::msg(err)
                     }
@@ -2060,15 +2068,20 @@ mod tests {
 
     #[test]
     fn opening_a_duplicate_drop_shows_the_readable_copy_warning() {
-        check_duplicate_drop(false);
+        check_duplicate_drop(false, false);
     }
 
     #[test]
     fn a_verified_read_without_a_backup_does_not_confirm_a_drop_receipt() {
-        check_duplicate_drop(true);
+        check_duplicate_drop(true, false);
     }
 
-    fn check_duplicate_drop(blocked_repair: bool) {
+    #[test]
+    fn missing_duplicate_names_the_stored_pdf_even_for_an_audio_drop() {
+        check_duplicate_drop(false, true);
+    }
+
+    fn check_duplicate_drop(blocked_repair: bool, missing: bool) {
         let temp = tempfile::tempdir().unwrap();
         let drop_dir = temp.path().join("Library Drop");
         let library = temp.path().join("Commonplace");
@@ -2134,7 +2147,12 @@ mod tests {
                 .unwrap(),
         );
         let backup = library.join("files").join(&staged.sha256);
-        if blocked_repair {
+        let mut staged = staged;
+        if missing {
+            fs::remove_file(&backup).unwrap();
+            fs::remove_file(&filed).unwrap();
+            staged.kind = MediaKind::Audio;
+        } else if blocked_repair {
             fs::remove_file(&backup).unwrap();
             fs::write(library.join(".wros-epub-publication-v1"), b"interrupted").unwrap();
         } else {
@@ -2161,6 +2179,11 @@ mod tests {
             choice: 0,
         });
         let receipts = ReceiptStore::load(&library);
+        if missing {
+            assert_eq!(app.msg, missing_stored_file(MediaKind::Pdf));
+            assert!(receipts.receipts.is_empty());
+            return;
+        }
         if blocked_repair {
             assert!(app.msg.contains("Drop receipt not saved"), "{}", app.msg);
             assert!(app.msg.contains("EPUB recovery"));
