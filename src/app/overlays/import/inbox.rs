@@ -2154,7 +2154,8 @@ mod tests {
             staged.kind = MediaKind::Audio;
         } else if blocked_repair {
             fs::remove_file(&backup).unwrap();
-            fs::write(library.join(".wros-epub-publication-v1"), b"interrupted").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(library.join("files"), fs::Permissions::from_mode(0o500)).unwrap();
         } else {
             fs::remove_file(&filed).unwrap();
             fs::write(&filed, b"outside").unwrap();
@@ -2186,7 +2187,9 @@ mod tests {
         }
         if blocked_repair {
             assert!(app.msg.contains("Drop receipt not saved"), "{}", app.msg);
-            assert!(app.msg.contains("EPUB recovery"));
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(library.join("files"), fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(app.msg.contains("write access"));
             assert!(!app.msg.contains("Already in Library"));
             assert!(receipts.receipts.is_empty());
             assert!(!backup.exists());

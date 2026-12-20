@@ -178,20 +178,12 @@ impl PagedBrain {
         let file = match verify_path_until(&root, path, &attachment.media, &cancelled)? {
             Some(file) => file,
             None if path != backup => {
-                let guard = match self.recover_epub_publication() {
-                    Ok(()) => Some(self.journal.lock_library_publication()?),
-                    Err(_) => {
-                        self.journal.require_healthy()?;
-                        None
-                    }
-                };
+                let _guard = self.journal.lock_library_publication()?;
                 let file = verify_path_until(&root, &backup, &attachment.media, &cancelled)?
                     .ok_or(MISSING_ATTACHMENT)?;
-                if let Some(_guard) = guard {
-                    let (folder, name) =
-                        parent(&root, path, true)?.ok_or("Missing Library media folder")?;
-                    folder.link(&file, name)?;
-                }
+                let (folder, name) =
+                    parent(&root, path, true)?.ok_or("Missing Library media folder")?;
+                folder.link(&file, name)?;
                 file
             }
             None => return Err(MISSING_ATTACHMENT.into()),
@@ -232,7 +224,7 @@ impl PagedBrain {
         self.prepare_media_read(key, hash).map(|(notice, _)| notice)
     }
 
-    /// A missing backup normally gets repaired. If EPUB recovery prevents
+    /// A missing backup normally gets repaired. If write permissions prevent
     /// that write, hand the reader the verified file without reopening a name.
     pub fn prepare_media_read(
         &mut self,
@@ -253,35 +245,27 @@ impl PagedBrain {
             let filed_file = open_existing(&root, filed)?;
             match (backup_file, filed_file) {
                 (None, Some(_)) => {
-                    if self.recover_epub_publication().is_err() {
-                        self.journal.require_healthy()?;
-                        let readable = verify_path(&root, filed, &attachment.media)?
-                            .ok_or(MISSING_ATTACHMENT)?;
-                        return Ok((
-                            Some("Restoring the backup link must wait for EPUB recovery."),
-                            Some(readable),
-                        ));
-                    }
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
                             .ok_or(MISSING_ATTACHMENT)?;
                         let (folder, name) =
                             parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
-                        folder.link(&readable, name)?;
+                        if let Err(error) = folder.link(&readable, name) {
+                            if !matches!(
+                                error.kind(),
+                                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                            ) {
+                                return Err(error.into());
+                            }
+                            return Ok((
+                                Some("Cannot restore the backup link. Check Library write access."),
+                                Some(readable),
+                            ));
+                        }
                     }
                 }
-                (Some(stored), None) => {
-                    if self.recover_epub_publication().is_err() {
-                        self.journal.require_healthy()?;
-                        if stored.metadata()?.len() != attachment.media.size {
-                            return Err(Directory::DIFFERS.into());
-                        }
-                        return Ok((
-                            Some("Restoring the readable name must wait for EPUB recovery."),
-                            None,
-                        ));
-                    }
+                (Some(_), None) => {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
@@ -349,7 +333,7 @@ impl PagedBrain {
         hash: &str,
         replacement: Option<&StagedMedia>,
     ) -> Result<()> {
-        self.recover_epub_publication()?;
+        let other_recovery = self.recover_epub_publication();
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -389,6 +373,11 @@ impl PagedBrain {
         let backed = backup_path(hash);
         let guard = self.journal.lock_library_publication()?;
         let readable = verify_path(&root, &path, &attachment.media);
+        // Only an occupied name needs a new filing and an edition edit.
+        // Restoring a verified link at its saved path is independent.
+        if readable.is_err() {
+            other_recovery?;
+        }
         if let Ok(Some(existing)) = readable {
             let backup = verify_backup(
                 &root,
@@ -1019,7 +1008,7 @@ impl PagedBrain {
             Ok(_) => {}
         }
         // Replay can change filing state. A read with no media intent
-        // needs EPUB recovery only if it actually has a link to repair.
+        // can repair a link without changing an edition or replaying EPUBs.
         self.recover_epub_publication()?;
         let root = Directory::open(location)?;
         let _guard = self.journal.lock_library_publication()?;
@@ -2002,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_epub_filing_allows_independent_pdf_reads_but_defers_repairs() {
+    fn interrupted_epub_filing_allows_independent_pdf_reads_and_link_repairs() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
         let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
@@ -2024,16 +2013,25 @@ mod tests {
         let backup = library.join(backup_path(hash));
         let readable = library.join("Books/Rao_Mira/Archive.pdf");
         fs::remove_file(&readable).unwrap();
-        assert!(brain.ensure_media_available(key, hash).unwrap().is_some());
+        assert!(brain.ensure_media_available(key, hash).unwrap().is_none());
         let file = brain.open_filed_media(key, hash, || false).unwrap();
         assert_eq!(
             file.metadata().unwrap().ino(),
             fs::metadata(&backup).unwrap().ino()
         );
-        assert!(!readable.exists());
-        fs::rename(&backup, &readable).unwrap();
+        assert!(readable.exists());
+        fs::remove_file(&backup).unwrap();
+        brain.restore_media(key, hash, None).unwrap();
+        assert!(backup.exists());
+        fs::remove_file(&backup).unwrap();
+        assert!(brain.prepare_media_read(key, hash).unwrap().0.is_none());
+        assert!(backup.exists());
+        fs::remove_file(&backup).unwrap();
+        let files = library.join("files");
+        fs::set_permissions(&files, fs::Permissions::from_mode(0o500)).unwrap();
         let (notice, source) = brain.prepare_media_read(key, hash).unwrap();
-        assert!(notice.unwrap().contains("EPUB recovery"));
+        fs::set_permissions(&files, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(notice.unwrap().contains("write access"));
         let mut source = source.unwrap();
         fs::remove_file(&readable).unwrap();
         fs::write(&readable, vec![b'x'; media.size as usize]).unwrap();

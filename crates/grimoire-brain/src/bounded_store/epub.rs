@@ -175,7 +175,17 @@ impl PagedBrain {
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
             let surviving = if file.metadata()?.nlink() > 1 {
-                existing_readable(&root, &file)?
+                match existing_readable(&root, &file) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        return Ok((
+                            file,
+                            Some(format!(
+                                "Reading the saved EPUB; could not determine its readable name · {error}"
+                            )),
+                        ));
+                    }
+                }
             } else {
                 None
             };
@@ -254,7 +264,7 @@ impl PagedBrain {
         replacement: Option<&StagedEpub>,
     ) -> Result<()> {
         self.recover_epub_publication()?;
-        self.recover_media_publication()?;
+        let other_recovery = self.recover_media_publication();
         let attachment = self
             .epub_attachments(key)?
             .into_iter()
@@ -291,6 +301,11 @@ impl PagedBrain {
         let backed = backup_path(hash);
         let guard = self.journal.lock_library_publication()?;
         let readable = verify_path(&root, &path, &attachment.media);
+        // Only an occupied name needs a new filing and an edition edit.
+        // Restoring a verified link at its saved path is independent.
+        if readable.is_err() {
+            other_recovery?;
+        }
         if let Ok(Some(existing)) = readable {
             // The readable name survived: it can rebuild a missing or damaged
             // backup link under the held publication guard.
@@ -1143,7 +1158,7 @@ fn existing_readable(root: &Directory<'_>, file: &File) -> Result<Option<String>
             let candidate = folder.open_file(&name)?;
             if Inode::of(&candidate)? == inode {
                 if found.is_some() {
-                    return Ok(None);
+                    return Err("Multiple readable names point to this EPUB".into());
                 }
                 found = Some(format!("Books/{author}/{name_text}"));
             }
@@ -2129,7 +2144,10 @@ mod tests {
         let (key, media) = imported(&mut brain, &library, &source);
         let backed = library.join(backup_path(&media.sha256));
         fs::remove_file(&backed).unwrap();
+        let pending = library.join(".wros-media-publication-v1");
+        fs::write(&pending, b"interrupted").unwrap();
         brain.restore_epub(key, &media.sha256, None).unwrap();
+        assert_eq!(fs::read(pending).unwrap(), b"interrupted");
         assert_eq!(
             fs::metadata(library.join("Books/Rao_Mira/Tide.epub"))
                 .unwrap()
@@ -3857,6 +3875,19 @@ mod tests {
         assert_eq!(fs::read(&pending).unwrap(), b"unresolved");
         assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
         fs::remove_file(&pending).unwrap();
+        let first = original.with_file_name("First.epub");
+        let second = original.with_file_name("Second.epub");
+        fs::hard_link(&backed, &first).unwrap();
+        fs::hard_link(&backed, &second).unwrap();
+        for _ in 0..2 {
+            let (_, warning) = brain
+                .open_epub_file_with_notice(key, &media.sha256)
+                .unwrap();
+            assert!(warning.unwrap().contains("Multiple readable names"));
+            assert_eq!(fs::metadata(&backed).unwrap().nlink(), 3);
+            assert!(brain.epub_attachments(key).unwrap()[0].filed_path.is_none());
+        }
+        fs::remove_file(&first).unwrap();
         let books = library.join("Books");
         let moved = library.join("aside");
         fs::rename(&books, &moved).unwrap();
@@ -3872,6 +3903,7 @@ mod tests {
         assert!(!library.join(INTENT).exists());
         fs::remove_file(&books).unwrap();
         fs::rename(&moved, &books).unwrap();
+        fs::remove_file(&second).unwrap();
         FAIL_REFILE_AFTER_LINK.with(|fail| fail.set(true));
         let (opened, notice) = brain
             .open_epub_file_with_notice(key, &media.sha256)

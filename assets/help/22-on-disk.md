@@ -65,7 +65,8 @@ when its readable file is simply gone, for example after restoring a
 backup without `Books/`. If the book also lost its record of that name,
 WrOS files it again and picks a free name beside a taken one. If saving
 that name fails, you can still read the saved book and WrOS tries again
-the next time you open it. If a
+the next time you open it. If several names survive or the search fails,
+WrOS warns you and keeps the existing names. If a
 different file sits at the recorded name, opening says so and leaves that
 file alone. **Find the EPUB again…** then puts the book back under a free
 name. An EPUB added before readable filenames existed stays
@@ -107,7 +108,8 @@ second link.
 
 If a PDF's `files/` backup link goes missing while its filed copy in
 `Books/<Author>/<Title>.pdf` is still intact, opening the source recreates
-the backup link from that filed copy.
+the backup link from that filed copy. If write permissions prevent this,
+WrOS can read the verified copy and tells you the link needs repair.
 
 Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
 WrOS leaves the originals there. Commonplace keeps a receipt for each
