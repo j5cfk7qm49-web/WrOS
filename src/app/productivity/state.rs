@@ -185,6 +185,26 @@ impl Productivity {
         Ok(())
     }
 
+    // Challenge completion writes the day before awarding the milestone.
+    // Check settings under the same ownership used for the award first.
+    pub(super) fn with_settings_access<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        let owned = self.sprint_owner.is_some();
+        self.claim_pending()?;
+        let result = self
+            .store
+            .as_ref()
+            .context("productivity metadata unavailable")
+            .and_then(|store| store.verify())
+            .and_then(|()| f(self));
+        if !owned {
+            self.sprint_owner = None;
+        }
+        result
+    }
+
     pub fn update<R>(&mut self, f: impl FnOnce(&mut model::Settings) -> Result<R>) -> Result<R> {
         let owned = self.sprint_owner.is_some();
         let runtime = self.sprint.clone();

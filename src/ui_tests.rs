@@ -13075,10 +13075,28 @@ fn wros_productivity_creative_completion_stays_explicitly_self_reported() {
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
         Status::Accepted
     );
+    #[cfg(unix)]
+    {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        d.key(KeyCode::Char('x'));
+        assert_eq!(
+            d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+            Status::Accepted
+        );
+    }
     d.key(KeyCode::Char('x'));
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].evidence,
         Some(Evidence::SelfReported)
+    );
+    assert!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .any(|award| award.id.starts_with("challenge-"))
     );
     assert_eq!(
         metric_value(&d, grimoire_core::productivity::Metric::InputAdded),

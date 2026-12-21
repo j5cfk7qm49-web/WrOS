@@ -519,7 +519,6 @@ impl App {
                             .day
                             .as_mut()
                             .context("no readable assignment; originals preserved")?;
-                        let mut completed = None;
                         match key {
                             Key::Char('a') => {
                                 store.update(|d| d.accept(sel, &now, snapshot, foot))?;
@@ -536,36 +535,37 @@ impl App {
                                 self.msg="Explicit reroll recorded; original reference retained in history".into();
                             }
                             _ => {
-                                let evidence = store.update(|d| {
-                                    d.complete(sel, &now, snapshot, key == Key::Char('x'))
+                                let evidence = self.productivity.with_settings_access(|p| {
+                                    let store = p.day.as_mut().context("no readable assignment")?;
+                                    let evidence = store.update(|d| {
+                                        d.complete(sel, &now, &p.snapshot, key == Key::Char('x'))
+                                    })?;
+                                    let id = &store.value.assignments[sel].record_id;
+                                    let date = &store.value.date;
+                                    let award_id = format!("challenge-{date}-{id}");
+                                    p.update(|s| {
+                                        s.award(
+                                            &award_id,
+                                            if evidence == Evidence::Measured {
+                                                "Completed a measured challenge"
+                                            } else {
+                                                "Self-reported a creative/reading exercise"
+                                            },
+                                            evidence == Evidence::Measured,
+                                            &now.stamp(),
+                                        )?;
+                                        Ok(())
+                                    })?;
+                                    Ok(evidence)
                                 })?;
-                                let a = &store.value.assignments[sel];
-                                completed =
-                                    Some((a.record_id.clone(), store.value.date.clone(), evidence));
-                            }
-                        }
-                        if let Some((id, date, evidence)) = completed {
-                            let award_id = format!("challenge-{date}-{id}");
-                            self.productivity.update(|s| {
-                                s.award(
-                                    &award_id,
-                                    if evidence == Evidence::Measured {
-                                        "Completed a measured challenge"
-                                    } else {
-                                        "Self-reported a creative/reading exercise"
-                                    },
-                                    evidence == Evidence::Measured,
-                                    &now.stamp(),
-                                )?;
-                                Ok(())
-                            })?;
-                            self.msg = format!(
-                                "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
-                            );
-                            if evidence == Evidence::Measured {
-                                self.observe_deck(
-                                    grimoire_core::tutorial::Event::DailyChallengeCompleted,
+                                self.msg = format!(
+                                    "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
                                 );
+                                if evidence == Evidence::Measured {
+                                    self.observe_deck(
+                                        grimoire_core::tutorial::Event::DailyChallengeCompleted,
+                                    );
+                                }
                             }
                         }
                     }
