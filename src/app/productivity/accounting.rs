@@ -260,20 +260,31 @@ impl App {
             // settings are stale or unwritable. Report the failed checkpoint.
             match result {
                 Ok(()) => marker_saved = true,
-                Err(e) if saved_pending => {
-                    // The last saved interval would otherwise look exact
-                    // despite omitting these new groups on restart.
-                    self.productivity.warning = format!(
-                        "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
-                    );
-                    return false;
-                }
                 Err(e) => {
                     marker_error = Some(format!(
                         "Sprint checkpoint not recorded: {e:#}; r reload/retry"
                     ))
                 }
             }
+        }
+        // A failed settings write must not leave an exact-looking count
+        // on restart. A clean settlement already in memory needs no invalidation.
+        if saved_pending
+            && self.productivity.ledger.pending_count() > 0
+            && !independent_edits
+            && !self.productivity.following_sprint
+            && (marker_error.is_some() || deferred.is_some())
+            && self
+                .productivity
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled || s.anchor_ms.is_some())
+            && let Err(error) = self.productivity.mark_interrupted(&self.project.root)
+        {
+            self.productivity.warning = format!(
+                "Sprint checkpoint and recovery record unavailable: {error:#}; pending edits retained; r reload/retry"
+            );
+            return false;
         }
         // flush appends only this writer's published groups to known, even
         // when a later part fails. Capture that prefix before folding or

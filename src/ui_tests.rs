@@ -17156,8 +17156,14 @@ fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
 
 #[test]
 fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
+    check_unavailable_settings(false);
+    #[cfg(unix)]
+    check_unavailable_settings(true);
+}
+
+fn check_unavailable_settings(follower: bool) {
     use grimoire_core::productivity::Reading;
-    let mut d = metric_writer("invalid-sprint-reload", 100, 30);
+    let mut d = metric_writer(&format!("invalid-sprint-reload-{follower}"), 100, 30);
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
@@ -17174,7 +17180,7 @@ fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
     let valid = fs::read(&path).unwrap();
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     #[cfg(unix)]
-    {
+    if follower {
         let owner = fs::File::open(&d.root).unwrap();
         owner.try_lock().unwrap();
         assert!(d.app.checkpoint_productivity(true));
@@ -17189,7 +17195,17 @@ fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
             .is_empty()
     );
     fs::write(path, valid).unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .metrics_incomplete,
+        !follower
+    );
     assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
     assert_eq!(d.app.productivity.ledger.pending_count(), 0);
 }
@@ -17521,23 +17537,31 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
     }
     assert_eq!(d.app.productivity.ledger.pending_count(), 1);
     if !paused && !fail_settings {
-        // An unavailable marker must not let more groups reach the
-        // ledger behind the saved exact count.
+        // A zero-group retry must put back the exact saved gain.
+        assert!(!d.app.checkpoint_productivity(true));
+        let mut exact = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(exact.settle_held(Reading::Complete(128), false));
+        assert_eq!(exact.progress, 128);
+        assert!(!exact.metrics_incomplete);
+        // A refused settings marker still permits a ledger flush if
+        // the fallback can durably flag the saved interval.
         let settings = d.root.join(".grimoire/writingdeck/productivity.json");
-        let original = fs::read(&settings).unwrap();
-        let mut changed = original.clone();
+        let mut changed = fs::read(&settings).unwrap();
         changed.push(b' ');
         fs::write(&settings, changed).unwrap();
         fs::remove_file(&blocked).unwrap();
         assert!(!d.app.checkpoint_productivity(true));
-        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
-        assert!(!blocked.exists());
-        fs::write(&blocked, br#"{"version":999}"#).unwrap();
-        fs::write(settings, original).unwrap();
-        // The blocked part is now first. A zero-group retry must put
-        // back the exact saved gain before we simulate force quit.
-        assert!(!d.app.checkpoint_productivity(true));
-        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            grimoire_core::accounting::Ledger::load(&d.root).known.len(),
+            129
+        );
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        assert!(d.app.checkpoint_productivity(true));
+        let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(sprint.metrics_incomplete);
+        assert_eq!(sprint.progress, 128);
+        return;
     }
     fs::remove_file(blocked).unwrap();
     let ledger = grimoire_core::accounting::Ledger::load(&d.root);

@@ -35,6 +35,56 @@ pub enum Input {
         pause_work: bool,
     },
 }
+// A single guarded fallback for a refused settings checkpoint. Bind it
+// to the saved interval, so later sprints never inherit an old warning.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InterruptedSprint {
+    version: u8,
+    sprint: u64,
+    bytes: u64,
+    hash: u64,
+}
+
+impl statefile::Validate for InterruptedSprint {
+    fn validate(&self) -> Result<()> {
+        if self.version != 1 {
+            bail!("Unsupported sprint recovery record");
+        }
+        Ok(())
+    }
+}
+
+impl InterruptedSprint {
+    fn load(root: &Path) -> Result<Store<Self>> {
+        Store::load(
+            root,
+            Path::new(".grimoire/writingdeck/interrupted-sprint.json"),
+            Self {
+                version: 1,
+                sprint: 0,
+                bytes: 0,
+                hash: 0,
+            },
+        )
+    }
+
+    fn for_sprint(sprint: &Sprint) -> Result<Self> {
+        let stamp = grimoire_core::sync::Fingerprint::of_bytes(&serde_json::to_vec(sprint)?);
+        Ok(Self {
+            version: 1,
+            sprint: sprint.id,
+            bytes: stamp.len,
+            hash: stamp.hash,
+        })
+    }
+
+    fn matches(&self, sprint: &Sprint) -> Result<bool> {
+        let key = Self::for_sprint(sprint)?;
+        Ok(self.sprint == key.sprint && self.bytes == key.bytes && self.hash == key.hash)
+    }
+}
+
 pub struct Productivity {
     #[cfg(unix)]
     project_root: std::path::PathBuf,
@@ -136,6 +186,39 @@ impl Productivity {
                 .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
     }
 
+    pub(super) fn mark_interrupted(&mut self, root: &Path) -> Result<()> {
+        let owned = self.sprint_owner.is_some();
+        self.claim_pending()?;
+        let result = (|| -> Result<()> {
+            let saved = self
+                .config
+                .sprint
+                .as_ref()
+                .context("Missing saved sprint")?;
+            let mut record = InterruptedSprint::load(root)?;
+            if !record.value.matches(saved)? {
+                // Don't displace another interval's evidence from a stale window.
+                if record.exists() {
+                    let current = model::Settings::load(root)?;
+                    if current.value.sprint.as_ref().is_some_and(|s| {
+                        s.held_unsettled && record.value.matches(s).unwrap_or(true)
+                    }) {
+                        bail!("Sprint changed in another window");
+                    }
+                }
+                record.update(|r| {
+                    *r = InterruptedSprint::for_sprint(saved)?;
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })();
+        if !owned {
+            self.sprint_owner = None;
+        }
+        result
+    }
+
     pub(super) fn prepare_recovery(&mut self, root: &Path) -> Result<()> {
         if !self
             .config
@@ -172,6 +255,14 @@ impl Productivity {
             }
             self.ledger.reload();
             self.release_settled_sprint();
+            if let Some(sprint) = self.sprint.as_mut().filter(|s| s.held_unsettled) {
+                let interrupted = InterruptedSprint::load(root)
+                    .and_then(|record| record.value.matches(sprint))
+                    .inspect_err(|_| self.sprint_owner = None)?;
+                if interrupted && sprint.settle_held(model::Reading::Held, true) {
+                    self.unsaved_settlement = Some(sprint.clone());
+                }
+            }
         }
         Ok(())
     }
