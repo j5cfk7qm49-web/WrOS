@@ -370,6 +370,19 @@ pub fn open_hashed_media(
     max_bytes: u64,
     cancelled: impl Fn() -> bool,
 ) -> crate::projection::Result<std::fs::File> {
+    open_media_for_read(library, media, None, max_bytes, cancelled)
+}
+
+/// Verify the exact descriptor handed to the reader. A fallback opened by
+/// preflight may have changed in place before the worker starts.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn open_media_for_read(
+    library: &std::path::Path,
+    media: &Media,
+    fallback: Option<std::fs::File>,
+    max_bytes: u64,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<std::fs::File> {
     use std::ffi::OsStr;
     use std::io::{self, Read, Seek};
     use std::os::unix::fs::MetadataExt;
@@ -377,9 +390,17 @@ pub fn open_hashed_media(
     if !media.is_valid() || media.size > max_bytes {
         return Err("The attachment exceeds the reader limit or has an invalid fingerprint".into());
     }
-    let root = epub::Directory::open(library)?;
-    let files = root.child(OsStr::new("files"), false)?;
-    let mut file = files.open_file(OsStr::new(&media.sha256))?;
+    let mut file = if let Some(mut file) = fallback {
+        if !file.metadata()?.is_file() {
+            return Err("Choose a regular file".into());
+        }
+        file.rewind()?;
+        file
+    } else {
+        let root = epub::Directory::open(library)?;
+        let files = root.child(OsStr::new("files"), false)?;
+        files.open_file(OsStr::new(&media.sha256))?
+    };
     let before = file.metadata()?;
     let differs = "The stored attachment differs from its fingerprint";
     if before.len() != media.size {

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use grimoire_brain::library::{Media, open_hashed_media, readable_copy_matches};
+use grimoire_brain::library::{Media, open_media_for_read, readable_copy_matches};
 
 use crate::pdf_reader::{
     Error, Failure, FittedText, Glyph, MAX_FILE_BYTES, MAX_SEARCH_HITS, PageFacts, PageTextLayer,
@@ -416,10 +416,8 @@ fn open(
     if media.size > MAX_FILE_BYTES {
         return Err(message(Error::Pdf(Failure::Limit)).into());
     }
-    let source = if let Some(file) = verified {
-        file
-    } else {
-        open_hashed_media(&root, media, MAX_FILE_BYTES, &cancelled).map_err(|error| {
+    let source = open_media_for_read(&root, media, verified, MAX_FILE_BYTES, &cancelled).map_err(
+        |error| {
             if error
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -428,8 +426,8 @@ fn open(
             } else {
                 format!("Could not read the stored PDF · {error}")
             }
-        })?
-    };
+        },
+    )?;
     // A just-closed reader may still be reaping its helper.
     let until = Instant::now() + Duration::from_secs(1);
     loop {
@@ -650,6 +648,32 @@ pub(super) fn message(error: Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_rechecks_a_fallback_changed_in_place_before_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        std::fs::write(&path, b"abc").unwrap();
+        let media = Media {
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            size: 3,
+            name: "book.pdf".into(),
+            kind: grimoire_brain::library::MediaKind::Pdf,
+        };
+        let checked = open_media_for_read(
+            dir.path(),
+            &media,
+            Some(std::fs::File::open(&path).unwrap()),
+            MAX_FILE_BYTES,
+            || false,
+        )
+        .unwrap();
+        std::fs::write(&path, b"abd").unwrap();
+        let error = open(dir.path().to_owned(), &media, Some(checked), || false)
+            .err()
+            .expect("reject the modified file before starting a PDF session");
+        assert!(error.contains("differs from its fingerprint"), "{error}");
+    }
 
     #[test]
     fn rc36_cr249_039_ingest_job_preserves_label_lookup_id() {
