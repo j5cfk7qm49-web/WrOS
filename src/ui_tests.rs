@@ -13200,6 +13200,51 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
     );
 }
 #[test]
+fn challenge_actions_recheck_recovery_before_mutating_the_day() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("challenge-handoff", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let at = d.app.productivity.clock.now();
+    let mut settings = SprintSettings::load(&d.root).unwrap();
+    settings
+        .update(|s| {
+            let sprint = s.sprint.as_mut().unwrap();
+            sprint.resume(&at, Some(0))?;
+            sprint.advance_reading(&at, Reading::Held);
+            Ok(())
+        })
+        .unwrap();
+    let mut recovered = crate::app::productivity::Productivity::load(&d.root);
+    recovered.day = d.app.productivity.day.take();
+    std::mem::swap(&mut recovered.clock, &mut d.app.productivity.clock);
+    d.app.productivity = recovered;
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&path).unwrap();
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    fs::write(&path, b"invalid").unwrap();
+    d.key(KeyCode::Char('a'));
+    assert!(
+        d.app.msg.contains("checkpoint unavailable"),
+        "{}",
+        d.app.msg
+    );
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    fs::write(path, saved).unwrap();
+    settings
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('R'));
+    assert!(!d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+}
+
+#[test]
 fn wros_productivity_filter_draft_cancellation_and_explicit_save_do_not_regenerate_today() {
     let mut d = metric_writer("metrics-filters", 100, 30);
     metric_clock(&mut d);

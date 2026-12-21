@@ -502,7 +502,10 @@ impl App {
                             bail!("challenges disabled; no state changed");
                         }
                         self.flush();
-                        self.checkpoint_productivity(true);
+                        let checkpointed = self.checkpoint_productivity(true);
+                        if !self.productivity.config.challenges {
+                            bail!("challenges disabled; no challenge changed");
+                        }
                         // Rerolls, self-reports and saved evidence don't depend
                         // on a fresh reading or on a successful timer save.
                         if matches!(key, Key::Char('a' | 'c'))
@@ -515,15 +518,20 @@ impl App {
                             && grimoire_core::challenges::exercise(&a.record_id)
                                 .is_some_and(|e| e.measured.is_some())
                         {
-                            if self.productivity.ledger.pending_count() != 0
+                            if !checkpointed
+                                || self.productivity.ledger.pending_count() != 0
                                 || self.productivity.unrecorded != Default::default()
-                                || !self.productivity.ledger.complete
                             {
                                 bail!(
                                     "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
                                 );
                             }
+                            // Include other windows' published work in the baseline.
+                            self.productivity.ledger.reload();
                             self.refresh_productivity_snapshot();
+                            if !self.productivity.ledger.complete {
+                                bail!("recorded metrics unavailable");
+                            }
                         }
                         let now = self.productivity.clock.now();
                         let foot = self.productivity.config.include_footnotes;
