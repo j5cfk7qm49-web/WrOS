@@ -315,20 +315,23 @@ impl App {
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
             // A force quit can skip the next checkpoint. Save the local
             // gain for the published prefix without crediting pending edits.
-            // Even a zero-length prefix must restore the prior exact gain.
-            if (marker_saved
-                || (self.productivity.ledger.known.len() > first
-                    && marker_error.is_some()
-                    && self
-                        .productivity
-                        .sprint
-                        .as_ref()
-                        .is_some_and(|s| s.anchor_ms.is_some())))
-                && let Err(error) = self.productivity.update(|_| Ok(()))
+            // Keep the live count retryable. Only the saved copy must
+            // remember that an unpublished suffix could still be lost.
+            if (marker_saved || marker_error.is_some())
+                && let Some(marker) = self
+                    .productivity
+                    .sprint
+                    .as_ref()
+                    .and_then(|s| s.publication_marker())
             {
-                self.productivity
-                    .warning
-                    .push_str(&format!("; sprint checkpoint not recorded: {error:#}"));
+                let live = self.productivity.sprint.replace(marker);
+                let result = self.productivity.update(|_| Ok(()));
+                self.productivity.sprint = live;
+                if let Err(error) = result {
+                    self.productivity
+                        .warning
+                        .push_str(&format!("; sprint checkpoint not recorded: {error:#}"));
+                }
             }
             // A recovery that failed inside the save marks history incomplete;
             // show that now instead of the last complete totals, on an open

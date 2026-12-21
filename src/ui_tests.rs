@@ -17582,20 +17582,25 @@ fn refused_sprint_marker_still_records_edits_and_releases_ownership() {
 
 #[test]
 fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
-    check_partial_sprint_flush(true, false);
+    check_partial_sprint_flush(true, false, false);
 }
 
 #[test]
 fn running_sprint_recovers_only_the_published_prefix_after_force_quit() {
-    check_partial_sprint_flush(false, false);
+    check_partial_sprint_flush(false, false, false);
 }
 
 #[test]
 fn interrupted_sprint_publication_without_a_final_checkpoint_is_incomplete() {
-    check_partial_sprint_flush(false, true);
+    check_partial_sprint_flush(false, true, false);
 }
 
-fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
+#[test]
+fn retrying_a_partial_sprint_flush_in_the_same_window_keeps_the_count_exact() {
+    check_partial_sprint_flush(false, false, true);
+}
+
+fn check_partial_sprint_flush(paused: bool, fail_settings: bool, retry: bool) {
     use grimoire_core::accounting::{Mode, Role, Source};
     use grimoire_core::measure::{Counts, Mutation, Origin};
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
@@ -17677,7 +17682,27 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
         let mut exact = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
         assert!(exact.settle_held(Reading::Complete(128), false));
         assert_eq!(exact.progress, 128);
-        assert!(!exact.metrics_incomplete);
+        assert!(exact.metrics_incomplete);
+        assert_ne!(
+            exact.status,
+            grimoire_core::productivity::SprintStatus::Completed
+        );
+        if retry {
+            fs::remove_file(&blocked).unwrap();
+            assert!(
+                d.app.checkpoint_productivity(true),
+                "{}",
+                d.app.productivity.warning
+            );
+            let saved = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+            assert!(!saved.metrics_incomplete);
+            assert_eq!(saved.progress, 129);
+            assert_eq!(
+                saved.status,
+                grimoire_core::productivity::SprintStatus::Completed
+            );
+            return;
+        }
         // A refused settings marker still permits a ledger flush if
         // the fallback can durably flag the saved interval.
         let settings = d.root.join(".grimoire/writingdeck/productivity.json");
