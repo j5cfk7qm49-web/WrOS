@@ -537,38 +537,72 @@ impl App {
                                 })?;
                                 self.msg="Explicit reroll recorded; original reference retained in history".into();
                             }
+                            Key::Char('x') => {
+                                // A self-report belongs to the day even when sprint
+                                // recovery prevents a separate milestone save.
+                                if store
+                                    .value
+                                    .assignments
+                                    .get(sel)
+                                    .is_some_and(|a| a.evidence == Some(Evidence::SelfReported))
+                                {
+                                    store.verify()?;
+                                } else {
+                                    store.update(|d| d.complete(sel, &now, snapshot, true))?;
+                                }
+                                let assignment = &store.value.assignments[sel];
+                                let award_id = format!(
+                                    "challenge-{}-{}",
+                                    store.value.date, assignment.record_id
+                                );
+                                let at = assignment
+                                    .completed_at
+                                    .clone()
+                                    .context("missing completion date")?;
+                                self.msg =
+                                    "Self-report recorded. No quality or reading proof inferred."
+                                        .into();
+                                if self.productivity.config.achievements
+                                    && !self
+                                        .productivity
+                                        .config
+                                        .awards
+                                        .iter()
+                                        .any(|a| a.id == award_id)
+                                    && let Err(error) = self.productivity.update(|s| {
+                                        s.award(
+                                            &award_id,
+                                            "Self-reported a creative/reading exercise",
+                                            false,
+                                            &at,
+                                        )
+                                    })
+                                {
+                                    self.msg = format!(
+                                        "Self-report saved. Milestone not confirmed. Reload with r and retry x. {error}"
+                                    );
+                                }
+                            }
                             _ => {
-                                let evidence = self.productivity.with_settings_access(|p| {
+                                self.productivity.with_settings_access(|p| {
                                     let store = p.day.as_mut().context("no readable assignment")?;
-                                    let evidence = store.update(|d| {
-                                        d.complete(sel, &now, &p.snapshot, key == Key::Char('x'))
-                                    })?;
+                                    store.update(|d| d.complete(sel, &now, &p.snapshot, false))?;
                                     let id = &store.value.assignments[sel].record_id;
                                     let date = &store.value.date;
                                     let award_id = format!("challenge-{date}-{id}");
                                     p.update(|s| {
                                         s.award(
                                             &award_id,
-                                            if evidence == Evidence::Measured {
-                                                "Completed a measured challenge"
-                                            } else {
-                                                "Self-reported a creative/reading exercise"
-                                            },
-                                            evidence == Evidence::Measured,
+                                            "Completed a measured challenge",
+                                            true,
                                             &now.stamp(),
-                                        )?;
-                                        Ok(())
-                                    })?;
-                                    Ok(evidence)
+                                        )
+                                    })
                                 })?;
-                                self.msg = format!(
-                                    "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
+                                self.msg = "Challenge completion recorded: Measured; no quality/reading proof inferred".into();
+                                self.observe_deck(
+                                    grimoire_core::tutorial::Event::DailyChallengeCompleted,
                                 );
-                                if evidence == Evidence::Measured {
-                                    self.observe_deck(
-                                        grimoire_core::tutorial::Event::DailyChallengeCompleted,
-                                    );
-                                }
                             }
                         }
                     }

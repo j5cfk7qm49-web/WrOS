@@ -13082,21 +13082,37 @@ fn wros_productivity_creative_completion_stays_explicitly_self_reported() {
         d.key(KeyCode::Char('x'));
         assert_eq!(
             d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
-            Status::Accepted
+            Status::Completed
+        );
+        assert!(
+            d.app.msg.contains("Milestone not confirmed"),
+            "{}",
+            d.app.msg
+        );
+        assert!(
+            !d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
         );
     }
+    d.key(KeyCode::Char('x'));
     d.key(KeyCode::Char('x'));
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].evidence,
         Some(Evidence::SelfReported)
     );
-    assert!(
+    assert_eq!(
         d.app
             .productivity
             .config
             .awards
             .iter()
-            .any(|award| award.id.starts_with("challenge-"))
+            .filter(|award| award.id.starts_with("challenge-"))
+            .count(),
+        1
     );
     assert_eq!(
         metric_value(&d, grimoire_core::productivity::Metric::InputAdded),
