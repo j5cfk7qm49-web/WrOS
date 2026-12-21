@@ -17156,14 +17156,19 @@ fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
 
 #[test]
 fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
-    check_unavailable_settings(false);
+    check_unavailable_settings(false, false);
+    check_unavailable_settings(false, true);
     #[cfg(unix)]
-    check_unavailable_settings(true);
+    check_unavailable_settings(true, false);
 }
 
-fn check_unavailable_settings(follower: bool) {
+fn check_unavailable_settings(follower: bool, unsupported: bool) {
     use grimoire_core::productivity::Reading;
-    let mut d = metric_writer(&format!("invalid-sprint-reload-{follower}"), 100, 30);
+    let mut d = metric_writer(
+        &format!("invalid-sprint-reload-{follower}-{unsupported}"),
+        100,
+        30,
+    );
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
@@ -17195,6 +17200,11 @@ fn check_unavailable_settings(follower: bool) {
             .is_empty()
     );
     fs::write(path, valid).unwrap();
+    let record = d.root.join(".grimoire/writingdeck/interrupted-sprint.json");
+    let future = br#"{"version":999}"#;
+    if unsupported {
+        fs::write(&record, future).unwrap();
+    }
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     assert!(d.app.checkpoint_productivity(true));
     assert_eq!(
@@ -17207,6 +17217,10 @@ fn check_unavailable_settings(follower: bool) {
         !follower
     );
     assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if unsupported {
+        assert_eq!(fs::read(record).unwrap(), future);
+    }
     assert_eq!(d.app.productivity.ledger.pending_count(), 0);
 }
 
@@ -17548,8 +17562,24 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool) {
         let settings = d.root.join(".grimoire/writingdeck/productivity.json");
         let mut changed = fs::read(&settings).unwrap();
         changed.push(b' ');
-        fs::write(&settings, changed).unwrap();
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|s| {
+                s.sprint.as_mut().unwrap().anchor_ms = None;
+                assert!(
+                    s.sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(128), false)
+                );
+                Ok(())
+            })
+            .unwrap();
         fs::remove_file(&blocked).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+        assert!(!blocked.exists());
+        fs::write(&settings, changed).unwrap();
         assert!(!d.app.checkpoint_productivity(true));
         assert_eq!(d.app.productivity.ledger.pending_count(), 0);
         assert_eq!(

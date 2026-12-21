@@ -196,16 +196,26 @@ impl Productivity {
                 .as_ref()
                 .context("Missing saved sprint")?;
             let mut record = InterruptedSprint::load(root)?;
-            if !record.value.matches(saved)? {
-                // Don't displace another interval's evidence from a stale window.
-                if record.exists() {
-                    let current = model::Settings::load(root)?;
-                    if current.value.sprint.as_ref().is_some_and(|s| {
-                        s.held_unsettled && record.value.matches(s).unwrap_or(true)
-                    }) {
+            // Compare persisted fields only (runtime anchors are not saved).
+            // A running writer may have lost ownership after a failed save.
+            match model::Settings::load(root) {
+                Ok(current) => {
+                    let key = InterruptedSprint::for_sprint(saved)?;
+                    let current = current
+                        .value
+                        .sprint
+                        .as_ref()
+                        .context("Saved sprint removed")?;
+                    if !current.held_unsettled || !key.matches(current)? {
                         bail!("Sprint changed in another window");
                     }
                 }
+                // A pristine paused session has no running gain to attribute.
+                // It may flag its own copy but cannot displace existing evidence.
+                Err(_) if self.unchanged_recovery() && !record.exists() => {}
+                Err(error) => return Err(error),
+            }
+            if !record.value.matches(saved)? {
                 record.update(|r| {
                     *r = InterruptedSprint::for_sprint(saved)?;
                     Ok(())
@@ -213,7 +223,9 @@ impl Productivity {
             }
             Ok(())
         })();
-        if !owned {
+        // Keep authority through publication for running work. A paused
+        // recovery must reload the record at its next checkpoint.
+        if !owned && (result.is_err() || self.unchanged_recovery()) {
             self.sprint_owner = None;
         }
         result
@@ -256,9 +268,11 @@ impl Productivity {
             self.ledger.reload();
             self.release_settled_sprint();
             if let Some(sprint) = self.sprint.as_mut().filter(|s| s.held_unsettled) {
+                // Preserve unknown records. Without a readable record we
+                // cannot promise an exact count, but can still settle it.
                 let interrupted = InterruptedSprint::load(root)
                     .and_then(|record| record.value.matches(sprint))
-                    .inspect_err(|_| self.sprint_owner = None)?;
+                    .unwrap_or(true);
                 if interrupted && sprint.settle_held(model::Reading::Held, true) {
                     self.unsaved_settlement = Some(sprint.clone());
                 }
