@@ -660,7 +660,8 @@ mod tests {
             name: "book.pdf".into(),
             kind: grimoire_brain::library::MediaKind::Pdf,
         };
-        let checked = open_media_for_read(
+        let checked = std::fs::File::open(&path).unwrap();
+        let mut snapshot = open_media_for_read(
             dir.path(),
             &media,
             Some(std::fs::File::open(&path).unwrap()),
@@ -669,6 +670,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&path, b"abd").unwrap();
+        use std::io::{Read, Write};
+        let mut bytes = Vec::new();
+        snapshot.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abc");
+        assert!(snapshot.write_all(b"x").is_err());
         let error = open(dir.path().to_owned(), &media, Some(checked), || false)
             .err()
             .expect("reject the modified file before starting a PDF session");

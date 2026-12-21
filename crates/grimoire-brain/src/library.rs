@@ -390,6 +390,12 @@ pub fn open_media_for_read(
     if !media.is_valid() || media.size > max_bytes {
         return Err("The attachment exceeds the reader limit or has an invalid fingerprint".into());
     }
+    // Keep a stable input across helper retries even if another writer
+    // changes the surviving file in place after verification.
+    let mut snapshot = fallback
+        .as_ref()
+        .map(|_| tempfile::tempfile())
+        .transpose()?;
     let mut file = if let Some(mut file) = fallback {
         if !file.metadata()?.is_file() {
             return Err("Choose a regular file".into());
@@ -406,9 +412,14 @@ pub fn open_media_for_read(
     if before.len() != media.size {
         return Err(differs.into());
     }
+    let mut sink = io::sink();
+    let destination: &mut dyn io::Write = match &mut snapshot {
+        Some(copy) => copy,
+        None => &mut sink,
+    };
     let (digest, size) = hash_media_until(
         &mut (&mut file).take(media.size.saturating_add(1)),
-        io::sink(),
+        destination,
         cancelled,
     )?;
     let after = file.metadata()?;
@@ -418,6 +429,13 @@ pub fn open_media_for_read(
         || before.ctime_nsec() != after.ctime_nsec()
     {
         return Err(differs.into());
+    }
+    if let Some(copy) = snapshot {
+        use std::os::fd::AsRawFd;
+        return Ok(std::fs::File::open(format!(
+            "/proc/self/fd/{}",
+            copy.as_raw_fd()
+        ))?);
     }
     file.rewind()?;
     Ok(file)
