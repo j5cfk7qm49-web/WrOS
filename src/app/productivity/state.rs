@@ -31,7 +31,7 @@ pub enum Input {
     Idle,
     Sprint {
         kind: SprintKind,
-        selected: Option<u64>,
+        selected: Option<(u64, Option<u64>)>,
         pause_work: bool,
     },
 }

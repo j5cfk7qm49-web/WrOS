@@ -17217,6 +17217,51 @@ fn check_recovered_completion(stop: bool) {
     assert!(sprint.break_timer.is_none());
 }
 
+#[test]
+fn a_sprint_key_cannot_act_on_a_break_first_seen_during_recovery() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    for key in ['p', 'k', 'x'] {
+        let mut d = metric_writer(&format!("adopt-break-{key}"), 100, 30);
+        metric_clock(&mut d);
+        metric_new_sprint(&mut d, 1, "3");
+        d.key(KeyCode::Esc);
+        d.app
+            .open_productivity(crate::app::productivity::Page::Sprints);
+        let at = d.app.productivity.clock.now();
+        let mut store = SprintSettings::load(&d.root).unwrap();
+        store
+            .update(|s| {
+                let sprint = s.sprint.as_mut().unwrap();
+                sprint.resume(&at, Some(0))?;
+                sprint.advance_reading(&at, Reading::Held);
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        let mut owner = SprintSettings::load(&d.root).unwrap();
+        owner
+            .update(|s| {
+                let id = s.allocate()?;
+                let sprint = s.sprint.as_mut().unwrap();
+                assert!(sprint.settle_held(Reading::Complete(0), false));
+                sprint.start_break(id, &at, Some(0), 1)
+            })
+            .unwrap();
+        let expected = SprintSettings::load(&d.root).unwrap().value.sprint;
+        d.key(KeyCode::Char(key));
+        assert!(
+            d.app.msg.contains("changed in another window"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.sprint, expected);
+        assert_eq!(
+            SprintSettings::load(&d.root).unwrap().value.sprint,
+            expected
+        );
+    }
+}
+
 fn check_sprint_successor(prompt: bool) {
     use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
     let mut d = metric_writer(

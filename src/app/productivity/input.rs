@@ -14,7 +14,7 @@ impl App {
         let current = self.productivity.sprint.as_ref();
         Input::Sprint {
             kind,
-            selected: current.map(|s| s.id),
+            selected: self.sprint_selection(),
             pause_work: kind == SprintKind::Break
                 && current.is_some_and(|s| {
                     !matches!(s.status, SprintStatus::Completed | SprintStatus::Stopped)
@@ -22,12 +22,19 @@ impl App {
         }
     }
 
+    fn sprint_selection(&self) -> Option<(u64, Option<u64>)> {
+        self.productivity
+            .sprint
+            .as_ref()
+            .map(|s| (s.id, s.break_timer.as_ref().map(|b| b.id)))
+    }
+
     fn checkpoint_sprint_action(&mut self) -> Result<()> {
-        let selected = self.productivity.sprint.as_ref().map(|s| s.id);
+        let selected = self.sprint_selection();
         if !self.checkpoint_productivity(true) {
             bail!("checkpoint pending records before changing sprint state");
         }
-        if self.productivity.sprint.as_ref().map(|s| s.id) != selected {
+        if self.sprint_selection() != selected {
             bail!("The sprint changed in another window. Check the current sprint and try again.");
         }
         if self.productivity.following_sprint
@@ -352,6 +359,11 @@ impl App {
                         return Ok(());
                     }
                     Key::Char('p' | 'x' | 'k') => {
+                        let resume = self
+                            .productivity
+                            .sprint
+                            .as_ref()
+                            .is_some_and(|s| s.effective_paused());
                         self.flush();
                         self.checkpoint_sprint_action()?;
                         let now = self.productivity.clock.now();
@@ -367,6 +379,9 @@ impl App {
                             SprintStatus::Completed | SprintStatus::Stopped
                         ) {
                             bail!("This sprint has already finished.");
+                        }
+                        if key == Key::Char('p') && sprint.effective_paused() != resume {
+                            bail!("The timer changed. Check whether it is paused and try again.");
                         }
                         let reading = self.productivity.snapshot.lifetime(
                             sprint.metric(),
@@ -686,7 +701,7 @@ impl App {
                             self.productivity.activity.pause();
                         }
                         request @ Input::Sprint { kind, selected, .. } => {
-                            if self.productivity.sprint.as_ref().map(|s| s.id) != selected {
+                            if self.sprint_selection() != selected {
                                 bail!(
                                     "The sprint changed in another window. Reopen the prompt for the current sprint."
                                 );
