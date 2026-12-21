@@ -181,9 +181,8 @@ impl PagedBrain {
                 let _guard = self.journal.lock_library_publication()?;
                 let file = verify_path_until(&root, &backup, &attachment.media, &cancelled)?
                     .ok_or(MISSING_ATTACHMENT)?;
-                let (folder, name) =
-                    parent(&root, path, true)?.ok_or("Missing Library media folder")?;
-                folder.link(&file, name)?;
+                // This descriptor-only API has no notice channel.
+                try_repair_link(&root, path, &file)?;
                 file
             }
             None => return Err(MISSING_ATTACHMENT.into()),
@@ -224,7 +223,7 @@ impl PagedBrain {
         self.prepare_media_read(key, hash).map(|(notice, _)| notice)
     }
 
-    /// A missing backup normally gets repaired. If write permissions prevent
+    /// A missing link normally gets repaired. If write permissions prevent
     /// that write, hand the reader the verified file without reopening a name.
     pub fn prepare_media_read(
         &mut self,
@@ -249,15 +248,7 @@ impl PagedBrain {
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
                             .ok_or(MISSING_ATTACHMENT)?;
-                        let (folder, name) =
-                            parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
-                        if let Err(error) = folder.link(&readable, name) {
-                            if !matches!(
-                                error.kind(),
-                                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-                            ) {
-                                return Err(error.into());
-                            }
+                        if !try_repair_link(&root, &backup, &readable)? {
                             return Ok((
                                 Some("Cannot restore the backup link. Check Library write access."),
                                 Some(readable),
@@ -270,9 +261,14 @@ impl PagedBrain {
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
                             .ok_or(MISSING_ATTACHMENT)?;
-                        let (folder, name) =
-                            parent(&root, filed, true)?.ok_or("Missing Library media folder")?;
-                        folder.link(&stored, name)?;
+                        if !try_repair_link(&root, filed, &stored)? {
+                            return Ok((
+                                Some(
+                                    "Cannot restore the readable link. Check Library write access.",
+                                ),
+                                Some(stored),
+                            ));
+                        }
                     }
                 }
                 (Some(backup_file), Some(filed_file)) => {
@@ -1320,6 +1316,30 @@ fn is_legacy_filing_candidate(edition: &Edition, media: &Media) -> bool {
         && media.size <= max_bytes_for(media.kind)
 }
 
+// A verified descriptor remains usable if the Library is read-only.
+// Limit this exception to repairs on open, never explicit restore or import.
+fn try_repair_link(root: &Directory<'_>, path: &str, verified: &File) -> Result<bool> {
+    let repair = || -> Result<()> {
+        let (folder, name) = parent(root, path, true)?.ok_or("Missing Library media folder")?;
+        folder.link(verified, name)?;
+        Ok(())
+    };
+    match repair() {
+        Ok(()) => Ok(true),
+        Err(e)
+            if e.downcast_ref::<io::Error>().is_some_and(|error| {
+                matches!(
+                    error.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                )
+            }) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn open_existing(root: &Directory<'_>, path: &str) -> Result<Option<File>> {
     let Some((folder, name)) = parent(root, path, false)? else {
         return Ok(None);
@@ -2041,6 +2061,59 @@ mod tests {
         assert!(brain.prepare_media_read(key, hash).is_err());
         assert!(!backup.exists());
         assert_eq!(fs::read(marker).unwrap(), b"interrupted");
+    }
+
+    #[test]
+    fn verified_pdf_opens_when_either_link_or_its_parent_cannot_be_created() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "read only");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        let backup = library.join(backup_path(&media.sha256));
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        for (missing, good) in [(&readable, &backup), (&backup, &readable)] {
+            fs::remove_file(missing).unwrap();
+            for remove_folder in [false, true] {
+                let folder = missing.parent().unwrap();
+                let protected = if remove_folder {
+                    fs::remove_dir(folder).unwrap();
+                    folder.parent().unwrap()
+                } else {
+                    folder
+                };
+                let permissions = fs::metadata(protected).unwrap().permissions();
+                fs::set_permissions(protected, fs::Permissions::from_mode(0o500)).unwrap();
+                let (notice, source) = brain.prepare_media_read(key, &media.sha256).unwrap();
+                let expected = fs::metadata(good).unwrap().ino();
+                assert_eq!(source.unwrap().metadata().unwrap().ino(), expected);
+                assert!(notice.unwrap().contains("write access"));
+                if missing == &readable {
+                    let file = brain
+                        .open_filed_media(key, &media.sha256, || false)
+                        .unwrap();
+                    assert_eq!(file.metadata().unwrap().ino(), expected);
+                }
+                assert!(!missing.exists());
+                fs::set_permissions(protected, permissions).unwrap();
+            }
+            assert!(
+                brain
+                    .ensure_media_available(key, &media.sha256)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(missing.exists());
+        }
     }
 
     #[test]

@@ -160,6 +160,8 @@ the open PDF until the save works.
 
 In an open Library, an unfinished EPUB repair still lets you read a PDF
 from either intact copy. WrOS can restore a missing PDF link independently.
+If the Library is read-only, Read and Open source can still use the verified
+copy and tell you which link needs repair.
 
 If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
