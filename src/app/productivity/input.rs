@@ -537,18 +537,28 @@ impl App {
                                 })?;
                                 self.msg="Explicit reroll recorded; original reference retained in history".into();
                             }
-                            Key::Char('x') => {
-                                // A self-report belongs to the day even when sprint
-                                // recovery prevents a separate milestone save.
-                                if store
+                            _ => {
+                                // Completion belongs to the day. Only the optional
+                                // milestone needs access to shared settings.
+                                let measured = key == Key::Char('c');
+                                let (evidence, label, retry_key) = if measured {
+                                    (Evidence::Measured, "Completed a measured challenge", 'c')
+                                } else {
+                                    (
+                                        Evidence::SelfReported,
+                                        "Self-reported a creative/reading exercise",
+                                        'x',
+                                    )
+                                };
+                                let retry = store
                                     .value
                                     .assignments
                                     .get(sel)
-                                    .is_some_and(|a| a.evidence == Some(Evidence::SelfReported))
-                                {
+                                    .is_some_and(|a| a.evidence == Some(evidence));
+                                if retry {
                                     store.verify()?;
                                 } else {
-                                    store.update(|d| d.complete(sel, &now, snapshot, true))?;
+                                    store.update(|d| d.complete(sel, &now, snapshot, !measured))?;
                                 }
                                 let assignment = &store.value.assignments[sel];
                                 let award_id = format!(
@@ -559,9 +569,14 @@ impl App {
                                     .completed_at
                                     .clone()
                                     .context("missing completion date")?;
-                                self.msg =
-                                    "Self-report recorded. No quality or reading proof inferred."
-                                        .into();
+                                if measured && !retry {
+                                    self.observe_deck(
+                                        grimoire_core::tutorial::Event::DailyChallengeCompleted,
+                                    );
+                                }
+                                self.msg = format!(
+                                    "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
+                                );
                                 if self.productivity.config.achievements
                                     && !self
                                         .productivity
@@ -569,40 +584,14 @@ impl App {
                                         .awards
                                         .iter()
                                         .any(|a| a.id == award_id)
-                                    && let Err(error) = self.productivity.update(|s| {
-                                        s.award(
-                                            &award_id,
-                                            "Self-reported a creative/reading exercise",
-                                            false,
-                                            &at,
-                                        )
-                                    })
+                                    && let Err(error) = self
+                                        .productivity
+                                        .update(|s| s.award(&award_id, label, measured, &at))
                                 {
                                     self.msg = format!(
-                                        "Self-report saved. Milestone not confirmed. Reload with r and retry x. {error}"
+                                        "Completion saved. Milestone not confirmed. Reload with r and retry {retry_key}. {error}"
                                     );
                                 }
-                            }
-                            _ => {
-                                self.productivity.with_settings_access(|p| {
-                                    let store = p.day.as_mut().context("no readable assignment")?;
-                                    store.update(|d| d.complete(sel, &now, &p.snapshot, false))?;
-                                    let id = &store.value.assignments[sel].record_id;
-                                    let date = &store.value.date;
-                                    let award_id = format!("challenge-{date}-{id}");
-                                    p.update(|s| {
-                                        s.award(
-                                            &award_id,
-                                            "Completed a measured challenge",
-                                            true,
-                                            &now.stamp(),
-                                        )
-                                    })
-                                })?;
-                                self.msg = "Challenge completion recorded: Measured; no quality/reading proof inferred".into();
-                                self.observe_deck(
-                                    grimoire_core::tutorial::Event::DailyChallengeCompleted,
-                                );
                             }
                         }
                     }

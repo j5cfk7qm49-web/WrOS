@@ -12996,9 +12996,23 @@ fn wros_productivity_invalid_target_or_date_keeps_original_settings_and_field() 
 }
 #[test]
 fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscript_work() {
+    check_measured_daily_completion(true);
+    check_measured_daily_completion(false);
+}
+
+fn check_measured_daily_completion(milestones: bool) {
     use grimoire_core::challenges::{Evidence, Status};
-    let mut d = metric_writer("metrics-challenge", 120, 40);
+    let mut d = metric_writer(&format!("metrics-challenge-{milestones}"), 120, 40);
     metric_clock(&mut d);
+    if !milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.achievements = false;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.app.run_action(palette::Action::DailyChallenges);
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].record_id,
@@ -13019,10 +13033,28 @@ fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscr
     d.app.paste(&"word ".repeat(50));
     d.ctrl('s');
     d.app.run_action(palette::Action::DailyChallenges);
+    if !milestones {
+        grimoire_core::productivity::Settings::load(&d.root)
+            .unwrap()
+            .update(|s| {
+                s.notifications = !s.notifications;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.key(KeyCode::Char('c'));
     let a = &d.app.productivity.day.as_ref().unwrap().value.assignments[0];
     assert_eq!(a.status, Status::Completed, "{}", d.app.msg);
     assert_eq!(a.evidence, Some(Evidence::Measured));
+    assert_eq!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .any(|a| a.id.starts_with("challenge-")),
+        milestones
+    );
     let awards = d.app.productivity.config.awards.len();
     d.key(KeyCode::Char('c'));
     assert_eq!(d.app.productivity.config.awards.len(), awards);
