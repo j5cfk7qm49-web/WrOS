@@ -35,58 +35,20 @@ pub enum Input {
         pause_work: bool,
     },
 }
-// A single guarded fallback for a refused settings checkpoint. Bind it
-// to the saved interval, so later sprints never inherit an old warning.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InterruptedSprint {
-    version: u8,
-    sprint: u64,
-    bytes: u64,
-    hash: u64,
-}
-
-impl statefile::Validate for InterruptedSprint {
-    fn validate(&self) -> Result<()> {
-        if self.version != 1 {
-            bail!("Unsupported sprint recovery record");
-        }
-        Ok(())
-    }
-}
-
-impl InterruptedSprint {
-    fn load(root: &Path) -> Result<Store<Self>> {
-        Store::load(
-            root,
-            Path::new(".grimoire/writingdeck/interrupted-sprint.json"),
-            Self {
-                version: 1,
-                sprint: 0,
-                bytes: 0,
-                hash: 0,
-            },
-        )
-    }
-
-    fn for_sprint(sprint: &Sprint) -> Result<Self> {
-        let stamp = grimoire_core::sync::Fingerprint::of_bytes(&serde_json::to_vec(sprint)?);
-        Ok(Self {
-            version: 1,
-            sprint: sprint.id,
-            bytes: stamp.len,
-            hash: stamp.hash,
-        })
-    }
-
-    fn matches(&self, sprint: &Sprint) -> Result<bool> {
-        let key = Self::for_sprint(sprint)?;
-        Ok(self.sprint == key.sprint && self.bytes == key.bytes && self.hash == key.hash)
-    }
+// Presence alone flags this exact saved interval. An unreadable marker
+// cannot affect another sprint, and no existing file needs replacing.
+fn interruption_path(root: &Path, sprint: &Sprint) -> Result<std::path::PathBuf> {
+    let stamp = grimoire_core::sync::Fingerprint::of_bytes(&serde_json::to_vec(sprint)?);
+    statefile::checked(
+        root,
+        Path::new(&format!(
+            ".grimoire/writingdeck/interrupted-sprint-v1-{}-{}-{:016x}",
+            sprint.id, stamp.len, stamp.hash
+        )),
+    )
 }
 
 pub struct Productivity {
-    #[cfg(unix)]
     project_root: std::path::PathBuf,
     sprint_owner: Option<std::fs::File>,
     // Another window may resume the very same sprint and break IDs.
@@ -143,7 +105,6 @@ impl Productivity {
         };
         let sprint = config.sprint.clone();
         Self {
-            #[cfg(unix)]
             project_root: root.to_owned(),
             sprint_owner: None,
             timer_revision: 0,
@@ -195,32 +156,30 @@ impl Productivity {
                 .sprint
                 .as_ref()
                 .context("Missing saved sprint")?;
-            let mut record = InterruptedSprint::load(root)?;
+            let path = interruption_path(root, saved)?;
             // Compare persisted fields only (runtime anchors are not saved).
             // A running writer may have lost ownership after a failed save.
             match model::Settings::load(root) {
                 Ok(current) => {
-                    let key = InterruptedSprint::for_sprint(saved)?;
                     let current = current
                         .value
                         .sprint
                         .as_ref()
                         .context("Saved sprint removed")?;
-                    if !current.held_unsettled || !key.matches(current)? {
+                    if !current.held_unsettled || interruption_path(root, current)? != path {
                         bail!("Sprint changed in another window");
                     }
                 }
                 // A pristine paused session has no running gain to attribute.
                 // It may flag its own copy but cannot displace existing evidence.
-                Err(_) if self.unchanged_recovery() && !record.exists() => {}
+                Err(_) if self.unchanged_recovery() => {}
                 Err(error) => return Err(error),
             }
-            if !record.value.matches(saved)? {
-                record.update(|r| {
-                    *r = InterruptedSprint::for_sprint(saved)?;
-                    Ok(())
-                })?;
+            if !path.try_exists()? {
+                std::fs::File::create_new(&path)?.sync_all()?;
             }
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().context("Missing marker directory")?)?.sync_all()?;
             Ok(())
         })();
         // Keep authority through publication for running work. A paused
@@ -270,8 +229,8 @@ impl Productivity {
             if let Some(sprint) = self.sprint.as_mut().filter(|s| s.held_unsettled) {
                 // Preserve unknown records. Without a readable record we
                 // cannot promise an exact count, but can still settle it.
-                let interrupted = InterruptedSprint::load(root)
-                    .and_then(|record| record.value.matches(sprint))
+                let interrupted = interruption_path(root, sprint)
+                    .and_then(|path| Ok(path.try_exists()?))
                     .unwrap_or(true);
                 if interrupted && sprint.settle_held(model::Reading::Held, true) {
                     self.unsaved_settlement = Some(sprint.clone());
@@ -324,6 +283,16 @@ impl Productivity {
         }
         let result = result?;
         self.following_sprint = false;
+        // Retire only an empty marker after its checkpoint was superseded.
+        if let Some(old) = self.config.sprint.as_ref().filter(|s| s.held_unsettled)
+            && let Ok(path) = interruption_path(&self.project_root, old)
+            && path.metadata().is_ok_and(|m| m.len() == 0)
+            && store.value.sprint.as_ref().is_none_or(|next| {
+                interruption_path(&self.project_root, next).is_ok_and(|new| new != path)
+            })
+        {
+            let _ = std::fs::remove_file(path);
+        }
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
         self.unsaved_settlement = None;

@@ -13055,6 +13055,26 @@ fn check_measured_daily_completion(milestones: bool) {
             .any(|a| a.id.starts_with("challenge-")),
         milestones
     );
+    if milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.awards.retain(|a| !a.id.starts_with("challenge-"));
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity.unrecorded.added = 1;
+        d.key(KeyCode::Char('c'));
+        assert!(
+            d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
+        );
+        d.app.productivity.unrecorded = Default::default();
+    }
     let awards = d.app.productivity.config.awards.len();
     d.key(KeyCode::Char('c'));
     assert_eq!(d.app.productivity.config.awards.len(), awards);
@@ -13158,7 +13178,9 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
     d.app.run_action(palette::Action::DailyChallenges);
     d.key(KeyCode::Char('a'));
     let old = d.app.productivity.day.as_ref().unwrap().value.assignments[0].clone();
+    d.app.productivity.unrecorded.added = 1;
     d.key(KeyCode::Char('R'));
+    d.app.productivity.unrecorded = Default::default();
     let day = &d.app.productivity.day.as_ref().unwrap().value;
     assert_ne!(day.assignments[0].record_id, old.record_id);
     assert_eq!(day.rerolls[0].old_assignment, old);
@@ -17199,11 +17221,25 @@ fn check_unavailable_settings(follower: bool, unsupported: bool) {
             .known
             .is_empty()
     );
+    if !follower {
+        d.app.paste("more paused words ");
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    }
+    let record = fs::read_dir(d.root.join(".grimoire/writingdeck"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("interrupted-sprint-v1-")
+        })
+        .map(|e| e.path());
     fs::write(path, valid).unwrap();
-    let record = d.root.join(".grimoire/writingdeck/interrupted-sprint.json");
     let future = br#"{"version":999}"#;
     if unsupported {
-        fs::write(&record, future).unwrap();
+        fs::write(record.as_ref().unwrap(), future).unwrap();
     }
     d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
     assert!(d.app.checkpoint_productivity(true));
@@ -17219,7 +17255,7 @@ fn check_unavailable_settings(follower: bool, unsupported: bool) {
     assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
     assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
     if unsupported {
-        assert_eq!(fs::read(record).unwrap(), future);
+        assert_eq!(fs::read(record.unwrap()).unwrap(), future);
     }
     assert_eq!(d.app.productivity.ledger.pending_count(), 0);
 }

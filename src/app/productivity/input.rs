@@ -502,10 +502,28 @@ impl App {
                             bail!("challenges disabled; no state changed");
                         }
                         self.flush();
-                        if !self.checkpoint_productivity(true) && key != Key::Char('x') {
-                            bail!(
-                                "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
-                            );
+                        self.checkpoint_productivity(true);
+                        // Rerolls, self-reports and saved evidence don't depend
+                        // on a fresh reading or on a successful timer save.
+                        if matches!(key, Key::Char('a' | 'c'))
+                            && let Some(a) = self
+                                .productivity
+                                .day
+                                .as_ref()
+                                .and_then(|day| day.value.assignments.get(sel))
+                            && a.evidence.is_none()
+                            && grimoire_core::challenges::exercise(&a.record_id)
+                                .is_some_and(|e| e.measured.is_some())
+                        {
+                            if self.productivity.ledger.pending_count() != 0
+                                || self.productivity.unrecorded != Default::default()
+                                || !self.productivity.ledger.complete
+                            {
+                                bail!(
+                                    "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
+                                );
+                            }
+                            self.refresh_productivity_snapshot();
                         }
                         let now = self.productivity.clock.now();
                         let foot = self.productivity.config.include_footnotes;
