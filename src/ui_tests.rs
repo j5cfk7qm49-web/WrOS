@@ -13200,6 +13200,44 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
     );
 }
 #[test]
+fn challenge_checks_the_saved_flag_when_a_running_timer_conflicts() {
+    let mut d = metric_writer("challenge-timer-conflict", 100, 30);
+    let clock = metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let mut other = grimoire_core::productivity::Settings::load(&d.root).unwrap();
+    other
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    clock.0.lock().unwrap().mono_ms += 2000;
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    d.key(KeyCode::Char('R'));
+    assert!(d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    other
+        .update(|s| {
+            s.challenges = true;
+            s.notifications = !s.notifications;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('a'));
+    assert!(
+        d.app.productivity.warning.contains("Sprint checkpoint"),
+        "{}",
+        d.app.productivity.warning
+    );
+    assert_eq!(
+        d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+        grimoire_core::challenges::Status::Accepted
+    );
+}
+
+#[test]
 fn challenge_actions_recheck_recovery_before_mutating_the_day() {
     use grimoire_core::productivity::{Reading, Settings as SprintSettings};
     let mut d = metric_writer("challenge-handoff", 100, 30);

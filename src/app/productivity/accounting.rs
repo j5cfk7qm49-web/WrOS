@@ -191,6 +191,18 @@ impl App {
     /// quit/book switch refuses to discard pending records; force quit remains
     /// an explicit, separately labelled user choice.
     pub fn checkpoint_productivity(&mut self, force: bool) -> bool {
+        self.checkpoint_with_measurements(force, &mut false)
+    }
+
+    // A challenge needs a published ledger, even if saving a timer fails.
+    // Keep the full checkpoint result for quit, project switches and timers.
+    pub(super) fn checkpoint_challenge(&mut self) -> bool {
+        let mut published = false;
+        self.checkpoint_with_measurements(true, &mut published);
+        published
+    }
+
+    fn checkpoint_with_measurements(&mut self, force: bool, published: &mut bool) -> bool {
         self.capture_productivity();
         let now = self.productivity.clock.now();
         if !force && now.mono_ms.saturating_sub(self.productivity.last_flush) < 30_000 {
@@ -344,6 +356,9 @@ impl App {
             }
         }
         self.refresh_productivity_snapshot();
+        *published = (deferred.is_none() || self.productivity.following_sprint)
+            && self.productivity.ledger.pending_count() == 0
+            && self.productivity.unrecorded == Counts::default();
         if let Some(warning) = marker_error {
             self.productivity.warning = warning;
             return false;

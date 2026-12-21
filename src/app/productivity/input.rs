@@ -502,8 +502,13 @@ impl App {
                             bail!("challenges disabled; no state changed");
                         }
                         self.flush();
-                        let checkpointed = self.checkpoint_productivity(true);
-                        if !self.productivity.config.challenges {
+                        let checkpointed = self.checkpoint_challenge();
+                        // Timer writes can conflict without adopting the other
+                        // window's settings. Read the persisted choice separately.
+                        let saved = grimoire_core::productivity::Settings::load(&self.project.root);
+                        if !self.productivity.config.challenges
+                            || saved.as_ref().is_ok_and(|s| !s.value.challenges)
+                        {
                             bail!("challenges disabled; no challenge changed");
                         }
                         // Rerolls, self-reports and saved evidence don't depend
@@ -518,10 +523,7 @@ impl App {
                             && grimoire_core::challenges::exercise(&a.record_id)
                                 .is_some_and(|e| e.measured.is_some())
                         {
-                            if !checkpointed
-                                || self.productivity.ledger.pending_count() != 0
-                                || self.productivity.unrecorded != Default::default()
-                            {
+                            if !checkpointed {
                                 bail!(
                                     "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
                                 );
@@ -534,14 +536,18 @@ impl App {
                             }
                         }
                         let now = self.productivity.clock.now();
-                        let foot = self.productivity.config.include_footnotes;
+                        let config = saved
+                            .as_ref()
+                            .map(|s| &s.value)
+                            .unwrap_or(&self.productivity.config);
+                        let foot = config.include_footnotes;
+                        let profile = config.challenge_profile.clone();
                         let recent = if key == Key::Char('R') {
                             self.productivity
                                 .recent(&self.project.root, &self.productivity.date)?
                         } else {
                             BTreeSet::new()
                         };
-                        let profile = self.productivity.config.challenge_profile.clone();
                         let snapshot = &self.productivity.snapshot;
                         let store = self
                             .productivity
