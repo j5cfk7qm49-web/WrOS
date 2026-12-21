@@ -12996,9 +12996,23 @@ fn wros_productivity_invalid_target_or_date_keeps_original_settings_and_field() 
 }
 #[test]
 fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscript_work() {
+    check_measured_daily_completion(true);
+    check_measured_daily_completion(false);
+}
+
+fn check_measured_daily_completion(milestones: bool) {
     use grimoire_core::challenges::{Evidence, Status};
-    let mut d = metric_writer("metrics-challenge", 120, 40);
+    let mut d = metric_writer(&format!("metrics-challenge-{milestones}"), 120, 40);
     metric_clock(&mut d);
+    if !milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.achievements = false;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.app.run_action(palette::Action::DailyChallenges);
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].record_id,
@@ -13019,10 +13033,48 @@ fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscr
     d.app.paste(&"word ".repeat(50));
     d.ctrl('s');
     d.app.run_action(palette::Action::DailyChallenges);
+    if !milestones {
+        grimoire_core::productivity::Settings::load(&d.root)
+            .unwrap()
+            .update(|s| {
+                s.notifications = !s.notifications;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.key(KeyCode::Char('c'));
     let a = &d.app.productivity.day.as_ref().unwrap().value.assignments[0];
     assert_eq!(a.status, Status::Completed, "{}", d.app.msg);
     assert_eq!(a.evidence, Some(Evidence::Measured));
+    assert_eq!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .any(|a| a.id.starts_with("challenge-")),
+        milestones
+    );
+    if milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.awards.retain(|a| !a.id.starts_with("challenge-"));
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity.unrecorded.added = 1;
+        d.key(KeyCode::Char('c'));
+        assert!(
+            d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
+        );
+        d.app.productivity.unrecorded = Default::default();
+    }
     let awards = d.app.productivity.config.awards.len();
     d.key(KeyCode::Char('c'));
     assert_eq!(d.app.productivity.config.awards.len(), awards);
@@ -13075,10 +13127,44 @@ fn wros_productivity_creative_completion_stays_explicitly_self_reported() {
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
         Status::Accepted
     );
+    #[cfg(unix)]
+    {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        d.key(KeyCode::Char('x'));
+        assert_eq!(
+            d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+            Status::Completed
+        );
+        assert!(
+            d.app.msg.contains("Milestone not confirmed"),
+            "{}",
+            d.app.msg
+        );
+        assert!(
+            !d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
+        );
+    }
+    d.key(KeyCode::Char('x'));
     d.key(KeyCode::Char('x'));
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].evidence,
         Some(Evidence::SelfReported)
+    );
+    assert_eq!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .filter(|award| award.id.starts_with("challenge-"))
+            .count(),
+        1
     );
     assert_eq!(
         metric_value(&d, grimoire_core::productivity::Metric::InputAdded),
@@ -13092,7 +13178,9 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
     d.app.run_action(palette::Action::DailyChallenges);
     d.key(KeyCode::Char('a'));
     let old = d.app.productivity.day.as_ref().unwrap().value.assignments[0].clone();
+    d.app.productivity.unrecorded.added = 1;
     d.key(KeyCode::Char('R'));
+    d.app.productivity.unrecorded = Default::default();
     let day = &d.app.productivity.day.as_ref().unwrap().value;
     assert_ne!(day.assignments[0].record_id, old.record_id);
     assert_eq!(day.rerolls[0].old_assignment, old);
@@ -13111,6 +13199,91 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
         count
     );
 }
+#[test]
+fn challenge_checks_the_saved_flag_when_a_running_timer_conflicts() {
+    let mut d = metric_writer("challenge-timer-conflict", 100, 30);
+    let clock = metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let mut other = grimoire_core::productivity::Settings::load(&d.root).unwrap();
+    other
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    clock.0.lock().unwrap().mono_ms += 2000;
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    d.key(KeyCode::Char('R'));
+    assert!(d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    other
+        .update(|s| {
+            s.challenges = true;
+            s.notifications = !s.notifications;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('a'));
+    assert!(
+        d.app.productivity.warning.contains("Sprint checkpoint"),
+        "{}",
+        d.app.productivity.warning
+    );
+    assert_eq!(
+        d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+        grimoire_core::challenges::Status::Accepted
+    );
+}
+
+#[test]
+fn challenge_actions_recheck_recovery_before_mutating_the_day() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("challenge-handoff", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let at = d.app.productivity.clock.now();
+    let mut settings = SprintSettings::load(&d.root).unwrap();
+    settings
+        .update(|s| {
+            let sprint = s.sprint.as_mut().unwrap();
+            sprint.resume(&at, Some(0))?;
+            sprint.advance_reading(&at, Reading::Held);
+            Ok(())
+        })
+        .unwrap();
+    let mut recovered = crate::app::productivity::Productivity::load(&d.root);
+    recovered.day = d.app.productivity.day.take();
+    std::mem::swap(&mut recovered.clock, &mut d.app.productivity.clock);
+    d.app.productivity = recovered;
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&path).unwrap();
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    fs::write(&path, b"invalid").unwrap();
+    for command in ['a', 'R', 'c', 'x'] {
+        d.key(KeyCode::Char(command));
+        assert!(
+            d.app.msg.contains("challenge setting unreadable"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    }
+    fs::write(path, saved).unwrap();
+    settings
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('R'));
+    assert!(!d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+}
+
 #[test]
 fn wros_productivity_filter_draft_cancellation_and_explicit_save_do_not_regenerate_today() {
     let mut d = metric_writer("metrics-filters", 100, 30);
@@ -16942,6 +17115,859 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
         "the other window's group is counted"
     );
     assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn another_window_saves_its_edits_without_adding_to_recovered_sprint_progress() {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer("sprint-second-window", 100, 30);
+    metric_clock(&mut d);
+    let at = d.app.productivity.clock.now();
+    assert!(d.app.productivity.sprint.is_none());
+    let mut other = SprintSettings::load(&d.root).unwrap();
+    other
+        .update(|settings| {
+            let mut sprint = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                3,
+                &at,
+                Some(0),
+                false,
+            )?;
+            sprint.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(sprint);
+            Ok(())
+        })
+        .unwrap();
+    d.app.paste("three unrelated words ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let mut back = SprintSettings::load(&d.root).unwrap();
+    back.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        assert!(s.settle_held(Reading::Complete(3), false));
+        assert_eq!(s.progress, 0);
+        assert!(!s.metrics_incomplete);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn failed_sprint_settlement_still_publishes_paused_edits_without_sprint_credit() {
+    check_failed_settlement(false);
+}
+
+#[test]
+fn reload_accepts_the_same_sprint_settlement_saved_in_another_window() {
+    check_failed_settlement(true);
+}
+
+fn check_failed_settlement(other_saved: bool) {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer(
+        if other_saved {
+            "matching-settlement"
+        } else {
+            "sprint-settlement-retry"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let sprint = settings.sprint.as_mut().unwrap();
+        sprint.advance_reading(&at, Reading::Held);
+        sprint.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&file).unwrap();
+    // A valid external change keeps the held interval on disk but prevents saving.
+    let mut changed = saved.clone();
+    changed.push(b' ');
+    fs::write(&file, &changed).unwrap();
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    assert!(
+        SprintSettings::load(&d.root)
+            .unwrap()
+            .value
+            .sprint
+            .unwrap()
+            .held_unsettled
+    );
+    d.app.paste("paused words ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let mut reopened = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(reopened.settle_held(Reading::Complete(2), false));
+    assert_eq!(reopened.progress, 0);
+    assert_eq!(fs::read(&file).unwrap(), changed);
+    if other_saved {
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|settings| {
+                assert!(
+                    settings
+                        .sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(19), false)
+                );
+                settings
+                    .sprint
+                    .as_mut()
+                    .unwrap()
+                    .stop_reading(&at, Reading::Complete(19));
+                Ok(())
+            })
+            .unwrap();
+        d.app.reload_productivity();
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().segment_start,
+            Some(19)
+        );
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().status,
+            grimoire_core::productivity::SprintStatus::Stopped
+        );
+        #[cfg(unix)]
+        fs::File::open(&d.root).unwrap().try_lock().unwrap();
+    } else {
+        fs::write(&file, saved).unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(!sprint.held_unsettled && !sprint.metrics_incomplete);
+    assert_eq!(sprint.progress, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
+    let mut d = metric_writer("sprint-settings-lock", 100, 30);
+    let p = &mut d.app.productivity;
+    let old = p.config.idle_seconds;
+    let owner = fs::File::open(&d.root).unwrap();
+    owner.try_lock().unwrap();
+    assert!(
+        p.update(|settings| {
+            settings.idle_seconds = 42;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(p.config.idle_seconds, old);
+    drop(owner);
+    p.update(|settings| {
+        settings.idle_seconds = 42;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(p.config.idle_seconds, 42);
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
+    check_unavailable_settings(false, false);
+    check_unavailable_settings(false, true);
+    #[cfg(unix)]
+    check_unavailable_settings(true, false);
+}
+
+fn check_unavailable_settings(follower: bool, unsupported: bool) {
+    use grimoire_core::productivity::Reading;
+    let mut d = metric_writer(
+        &format!("invalid-sprint-reload-{follower}-{unsupported}"),
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let valid = fs::read(&path).unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    #[cfg(unix)]
+    if follower {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
+    fs::write(&path, b"invalid").unwrap();
+    d.app.paste("paused ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        !grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    if !follower {
+        d.app.paste("more paused words ");
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    }
+    let record = fs::read_dir(d.root.join(".grimoire/writingdeck"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("interrupted-sprint-v1-")
+        })
+        .map(|e| e.path());
+    fs::write(path, valid).unwrap();
+    let future = br#"{"version":999}"#;
+    if unsupported {
+        fs::write(record.as_ref().unwrap(), future).unwrap();
+    }
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .metrics_incomplete,
+        !follower
+    );
+    assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if unsupported {
+        assert_eq!(fs::read(record.unwrap()).unwrap(), future);
+    }
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+}
+
+#[test]
+fn stop_cannot_target_a_successor_adopted_during_the_command() {
+    check_sprint_successor(false);
+}
+
+#[test]
+fn a_break_prompt_cannot_target_a_successor_adopted_before_submission() {
+    check_sprint_successor(true);
+}
+
+#[test]
+fn a_break_to_pause_work_cannot_become_standalone_when_recovery_finishes() {
+    check_recovered_completion(false);
+}
+
+#[test]
+fn stop_preserves_the_completion_and_award_saved_by_recovery() {
+    check_recovered_completion(true);
+}
+
+fn check_recovered_completion(stop: bool) {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, SprintStatus};
+    let mut d = metric_writer(
+        if stop {
+            "stop-completed"
+        } else {
+            "break-completed"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    d.app.overlay = Overlay::None;
+    d.app.paste("one two three ");
+    d.app.capture_productivity();
+    let p = &mut d.app.productivity;
+    p.ledger.flush().unwrap();
+    let groups = p.ledger.known.clone();
+    p.update(|settings| {
+        settings.achievements = true;
+        let s = settings.sprint.as_mut().unwrap();
+        s.record_published(&groups);
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let id = d.app.productivity.sprint.as_ref().unwrap().id;
+    d.app.overlay = Overlay::Productivity {
+        page: crate::app::productivity::Page::Sprints,
+        sel: 0,
+        scroll: None,
+    };
+    if stop {
+        d.key(KeyCode::Char('x'));
+        assert!(d.app.msg.contains("already finished"), "{}", d.app.msg);
+    } else {
+        d.key(KeyCode::Char('b'));
+        metric_field(&mut d, "1");
+        assert!(
+            d.app.msg.contains("Reopen the break prompt"),
+            "{}",
+            d.app.msg
+        );
+    }
+    let saved = SprintSettings::load(&d.root).unwrap().value;
+    assert_eq!(
+        saved
+            .awards
+            .iter()
+            .filter(|a| a.id == format!("sprint-{id}"))
+            .count(),
+        1
+    );
+    let sprint = saved.sprint.unwrap();
+    assert_eq!(sprint.id, id);
+    assert_eq!(sprint.status, SprintStatus::Completed);
+    assert!(sprint.break_timer.is_none());
+}
+
+#[test]
+fn a_sprint_key_cannot_act_on_a_break_or_resume_first_seen_during_recovery() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    for (key, resumed) in [
+        ('p', false),
+        ('k', false),
+        ('x', false),
+        ('x', true),
+        ('b', true),
+    ] {
+        let mut d = metric_writer(&format!("adopt-timer-{key}-{resumed}"), 100, 30);
+        metric_clock(&mut d);
+        metric_new_sprint(&mut d, 1, "3");
+        d.key(KeyCode::Esc);
+        d.app
+            .open_productivity(crate::app::productivity::Page::Sprints);
+        let at = d.app.productivity.clock.now();
+        let mut store = SprintSettings::load(&d.root).unwrap();
+        store
+            .update(|s| {
+                let sprint = s.sprint.as_mut().unwrap();
+                sprint.resume(&at, Some(0))?;
+                sprint.advance_reading(&at, Reading::Held);
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        if key == 'b' {
+            d.key(KeyCode::Char('b'));
+        }
+        let mut owner = SprintSettings::load(&d.root).unwrap();
+        owner
+            .update(|s| {
+                let id = s.allocate()?;
+                let sprint = s.sprint.as_mut().unwrap();
+                assert!(sprint.settle_held(Reading::Complete(0), false));
+                if resumed {
+                    sprint.resume(&at, Some(0))
+                } else {
+                    sprint.start_break(id, &at, Some(0), 1)
+                }
+            })
+            .unwrap();
+        let expected = SprintSettings::load(&d.root).unwrap().value.sprint;
+        if key == 'b' {
+            assert!(d.app.checkpoint_productivity(true));
+            metric_field(&mut d, "1");
+        } else {
+            d.key(KeyCode::Char(key));
+        }
+        assert!(
+            d.app.msg.contains("changed in another window"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.sprint, expected);
+        assert_eq!(
+            SprintSettings::load(&d.root).unwrap().value.sprint,
+            expected
+        );
+    }
+}
+
+fn check_sprint_successor(prompt: bool) {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer(
+        if prompt {
+            "break-successor"
+        } else {
+            "sprint-successor"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    let mut store = SprintSettings::load(&d.root).unwrap();
+    store
+        .update(|settings| {
+            let mut held = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                4,
+                &at,
+                Some(0),
+                false,
+            )?;
+            held.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(held);
+            Ok(())
+        })
+        .unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    if prompt {
+        d.key(KeyCode::Char('b'));
+    }
+    let successor = store
+        .update(|settings| {
+            let id = settings.allocate()?;
+            settings.sprint = Some(Sprint::new(id, SprintKind::Words, 5, &at, Some(0), false)?);
+            Ok(id)
+        })
+        .unwrap();
+    if prompt {
+        assert!(d.app.checkpoint_productivity(true));
+        metric_field(&mut d, "1");
+    } else {
+        d.key(KeyCode::Char('x'));
+    }
+    assert!(
+        d.app.msg.contains("changed in another window"),
+        "{}",
+        d.app.msg
+    );
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert_eq!(sprint.id, successor);
+    assert!(sprint.break_timer.is_none());
+    assert_eq!(
+        sprint.status,
+        grimoire_core::productivity::SprintStatus::Running
+    );
+}
+
+#[test]
+fn refused_sprint_marker_still_records_edits_and_releases_ownership() {
+    let mut d = metric_writer("sprint-marker-conflict", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let mut changed = fs::read(&path).unwrap();
+    changed.push(b' ');
+    fs::write(&path, &changed).unwrap();
+    d.app.paste("record me ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        !grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    assert_eq!(fs::read(path).unwrap(), changed);
+    #[cfg(unix)]
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
+    check_partial_sprint_flush(true, false, false);
+}
+
+#[test]
+fn running_sprint_recovers_only_the_published_prefix_after_force_quit() {
+    check_partial_sprint_flush(false, false, false);
+}
+
+#[test]
+fn interrupted_sprint_publication_without_a_final_checkpoint_is_incomplete() {
+    check_partial_sprint_flush(false, true, false);
+}
+
+#[test]
+fn retrying_a_partial_sprint_flush_in_the_same_window_keeps_the_count_exact() {
+    check_partial_sprint_flush(false, false, true);
+}
+
+fn check_partial_sprint_flush(paused: bool, fail_settings: bool, retry: bool) {
+    use grimoire_core::accounting::{Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer(
+        if fail_settings {
+            "failed-settings-partial-flush"
+        } else if paused {
+            "sprint-partial-flush"
+        } else if retry {
+            "retry-running-partial-flush"
+        } else {
+            "running-partial-flush"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    if paused {
+        p.update(|settings| {
+            let sprint = settings.sprint.as_mut().unwrap();
+            sprint.advance_reading(&at, Reading::Held);
+            sprint.anchor_ms = None;
+            Ok(())
+        })
+        .unwrap();
+        p.ledger.complete = false;
+    }
+    for i in 0..129 {
+        p.ledger
+            .observe(
+                &at,
+                Source {
+                    path: format!("manuscript/scene-{i}.md").into(),
+                    role: Role::Manuscript,
+                },
+                Mode::Drafting,
+                Mutation {
+                    origin: Origin::Typing,
+                    counts: Counts {
+                        added: 1,
+                        inserted_chars: 4,
+                        operations: 1,
+                        ..Counts::default()
+                    },
+                },
+                vec![],
+            )
+            .unwrap();
+    }
+    let blocked = d.root.join(format!(
+        ".grimoire/writingdeck/ledger/2026-10-25/{}-000002.json",
+        p.ledger.session
+    ));
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, br#"{"version":999}"#).unwrap();
+    if fail_settings {
+        let file = d.root.join(".grimoire/writingdeck/productivity.json");
+        p.after_sprint_flush = Some(Box::new(move || {
+            let mut bytes = fs::read(&file).unwrap();
+            bytes.push(b' ');
+            fs::write(file, bytes).unwrap();
+        }));
+    }
+    assert!(!d.app.checkpoint_productivity(true));
+    if fail_settings {
+        assert!(
+            d.app
+                .productivity
+                .warning
+                .contains("sprint checkpoint not recorded")
+        );
+    }
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    if !paused && !fail_settings {
+        // A zero-group retry must put back the exact saved gain.
+        assert!(!d.app.checkpoint_productivity(true));
+        let mut exact = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(exact.settle_held(Reading::Complete(128), false));
+        assert_eq!(exact.progress, 128);
+        assert!(exact.metrics_incomplete);
+        assert_ne!(
+            exact.status,
+            grimoire_core::productivity::SprintStatus::Completed
+        );
+        if retry {
+            fs::remove_file(&blocked).unwrap();
+            assert!(
+                d.app.checkpoint_productivity(true),
+                "{}",
+                d.app.productivity.warning
+            );
+            let saved = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+            assert!(!saved.metrics_incomplete);
+            assert_eq!(saved.progress, 129);
+            assert_eq!(
+                saved.status,
+                grimoire_core::productivity::SprintStatus::Completed
+            );
+            return;
+        }
+        // A refused settings marker still permits a ledger flush if
+        // the fallback can durably flag the saved interval.
+        let settings = d.root.join(".grimoire/writingdeck/productivity.json");
+        let mut changed = fs::read(&settings).unwrap();
+        changed.push(b' ');
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|s| {
+                s.sprint.as_mut().unwrap().anchor_ms = None;
+                assert!(
+                    s.sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(128), false)
+                );
+                Ok(())
+            })
+            .unwrap();
+        fs::remove_file(&blocked).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+        assert!(!blocked.exists());
+        fs::write(&settings, changed).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            grimoire_core::accounting::Ledger::load(&d.root).known.len(),
+            129
+        );
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        assert!(d.app.checkpoint_productivity(true));
+        let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(sprint.metrics_incomplete);
+        assert_eq!(sprint.progress, 128);
+        return;
+    }
+    fs::remove_file(blocked).unwrap();
+    let ledger = grimoire_core::accounting::Ledger::load(&d.root);
+    assert!(ledger.complete && ledger.known.len() == 128);
+    let mut sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    if paused {
+        assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    } else {
+        assert!(sprint.held_unsettled);
+        assert!(sprint.settle_held(Reading::Complete(128), false));
+    }
+    assert!(!sprint.settle_held(Reading::Complete(128), false));
+    assert_eq!(sprint.metrics_incomplete, paused || fail_settings);
+    assert_eq!(
+        sprint.progress,
+        if paused || fail_settings { 0 } else { 128 }
+    );
+}
+
+#[test]
+fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
+    check_sprint_reopen(false);
+}
+
+#[test]
+fn complete_history_at_startup_settles_a_sprint_before_the_first_edit() {
+    check_sprint_reopen(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_follower_recovers_the_saved_gain_after_recording_independent_edits() {
+    check_sprint_handoff(true, true);
+}
+
+fn check_sprint_reopen(ready: bool) {
+    check_sprint_handoff(ready, false);
+}
+
+fn check_sprint_handoff(ready: bool, take_over: bool) {
+    let tag = if take_over {
+        "sprint-takeover"
+    } else if ready {
+        "sprint-ready"
+    } else {
+        "cr264-sprint-restart"
+    };
+    let mut d = metric_writer(tag, 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if ready {
+        fs::remove_file(&archive).unwrap();
+    }
+    let open_window = |root: &std::path::Path| {
+        let setup = Setup {
+            music: music::Config::default(),
+            theme: theme::default_theme(),
+            settings: Settings::default(),
+            background: false,
+        };
+        let mut app = App::with(Project::load(root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, root);
+        app
+    };
+    #[cfg(unix)]
+    let follower = if ready {
+        let path = d.root.join(".grimoire/writingdeck/productivity.json");
+        let before = fs::read(&path).unwrap();
+        let mut second = open_window(&d.root);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        second.overlay = Overlay::None;
+        second.paste("other window ");
+        assert!(second.checkpoint_productivity(true));
+        assert_eq!(second.productivity.ledger.pending_count(), 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        second.open_productivity(crate::app::productivity::Page::Sprints);
+        std::mem::swap(&mut d.app, &mut second);
+        d.key(KeyCode::Char('x'));
+        std::mem::swap(&mut d.app, &mut second);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        Some(second)
+    } else {
+        None
+    };
+    // Drop the first window's ownership before simulating a restart.
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    #[cfg(unix)]
+    if take_over {
+        let mut second = follower.unwrap();
+        second.overlay = Overlay::None;
+        assert!(second.checkpoint_productivity(true));
+        let sprint = second.productivity.sprint.as_ref().unwrap();
+        assert_eq!(sprint.progress, 2);
+        assert!(!sprint.metrics_incomplete && !sprint.held_unsettled);
+        second.reload_productivity();
+        assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        return;
+    }
+    let mut stale = ready.then(|| open_window(&d.root));
+    if let Some(window) = stale.as_mut() {
+        // Simulate loading the settings before another window settled,
+        // without first observing a busy lock.
+        std::mem::swap(&mut window.productivity, &mut d.app.productivity);
+    }
+    d.app = open_window(&d.root);
+    d.app.overlay = Overlay::None;
+    let clock = metric_clock(&mut d);
+    if ready {
+        assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        let mut stale = stale.unwrap();
+        stale.overlay = Overlay::None;
+        stale.paste("queued before handoff ");
+        assert!(
+            stale.checkpoint_productivity(true),
+            "{}",
+            stale.productivity.warning
+        );
+        assert_eq!(stale.productivity.ledger.pending_count(), 0);
+        assert_eq!(stale.productivity.sprint.as_ref().unwrap().progress, 2);
+        #[cfg(unix)]
+        if let Some(mut second) = follower {
+            second.overlay = Overlay::None;
+            second.paste("another edit ");
+            assert!(
+                second.checkpoint_productivity(true),
+                "{}",
+                second.productivity.warning
+            );
+            assert_eq!(second.productivity.ledger.pending_count(), 0);
+            assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        }
+        d.app.paste("paused ");
+        assert!(d.app.checkpoint_productivity(true));
+        let s = d.app.productivity.sprint.as_ref().unwrap();
+        assert_eq!(s.progress, 2);
+        assert!(!s.metrics_incomplete && !s.held_unsettled);
+        return;
+    }
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.held_unsettled && s.progress == 0, "{s:?}");
+    // Resuming now would drop those words, so it waits.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused()
+    );
+    d.key(KeyCode::Char('b'));
+    metric_field(&mut d, "1");
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .break_timer
+            .is_none()
+    );
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('x'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // Once history is back, the two words count, and the sprint resumes.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.held_unsettled && !s.metrics_incomplete, "{s:?}");
+    assert_eq!(s.progress, 2, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    assert!(
+        !d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused(),
+        "{}",
+        d.app.msg
+    );
 }
 #[test]
 fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {

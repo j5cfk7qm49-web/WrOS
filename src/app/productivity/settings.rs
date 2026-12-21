@@ -81,7 +81,7 @@ impl App {
                     s.kind,
                     SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
                 )
-                && !s.effective_paused()
+                && (!s.effective_paused() || s.held_unsettled)
                 && self.sprint_reading() == grimoire_core::productivity::Reading::Held
             {
                 bail!(

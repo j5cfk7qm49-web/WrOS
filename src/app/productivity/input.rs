@@ -5,11 +5,53 @@ use chrono::{Datelike, Duration as CivilDuration, Months};
 use grimoire_core::{
     accounting::Mode as WorkMode,
     challenges::{Category, Evidence},
-    productivity::{Reading, Schedule, SprintKind},
+    productivity::{Reading, Schedule, SprintKind, SprintStatus},
 };
 use std::collections::BTreeSet;
 
 impl App {
+    fn sprint_prompt(&self, kind: SprintKind) -> Input {
+        let current = self.productivity.sprint.as_ref();
+        Input::Sprint {
+            kind,
+            selected: self.sprint_selection(),
+            pause_work: kind == SprintKind::Break
+                && current.is_some_and(|s| {
+                    !matches!(s.status, SprintStatus::Completed | SprintStatus::Stopped)
+                }),
+        }
+    }
+
+    fn sprint_selection(&self) -> (u64, Option<(u64, Option<u64>)>) {
+        (
+            self.productivity.timer_revision,
+            self.productivity
+                .sprint
+                .as_ref()
+                .map(|s| (s.id, s.break_timer.as_ref().map(|b| b.id))),
+        )
+    }
+
+    fn checkpoint_sprint_action(&mut self) -> Result<()> {
+        let selected = self.sprint_selection();
+        if !self.checkpoint_productivity(true) {
+            bail!("checkpoint pending records before changing sprint state");
+        }
+        if self.sprint_selection() != selected {
+            bail!("The sprint changed in another window. Check the current sprint and try again.");
+        }
+        if self.productivity.following_sprint
+            || self
+                .productivity
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
+        {
+            bail!("Sprint recovery is still catching up. Try again after it finishes.");
+        }
+        Ok(())
+    }
+
     pub fn open_productivity(&mut self, page: Page) {
         self.flush();
         self.productivity.activity.pause();
@@ -313,23 +355,37 @@ impl App {
                     }
                     Key::Char('b') => {
                         self.productivity_number(
-                            Input::Sprint(SprintKind::Break),
+                            self.sprint_prompt(SprintKind::Break),
                             page,
                             "5".into(),
                         );
                         return Ok(());
                     }
                     Key::Char('p' | 'x' | 'k') => {
+                        let resume = self
+                            .productivity
+                            .sprint
+                            .as_ref()
+                            .is_some_and(|s| s.effective_paused());
                         self.flush();
-                        if !self.checkpoint_productivity(true) {
-                            bail!("checkpoint pending records before changing sprint state");
-                        }
+                        self.checkpoint_sprint_action()?;
                         let now = self.productivity.clock.now();
                         let sprint = self
                             .productivity
                             .sprint
                             .as_ref()
                             .context("start a sprint first")?;
+                        // Recovery may have finished the same sprint during
+                        // this command. Do not overwrite its completion.
+                        if matches!(
+                            sprint.status,
+                            SprintStatus::Completed | SprintStatus::Stopped
+                        ) {
+                            bail!("This sprint has already finished.");
+                        }
+                        if key == Key::Char('p') && sprint.effective_paused() != resume {
+                            bail!("The timer changed. Check whether it is paused and try again.");
+                        }
                         let reading = self.productivity.snapshot.lifetime(
                             sprint.metric(),
                             sprint.mode,
@@ -354,39 +410,43 @@ impl App {
                         // settled from a complete reading. While history is
                         // catching up, a running word count waits rather
                         // than drop them. Timers and breaks count time, and
-                        // a paused sprint has nothing left to settle.
+                        // a reopened sprint may still have pending words.
                         let settles = matches!(key, Key::Char('x') | Key::Char('p'))
                             && self.productivity.sprint.as_ref().is_some_and(|s| {
-                                s.break_timer.is_none()
-                                    && matches!(
-                                        s.kind,
-                                        SprintKind::Words
-                                            | SprintKind::Revision
-                                            | SprintKind::Challenge
-                                    )
-                                    && !s.effective_paused()
+                                (s.held_unsettled && key == Key::Char('x'))
+                                    || (s.break_timer.is_none()
+                                        && matches!(
+                                            s.kind,
+                                            SprintKind::Words
+                                                | SprintKind::Revision
+                                                | SprintKind::Challenge
+                                        )
+                                        && (!s.effective_paused() || s.held_unsettled))
                             });
                         if settles && held == Reading::Held {
                             bail!(
                                 "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try again in a moment"
                             );
                         }
-                        let sprint = self
-                            .productivity
-                            .sprint
-                            .as_mut()
-                            .context("Current sprint unavailable")?;
-                        if key == Key::Char('x') {
-                            sprint.stop_reading(&now, held);
-                        } else if key == Key::Char('k') {
-                            sprint.skip_break(&now)?;
-                        } else if sprint.effective_paused() {
-                            sprint.resume(&now, reading)?;
-                        } else {
-                            sprint.pause_reading(&now, held);
-                        }
+                        // A refused save must not leave a Stop or Pause queued
+                        // in live state for a later checkpoint to apply.
+                        self.productivity.update(|settings| {
+                            let sprint = settings
+                                .sprint
+                                .as_mut()
+                                .context("Current sprint unavailable")?;
+                            if key == Key::Char('x') {
+                                sprint.stop_reading(&now, held);
+                            } else if key == Key::Char('k') {
+                                sprint.skip_break(&now)?;
+                            } else if sprint.effective_paused() {
+                                sprint.resume(&now, reading)?;
+                            } else {
+                                sprint.pause_reading(&now, held);
+                            }
+                            Ok(())
+                        })?;
                         self.productivity.activity.pause();
-                        self.productivity.update(|_| Ok(()))?;
                         self.msg =
                             "Sprint state recorded; no text deleted or edits suppressed".into();
                     }
@@ -396,7 +456,7 @@ impl App {
                     if key == Key::Enter || key == Key::Char(' ') {
                         let (kind, _, value) = SPRINTS[sel.min(SPRINTS.len() - 1)];
                         self.productivity_number(
-                            Input::Sprint(kind),
+                            self.sprint_prompt(kind),
                             Page::Sprints,
                             value.to_string(),
                         );
@@ -442,27 +502,54 @@ impl App {
                             bail!("challenges disabled; no state changed");
                         }
                         self.flush();
-                        if !self.checkpoint_productivity(true) && key != Key::Char('x') {
-                            bail!(
-                                "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
-                            );
+                        let checkpointed = self.checkpoint_challenge();
+                        // Timer writes can conflict without adopting the other
+                        // window's settings. Read the persisted choice separately.
+                        let saved = grimoire_core::productivity::Settings::load(&self.project.root)
+                            .context("challenge setting unreadable; no challenge changed")?;
+                        if !self.productivity.config.challenges || !saved.value.challenges {
+                            bail!("challenges disabled; no challenge changed");
+                        }
+                        // Rerolls, self-reports and saved evidence don't depend
+                        // on a fresh reading or on a successful timer save.
+                        if matches!(key, Key::Char('a' | 'c'))
+                            && let Some(a) = self
+                                .productivity
+                                .day
+                                .as_ref()
+                                .and_then(|day| day.value.assignments.get(sel))
+                            && a.evidence.is_none()
+                            && grimoire_core::challenges::exercise(&a.record_id)
+                                .is_some_and(|e| e.measured.is_some())
+                        {
+                            if !checkpointed {
+                                bail!(
+                                    "recorded metrics checkpoint unavailable; no measured acceptance/completion invented"
+                                );
+                            }
+                            // Include other windows' published work in the baseline.
+                            self.productivity.ledger.reload();
+                            self.refresh_productivity_snapshot();
+                            if !self.productivity.ledger.complete {
+                                bail!("recorded metrics unavailable");
+                            }
                         }
                         let now = self.productivity.clock.now();
-                        let foot = self.productivity.config.include_footnotes;
+                        let config = &saved.value;
+                        let foot = config.include_footnotes;
+                        let profile = config.challenge_profile.clone();
                         let recent = if key == Key::Char('R') {
                             self.productivity
                                 .recent(&self.project.root, &self.productivity.date)?
                         } else {
                             BTreeSet::new()
                         };
-                        let profile = self.productivity.config.challenge_profile.clone();
                         let snapshot = &self.productivity.snapshot;
                         let store = self
                             .productivity
                             .day
                             .as_mut()
                             .context("no readable assignment; originals preserved")?;
-                        let mut completed = None;
                         match key {
                             Key::Char('a') => {
                                 store.update(|d| d.accept(sel, &now, snapshot, foot))?;
@@ -479,36 +566,60 @@ impl App {
                                 self.msg="Explicit reroll recorded; original reference retained in history".into();
                             }
                             _ => {
-                                let evidence = store.update(|d| {
-                                    d.complete(sel, &now, snapshot, key == Key::Char('x'))
-                                })?;
-                                let a = &store.value.assignments[sel];
-                                completed =
-                                    Some((a.record_id.clone(), store.value.date.clone(), evidence));
-                            }
-                        }
-                        if let Some((id, date, evidence)) = completed {
-                            let award_id = format!("challenge-{date}-{id}");
-                            self.productivity.update(|s| {
-                                s.award(
-                                    &award_id,
-                                    if evidence == Evidence::Measured {
-                                        "Completed a measured challenge"
-                                    } else {
-                                        "Self-reported a creative/reading exercise"
-                                    },
-                                    evidence == Evidence::Measured,
-                                    &now.stamp(),
-                                )?;
-                                Ok(())
-                            })?;
-                            self.msg = format!(
-                                "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
-                            );
-                            if evidence == Evidence::Measured {
-                                self.observe_deck(
-                                    grimoire_core::tutorial::Event::DailyChallengeCompleted,
+                                // Completion belongs to the day. Only the optional
+                                // milestone needs access to shared settings.
+                                let measured = key == Key::Char('c');
+                                let (evidence, label, retry_key) = if measured {
+                                    (Evidence::Measured, "Completed a measured challenge", 'c')
+                                } else {
+                                    (
+                                        Evidence::SelfReported,
+                                        "Self-reported a creative/reading exercise",
+                                        'x',
+                                    )
+                                };
+                                let retry = store
+                                    .value
+                                    .assignments
+                                    .get(sel)
+                                    .is_some_and(|a| a.evidence == Some(evidence));
+                                if retry {
+                                    store.verify()?;
+                                } else {
+                                    store.update(|d| d.complete(sel, &now, snapshot, !measured))?;
+                                }
+                                let assignment = &store.value.assignments[sel];
+                                let award_id = format!(
+                                    "challenge-{}-{}",
+                                    store.value.date, assignment.record_id
                                 );
+                                let at = assignment
+                                    .completed_at
+                                    .clone()
+                                    .context("missing completion date")?;
+                                if measured && !retry {
+                                    self.observe_deck(
+                                        grimoire_core::tutorial::Event::DailyChallengeCompleted,
+                                    );
+                                }
+                                self.msg = format!(
+                                    "Challenge completion recorded: {evidence:?}; no quality/reading proof inferred"
+                                );
+                                if self.productivity.config.achievements
+                                    && !self
+                                        .productivity
+                                        .config
+                                        .awards
+                                        .iter()
+                                        .any(|a| a.id == award_id)
+                                    && let Err(error) = self
+                                        .productivity
+                                        .update(|s| s.award(&award_id, label, measured, &at))
+                                {
+                                    self.msg = format!(
+                                        "Completion saved. Milestone not confirmed. Reload with r and retry {retry_key}. {error}"
+                                    );
+                                }
                             }
                         }
                     }
@@ -643,9 +754,17 @@ impl App {
                             })?;
                             self.productivity.activity.pause();
                         }
-                        Input::Sprint(kind) => {
-                            if !self.checkpoint_productivity(true) {
-                                bail!("recorded metrics checkpoint unavailable");
+                        request @ Input::Sprint { kind, selected, .. } => {
+                            if self.sprint_selection() != selected {
+                                bail!(
+                                    "The sprint changed in another window. Reopen the prompt for the current sprint."
+                                );
+                            }
+                            self.checkpoint_sprint_action()?;
+                            if request != self.sprint_prompt(kind) {
+                                bail!(
+                                    "The sprint changed. Reopen the break prompt to confirm the new timer."
+                                );
                             }
                             let n: u64 = text.parse().context("enter a positive sprint target")?;
                             if n == 0
