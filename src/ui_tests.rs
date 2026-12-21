@@ -17609,6 +17609,8 @@ fn check_partial_sprint_flush(paused: bool, fail_settings: bool, retry: bool) {
             "failed-settings-partial-flush"
         } else if paused {
             "sprint-partial-flush"
+        } else if retry {
+            "retry-running-partial-flush"
         } else {
             "running-partial-flush"
         },
