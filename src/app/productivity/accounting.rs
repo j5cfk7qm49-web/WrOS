@@ -526,6 +526,8 @@ impl App {
                     return;
                 }
                 if incoming != before {
+                    self.productivity.timer_revision =
+                        self.productivity.timer_revision.wrapping_add(1);
                     self.productivity.unsaved_settlement = None;
                     self.productivity.sprint = s.value.sprint.clone();
                 }

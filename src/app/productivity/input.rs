@@ -22,11 +22,14 @@ impl App {
         }
     }
 
-    fn sprint_selection(&self) -> Option<(u64, Option<u64>)> {
-        self.productivity
-            .sprint
-            .as_ref()
-            .map(|s| (s.id, s.break_timer.as_ref().map(|b| b.id)))
+    fn sprint_selection(&self) -> (u64, Option<(u64, Option<u64>)>) {
+        (
+            self.productivity.timer_revision,
+            self.productivity
+                .sprint
+                .as_ref()
+                .map(|s| (s.id, s.break_timer.as_ref().map(|b| b.id))),
+        )
     }
 
     fn checkpoint_sprint_action(&mut self) -> Result<()> {

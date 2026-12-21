@@ -31,7 +31,7 @@ pub enum Input {
     Idle,
     Sprint {
         kind: SprintKind,
-        selected: Option<(u64, Option<u64>)>,
+        selected: (u64, Option<(u64, Option<u64>)>),
         pause_work: bool,
     },
 }
@@ -39,6 +39,8 @@ pub struct Productivity {
     #[cfg(unix)]
     project_root: std::path::PathBuf,
     sprint_owner: Option<std::fs::File>,
+    // Another window may resume the very same sprint and break IDs.
+    pub(super) timer_revision: u64,
     pub(super) following_sprint: bool,
     pub(super) unsaved_settlement: Option<Sprint>,
     #[cfg(test)]
@@ -94,6 +96,7 @@ impl Productivity {
             #[cfg(unix)]
             project_root: root.to_owned(),
             sprint_owner: None,
+            timer_revision: 0,
             following_sprint: false,
             unsaved_settlement: None,
             #[cfg(test)]
@@ -160,6 +163,9 @@ impl Productivity {
         if self.unchanged_recovery() {
             let store = model::Settings::load(root).inspect_err(|_| self.sprint_owner = None)?;
             if followed || store.value != self.config {
+                if store.value.sprint != self.config.sprint {
+                    self.timer_revision = self.timer_revision.wrapping_add(1);
+                }
                 self.config = store.value.clone();
                 self.sprint = self.config.sprint.clone();
                 self.store = Some(store);
