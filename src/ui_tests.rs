@@ -13263,13 +13263,15 @@ fn challenge_actions_recheck_recovery_before_mutating_the_day() {
     let saved = fs::read(&path).unwrap();
     let before = d.app.productivity.day.as_ref().unwrap().value.clone();
     fs::write(&path, b"invalid").unwrap();
-    d.key(KeyCode::Char('a'));
-    assert!(
-        d.app.msg.contains("checkpoint unavailable"),
-        "{}",
-        d.app.msg
-    );
-    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    for command in ['a', 'R', 'c', 'x'] {
+        d.key(KeyCode::Char(command));
+        assert!(
+            d.app.msg.contains("challenge setting unreadable"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    }
     fs::write(path, saved).unwrap();
     settings
         .update(|s| {

@@ -505,10 +505,9 @@ impl App {
                         let checkpointed = self.checkpoint_challenge();
                         // Timer writes can conflict without adopting the other
                         // window's settings. Read the persisted choice separately.
-                        let saved = grimoire_core::productivity::Settings::load(&self.project.root);
-                        if !self.productivity.config.challenges
-                            || saved.as_ref().is_ok_and(|s| !s.value.challenges)
-                        {
+                        let saved = grimoire_core::productivity::Settings::load(&self.project.root)
+                            .context("challenge setting unreadable; no challenge changed")?;
+                        if !self.productivity.config.challenges || !saved.value.challenges {
                             bail!("challenges disabled; no challenge changed");
                         }
                         // Rerolls, self-reports and saved evidence don't depend
@@ -536,10 +535,7 @@ impl App {
                             }
                         }
                         let now = self.productivity.clock.now();
-                        let config = saved
-                            .as_ref()
-                            .map(|s| &s.value)
-                            .unwrap_or(&self.productivity.config);
+                        let config = &saved.value;
                         let foot = config.include_footnotes;
                         let profile = config.challenge_profile.clone();
                         let recent = if key == Key::Char('R') {
