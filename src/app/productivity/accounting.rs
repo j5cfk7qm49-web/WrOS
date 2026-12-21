@@ -197,9 +197,8 @@ impl App {
             return true;
         }
         self.productivity.last_flush = now.mono_ms;
-        // A flush may publish a prefix before failing. Invalidate a reopened
-        // interval durably before any paused edit can reach the ledger. Keep
-        // the live interval and pending edits intact if that save fails.
+        // A reopened sprint recovers only its saved local gain. Paused
+        // ledger groups cannot increase it, even if settings cannot be saved.
         // A previous settings save may have failed after a clean settlement.
         // Retry that exact result before flushing, without counting it twice.
         let independent_edits =
@@ -209,9 +208,10 @@ impl App {
             .prepare_recovery(&self.project.root)
             .err()
             .map(|e| format!("Sprint recovery deferred: {e:#}; r reload/retry"));
-        // Only a confirmed follower may publish independently. A failed
-        // settings read must leave the owner's invalidation armed for retry.
+        // A pristine, paused recovery can publish independent ledger edits
+        // even if the settings file cannot be reloaded. Keep the warning.
         if !self.productivity.following_sprint
+            && !self.productivity.unchanged_recovery()
             && let Some(warning) = &deferred
         {
             self.productivity.warning = warning.clone();
@@ -230,6 +230,7 @@ impl App {
                 saved_pending
             }
         });
+        let mut marker_error = None;
         if self.productivity.ledger.pending_count() > 0
             && deferred.is_none()
             && !independent_edits
@@ -240,13 +241,11 @@ impl App {
                 Ok(())
             })
         {
-            self.productivity.warning = format!(
-                "Sprint checkpoint not recorded: {e:#}; pending edits retained; r reload/retry"
-            );
-            return false;
+            marker_error = Some(format!(
+                "Sprint checkpoint not recorded: {e:#}; r reload/retry"
+            ));
         }
         let mut marker_saved = false;
-        let mut marker_error = None;
         if self.productivity.ledger.pending_count() > 0
             && let Some(marker) = self
                 .productivity
@@ -295,7 +294,13 @@ impl App {
             // gain for the published prefix without crediting pending edits.
             // Even a zero-length prefix must restore the prior exact gain.
             if (marker_saved
-                || (self.productivity.ledger.known.len() > first && marker_error.is_some()))
+                || (self.productivity.ledger.known.len() > first
+                    && marker_error.is_some()
+                    && self
+                        .productivity
+                        .sprint
+                        .as_ref()
+                        .is_some_and(|s| s.anchor_ms.is_some())))
                 && let Err(error) = self.productivity.update(|_| Ok(()))
             {
                 self.productivity
@@ -334,7 +339,8 @@ impl App {
         }
         if let Some(warning) = deferred {
             self.productivity.warning = warning;
-            return self.productivity.unrecorded == Counts::default();
+            return self.productivity.following_sprint
+                && self.productivity.unrecorded == Counts::default();
         }
         let reading = self.sprint_reading();
         // Pending edits from this recovery interval were handled before

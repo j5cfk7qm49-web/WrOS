@@ -17030,7 +17030,7 @@ fn another_window_saves_its_edits_without_adding_to_recovered_sprint_progress() 
 }
 
 #[test]
-fn failed_sprint_settlement_blocks_paused_edits_until_the_clean_count_is_saved() {
+fn failed_sprint_settlement_still_publishes_paused_edits_without_sprint_credit() {
     check_failed_settlement(false);
 }
 
@@ -17081,8 +17081,11 @@ fn check_failed_settlement(other_saved: bool) {
     );
     d.app.paste("paused words ");
     assert!(!d.app.checkpoint_productivity(true));
-    assert!(d.app.productivity.ledger.pending_count() > 0);
-    assert!(Ledger::load(&d.root).known.is_empty());
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let mut reopened = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(reopened.settle_held(Reading::Complete(2), false));
+    assert_eq!(reopened.progress, 0);
     assert_eq!(fs::read(&file).unwrap(), changed);
     if other_saved {
         let mut other = SprintSettings::load(&d.root).unwrap();
@@ -17152,7 +17155,7 @@ fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
 }
 
 #[test]
-fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
+fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
     use grimoire_core::productivity::Reading;
     let mut d = metric_writer("invalid-sprint-reload", 100, 30);
     metric_clock(&mut d);
@@ -17179,22 +17182,15 @@ fn unavailable_sprint_settings_keep_recovery_edits_queued_until_retry() {
     fs::write(&path, b"invalid").unwrap();
     d.app.paste("paused ");
     assert!(!d.app.checkpoint_productivity(true));
-    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
     assert!(
-        grimoire_core::accounting::Ledger::load(&d.root)
+        !grimoire_core::accounting::Ledger::load(&d.root)
             .known
             .is_empty()
     );
     fs::write(path, valid).unwrap();
     assert!(d.app.checkpoint_productivity(true));
-    assert!(
-        d.app
-            .productivity
-            .sprint
-            .as_ref()
-            .unwrap()
-            .metrics_incomplete
-    );
+    assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
     assert_eq!(d.app.productivity.ledger.pending_count(), 0);
 }
 
