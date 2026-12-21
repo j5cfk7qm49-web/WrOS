@@ -655,6 +655,9 @@ impl Sprint {
     /// `stop` with a `Reading`.
     pub fn stop_reading(&mut self, now: &accounting::Moment, reading: Reading) {
         self.pause_reading(now, reading);
+        if self.status == SprintStatus::Completed {
+            return;
+        }
         if self.break_timer.is_some() {
             let _ = self.skip_break(now);
         }

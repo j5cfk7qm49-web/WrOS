@@ -17144,33 +17144,74 @@ fn a_break_prompt_cannot_target_a_successor_adopted_before_submission() {
 
 #[test]
 fn a_break_to_pause_work_cannot_become_standalone_when_recovery_finishes() {
+    check_recovered_completion(false);
+}
+
+#[test]
+fn stop_preserves_the_completion_and_award_saved_by_recovery() {
+    check_recovered_completion(true);
+}
+
+fn check_recovered_completion(stop: bool) {
     use grimoire_core::productivity::{Reading, Settings as SprintSettings, SprintStatus};
-    let mut d = metric_writer("break-completed", 100, 30);
+    let mut d = metric_writer(
+        if stop {
+            "stop-completed"
+        } else {
+            "break-completed"
+        },
+        100,
+        30,
+    );
     metric_clock(&mut d);
     metric_new_sprint(&mut d, 1, "3");
     d.key(KeyCode::Esc);
     d.app
         .open_productivity(crate::app::productivity::Page::Sprints);
     let at = d.app.productivity.clock.now();
-    d.app
-        .productivity
-        .update(|settings| {
-            let s = settings.sprint.as_mut().unwrap();
-            s.advance_reading(&at, Reading::Held);
-            s.progress = s.target as i128;
-            s.anchor_ms = None;
-            Ok(())
-        })
-        .unwrap();
+    d.app.overlay = Overlay::None;
+    d.app.paste("one two three ");
+    d.app.capture_productivity();
+    let p = &mut d.app.productivity;
+    p.ledger.flush().unwrap();
+    let groups = p.ledger.known.clone();
+    p.update(|settings| {
+        settings.achievements = true;
+        let s = settings.sprint.as_mut().unwrap();
+        s.record_published(&groups);
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
     let id = d.app.productivity.sprint.as_ref().unwrap().id;
-    d.key(KeyCode::Char('b'));
-    metric_field(&mut d, "1");
-    assert!(
-        d.app.msg.contains("Reopen the break prompt"),
-        "{}",
-        d.app.msg
+    d.app.overlay = Overlay::Productivity {
+        page: crate::app::productivity::Page::Sprints,
+        sel: 0,
+        scroll: None,
+    };
+    if stop {
+        d.key(KeyCode::Char('x'));
+        assert!(d.app.msg.contains("already finished"), "{}", d.app.msg);
+    } else {
+        d.key(KeyCode::Char('b'));
+        metric_field(&mut d, "1");
+        assert!(
+            d.app.msg.contains("Reopen the break prompt"),
+            "{}",
+            d.app.msg
+        );
+    }
+    let saved = SprintSettings::load(&d.root).unwrap().value;
+    assert_eq!(
+        saved
+            .awards
+            .iter()
+            .filter(|a| a.id == format!("sprint-{id}"))
+            .count(),
+        1
     );
-    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    let sprint = saved.sprint.unwrap();
     assert_eq!(sprint.id, id);
     assert_eq!(sprint.status, SprintStatus::Completed);
     assert!(sprint.break_timer.is_none());

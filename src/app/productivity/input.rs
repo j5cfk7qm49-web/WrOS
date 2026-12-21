@@ -360,6 +360,14 @@ impl App {
                             .sprint
                             .as_ref()
                             .context("start a sprint first")?;
+                        // Recovery may have finished the same sprint during
+                        // this command. Do not overwrite its completion.
+                        if matches!(
+                            sprint.status,
+                            SprintStatus::Completed | SprintStatus::Stopped
+                        ) {
+                            bail!("This sprint has already finished.");
+                        }
                         let reading = self.productivity.snapshot.lifetime(
                             sprint.metric(),
                             sprint.mode,
