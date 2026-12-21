@@ -2068,20 +2068,25 @@ mod tests {
 
     #[test]
     fn opening_a_duplicate_drop_shows_the_readable_copy_warning() {
-        check_duplicate_drop(false, false);
+        check_duplicate_drop(None, false);
     }
 
     #[test]
     fn a_verified_read_without_a_backup_does_not_confirm_a_drop_receipt() {
-        check_duplicate_drop(true, false);
+        check_duplicate_drop(Some(true), false);
+    }
+
+    #[test]
+    fn a_backup_alone_does_not_confirm_a_drop_when_readable_repair_is_denied() {
+        check_duplicate_drop(Some(false), false);
     }
 
     #[test]
     fn missing_duplicate_names_the_stored_pdf_even_for_an_audio_drop() {
-        check_duplicate_drop(false, true);
+        check_duplicate_drop(None, true);
     }
 
-    fn check_duplicate_drop(blocked_repair: bool, missing: bool) {
+    fn check_duplicate_drop(blocked_backup: Option<bool>, missing: bool) {
         let temp = tempfile::tempdir().unwrap();
         let drop_dir = temp.path().join("Library Drop");
         let library = temp.path().join("Commonplace");
@@ -2152,10 +2157,12 @@ mod tests {
             fs::remove_file(&backup).unwrap();
             fs::remove_file(&filed).unwrap();
             staged.kind = MediaKind::Audio;
-        } else if blocked_repair {
-            fs::remove_file(&backup).unwrap();
+        } else if let Some(remove_backup) = blocked_backup {
+            let target = if remove_backup { &backup } else { &filed };
+            fs::remove_file(target).unwrap();
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(library.join("files"), fs::Permissions::from_mode(0o500)).unwrap();
+            fs::set_permissions(target.parent().unwrap(), fs::Permissions::from_mode(0o500))
+                .unwrap();
         } else {
             fs::remove_file(&filed).unwrap();
             fs::write(&filed, b"outside").unwrap();
@@ -2185,15 +2192,21 @@ mod tests {
             assert!(receipts.receipts.is_empty());
             return;
         }
-        if blocked_repair {
-            assert!(app.msg.contains("Drop receipt not saved"), "{}", app.msg);
+        if let Some(remove_backup) = blocked_backup {
+            let (target, survivor) = if remove_backup {
+                (&backup, &filed)
+            } else {
+                (&filed, &backup)
+            };
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(library.join("files"), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(target.parent().unwrap(), fs::Permissions::from_mode(0o700))
+                .unwrap();
+            assert!(!app.msg.contains("Edition selected"));
             assert!(app.msg.contains("write access"));
             assert!(!app.msg.contains("Already in Library"));
             assert!(receipts.receipts.is_empty());
-            assert!(!backup.exists());
-            assert_eq!(fs::read(filed).unwrap(), payload);
+            assert!(!target.exists());
+            assert_eq!(fs::read(survivor).unwrap(), payload);
             assert_eq!(fs::read(source_file).unwrap(), payload);
             return;
         }

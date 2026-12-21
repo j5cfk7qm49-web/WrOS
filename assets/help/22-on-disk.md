@@ -117,6 +117,8 @@ confirmed drop so you can see which copies you already have. Choosing
 **Open existing copy in Library** also shows a warning if the readable
 PDF or audio copy has a different size from the saved file. If the edition
 opens but WrOS can't save a receipt, it tells you the drop may appear again.
+If WrOS can't restore a missing Library link, it leaves the drop unconfirmed.
+Check Library write access and try again.
 
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.

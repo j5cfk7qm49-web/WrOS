@@ -208,19 +208,18 @@ impl PagedBrain {
         Ok(file)
     }
 
-    /// Ensure both the readable link (if filed) and the `files/<sha256>`
-    /// compatibility link exist before opening a PDF through the background
-    /// worker. Existing links are never hashed on the desk thread: the worker
-    /// verifies `files/<sha256>` in its cancellable open, and only a missing
-    /// link is verified before a repair link is published, so a repair never
-    /// points at damaged bytes. A readable copy of the wrong size is reported
-    /// with [`READABLE_COPY_DIFFERS`] while the reader opens the backup.
+    /// Require both links for Library Drop. Only a reader can use a
+    /// verified descriptor in place of a missing link.
     pub fn ensure_media_available(
         &mut self,
         key: EditionKey,
         hash: &str,
     ) -> Result<Option<&'static str>> {
-        self.prepare_media_read(key, hash).map(|(notice, _)| notice)
+        let (notice, fallback) = self.prepare_media_read(key, hash)?;
+        if fallback.is_some() {
+            return Err(notice.unwrap_or("Cannot restore the Library link.").into());
+        }
+        Ok(notice)
     }
 
     /// A missing link normally gets repaired. If write permissions prevent
