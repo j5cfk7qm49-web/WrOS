@@ -370,6 +370,19 @@ pub fn open_hashed_media(
     max_bytes: u64,
     cancelled: impl Fn() -> bool,
 ) -> crate::projection::Result<std::fs::File> {
+    open_media_for_read(library, media, None, max_bytes, cancelled)
+}
+
+/// Verify the exact descriptor handed to the reader. A fallback opened by
+/// preflight may have changed in place before the worker starts.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn open_media_for_read(
+    library: &std::path::Path,
+    media: &Media,
+    fallback: Option<std::fs::File>,
+    max_bytes: u64,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<std::fs::File> {
     use std::ffi::OsStr;
     use std::io::{self, Read, Seek};
     use std::os::unix::fs::MetadataExt;
@@ -377,17 +390,36 @@ pub fn open_hashed_media(
     if !media.is_valid() || media.size > max_bytes {
         return Err("The attachment exceeds the reader limit or has an invalid fingerprint".into());
     }
-    let root = epub::Directory::open(library)?;
-    let files = root.child(OsStr::new("files"), false)?;
-    let mut file = files.open_file(OsStr::new(&media.sha256))?;
+    // Keep a stable input across helper retries even if another writer
+    // changes the surviving file in place after verification.
+    let mut snapshot = fallback
+        .as_ref()
+        .map(|_| tempfile::tempfile())
+        .transpose()?;
+    let mut file = if let Some(mut file) = fallback {
+        if !file.metadata()?.is_file() {
+            return Err("Choose a regular file".into());
+        }
+        file.rewind()?;
+        file
+    } else {
+        let root = epub::Directory::open(library)?;
+        let files = root.child(OsStr::new("files"), false)?;
+        files.open_file(OsStr::new(&media.sha256))?
+    };
     let before = file.metadata()?;
     let differs = "The stored attachment differs from its fingerprint";
     if before.len() != media.size {
         return Err(differs.into());
     }
+    let mut sink = io::sink();
+    let destination: &mut dyn io::Write = match &mut snapshot {
+        Some(copy) => copy,
+        None => &mut sink,
+    };
     let (digest, size) = hash_media_until(
         &mut (&mut file).take(media.size.saturating_add(1)),
-        io::sink(),
+        destination,
         cancelled,
     )?;
     let after = file.metadata()?;
@@ -398,8 +430,47 @@ pub fn open_hashed_media(
     {
         return Err(differs.into());
     }
+    if let Some(copy) = snapshot {
+        use std::os::fd::AsRawFd;
+        return Ok(std::fs::File::open(format!(
+            "/proc/self/fd/{}",
+            copy.as_raw_fd()
+        ))?);
+    }
     file.rewind()?;
     Ok(file)
+}
+
+/// Whether a separate readable copy (`Books/...` or `Audio/...` relative to the
+/// Library) holds exactly the attachment's bytes. Never follows a link, reads at
+/// most one byte past the expected size, and stops when `cancelled` says so, so
+/// it belongs in background work rather than on the desk thread.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn readable_copy_matches(
+    library: &std::path::Path,
+    path: &str,
+    media: &Media,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<bool> {
+    use std::ffi::OsStr;
+    use std::io::Read;
+
+    let (folders, name) = path.rsplit_once('/').ok_or("Invalid readable copy path")?;
+    if !matches!(folders.split('/').next(), Some("Books" | "Audio")) {
+        return Err("Invalid readable copy path".into());
+    }
+    let root = epub::Directory::open(library)?;
+    let folder = root.walk(std::path::Path::new(folders))?;
+    let mut file = folder.open_file(OsStr::new(name))?;
+    if file.metadata()?.len() != media.size {
+        return Ok(false);
+    }
+    let (digest, size) = hash_media_until(
+        &mut (&mut file).take(media.size.saturating_add(1)),
+        std::io::sink(),
+        cancelled,
+    )?;
+    Ok(digest == media.sha256 && size == media.size)
 }
 
 #[cfg(feature = "runtime")]

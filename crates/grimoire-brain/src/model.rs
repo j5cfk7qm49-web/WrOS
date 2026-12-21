@@ -806,6 +806,15 @@ impl EditFrontier {
 }
 
 impl Snapshot {
+    // A deletion hides an edition until restore. It does not undo a
+    // committed attachment publication or release its files for removal.
+    #[cfg(all(feature = "runtime", target_os = "linux"))]
+    pub(crate) fn recovery_editions(&self) -> impl Iterator<Item = (EditionKey, &Edition)> {
+        self.editions
+            .iter()
+            .filter_map(|(&key, versions)| versions.winner().map(|edition| (key, edition)))
+    }
+
     pub fn library_editions(&self) -> impl Iterator<Item = (EditionKey, &Edition)> {
         self.editions
             .iter()

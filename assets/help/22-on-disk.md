@@ -55,10 +55,32 @@ Before rc22, this file was `novel.toml`. WrOS still reads that name and renames 
 EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
-Go back to rc35 can still use the attachment. Readable filenames can be
-restored from those verified bytes. If that second name holds damaged bytes,
+rc35 can still use the attachment. If a rename or automatic refiling while
+opening an EPUB was interrupted, make sure the Library opens successfully
+in rc36 before going back to rc35. Otherwise rc35 may remove a restored
+readable name even when it opens the Library successfully.
+Readable filenames can be
+restored from those verified bytes. Opening a book does this by itself
+when its readable file is simply gone, for example after restoring a
+backup without `Books/`. If the book also lost its record of that name,
+WrOS files it again and picks a free name beside a taken one. If saving
+that name fails, you can still read the saved book and WrOS tries again
+the next time you open it. If several names survive or the search fails,
+WrOS warns you and keeps the existing names. If a
+different file sits at the recorded name, opening says so and leaves that
+file alone. **Find the EPUB again…** then puts the book back under a free
+name. An EPUB added before readable filenames existed stays
+under its `files/` name when you open it. Add it again to give it a
+readable name. If that second name holds damaged bytes,
 choosing the original EPUB again repairs it, and the damaged copy is kept in
 `.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If renaming a book was cut short just as another file took its old name,
+check the old name first. If WrOS had to put the book back there or
+found the other file under a temporary name, look in `.wros-damaged-epub/`.
+If both readable names point to the same EPUB after an interrupted rename,
+WrOS keeps both when it cannot tell who made the second link. This also
+applies if a restore links a new readable name to an existing backup while
+WrOS is trying to file it.
 If both names are missing, choosing the original restores them when they
 are free. If the two names point to separate copies, move the readable
 copy aside and try the repair again.
@@ -78,14 +100,25 @@ author, title, year, or label previews the updated filenames before saving.
 Earlier hash-only PDF and audio attachments still open as before and can be
 filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
+After an interrupted PDF or audio rename, make sure the Library opens
+successfully in rc36 before going back to rc35. If another file took the old
+name, check that name and then `.wros-damaged-media/` for the other file.
+As with EPUBs, recovery keeps both names if it cannot tell who made the
+second link.
 
 If a PDF's `files/` backup link goes missing while its filed copy in
 `Books/<Author>/<Title>.pdf` is still intact, opening the source recreates
-the backup link from that filed copy.
+the backup link from that filed copy. If write permissions prevent this,
+WrOS can read the verified copy and tells you the link needs repair.
 
 Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
 WrOS leaves the originals there. Commonplace keeps a receipt for each
-confirmed drop so you can see which copies you already have.
+confirmed drop so you can see which copies you already have. Choosing
+**Open existing copy in Library** also shows a warning if the readable
+PDF or audio copy has a different size from the saved file. If the edition
+opens but WrOS can't save a receipt, it tells you the drop may appear again.
+If WrOS can't restore a missing Library link, it leaves the drop unconfirmed.
+Check Library write access and try again.
 
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.

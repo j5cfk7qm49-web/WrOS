@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use grimoire_brain::library::{Media, open_hashed_media};
+use grimoire_brain::library::{Media, open_media_for_read, readable_copy_matches};
 
 use crate::pdf_reader::{
     Error, Failure, FittedText, Glyph, MAX_FILE_BYTES, MAX_SEARCH_HITS, PageFacts, PageTextLayer,
@@ -47,6 +47,8 @@ pub(super) enum Event {
         failed_pages: u32,
     },
     Failed(String),
+    /// Something to tell the reader that does not stop the PDF opening.
+    Notice(&'static str),
 }
 
 pub(super) struct Worker {
@@ -99,16 +101,26 @@ impl ActiveSearch {
 }
 
 impl Worker {
-    pub fn start(root: PathBuf, media: Media) -> std::io::Result<Self> {
+    /// Opens the verified fallback or the backup under `root`. When `readable` names a
+    /// separate readable copy of the right size, a second background thread
+    /// hashes it and sends [`Event::Notice`] if its bytes differ, so a damaged
+    /// copy is reported without hashing on the desk thread or delaying pages.
+    pub fn start(
+        root: PathBuf,
+        media: Media,
+        readable: Option<String>,
+        verified: Option<std::fs::File>,
+    ) -> std::io::Result<Self> {
         let (jobs, requests) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
         let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
+        let comparison = readable.map(|path| (path, root.clone(), media.clone(), replies.clone()));
         let stop = Arc::clone(&closed);
         std::thread::Builder::new()
             .name("PDF reader".into())
             .spawn(move || {
                 let cancelled = || stop.load(Ordering::Relaxed);
-                let mut session = match open(root, &media, cancelled) {
+                let mut session = match open(root, &media, verified, cancelled) {
                     Ok(session) => session,
                     Err(message) => {
                         let _ = replies.send(Event::Failed(message));
@@ -120,6 +132,22 @@ impl Worker {
                 }
                 run_loop(&mut session, &requests, &replies, &cancelled);
             })?;
+        // A resource limit may leave room for only the reader thread.
+        if let Some((path, root, media, replies)) = comparison {
+            let stop = Arc::clone(&closed);
+            let _ = std::thread::Builder::new()
+                .name("PDF readable copy check".into())
+                .spawn(move || {
+                    let cancelled = || stop.load(Ordering::Relaxed);
+                    if let Ok(false) = readable_copy_matches(&root, &path, &media, cancelled)
+                        && !stop.load(Ordering::Relaxed)
+                    {
+                        let _ = replies.send(Event::Notice(
+                            grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
+                        ));
+                    }
+                });
+        }
         Ok(Self {
             jobs,
             events,
@@ -379,20 +407,27 @@ fn ingest_job(
     }
 }
 
-fn open(root: PathBuf, media: &Media, cancelled: impl Fn() -> bool) -> Result<Session, String> {
+fn open(
+    root: PathBuf,
+    media: &Media,
+    verified: Option<std::fs::File>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Session, String> {
     if media.size > MAX_FILE_BYTES {
         return Err(message(Error::Pdf(Failure::Limit)).into());
     }
-    let source = open_hashed_media(&root, media, MAX_FILE_BYTES, &cancelled).map_err(|error| {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            "The stored PDF is missing".into()
-        } else {
-            format!("Could not read the stored PDF · {error}")
-        }
-    })?;
+    let source = open_media_for_read(&root, media, verified, MAX_FILE_BYTES, &cancelled).map_err(
+        |error| {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                "The stored PDF is missing".into()
+            } else {
+                format!("Could not read the stored PDF · {error}")
+            }
+        },
+    )?;
     // A just-closed reader may still be reaping its helper.
     let until = Instant::now() + Duration::from_secs(1);
     loop {
@@ -613,6 +648,38 @@ pub(super) fn message(error: Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_rechecks_a_fallback_changed_in_place_before_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        std::fs::write(&path, b"abc").unwrap();
+        let media = Media {
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            size: 3,
+            name: "book.pdf".into(),
+            kind: grimoire_brain::library::MediaKind::Pdf,
+        };
+        let checked = std::fs::File::open(&path).unwrap();
+        let mut snapshot = open_media_for_read(
+            dir.path(),
+            &media,
+            Some(std::fs::File::open(&path).unwrap()),
+            MAX_FILE_BYTES,
+            || false,
+        )
+        .unwrap();
+        std::fs::write(&path, b"abd").unwrap();
+        use std::io::{Read, Write};
+        let mut bytes = Vec::new();
+        snapshot.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abc");
+        assert!(snapshot.write_all(b"x").is_err());
+        let error = open(dir.path().to_owned(), &media, Some(checked), || false)
+            .err()
+            .expect("reject the modified file before starting a PDF session");
+        assert!(error.contains("differs from its fingerprint"), "{error}");
+    }
 
     #[test]
     fn rc36_cr249_039_ingest_job_preserves_label_lookup_id() {

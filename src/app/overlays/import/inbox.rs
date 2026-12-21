@@ -1130,6 +1130,17 @@ fn stage_local_epub(
     })
 }
 
+/// What the review says when the Library copy it would open has lost its
+/// stored file. The kind comes from the dropped file, so a WAV is never
+/// called a PDF.
+fn missing_stored_file(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Pdf => "The PDF's stored file is missing.",
+        MediaKind::Epub => "The EPUB's stored file is missing.",
+        MediaKind::Audio => "The audio's stored file is missing.",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropReview {
     pub(crate) staged: StagedDrop,
@@ -1608,16 +1619,43 @@ impl App {
         {
             self.msg = match store
                 .ensure_media_available(key, &review.staged.sha256)
-                .map_err(anyhow::Error::msg)
-                .and_then(|()| self.commonplace.read.select_filed_edition(store, key))
-            {
-                Ok(()) => {
+                .map_err(|err| {
+                    if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+                        let stored = store.media_attachments(key).ok().and_then(|files| {
+                            files
+                                .into_iter()
+                                .find(|f| f.media.sha256 == review.staged.sha256)
+                        });
+                        match stored {
+                            Some(file) => anyhow::anyhow!(missing_stored_file(file.media.kind)),
+                            None => anyhow::Error::msg(err),
+                        }
+                    } else {
+                        anyhow::Error::msg(err)
+                    }
+                })
+                .and_then(|notice| {
+                    self.commonplace
+                        .read
+                        .select_filed_edition(store, key)
+                        .map(|()| notice)
+                }) {
+                Ok(notice) => {
                     self.overlay = Overlay::None;
-                    review
+                    let status = if review
                         .staged
                         .entry
-                        .record_saved(store, &review.staged.sha256);
-                    format!("Already in Library · {title}")
+                        .try_record_saved(store, &review.staged.sha256)
+                        .is_ok()
+                    {
+                        "Already in Library"
+                    } else {
+                        "Edition selected. Drop receipt not saved. The file may appear again"
+                    };
+                    match notice {
+                        Some(note) => format!("{note} · {status} · {title}"),
+                        None => format!("{status} · {title}"),
+                    }
                 }
                 Err(e) => e.to_string(),
             };
@@ -1700,6 +1738,19 @@ impl DropEntry {
             receipts.record(self, hash);
             let _ = receipts.save(lib);
         }
+    }
+
+    fn try_record_saved(&self, store: &PagedBrain, hash: &str) -> anyhow::Result<()> {
+        let lib = store.library_root().map_err(anyhow::Error::msg)?;
+        let mut receipts = ReceiptStore::load(lib);
+        receipts.record(self, hash);
+        // A verified read without a backup link is enough to select the
+        // edition, but a subsequent scan cannot recognize that receipt.
+        if receipts.match_entry(self, lib).as_deref() != Some(hash) {
+            anyhow::bail!("Drop receipt cannot be matched");
+        }
+        receipts.save(lib)?;
+        Ok(())
     }
 }
 
@@ -1891,6 +1942,19 @@ mod tests {
     }
 
     #[test]
+    fn cr262_4968535332_a_missing_stored_audio_file_is_not_called_a_pdf() {
+        assert_eq!(
+            missing_stored_file(MediaKind::Audio),
+            "The audio's stored file is missing."
+        );
+        assert_eq!(
+            missing_stored_file(MediaKind::Pdf),
+            "The PDF's stored file is missing."
+        );
+        assert!(!missing_stored_file(MediaKind::Epub).contains("PDF"));
+    }
+
+    #[test]
     fn local_scan_handles_symlinks_subfolders_empty_and_unsupported_files() {
         let temp = tempfile::tempdir().unwrap();
         let drop_dir = temp.path().join("Library Drop");
@@ -2000,6 +2064,161 @@ mod tests {
         // Source file stays untouched and no leftover staging directories remain.
         assert_eq!(fs::read(&file).unwrap(), sample_pdf(b"initial-more-bytes"));
         assert_eq!(fs::read_dir(&library).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn opening_a_duplicate_drop_shows_the_readable_copy_warning() {
+        check_duplicate_drop(None, false);
+    }
+
+    #[test]
+    fn a_verified_read_without_a_backup_does_not_confirm_a_drop_receipt() {
+        check_duplicate_drop(Some(true), false);
+    }
+
+    #[test]
+    fn a_backup_alone_does_not_confirm_a_drop_when_readable_repair_is_denied() {
+        check_duplicate_drop(Some(false), false);
+    }
+
+    #[test]
+    fn missing_duplicate_names_the_stored_pdf_even_for_an_audio_drop() {
+        check_duplicate_drop(None, true);
+    }
+
+    fn check_duplicate_drop(blocked_backup: Option<bool>, missing: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let drop_dir = temp.path().join("Library Drop");
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        fs::create_dir_all(&drop_dir).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let payload = sample_pdf(b"confirmed-paper-bytes");
+        let source_file = drop_dir.join("Estuary.pdf");
+        fs::write(&source_file, &payload).unwrap();
+
+        let scan = scan_local_inbox(&drop_dir, Some(&library), 0, 50);
+        let entry = scan.entries[0].clone();
+        let staged = match stage_drop_entry_with_reserve(
+            &library,
+            entry.clone(),
+            temp.path().join("backup-state"),
+            None,
+            &AtomicBool::new(false),
+            service::Shared::default(),
+            0,
+        )
+        .unwrap()
+        {
+            StagedDropResult::Media(media) => media,
+            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => {
+                panic!("expected pdf")
+            }
+        };
+
+        // Confirm import into Commonplace store.
+        let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+        let key = store
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, &staged.proposed_title, &[]),
+                    1,
+                ),
+            )
+            .unwrap();
+
+        let pending = grimoire_brain::library::filing::stage_local_media(
+            &library,
+            &drop_dir,
+            &source_file,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        store
+            .import_media_staged(
+                grimoire_brain::bounded_store::MediaDestination::Existing(key),
+                &pending,
+                false,
+            )
+            .unwrap();
+        let filed = library.join(
+            store.media_attachments(key).unwrap()[0]
+                .filed_path
+                .as_ref()
+                .unwrap(),
+        );
+        let backup = library.join("files").join(&staged.sha256);
+        let mut staged = staged;
+        if missing {
+            fs::remove_file(&backup).unwrap();
+            fs::remove_file(&filed).unwrap();
+            staged.kind = MediaKind::Audio;
+        } else if let Some(remove_backup) = blocked_backup {
+            let target = if remove_backup { &backup } else { &filed };
+            fs::remove_file(target).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(target.parent().unwrap(), fs::Permissions::from_mode(0o500))
+                .unwrap();
+        } else {
+            fs::remove_file(&filed).unwrap();
+            fs::write(&filed, b"outside").unwrap();
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.commonplace.store = Some(store);
+        app.confirm_drop_review(DropReview {
+            staged,
+            existing: Some((key, "Estuary".into())),
+            choice: 0,
+        });
+        let receipts = ReceiptStore::load(&library);
+        if missing {
+            assert_eq!(app.msg, missing_stored_file(MediaKind::Pdf));
+            assert!(receipts.receipts.is_empty());
+            return;
+        }
+        if let Some(remove_backup) = blocked_backup {
+            let (target, survivor) = if remove_backup {
+                (&backup, &filed)
+            } else {
+                (&filed, &backup)
+            };
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(target.parent().unwrap(), fs::Permissions::from_mode(0o700))
+                .unwrap();
+            assert!(!app.msg.contains("Edition selected"));
+            assert!(app.msg.contains("write access"));
+            assert!(!app.msg.contains("Already in Library"));
+            assert!(receipts.receipts.is_empty());
+            assert!(!target.exists());
+            assert_eq!(fs::read(survivor).unwrap(), payload);
+            assert_eq!(fs::read(source_file).unwrap(), payload);
+            return;
+        }
+        assert!(receipts.match_entry(&entry, &library).is_some());
+        assert!(
+            app.msg
+                .contains(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS),
+            "{}",
+            app.msg
+        );
+        assert!(app.msg.contains("Already in Library"));
+        assert_eq!(fs::read(filed).unwrap(), b"outside");
     }
 
     #[test]

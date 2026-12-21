@@ -85,6 +85,11 @@
   name. Repair uses the saved filename when it is free. Adding the same EPUB
   to its own edition opens it. Blank reflowable files are refused, and blank
   fixed-layout pages still open.
+  If an EPUB, PDF or audio rename is cut short, or opening an EPUB is
+  interrupted while WrOS restores its readable name, make
+  sure the Library opens successfully in rc36 before going back. An unfinished
+  move can prevent older versions from opening the Library. rc36 finishes or
+  undoes the move when it opens.
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
   laptop. The text console shows captions and image descriptions. Older EPUB 2

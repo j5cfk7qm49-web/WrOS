@@ -360,8 +360,8 @@ impl ReadDesk {
         key: EditionKey,
         file: &EpubAttachment,
     ) -> String {
-        match store.open_epub_file(key, &file.media.sha256) {
-            Ok(source) => {
+        match store.open_epub_file_with_notice(key, &file.media.sha256) {
+            Ok((source, notice)) => {
                 let data = grimoire_core::paths::data_dir();
                 #[cfg(test)]
                 let data = self.epub.test_data.clone().unwrap_or(data);
@@ -374,7 +374,7 @@ impl ReadDesk {
                 ) {
                     Ok(book) => {
                         self.epub.book = Some(book);
-                        String::new()
+                        notice.unwrap_or_default()
                     }
                     Err(error) => format!("Could not open EPUB · {error}"),
                 }

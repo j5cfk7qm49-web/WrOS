@@ -206,6 +206,16 @@ fn cli_restore_bundle_then_outline_list_works_without_writing_cache_into_bundle_
     let bundle_dir = dir.path().join("clean-bundle");
     crate::wros_cli_bundle::export_bundle_from(&library, &bundle_dir).unwrap();
 
+    // Exercise a relative CLI destination without changing the process cwd.
+    let relative_parent = tempfile::tempdir_in(".").unwrap();
+    let relative = std::path::Path::new(".")
+        .join(relative_parent.path().file_name().unwrap())
+        .join("new");
+    assert!(relative.is_relative());
+    crate::wros_cli_bundle::restore_bundle_with_live(&bundle_dir, &relative, &library, true)
+        .unwrap();
+    assert!(relative.join("store").is_dir());
+
     let restored_dir = dir.path().join("restored-new-dir");
     crate::wros_cli_bundle::restore_bundle_with_live(&bundle_dir, &restored_dir, &library, true)
         .unwrap();
