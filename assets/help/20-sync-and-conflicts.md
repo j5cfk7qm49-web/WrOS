@@ -30,6 +30,12 @@ Sleep locks straight away while sync runs. Offline attempts do not prevent leavi
 A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
 update the same Drive file, keeping its revision history. Google Docs round trips
 remain unavailable.
+
+If WrOS cannot check the whole book or identify its Drive folder, sync stops.
+If a file changes before WrOS can copy or delete it, sync can skip that file.
+Sync again to compare the versions. Each sync record for the book (the file
+list and the list of unresolved copies) must fit within 2 MiB. If either is
+too large, keep both copies and make an encrypted backup before reorganizing.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
 
 ## Projects on Google Drive

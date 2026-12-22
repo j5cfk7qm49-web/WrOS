@@ -4,6 +4,8 @@
 
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
 
+- Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.
+
 - Sticky-note pins (`pins.json`) now allow up to 64 MiB and drop the 256 card count cap. WrOS rc35 cannot open `pins.json` once it grows past rc35's 1 MiB or 256-card limits.
 
 - WrOS warns you when it saves a keyboard layout for sign-in but cannot verify that disk unlock will use it.

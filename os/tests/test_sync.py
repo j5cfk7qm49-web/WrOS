@@ -604,6 +604,124 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.sync()['status'], 'confirm')
         self.assertTrue((self.book / 'notes/ideas.md').exists())
 
+    def test_rc36_maj_d_003_nested_scan_failure_preserves_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        original = module.os.scandir
+
+        def scan(path):
+            if path == str(self.book / 'manuscript/01-Part'):
+                raise PermissionError('unreadable folder')
+            return original(path)
+
+        with mock.patch.object(module.os, 'scandir', side_effect=scan), \
+                mock.patch.object(module, 'write_private') as write, self.assertRaises(PermissionError):
+            self.sync()
+        write.assert_not_called()
+        self.assertTrue((self.remote / 'manuscript/01-Part/01-Scene.md').is_file())
+        self.assertEqual(self.sync()['deleted'], 0)
+
+    def test_rc36_maj_d_004_interrupt_between_pending_and_base(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        original = module.write_private
+        for name, path in [('pending.json', 'notes/ideas.md'), ('base.json', 'manuscript/01-Part/01-Scene.md')]:
+            (self.book / path).write_text('mine')
+            (self.remote / path).write_text('theirs')
+
+            def fail(destination, data):
+                if destination.name == name:
+                    raise OSError('interrupted')
+                original(destination, data)
+
+            with mock.patch.object(module, 'write_private', side_effect=fail), self.assertRaises(OSError):
+                self.sync()
+            retry = self.sync()
+            self.assertEqual(retry['uploaded'], 0)
+            self.assertEqual((self.remote / path).read_text(), 'theirs')
+            self.assertEqual((self.book / path).read_text(), 'mine')
+            parked = next(p for p in retry['pending'] if p['path'] == path)
+            self.assertEqual((self.book / parked['parked']).read_text(), 'theirs')
+
+    def test_rc36_risk_d_002_large_adoption_respects_previous_reader(self):
+        self.service.enable(str(self.book))
+        home = self.service.state / self.service.identity(self.book)['project_id']
+        rows = {f'files/{i:014d}.bin': 'a' * 32 for i in range(35000)}
+        home.mkdir(exist_ok=True)
+        path = home / 'base.json'
+        path.write_text(json.dumps(rows))
+        with self.assertRaisesRegex(ValueError, 'base.json'):
+            module.read_json(path, {})
+        path.unlink()
+        with mock.patch.object(module, 'scan_local', return_value=rows), \
+                mock.patch.object(self.service, 'scan_remote', return_value=rows), \
+                mock.patch.object(self.service, 'remember', side_effect=lambda _, b, p, h, s: b.update({p: h})), \
+                mock.patch.object(module, 'progress'), \
+                mock.patch.object(module, 'write_private', wraps=module.write_private) as write:
+            with self.assertRaisesRegex(ValueError, 'base.json'):
+                self.sync()
+            self.assertFalse(path.exists())
+            for _ in range(15000):
+                rows.popitem()
+            self.sync()
+            self.assertLess(sum(len(c.args[1]) for c in write.call_args_list), 8 * 1024**2)
+        self.assertLessEqual(path.stat().st_size, 2 * 1024**2)
+        reloaded = json.loads(path.read_text())
+        local = dict(rows)
+        deleted, _ = local.popitem()
+        self.assertEqual(dict(module.plan(reloaded, local, rows, first=False))[deleted], 'delete_remote')
+
+    def test_marker_read_error_never_claims_drive_folder(self):
+        self.service.enable(str(self.book))
+        identity = self.book / '.grimoire/sync.json'
+        before = identity.read_bytes()
+        for reply in [mock.Mock(returncode=1, stderr=b'busy'), mock.Mock(returncode=0, stdout=b'{}'),
+                      mock.Mock(returncode=0, stdout=b'{"project_id":"other"}')]:
+            for operation in (self.service.enable, self.service.sync, self.service.timeline_remote):
+                with mock.patch.object(self.service, 'rclone', return_value=reply) as run:
+                    try:
+                        result = operation(str(self.book))
+                    except (ValueError, module.Offline):
+                        pass
+                    else:
+                        self.assertIn(result['status'], ('offline', 'refused'))
+                    self.assertEqual([c.args[0] for c in run.call_args_list], ['cat'])
+                self.assertEqual(identity.read_bytes(), before)
+
+    def test_remote_edit_during_earlier_transfer_survives(self):
+        for mode in ('upload', 'new', 'trash', 'move'):
+            with self.subTest(mode=mode):
+                first = self.book / f'a-{mode}.md'
+                last = self.book / f'z-{mode}.md'
+                first.write_text('initial')
+                if mode != 'new':
+                    last.write_text('initial')
+                self.service.enable(str(self.book))
+                self.sync()
+                first.write_text('first changed')
+                if mode in ('trash', 'move'):
+                    last.unlink()
+                else:
+                    last.write_text('local')
+                remote = self.remote / last.name
+                original = self.service.rclone
+
+                def race(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if args[0] == 'copyto' and args[2].endswith('/' + first.name):
+                        remote.write_text('phone')
+                    return result
+
+                with mock.patch.object(self.service, 'rclone', side_effect=race):
+                    result = self.sync(timeline=mode == 'trash')
+                self.assertEqual(remote.read_text(), 'phone')
+                self.assertIn(last.name, result['skipped'])
+                retry = self.sync()
+                if mode in ('trash', 'move'):
+                    self.assertEqual(last.read_text(), 'phone')
+                else:
+                    self.assertIn(last.name, [p['path'] for p in retry['pending']])
+
     def test_a_drive_folder_owned_by_another_book_is_refused(self):
         (self.remote).mkdir(parents=True)
         (self.remote / '.wros-sync.json').write_text(json.dumps({'project_id': 'another-book'}))
