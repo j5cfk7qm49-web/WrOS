@@ -133,6 +133,8 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 **File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
 
+If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
+
 Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
 
 From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:

@@ -186,6 +186,66 @@ fn damaged_checkpoint_uses_previous<S: Replica>() {
 }
 
 #[test]
+fn rc36_maj_b_001_missing_manifest_preserves_committed_checkpoints() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut disk = DurableStore::open(root, 3).unwrap();
+    disk.append(create(3)).unwrap();
+    disk.checkpoint().unwrap();
+    disk.append(insert(3)).unwrap();
+    disk.checkpoint().unwrap();
+    drop(disk);
+    fs::remove_file(root.join("CURRENT")).unwrap();
+    assert!(DurableStore::open(root, 3).is_err());
+    for n in [1, 2] {
+        assert!(root.join(format!("checkpoint-{n:020}.snapshot")).is_file());
+    }
+}
+
+#[test]
+fn rc36_maj_b_001_first_unpublished_checkpoint_can_replay() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut disk = DurableStore::open(root, 3).unwrap();
+    disk.append(create(3)).unwrap();
+    disk.checkpoint().unwrap();
+    drop(disk);
+    fs::rename(root.join("CURRENT"), root.join("CURRENT.new")).unwrap();
+    let disk = DurableStore::open(root, 3).unwrap();
+    assert_eq!(disk.project().unwrap().body(page(3)), Some(String::new()));
+}
+
+#[test]
+fn rc36_maj_b_002_fallback_needs_every_promised_update() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut disk = DurableStore::open(root, 3).unwrap();
+    disk.append(create(3)).unwrap();
+    disk.checkpoint().unwrap();
+    disk.append(insert(3)).unwrap();
+    disk.checkpoint().unwrap();
+    drop(disk);
+    fs::write(
+        root.join("checkpoint-00000000000000000002.snapshot"),
+        b"damaged",
+    )
+    .unwrap();
+    let update = root.join("journal/00000000000000000002.update");
+    let saved = fs::read(&update).unwrap();
+    fs::remove_file(&update).unwrap();
+    assert!(DurableStore::open(root, 3).is_err());
+    fs::write(&update, b"broken").unwrap();
+    assert!(DurableStore::open(root, 3).is_err());
+    assert_eq!(fs::read(&update).unwrap(), b"broken");
+    fs::write(update, saved).unwrap();
+    let disk = DurableStore::open(root, 3).unwrap();
+    assert_eq!(
+        disk.project().unwrap().body(page(3)).as_deref(),
+        Some("Words")
+    );
+}
+
+#[test]
 fn a_failed_save_cannot_serve_or_acknowledge_its_transient_edit() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();

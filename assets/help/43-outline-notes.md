@@ -3,6 +3,8 @@
 Outline is your own notebook of notes, separate from the manuscript. It opens
 to **Today**. Press `P` for your named pages and `T` to come back to Today.
 
+If WrOS cannot verify the saves needed to recover your notes, it stops opening the library. Keep the whole folder and check your backups before trying to restore it.
+
 ## Moving around
 
 Use `↑` and `↓` to choose a note. `→` opens its children and `←` goes back.
