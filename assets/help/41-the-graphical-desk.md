@@ -53,7 +53,7 @@ Ctrl-D again to restore your views. Tab still belongs to the controls inside
 each view. In fullscreen Write, Tab and Shift-Tab stay in the visible editor.
 F11 still opens Write's independent second pane.
 
-If WrOS cannot save a layout or remember the open book, it retries while
+If WrOS cannot save a layout or remember the open project, it retries while
 the same screen setup is connected. You can keep writing.
 
 On the text console, the View menu leaves out the graphical desk

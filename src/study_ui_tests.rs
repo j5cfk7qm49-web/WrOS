@@ -435,8 +435,7 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
 
 #[test]
 fn rc36_cr253_024_pick_a_tenth_card_version() {
-    let (mut h, _, _, _) =
-        competing_card_sets("ten-card-versions", REVERSE, false, CLOZE, 10);
+    let (mut h, _, _, _) = competing_card_sets("ten-card-versions", REVERSE, false, CLOZE, 10);
     h.d.app.switch_desk_view(DeskView::Study);
     h.d.draw();
     h.d.key(KeyCode::Char(']'));

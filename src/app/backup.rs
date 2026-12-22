@@ -104,7 +104,7 @@ impl Form {
                 "Recovery key file",
             ],
             FormKind::Restore | FormKind::RestoreWithSettings => {
-                &["This book or a new folder (absolute path)"]
+                &["This project or a new folder (absolute path)"]
             }
             FormKind::RestoreCommonplace => &["New folder (absolute path)"],
             FormKind::ExportKey => &["New recovery key file (absolute path)"],
@@ -152,7 +152,7 @@ impl Form {
                 "Open the isolated copy to review its notes before bringing them back.".into(),
             );
         } else if matches!(self.kind, FormKind::Restore | FormKind::RestoreWithSettings) {
-            rows.push("This book keeps its text. Older scenes go to history or Trash.".into());
+            rows.push("This project keeps its text. Older scenes go to history or Trash.".into());
             rows.push("A new folder gets the full verified copy with Drive sync off.".into());
             if self.kind == FormKind::RestoreWithSettings {
                 rows.push("Your current settings are kept in a dated folder first.".into());

@@ -49,18 +49,11 @@ impl PagedBrain {
     // A new frontier (including an import or undo) invalidates it.
     fn current_study(&mut self, history: &History) -> Result<&StudyState> {
         let revision = history_revision(history);
-        if self
-            .study_cache
-            .as_ref()
-            .is_none_or(|(cached, _)| cached != &revision)
-        {
-            self.study_cache = Some((revision, replay_study(history)?));
-        }
-        Ok(&self
-            .study_cache
-            .as_ref()
-            .expect("Study cache initialized")
-            .1)
+        let cached = match self.study_cache.take() {
+            Some(cached) if cached.0 == revision => cached,
+            _ => (revision, replay_study(history)?),
+        };
+        Ok(&self.study_cache.insert(cached).1)
     }
 
     /// Current logical revision for pinning Study sessions and query filters.

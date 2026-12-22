@@ -8,7 +8,7 @@ Every scene is saved two seconds after you stop typing, and never waits longer t
 
 ## History
 
-Restoring a backup into this book leaves current scenes alone. Look for
+Restoring a backup into this project leaves current scenes alone. Look for
 *From backup* and the date in scene history. Scenes found only in the backup
 are marked *from backup* in Trash. Select one and press `u` to bring it back.
 After reconnecting a restored copy, look for *From Drive* in history too.

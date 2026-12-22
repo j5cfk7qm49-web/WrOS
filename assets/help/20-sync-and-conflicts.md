@@ -13,8 +13,8 @@ backups, Drive sync and update checks can use the network in the background.
 Create encrypted backup saves both buffers and refuses source conflicts. It
 stages a consistent saved project, creates an encrypted snapshot, restores it,
 and compares every file name, size and SHA-256 before reporting success. Select
-a snapshot for this book to keep your current writing and put different scene
-versions in History and missing scenes in Trash. The book keeps its Drive link.
+a snapshot for this project to keep your current writing and put different scene
+versions in History and missing scenes in Trash. The project keeps its Drive link.
 To recover the full snapshot, including other files, choose a new folder.
 The restored copy starts with sync off. When you reconnect it to Drive,
 different Drive scenes go into History. Editing a restored scene lets it
@@ -22,7 +22,7 @@ sync again. Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
-Choose **Older snapshots** or **Newer snapshots** to browse up to 50 book
+Choose **Older snapshots** or **Newer snapshots** to browse up to 50 project
 and 50 Commonplace snapshots per page. Refresh returns to the newest page.
 Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
@@ -38,9 +38,9 @@ A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
 update the same Drive file, keeping its revision history. Google Docs round trips
 remain unavailable.
 
-If WrOS cannot check the whole book or identify its Drive folder, sync stops.
+If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
-Sync again to compare the versions. Each sync record for the book (the file
+Sync again to compare the versions. Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.

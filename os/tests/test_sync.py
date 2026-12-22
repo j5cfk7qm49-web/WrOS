@@ -449,6 +449,13 @@ class Sync(unittest.TestCase):
         link.rename(link.with_name('restore-sync.json'))
         (self.book / scene).write_text('older copy')
         self.service.enable(str(self.book))
+        # A crash can leave the hint beside the finished link. Enabling again clears it.
+        hint = link.with_name('restore-sync.json')
+        hint.write_bytes(link.read_bytes())
+        linked = json.loads(link.read_text())
+        self.service.enable(str(self.book))
+        self.assertFalse(hint.exists())
+        self.assertEqual(json.loads(link.read_text()), linked)
         for _ in range(2):
             result = self.sync()
             self.assertEqual((result['status'], result['uploaded'], result['parked']), ('synced', 0, []))

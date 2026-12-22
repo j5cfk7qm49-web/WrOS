@@ -1392,7 +1392,7 @@ class Service:
         require(snapshot is not None, 'Snapshot no longer available; refresh the list.')
         if merge:
             require(not brain and snapshot['project'] == target.name[:80],
-                    'Choose the matching book or a new folder.')
+                    'Choose the matching project or a new folder.')
         if brain:
             for name in ('Commonplace', 'Brain'):
                 live = (Path.home()/'Documents'/name).resolve()

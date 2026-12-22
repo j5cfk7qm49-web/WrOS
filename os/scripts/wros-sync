@@ -319,8 +319,9 @@ class Service:
         temp.write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
         os.replace(temp, target)
         sync_directory(target.parent)
-        if restored:
-            target.with_name('restore-sync.json').unlink()
+        # Also clears a hint left by a crash after the link above was saved.
+        # A leftover would stop a later backup of this project restoring.
+        target.with_name('restore-sync.json').unlink(missing_ok=True)
         return {'status': 'enabled', 'drive_folder': folder, 'message': f'Syncing with Google Drive › {LIVE}/{folder}.'}
 
     def disable(self, project):
