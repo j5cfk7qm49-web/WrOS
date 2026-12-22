@@ -862,6 +862,8 @@ pub struct State {
     pub saved: Option<Layout>,
     pub mode: Mode,
     pub pending: bool,
+    // Retry the confirmed record independently of any compositor request.
+    // Includes both book-only changes and failed placement saves.
     pub(crate) book_save_pending: bool,
     pub outline_ready: bool,
     pub setup_key: String,
@@ -969,6 +971,7 @@ impl State {
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
         if self.imported || self.saved != self.persisted {
+            self.book_save_pending = true;
             save_record(path, self.active_setup(), self.saved.as_ref())?;
             self.persisted.clone_from(&self.saved);
             self.imported = false;
@@ -1742,6 +1745,26 @@ mod tests {
         assert!(!root.move_divider(DeskView::Read, Direction::Right, 50, None, false));
         assert_eq!(root, before);
         assert!(root.move_divider(DeskView::Read, Direction::Left, 50, None, false));
+    }
+
+    #[test]
+    fn rc36_cr214_045_close_save_retries_without_another_layout_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let legacy = tmp.path().join("legacy.json");
+        let mut state = State { available: true, ..State::default() };
+        state.use_project_records(tmp.path(), &path, &legacy);
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        state.confirm_record(&path).unwrap();
+        state.command(Command::Close, DeskView::Write);
+        assert!(state.confirm_record(&path.join("blocked")).is_err());
+        assert!(!state.pending);
+        assert!(state.book_save_pending);
+        state.confirm_record(&path).unwrap();
+        assert!(!state.book_save_pending);
+        state.use_project_records(tmp.path(), &path, &legacy);
+        assert_eq!(state.mode, Mode::Solo);
+        assert_eq!(state.saved.unwrap().views(), [DeskView::Read]);
     }
 
     #[test]

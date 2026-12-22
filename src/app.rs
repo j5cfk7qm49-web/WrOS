@@ -6166,6 +6166,10 @@ impl App {
     }
 
     fn focusable(&self, f: Focus) -> bool {
+        // The desk sets focus_mode only for the duration of the draw.
+        if self.expanded_write() {
+            return f == Focus::Editor;
+        }
         match f {
             // Focus mode hides the tree; Tab mustn't land somewhere unseen.
             Focus::Tree => !self.focus_mode && self.deck.state.current().outline,
