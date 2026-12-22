@@ -6,8 +6,8 @@ use super::{OrderKey, Parent, Placement, PlacementId, Position};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionPlan {
     pub position: Position,
-    /// True when the requested `after` anchor is no longer an active child of
-    /// `parent`, so the plan falls back to appending at the end.
+    /// True when the requested anchor is missing or tied with its successor
+    /// and the plan falls back to appending at the end.
     pub stale_anchor: bool,
 }
 
@@ -102,6 +102,20 @@ fn between_ordered(left: &OrderKey, right: &OrderKey) -> OrderKey {
     after_key(left)
 }
 
+// Historical translation still uses before_key. New prepends reserve enough
+// room below a unit gap to avoid a new component on every insert.
+fn planned_front(right: &OrderKey) -> OrderKey {
+    let Some(index) = right.0.iter().position(|&value| value != 0) else {
+        return OrderKey::initial();
+    };
+    let mut key = right.0[..index].to_vec();
+    key.push(right.0[index] - 1);
+    if right.0[index] == 1 {
+        key.push(u64::MAX);
+    }
+    OrderKey(key)
+}
+
 /// Plan a position under `parent` after `after`, excluding `moving` if we are
 /// repositioning an existing placement within the same parent.
 pub fn plan_position(
@@ -122,13 +136,17 @@ pub fn plan_position(
                 position: Position {
                     parent,
                     after: None,
-                    order: OrderKey::between(None, first),
+                    order: first.map_or_else(OrderKey::initial, planned_front),
                 },
                 stale_anchor: false,
             }
         }
         Some(anchor) => {
-            if let Some(index) = active.iter().position(|placement| placement.id == anchor) {
+            if let Some(index) = active.iter().position(|placement| placement.id == anchor)
+                && active
+                    .get(index + 1)
+                    .is_none_or(|next| next.position.order != active[index].position.order)
+            {
                 let left = Some(&active[index].position.order);
                 let right = active
                     .get(index + 1)
@@ -142,7 +160,7 @@ pub fn plan_position(
                     stale_anchor: false,
                 }
             } else {
-                // Anchor is gone: preview appending to the destination.
+                // The anchor is gone or tied with its successor. Report the append fallback.
                 let last = active.last();
                 PositionPlan {
                     position: Position {
@@ -157,5 +175,62 @@ pub fn plan_position(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Lifecycle;
+    use crate::model::{NodeId, OpId};
+
+    fn sibling(clock: u64) -> Placement {
+        let child = NodeId::Note(OpId { clock, device: 1 });
+        Placement {
+            id: PlacementId::Legacy(child),
+            child,
+            lifecycle: Lifecycle::Live,
+            position: Position {
+                parent: Parent::Root,
+                order: OrderKey::initial(),
+                after: None,
+            },
+        }
+    }
+
+    #[test]
+    fn repeated_front_inserts_keep_keys_short() {
+        let mut first = sibling(1);
+        for _ in 0..24000 {
+            let next = plan_position(Parent::Root, &[&first], None, None)
+                .position
+                .order;
+            assert!(next.is_valid() && next < first.position.order && next.0.len() <= 2);
+            first.position.order = next;
+        }
+        let mut old = vec![0; 128];
+        old.push(1);
+        first.position.order = OrderKey(old.clone());
+        let next = plan_position(Parent::Root, &[&first], None, None)
+            .position
+            .order;
+        assert!(next.is_valid() && next < first.position.order);
+        assert_eq!(
+            serde_json::from_slice::<OrderKey>(&serde_json::to_vec(&next).unwrap()).unwrap(),
+            next
+        );
+        old.pop();
+        old.extend([0, 1]);
+        assert_eq!(
+            OrderKey::between(None, Some(&first.position.order)),
+            OrderKey(old)
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_005_tied_positions_report_fallback() {
+        let (left, right) = (sibling(1), sibling(2));
+        let plan = plan_position(Parent::Root, &[&left, &right], Some(left.id), None);
+        assert!(plan.stale_anchor);
     }
 }

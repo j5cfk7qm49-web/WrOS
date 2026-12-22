@@ -448,6 +448,10 @@ impl PagedBrain {
             && let PlacementId::Legacy(node) = placement
             && let Some((moving, place)) = self.v1_move(node, parent, after)?
         {
+            let stale_anchor = match after {
+                Some(anchor) => self.placement_state(anchor)?.map(|(_, at)| at) != Some(parent),
+                None => false,
+            };
             let undo = match moving {
                 Some(moving) => Some(OperationId::Legacy(self.v1_move_edit(moving, place)?)),
                 None => None,
@@ -457,7 +461,7 @@ impl PagedBrain {
                 undo,
                 placement: Some(placement),
                 item: Some(node),
-                stale_anchor: false,
+                stale_anchor,
             });
         }
         self.with_graph_mut(|brain, cache| {
@@ -965,6 +969,33 @@ mod tests {
     use chrono::NaiveDate;
 
     const DEVICE: u64 = 1;
+
+    #[test]
+    fn rc36_cr250_063_legacy_move_reports_missing_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut brain = PagedBrain::open(dir.path(), DEVICE).unwrap();
+        let page = brain.create_note(Place::default()).unwrap();
+        let other = brain.create_note(Place::default()).unwrap();
+        let moving = brain.create_note(Place::default()).unwrap();
+        let anchor = brain
+            .create_note(Place {
+                parent: Some(other),
+                after: None,
+            })
+            .unwrap();
+        let outcome = brain
+            .move_placement(
+                PlacementId::Legacy(moving),
+                Some(page),
+                Some(PlacementId::Legacy(anchor)),
+            )
+            .unwrap();
+        assert!(outcome.stale_anchor);
+        assert_eq!(
+            brain.placement_state(PlacementId::Legacy(moving)).unwrap(),
+            Some((moving, Some(page)))
+        );
+    }
 
     fn date() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()
