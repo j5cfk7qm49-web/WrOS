@@ -138,6 +138,8 @@ The export runs in the background so you can keep working, and `Esc` in Outline 
 
 Use **File › Export Commonplace… › WrOS library bundle** (or `Ctrl-K`, then type *Export WrOS library*) to write a portable WrOS bundle of your notes, places, links, Library editions, PDF captures and Study review history. WrOS suggests `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD` (or `-2`, `-3` if that folder is taken) and refuses to overwrite an existing folder or write inside Commonplace.
 
+If another folder takes the name you chose during export, WrOS leaves it alone. If WrOS says the bundle was published but its folder could not be synced, inspect the bundle at the path shown before trying again.
+
 The export runs in the background so you can keep writing. When it finishes, the status line reports how many source files were included, any missing files by hash, and the history summary. Your encrypted backup in Settings remains the main recovery path.
 
 To inspect or restore a bundle from a terminal into a new folder, run `grimoire wros outline inspect-bundle BUNDLE` or `grimoire wros outline restore-bundle BUNDLE NEW_DIR` (add `--require-blobs` to require every source file). See *On disk*.

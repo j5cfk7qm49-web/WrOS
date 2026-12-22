@@ -30,6 +30,8 @@
 
 - Installation uses the selected keyboard layout for password entry and asks again if you choose the reserved login name `wros-keys`.
 
+- Commonplace bundle exports leave a newly occupied destination alone and say when a published copy still needs checking.
+
 - Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold). Only one copy of WrOS folds at a time, a fold that can't finish keeps every file and says the ledger is incomplete, and `grimoire wros check-config PROJECT` only reads the ledger. Close rc35 before you open the same project in rc36: running both at once isn't supported, because an rc35 save that lands during a fold can be counted twice or left out of the totals.
 
 - After sign-in, WrOS retries a busy startup check so a working update can be confirmed offline.
