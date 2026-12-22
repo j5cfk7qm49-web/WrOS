@@ -9,6 +9,7 @@ import configparser
 from contextlib import nullcontext
 import ctypes
 from datetime import datetime, timedelta, timezone
+import errno
 import fcntl
 import hashlib
 import json
@@ -420,6 +421,10 @@ def publish_directory(source, target):
         os.close(fd)
 
 
+class DifferentProject(ValueError):
+    pass
+
+
 def scene_directory(root, folder):
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -437,6 +442,40 @@ def scene_directory(root, folder):
     except BaseException:
         os.close(fd)
         raise
+
+
+def place_copy(source, name, folder):
+    """Give `source` a new name in the open `folder`, never over an existing one. A project on its
+    own drive can't be linked into from staging beside it, so its bytes are copied there first."""
+    try:
+        os.link(source, name, dst_dir_fd=folder, follow_symlinks=False)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    temporary = '.wros-restore-' + secrets.token_hex(8)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, 'wb') as copy, open(source, 'rb') as saved:
+            shutil.copyfileobj(saved, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+        os.link(temporary, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+    finally:
+        os.unlink(temporary, dir_fd=folder)
+
+
+def drive_project(root):
+    """The Drive identity saved with a project or a backup of it, or None."""
+    for name in ('sync.json', 'restore-sync.json'):
+        path = root / '.grimoire' / name
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size <= 65536:
+                return str(uuid.UUID(json.loads(path.read_text(encoding='utf-8'))['project_id']))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
 
 
 def merge_saved_scenes(stage, target, snapshot, actual):
@@ -461,7 +500,7 @@ def merge_saved_scenes(stage, target, snapshot, actual):
         fd = scene_directory(target, folder)
         try:
             try:
-                os.link(stage / relative, name, dst_dir_fd=fd, follow_symlinks=False)
+                place_copy(stage / relative, name, fd)
             except FileExistsError:
                 # A retry must never replace a previous recovery copy.
                 with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as saved:
@@ -1409,17 +1448,25 @@ class Service:
                     device = secrets.randbelow((1 << 64) - 2) + 1
                     write_private(stage/'device-id', (str(device) + '\n').encode(), exclusive=True)
                 if merge:
+                    # Two projects can share a folder name. Their Drive identities can't match.
+                    saved, here = drive_project(stage), drive_project(target)
+                    if saved and here and saved != here:
+                        shutil.rmtree(stage)
+                        raise DifferentProject('That backup is from another project with the same name. '
+                                               'Nothing changed. Restore it to a new folder.')
                     message = merge_saved_scenes(stage, target, snapshot, actual)
                     shutil.rmtree(stage)
                 else:
                     link = stage / '.grimoire/sync.json'
                     if not brain and link.exists():
-                        # Keep a hint for explicit relinking, never an active identity.
-                        hint = link.with_name('restore-sync.json')
-                        require(not hint.exists(), 'An older restore hint already exists.')
-                        link.rename(hint)
+                        # Keep a hint for explicit relinking, never an active identity. A backup
+                        # taken while a restored copy was being reconnected can hold both. The
+                        # link is the newer of the two, so it replaces the hint.
+                        link.replace(link.with_name('restore-sync.json'))
                     publish_directory(stage, target)
                     message = 'Restore verified and saved in ' + str(target) + '. Open that folder explicitly to review it.'
+            except DifferentProject:
+                raise
             except Exception:
                 if merge:
                     raise ValueError('Restore incomplete. Current scenes kept. Check history, Trash and ' + str(stage)) from None

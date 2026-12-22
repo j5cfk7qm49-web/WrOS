@@ -196,7 +196,9 @@ pkgs.testers.runNixOSTest {
         before_import = {}
         for scene in scenes.values():
             pair = shlex.join([local + "/" + scene, drive_book + "/" + scene])
-            same, _ = installed.execute("cmp " + pair)
+            # The project left behind finishes its sync in the background, and each file is
+            # checked on Drive again before its upload.
+            same, _ = installed.execute("timeout 60 sh -c " + shlex.quote("until cmp -s " + pair + "; do sleep 1; done"))
             if same != 0:
                 for command in ("diff " + pair, "ls -la " + shlex.quote(local + "/manuscript"),
                                 "cat " + shlex.quote(data) + "/wros/sync/*/pending.json"):

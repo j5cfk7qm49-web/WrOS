@@ -250,6 +250,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_project_can_be_called_manuscript_but_not_inside_another() {
+        use crate::project::Template;
+        let dir = tempfile::tempdir().unwrap();
+        for (folder, shape) in [
+            ("plain", Template::Blank),
+            ("essays", Template::Essay),
+            ("novels", Template::Novel),
+        ] {
+            let root = dir.path().join(folder).join("manuscript");
+            shape.scaffold(&root, None).unwrap();
+            assert!(is_book(&root), "{folder}");
+            // It doesn't get in the way of a project beside it.
+            Template::Blank
+                .scaffold(&dir.path().join(folder).join("beside"), None)
+                .unwrap();
+            assert!(shape.scaffold(&root.join("inner"), None).is_err());
+            assert!(!root.join("inner").exists(), "nothing is left behind");
+        }
+    }
+
+    #[test]
     fn finds_books_to_depth_three_and_skips_hidden_and_non_books() {
         let top = scratch("discovery");
         book(&top, "A");

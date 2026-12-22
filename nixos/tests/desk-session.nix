@@ -183,10 +183,11 @@ pkgs.testers.runNixOSTest {
         desk.send_key("ret")
         desk.send_chars(marker)
 
-    def crash_paths():
+    def crash_paths(control):
+        # Every chapter has a Scene One. The open one holds the words this test already saved.
         project = "/home/writer/Documents/Grimoire"
         scene = desk.succeed(
-            f"find {project}/manuscript -type f -name 01-Scene-One.md"
+            f"grep -rlF --include='*.md' -- {shlex.quote(control)} {project}/manuscript"
         ).splitlines()
         assert len(scene) == 1, scene
         return scene[0], project + "/.grimoire/recovery" + scene[0][len(project):]
@@ -202,7 +203,7 @@ pkgs.testers.runNixOSTest {
 
     def signal_dirty(signal, pid, marker):
         wait_ocr(r"Scene *One")
-        scene, recovery = crash_paths()
+        scene, recovery = crash_paths("Killed draft")
         probe = dirty_probe(marker, scene, recovery)
         start = time.monotonic()
         type_draft(marker[:-1])
@@ -347,7 +348,7 @@ pkgs.testers.runNixOSTest {
         type_draft("Killed draft")
         saved("Killed draft")
         with subtest("test_signal_dirty_rejects_autosaved_marker"):
-            scene, recovery = crash_paths()
+            scene, recovery = crash_paths("Killed draft")
             assert desk.execute(dirty_probe("Killed draft", scene, recovery) + "true")[0] == 10
         desk.succeed(f"kill -KILL {old_app}")
         signed_out(old_sway, old_app)

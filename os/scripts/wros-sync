@@ -34,6 +34,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import uuid
 
@@ -43,6 +44,7 @@ REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
+LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
@@ -210,6 +212,7 @@ class Service:
         self.config = Path(backup_state) / 'rclone.conf'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('RCLONE_')}
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
+        self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -254,10 +257,33 @@ class Service:
 
     def remote_unchanged(self, folder, relative, expected):
         path = Path(relative)
-        listing = self.scan_remote((Path(folder) / path.parent).as_posix(), recursive=False)
-        if expected is None:
-            return path.name not in listing
-        return listing.get(path.name) == expected
+        # Only a listing shows two Drive files sharing a name. One for each folder now and then is
+        # enough for that, so a big sync doesn't list the folder again for every file in it.
+        parent = (Path(folder) / path.parent).as_posix()
+        listed, listing = self.listings.get(parent, (0, None))
+        if listing is None or time.monotonic() - listed > LISTING_FRESH:
+            listing = self.scan_remote(parent, recursive=False)
+            self.listings[parent] = (time.monotonic(), listing)
+        if path.name in listing and listing[path.name] is None:
+            return False
+        return self.remote_digest(f'{folder}/{relative}') == expected
+
+    def remote_digest(self, path):
+        """This one file's checksum on Drive now, or None if it isn't there."""
+        result = self.rclone('lsjson', '--stat', '--hash', '--files-only', '--no-mimetype',
+                             REMOTE + f'{LIVE}/{path}', check=False)
+        if result.returncode != 0:
+            text = result.stderr.decode('utf-8', 'replace').lower()
+            if result.returncode in (3, 4) and any(reason in text for reason in
+                                                   ('directory not found', 'object not found')):
+                return None
+            raise Offline('Google Drive could not be checked; nothing changed for the files not yet done.')
+        row = json.loads(result.stdout or b'null')
+        if row is None:
+            return None
+        hashes = row.get('Hashes') or {}
+        # A file without a checksum is there and can't be compared, so it never matches.
+        return hashes.get('md5') or hashes.get('MD5') or ''
 
     # ------------------------------------------------------------- identity
 
@@ -430,6 +456,7 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
+        self.listings = {}
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
@@ -444,6 +471,10 @@ class Service:
                     and all(isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
                     for path, pair in protected.items()), 'Invalid restored scene record.')
         base = read_json(home / 'base.json', {})
+        # Power can go between saving a kept Drive version and noting it in the base. Without the
+        # note, the writer's next edit would look like a second conflict and never upload.
+        for path, pair in protected.items():
+            base.setdefault(path, pair[1])
         require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
                     for k, v in base.items()), 'Sync stopped: invalid base.json.')
         pending = []

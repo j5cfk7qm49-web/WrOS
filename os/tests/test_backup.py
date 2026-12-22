@@ -1,4 +1,5 @@
 """Real Restic encrypted repositories and verified restore, with zero network."""
+import errno
 import importlib.machinery
 import hashlib
 import json
@@ -531,6 +532,51 @@ class EncryptedBackup(unittest.TestCase):
         saved = list(trash.glob('*from-backup*.md'))
         self.assertEqual([file.read_text() for file in saved], ['deleted'])
         self.assertIn(saved[0].name + '\tmanuscript/gone.md', (trash / '.origins').read_text())
+
+    def test_restore_into_a_project_on_its_own_drive(self):
+        self.initialize()
+        scene = self.project / 'manuscript/01-scène.md'
+        old = scene.read_bytes()
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        scene.write_text('newer')
+        link = os.link
+
+        def another_drive(source, *args, **kwargs):
+            if 'src_dir_fd' not in kwargs:
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return link(source, *args, **kwargs)
+
+        for _ in range(2):
+            with mock.patch.object(module.os, 'link', another_drive):
+                self.service.restore(snapshot['id'], str(self.project), project=str(self.project))
+        kept = [p for p in (self.project / '.grimoire/history').rglob('*') if p.is_file()]
+        self.assertEqual([p.read_bytes() for p in kept], [old])
+        self.assertEqual(scene.read_text(), 'newer')
+
+    def test_a_backup_of_another_project_with_the_same_name_is_refused(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        identity = '{"version":1,"project_id":"%s","drive_folder":"Book"}'
+        link.write_text(identity % '11111111-1111-1111-1111-111111111111')
+        scene = self.project / 'manuscript/01-scène.md'
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        link.write_text(identity % '22222222-2222-2222-2222-222222222222')
+        scene.write_text('newer')
+        with self.assertRaisesRegex(ValueError, 'another project with the same name'):
+            self.service.restore(snapshot['id'], str(self.project), project=str(self.project))
+        self.assertFalse((self.project / '.grimoire/history').exists())
+        self.assertEqual(list(self.project.parent.glob('.wros-restore-incomplete-*')), [])
+
+    def test_a_backup_taken_while_reconnecting_still_restores(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        link.with_name('restore-sync.json').write_text('{"older":true}')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        restored = self.base / 'restored'
+        self.service.restore(snapshot['id'], str(restored))
+        self.assertFalse((restored / '.grimoire/sync.json').exists())
+        self.assertEqual((restored / '.grimoire/restore-sync.json').read_bytes(), link.read_bytes())
 
     def test_rc36_isolated_restore_does_not_start_drive_sync(self):
         self.initialize()

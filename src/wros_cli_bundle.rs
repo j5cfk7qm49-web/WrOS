@@ -175,11 +175,17 @@ fn restore_with_cache(
         let _ = restored.project().map_err(anyhow::Error::msg)?;
         Ok(())
     })().with_context(|| format!(
-        "Library activated at {}, but WrOS could not verify it. Keep this copy and the bundle. Check the copy with grimoire wros outline list before restoring again.",
-        destination.display()
+        "Library activated at {}, but WrOS could not verify it. Keep this copy and the bundle. Check the copy with grimoire wros outline list {} before restoring again.",
+        destination.display(),
+        shell_word(destination)
     ))?;
 
     Ok(report)
+}
+
+/// A path as one word of a command the writer can paste into a terminal.
+fn shell_word(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 fn format_export_summary(report: &ExportReport) -> String {

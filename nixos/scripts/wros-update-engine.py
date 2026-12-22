@@ -2189,14 +2189,23 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                             store_dir=store_dir, gcroots_dir=gcroots_dir, automatic=True, profile=profile,
                             probation_id=parent_id)
                     end_probation(store)
+                    store.publish(trigger)  # staging published while probation was still on
                     return {'status': 'going-back',
                             'message': 'The new version did not start twice; going back to the previous one.'}
                 json_write(store.probation_path, probation)
             update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
             store.publish(trigger_path)
-            return {'status': 'idle', 'message': 'Update state is consistent.'}
     except StateBusy:
         return {'status': 'busy', 'message': 'An update operation owns the state; nothing to reconcile.'}
+    # The app stops reporting once a version is confirmed, so a firmware prune that failed then
+    # gets its next try here, at the start of every session.
+    try:
+        prune_old_generations_and_gc(store, profile=profile, gcroots_dir=gcroots_dir,
+                                     current_system=current_system, trigger_path=trigger_path,
+                                     run=runner, retry_only=True)
+    except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
+        pass  # it stays recorded for the next start
+    return {'status': 'idle', 'message': 'Update state is consistent.'}
 
 
 def inspect_recovery(mountinfo_text=None, state_dir=DEFAULT_STATE_DIR,

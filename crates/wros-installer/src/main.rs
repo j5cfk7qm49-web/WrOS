@@ -106,6 +106,9 @@ mod linux {
         Console(CrosstermBackend<io::Stdout>),
     }
 
+    const LAYOUT_FAILED: &str = "WrOS could not switch the keyboard to that layout. \
+        Press Enter to try again, or choose another one. Nothing on the disk has changed.";
+
     // Require a single successful raw IPC reply for each fixed command.
     fn layout_accepted(ok: bool, output: &[u8]) -> bool {
         let Ok(mut rest) = std::str::from_utf8(output) else {
@@ -588,7 +591,15 @@ mod linux {
                     } = terminal.backend_mut()
                         && let Some(variant) = session.keyboard_variant()?
                     {
-                        set_layout(variant)?;
+                        if set_layout(variant).is_err() {
+                            // Stay here and say so. Nothing is typed or erased until a layout
+                            // is confirmed.
+                            if let Some(question) = session.active_mut() {
+                                question.detail = LAYOUT_FAILED.into();
+                            }
+                            dirty = true;
+                            continue;
+                        }
                         // Consume the new keymap and discard typeahead from the old layout.
                         queued.clear();
                         let events = presenter

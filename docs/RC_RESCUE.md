@@ -70,12 +70,13 @@ When the installed system fails to boot (e.g. boot-loader corruption, interrupte
 ## 3. Live ISO Rescue Workflow (`wros-rescue`)
 
 The helper requires root and an interactive terminal on a live boot (`boot=live`
-or `wros.live=1`). It prefers `WROS-LUKS`, otherwise requires one LUKS candidate
-or `--device`.
+or `wros.live=1`). It works on the one LUKS partition it finds. With more than one
+attached, disconnect the other encrypted disks or name the WrOS partition with
+`--device`.
 
 It opens `wros_crypt`, mounts the ext4 root (`WROS-ROOT` when present) read-write
-at `/target`, checks `/etc/wros/release`, mounts `WROS-ESP` at `/target/boot` when
-present, and prepares `/dev`, `/dev/pts`, `/proc`, `/sys` and a temporary `/run`.
+at `/target`, checks `/etc/wros/release`, mounts that disk's `WROS-ESP` at
+`/target/boot`, and prepares `/dev`, `/dev/pts`, `/proc`, `/sys` and a temporary `/run`.
 
 It runs the installed NixOS repair engine, or uses `--rollback` to select the
 previous system-profile generation and regenerate its boot entries. Exit cleanup

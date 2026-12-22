@@ -27,7 +27,8 @@ shows the fix.
 - **Edit › Place existing item…** (or `Ctrl-K`, then type *Place existing*)
   asks for a note by its title or ID. Leave it empty to use the note you
   chose. Then move to the spot with the arrows and press `Enter`. The note
-  goes below the row you picked.
+  goes below the row you picked. Once in a while two rows share the same spot
+  after a sync. Then the note goes to the end of the list, and you can move it.
   While you are placing a note, `Ctrl-K` hides **Item locations**,
   **Remove this placement**, and **Delete item everywhere…** until you press
   `Enter` to place or `Esc` to cancel. **Edit** still lists them and rejects

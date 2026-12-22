@@ -23,6 +23,7 @@ use crate::replica::{Checkpoint, Engine, Replica, StoreError};
 
 const CURRENT: &str = "CURRENT";
 const JOURNAL: &str = "journal";
+const QUARANTINE: &str = "quarantine";
 const CHECKSUM_LEN: usize = 32;
 const MANIFEST_SCHEMA: u32 = 1;
 
@@ -165,11 +166,12 @@ impl<S: Replica> Journal<S> {
 
         let covered = selected.map_or(0, |previous| previous.covered_through);
         let mut journal_tail = manifest.map_or(0, |value| value.active.covered_through);
-        let promised = if manifest.is_none() {
-            unpublished_watermark(root, S::ENGINE)?
+        let first = if manifest.is_none() {
+            unpublished_first(root, S::ENGINE)?
         } else {
-            journal_tail
+            None
         };
+        let promised = first.as_ref().map_or(journal_tail, |first| first.promised);
         require_replay(root, covered, promised)?;
         let mut damaged = Vec::new();
         let mut replay_count = 0;
@@ -187,6 +189,16 @@ impl<S: Replica> Journal<S> {
                     damaged.push(path);
                 }
                 Err(error) => return Err(error.into()),
+            }
+        }
+        // The journal is the whole history here, and the unpublished checkpoint must add nothing.
+        // If it does, a saved edit has gone missing and the files stay as they are.
+        if let Some(checkpoint) = first.and_then(|first| first.compare) {
+            let known = store.known_edits();
+            let waiting = S::restore(device, &checkpoint)?.has_pending()?;
+            store.import(&checkpoint.snapshot)?;
+            if store.known_edits() != known || store.has_pending()? != waiting {
+                return Err(StorageError::InvalidManifest);
             }
         }
         quarantine_partial_files(root, &journal, generation, &mut recovery)?;
@@ -447,26 +459,65 @@ impl Journal<PagedLoroStore> {
     }
 }
 
-// Without CURRENT only a checked first publication can tell us how
-// much history must still be present in the unpruned journal.
-fn unpublished_watermark(root: &Path, engine: Engine) -> Result<u64, StorageError> {
+/// A first checkpoint that stopped before CURRENT was published. Nothing has been pruned yet, so
+/// the journal still holds every edit.
+struct UnpublishedFirst {
+    /// The journal must still hold every update up to this one.
+    promised: u64,
+    /// Set when no manifest says how much that is: the journal must hold all of this instead.
+    compare: Option<Checkpoint>,
+}
+
+// Without CURRENT, only the files of a first publication are safe to go on from. A later
+// generation means a committed store has lost its manifest and perhaps pruned its journal.
+fn unpublished_first(
+    root: &Path,
+    engine: Engine,
+) -> Result<Option<UnpublishedFirst>, StorageError> {
     let snapshots = numbered_files(root, "checkpoint-", ".snapshot")?;
     let pending = numbered_files(root, "checkpoint-", ".pending")?;
     if snapshots.is_empty() && pending.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
-    let first: Manifest = serde_json::from_slice(&read_checked(&root.join("CURRENT.new"))?)?;
-    if first.schema != MANIFEST_SCHEMA
-        || first.engine != engine
-        || first.previous.is_some()
-        || first.active.generation != 1
-        || first.active.has_pending
-        || !matches!(snapshots.as_slice(), [(1, _)])
-        || !pending.is_empty()
-    {
+    if !matches!(snapshots.as_slice(), [(1, _)]) || !matches!(pending.as_slice(), [] | [(1, _)]) {
         return Err(StorageError::InvalidManifest);
     }
-    Ok(first.active.covered_through)
+    let manifest = match read_checked(&root.join("CURRENT.new")) {
+        Ok(bytes) => Some(serde_json::from_slice::<Manifest>(&bytes)?),
+        // Power went between the checkpoint's files, or part way through this one.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if manifest.is_some_and(|first| {
+        first.schema != MANIFEST_SCHEMA
+            || first.engine != engine
+            || first.previous.is_some()
+            || first.active.generation != 1
+            || (first.active.has_pending && pending.is_empty())
+    }) {
+        return Err(StorageError::InvalidManifest);
+    }
+    // A checkpoint with updates still waiting promises nothing about the journal either.
+    let promised = manifest.map_or(0, |first| first.active.covered_through);
+    let compare = if promised == 0 {
+        Some(Checkpoint {
+            snapshot: read_checked(&checkpoint_file(root, 1, "snapshot"))?,
+            pending: pending
+                .first()
+                .map(|(_, path)| read_checked(path))
+                .transpose()?,
+        })
+    } else {
+        None
+    };
+    Ok(Some(UnpublishedFirst { promised, compare }))
 }
 
 pub(crate) fn require_no_checkpoint(root: &Path) -> io::Result<()> {
@@ -486,8 +537,20 @@ pub(crate) fn require_replay(root: &Path, covered: u64, promised: u64) -> io::Re
         let journal = root.join(JOURNAL);
         // Stop at the first absent record, even for a corrupt, huge watermark.
         for number in covered + 1..=promised {
-            let path = journal.join(format!("{number:020}.update"));
-            if !fs::symlink_metadata(&path)?.is_file() {
+            let name = format!("{number:020}.update");
+            let path = journal.join(&name);
+            let found = match fs::symlink_metadata(&path) {
+                // A torn save was set aside when the library next opened, and later saves went on
+                // from there. That one was never finished, so nothing is missing.
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && root.join(QUARANTINE).join(&name).is_file() =>
+                {
+                    continue;
+                }
+                found => found?,
+            };
+            if !found.is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Missing Brain journal update",
@@ -607,7 +670,7 @@ fn quarantine(root: &Path, path: &Path, report: &mut RecoveryReport) -> io::Resu
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing quarantine source directory"))?;
-    let destination = root.join("quarantine");
+    let destination = root.join(QUARANTINE);
     fs::create_dir_all(&destination)?;
     let filename = path
         .file_name()
