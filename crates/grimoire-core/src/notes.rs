@@ -360,10 +360,19 @@ pub fn marks(text: &str) -> Vec<Mark> {
             MarkKind::Tk => {
                 // Bound both the scan and the owned preview even on a pasted
                 // paragraph with thousands of TK marks.
-                let start = text[..a].char_indices().rev().take(96)
-                    .take_while(|(_, c)| *c != '\n').last().map_or(a, |(i, _)| i);
-                let limit = text[a..].char_indices().take(160)
-                    .take_while(|(_, c)| *c != '\n').last().map_or(a, |(i, c)| a + i + c.len_utf8());
+                let start = text[..a]
+                    .char_indices()
+                    .rev()
+                    .take(96)
+                    .take_while(|(_, c)| *c != '\n')
+                    .last()
+                    .map_or(a, |(i, _)| i);
+                let limit = text[a..]
+                    .char_indices()
+                    .take(160)
+                    .take_while(|(_, c)| *c != '\n')
+                    .last()
+                    .map_or(a, |(i, c)| a + i + c.len_utf8());
                 one_line(&text[start..limit])
             }
         };

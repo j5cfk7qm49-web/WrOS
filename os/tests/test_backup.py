@@ -475,6 +475,28 @@ class EncryptedBackup(unittest.TestCase):
         self.assertTrue(result['snapshots'][0]['restore_checked_at'])
         self.assertFalse((restored/module.MANIFEST).exists())
 
+    def test_rc36_snapshot_pages_preserve_all_manual_backups(self):
+        self.initialize()
+        rows = [{'id': f'{i:064x}', 'time': f'2026-01-01T00:00:00.{i:06}Z',
+                 'paths': ['/saved'], 'tags': [module.TAG]} for i in range(1001)]
+
+        def catalogue(args, **kwargs):
+            self.assertEqual(args[:2], ['snapshots', '--tag'])
+            return json.dumps(rows if args[2] == module.TAG else [])
+
+        with mock.patch.object(self.service, 'restic', side_effect=catalogue):
+            ids = []
+            for page in range(21):
+                reply = module.dispatch(self.service, {'operation': 'snapshot-page', 'page': page})
+                self.assertEqual(reply['snapshot_page'], page)
+                self.assertEqual(reply['more_snapshots'], page < 20)
+                self.assertEqual(reply['newest_snapshot'], rows[-1]['time'])
+                self.assertLessEqual(len(reply['snapshots']), 50)
+                ids.extend(row['id'] for row in reply['snapshots'])
+            self.assertEqual(ids, [row['id'] for row in reversed(rows)])
+            with self.assertRaisesRegex(ValueError, 'exact snapshot'):
+                self.service.restore(ids[-1][:8], str(self.base/'copy'))
+
     def test_rc36_restore_keeps_current_scenes_and_drive_identity(self):
         self.initialize()
         link = self.project / '.grimoire/sync.json'

@@ -268,7 +268,9 @@ pub fn compose_note_body(
     reference.validate()?;
     let record = NoteRecord {
         reference: reference.clone(),
-        generated_source_v1: trimmed_quote(reference).is_none().then_some(user_note.is_empty()),
+        generated_source_v1: trimmed_quote(reference)
+            .is_none()
+            .then_some(user_note.is_empty()),
     };
     let json = serde_json::to_string(&record).map_err(|_| "Could not encode EPUB source")?;
     let record_line = format!("{MARKER_V1_PREFIX}{json}");
@@ -348,7 +350,11 @@ pub fn parse_note_body(body: &str) -> ParsedEpubNote {
     let Some(json) = record_line.strip_prefix(MARKER_V1_PREFIX) else {
         return invalid("EPUB source record header is malformed or unsupported");
     };
-    let Ok(NoteRecord { reference, generated_source_v1 }) = serde_json::from_str(json) else {
+    let Ok(NoteRecord {
+        reference,
+        generated_source_v1,
+    }) = serde_json::from_str(json)
+    else {
         return invalid("EPUB source record could not be parsed");
     };
     if let Err(reason) = reference.validate() {

@@ -26,6 +26,9 @@ impl Serialize for Secret {
 pub enum Request {
     Status,
     List,
+    SnapshotPage {
+        page: usize,
+    },
     Unlock,
     Init {
         repository: String,
@@ -125,7 +128,7 @@ impl Request {
     pub fn activity(&self) -> &'static str {
         match self {
             Request::Status => "Reading the backup status",
-            Request::List => "Reading the backup list",
+            Request::List | Request::SnapshotPage { .. } => "Reading the backup list",
             Request::Unlock => "Unlocking the backups",
             Request::Init { .. } => "Setting up backups",
             Request::Connect { .. } => "Connecting to the backups",
@@ -245,6 +248,12 @@ pub struct Status {
     pub snapshots: Vec<Snapshot>,
     #[serde(default)]
     pub brain_snapshots: Vec<Snapshot>,
+    #[serde(default)]
+    pub snapshot_page: usize,
+    #[serde(default)]
+    pub more_snapshots: bool,
+    #[serde(default)]
+    pub newest_snapshot: String,
     #[serde(default)]
     pub brain_revisions: std::collections::BTreeMap<String, String>,
     pub notice: String,

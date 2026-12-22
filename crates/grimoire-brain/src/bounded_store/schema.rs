@@ -572,7 +572,10 @@ impl PagedBrain {
 
     /// Field names of `item`'s types, for the `f` and Edit query… pickers.
     pub fn field_named(&mut self, item: NodeId, name: &str) -> Result<Option<FieldId>> {
-        let mut matching = self.item_schema(item)?.fields.into_iter()
+        let mut matching = self
+            .item_schema(item)?
+            .fields
+            .into_iter()
             .filter(|line| line.name.eq_ignore_ascii_case(name.trim()));
         let first = matching.next().map(|line| line.field);
         if matching.next().is_some() {

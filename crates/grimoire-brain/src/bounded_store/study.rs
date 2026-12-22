@@ -312,7 +312,9 @@ impl PagedBrain {
             links.insert(source);
         }
         let (node, _) = self.create_placed_note(parent, after, &draft.text, draft.tag, links)?;
-        let NodeId::Note(id) = node else { unreachable!("a new note has a note identity") };
+        let NodeId::Note(id) = node else {
+            unreachable!("a new note has a note identity")
+        };
         Ok((node, crate::review::cards_for_text(&draft.text, &[], id)))
     }
 

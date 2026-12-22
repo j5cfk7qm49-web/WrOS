@@ -1681,8 +1681,11 @@ mod tests {
         let err = wire.read_to_end(&mut bytes).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         let words = bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_ne_bytes)
             .collect::<Vec<_>>();
         for (id, size) in windows {
             let live = &p.state.live[&id];

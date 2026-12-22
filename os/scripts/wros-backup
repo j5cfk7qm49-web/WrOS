@@ -30,6 +30,7 @@ import uuid
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+SNAPSHOT_PAGE = 50
 EPUB_MAX_BYTES = 128 * 1024**2
 EPUB_FREE_BYTES = 512 * 1024**2
 PDF_MAX_BYTES = 256 * 1024**2
@@ -162,7 +163,9 @@ def run(program, arguments, env, cwd=None, setup=False):
                 raise ValueError(detail)
         require(result.returncode == 0,
                 f'{Path(program).name} did not complete. Check connectivity, recovery key, free space and repository locks; retry explicitly.')
-        require(output.tell() <= MAX_JSON, 'Tool response exceeded the supported size; no verification claimed.')
+        # Restic returns the entire catalogue, including staging paths and tags.
+        limit = 16 * 1024**2 if program == '/usr/bin/restic' and 'snapshots' in arguments else MAX_JSON
+        require(output.tell() <= limit, 'Tool response exceeded the supported size; no verification claimed.')
         output.seek(0)
         return output.read()
 
@@ -826,7 +829,7 @@ class Service:
             return []
         tags = kind + (',queue:' + queue_id if queue_id else '')
         rows = json.loads(self.restic(['snapshots', '--tag', tags], setup=setup)) or []
-        require(isinstance(rows, list) and len(rows) <= 1000, 'Repository exceeds 1,000 supported snapshots; use Restic maintenance tools.')
+        require(isinstance(rows, list), 'Invalid snapshot list.')
         result = []
         for row in rows:
             identifier = row.get('id', '')
@@ -839,7 +842,7 @@ class Service:
                            'restore_checked_at': self.current['verified'].get(identifier, '')})
         return sorted(result, key=lambda item: item['time'], reverse=True)
 
-    def status(self, notice='', refresh=True, setup=False):
+    def status(self, notice='', refresh=True, setup=False, page=0):
         google_connected = (self.google.is_file() and not self.google.is_symlink()
                             and not (self.google.lstat().st_mode & 0o077))
         if not google_connected:
@@ -854,6 +857,14 @@ class Service:
             google_state = 'connected'
             google_verified_at = ''
             google_expiry = ''
+        books = self.named_snapshots(setup=setup) if refresh else self.latest_snapshots()
+        brain = self.named_snapshots(setup=setup, kind=BRAIN_TAG) if refresh else self.latest_snapshots(kind=BRAIN_TAG)
+        # Offline status is also used to check the open book before updating.
+        # Keep every local latest record available for that check.
+        count = max(len(books), len(brain))
+        page = min(page, max(0, count - 1) // SNAPSHOT_PAGE)
+        start = page * SNAPSHOT_PAGE
+        end = start + SNAPSHOT_PAGE if refresh else count
         return {'configured': self.current is not None,
                 'repository': self.current['repository'] if self.current else '',
                 'recovery_key': self.current['key'] if self.current else '',
@@ -866,9 +877,11 @@ class Service:
                 'queued_backups': list(self.queue),
                 'drive_folder': self.drive_folder,
                 'drive_entries': list(self.drive_entries),
-                'snapshots': self.named_snapshots(setup=setup) if refresh else self.latest_snapshots(),
-                'brain_snapshots': self.named_snapshots(setup=setup, kind=BRAIN_TAG) if refresh
-                                   else self.latest_snapshots(kind=BRAIN_TAG),
+                'snapshots': books[start:end],
+                'brain_snapshots': brain[start:end],
+                'snapshot_page': page,
+                'more_snapshots': end < count,
+                'newest_snapshot': max((row['time'] for row in books), default=''),
                 'brain_revisions': {root: entry['revision'] for root, entry in self.latest().items()
                                     if self.current and entry.get('kind') == BRAIN_TAG
                                     and entry['id'] in self.current['verified'] and entry.get('revision')},
@@ -2331,8 +2344,10 @@ def dispatch(service, request):
     operation = request.get('operation')
     if operation == 'status':
         return service.status(refresh=False)
-    if operation == 'list':
-        return service.status('Snapshot list refreshed.')
+    if operation in ('list', 'snapshot-page'):
+        page = request.get('page', 0)
+        require(type(page) is int and page >= 0, 'Choose a snapshot page.')
+        return service.status('Snapshot list refreshed.', page=page)
     if operation == 'unlock':
         service.restic(['unlock'])
         return service.status('Stale repository locks removed. Active operations remain protected; retry your backup explicitly.')

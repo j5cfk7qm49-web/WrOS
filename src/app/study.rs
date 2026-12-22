@@ -219,10 +219,20 @@ impl ConflictReview {
         }
         out.push('\n');
         if self.options.len() > 9 {
-            out.push_str(&format!("\nVersions {}–{} of {} · [ previous · ] next",
-                self.page_start + 1, (self.page_start + 9).min(self.options.len()), self.options.len()));
+            out.push_str(&format!(
+                "\nVersions {}–{} of {} · [ previous · ] next",
+                self.page_start + 1,
+                (self.page_start + 9).min(self.options.len()),
+                self.options.len()
+            ));
         }
-        for (idx, option) in self.options.iter().skip(self.page_start).take(9).enumerate() {
+        for (idx, option) in self
+            .options
+            .iter()
+            .skip(self.page_start)
+            .take(9)
+            .enumerate()
+        {
             out.push_str(&format!(
                 "\n{}. [{}] {}",
                 idx + 1,

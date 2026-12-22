@@ -22,6 +22,8 @@ sync again. Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
+Choose **Older snapshots** or **Newer snapshots** to browse up to 50 book
+and 50 Commonplace snapshots per page. Refresh returns to the newest page.
 Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
 editing, at most hourly, with delayed retries after failures. Readable Google

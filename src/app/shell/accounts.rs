@@ -54,7 +54,13 @@ impl PasswordForm {
 
 /// When the newest listed snapshot was taken, and what is still queued.
 fn backup_overview(status: &crate::backup_service::Status) -> String {
-    let newest = match status.snapshots.iter().map(|s| s.time.as_str()).max() {
+    let newest = match status
+        .snapshots
+        .iter()
+        .map(|s| s.time.as_str())
+        .chain((!status.newest_snapshot.is_empty()).then_some(status.newest_snapshot.as_str()))
+        .max()
+    {
         Some(time) => format!(
             "Newest snapshot: {}",
             time.get(..16).unwrap_or(time).replace('T', " ")
@@ -437,6 +443,13 @@ pub(super) fn backup_rows(app: &App) -> Vec<Entry> {
     for chunk in detail.chunks(width) {
         rows.push(Entry::info(chunk.iter().collect::<String>()));
     }
+    let page = backup.status.snapshot_page;
+    if page > 0 {
+        rows.push(Entry::new(
+            "Newer snapshots",
+            Choice::BackupRequest(Request::SnapshotPage { page: page - 1 }),
+        ));
+    }
     for snapshot in &backup.status.snapshots {
         rows.push(Entry::new(
             format!(
@@ -467,6 +480,14 @@ pub(super) fn backup_rows(app: &App) -> Vec<Entry> {
                 snapshot.id.get(..8).unwrap_or("unknown")
             ),
             Choice::BackupForm(FormKind::RestoreCommonplace, snapshot.id.clone()),
+        ));
+    }
+    if backup.status.more_snapshots {
+        rows.push(Entry::new(
+            "Older snapshots",
+            Choice::BackupRequest(Request::SnapshotPage {
+                page: page.saturating_add(1),
+            }),
         ));
     }
     rows
