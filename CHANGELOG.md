@@ -24,6 +24,8 @@
 
 - WrOS stops opening or exporting Commonplace when it cannot verify the saves needed to recover a checkpoint. This keeps missing notes from passing unnoticed into a new backup.
 
+- Commonplace Markdown exports show the source of PDF and EPUB quotes without repeating the quote or printing the internal record. WrOS checks the destination again before writing.
+
 - Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
 
 - Installation uses the selected keyboard layout for password entry and asks again if you choose the reserved login name `wros-keys`.
