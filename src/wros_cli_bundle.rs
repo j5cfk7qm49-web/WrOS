@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::bounded_store::bundle::{
     ExportOptions, ExportReport, RestoreOptions, RestoreReport, export_library_dir_checked,
@@ -147,6 +147,11 @@ pub fn restore_bundle_with_live(
     live: &Path,
     require_blobs: bool,
 ) -> Result<RestoreReport> {
+    restore_with_cache(bundle,destination,live,require_blobs,tempfile::tempdir)
+}
+
+fn restore_with_cache(bundle: &Path, destination:&Path,live:&Path,require_blobs:bool,
+    cache:impl FnOnce()->std::io::Result<tempfile::TempDir>)->Result<RestoreReport>{
     let legacy = live.with_file_name("Brain");
     if path_is_inside(destination, live)? || path_is_inside(destination, &legacy)? {
         bail!("Choose a new folder outside your live Commonplace library");
@@ -159,11 +164,15 @@ pub fn restore_bundle_with_live(
 
     // Prove the restored store opens cleanly against a disposable temporary
     // cache directory, never writing a cache into the bundle or new library.
-    let temporary = tempfile::tempdir()?;
-    let restored =
-        PagedBrain::open_library(destination, temporary.path()).map_err(anyhow::Error::msg)?;
-    let _ = restored.project().map_err(anyhow::Error::msg)?;
-    drop(restored);
+    (|| -> Result<()> {
+        let temporary = cache()?;
+        let restored = PagedBrain::open_library(destination, temporary.path()).map_err(anyhow::Error::msg)?;
+        let _ = restored.project().map_err(anyhow::Error::msg)?;
+        Ok(())
+    })().with_context(|| format!(
+        "Library activated at {}, but WrOS could not verify it. Keep this copy and the bundle. Check the copy with grimoire wros outline list before restoring again.",
+        destination.display()
+    ))?;
 
     Ok(report)
 }
@@ -214,4 +223,19 @@ fn format_restore_summary(report: &RestoreReport) -> String {
         missing,
         report.destination.display(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn rc36_cr254_a01_cache_failure_preserves_activated_library() {
+    let dir=tempfile::tempdir().unwrap();
+    let live=dir.path().join("live");
+    let bundle=dir.path().join("bundle");
+    let new=dir.path().join("new");
+    let mut brain=PagedBrain::open_library(&live,&dir.path().join("cache")).unwrap();
+    brain.create_note_with_text(Default::default(),"Keep these words").unwrap();
+    brain.export_wros_bundle(&bundle).unwrap();
+    let error=restore_with_cache(&bundle,&new,&live,false,||Err(std::io::Error::other("cache unavailable"))).unwrap_err().to_string();
+    assert!(new.join("device-id").is_file());
+    assert!(error.contains("activated") && error.contains(&new.display().to_string()) && error.contains("verify"),"{error}");
 }

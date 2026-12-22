@@ -6,6 +6,8 @@
 
 - Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.
 
+- Commonplace checks that a bundle's Outline can be read before restoring it. If the restored copy is already in place when a final check fails, WrOS tells you which folder to inspect.
+
 - Sticky-note pins (`pins.json`) now allow up to 64 MiB and drop the 256 card count cap. WrOS rc35 cannot open `pins.json` once it grows past rc35's 1 MiB or 256-card limits.
 
 - WrOS warns you when it saves a keyboard layout for sign-in but cannot verify that disk unlock will use it.

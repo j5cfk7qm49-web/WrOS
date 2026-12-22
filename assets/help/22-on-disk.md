@@ -137,7 +137,9 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
 
-Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and the separate `device-id` file stay out of the bundle. The manifest includes the exporting device ID as `exported_from_device` when available. A restored copy gets a fresh ID. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+If WrOS reports that a restored library was activated but could not be verified or synced, keep the bundle and the new folder. Check the restored folder with `grimoire wros outline list NEW_DIR` before trying another restore.
 
 From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:
 
