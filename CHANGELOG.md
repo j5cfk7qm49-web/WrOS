@@ -2,6 +2,8 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
+
 - Sticky-note pins (`pins.json`) now allow up to 64 MiB and drop the 256 card count cap. WrOS rc35 cannot open `pins.json` once it grows past rc35's 1 MiB or 256-card limits.
 
 - Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.

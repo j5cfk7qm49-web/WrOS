@@ -4,7 +4,7 @@
 //! across.
 
 use grimoire_core::import;
-use grimoire_core::projects_shelf::{find_books, project_id_of, title_of};
+use grimoire_core::projects_shelf::{project_id_of, shelf_books, title_of};
 
 use super::*;
 
@@ -76,7 +76,7 @@ impl App {
             project_id: project_id_of(&root),
             root,
         };
-        let mut found = find_books(&documents, 3, 500);
+        let mut found = shelf_books(&documents, 3, 500);
         if here.starts_with(&documents) && !found.iter().any(|book| book.root == here) {
             found.push(book(here.clone()));
         }
@@ -98,10 +98,9 @@ impl App {
             })
             .collect();
         for root in recent.iter().chain(std::iter::once(&here)) {
-            if !root.starts_with(&documents)
-                && !rows
-                    .iter()
-                    .any(|row| matches!(row, ShelfRow::Book(book, _) if book.root == *root))
+            if !rows
+                .iter()
+                .any(|row| matches!(row, ShelfRow::Book(book, _) if book.root == *root))
             {
                 rows.push(ShelfRow::Book(book(root.clone()), *root == here));
             }
@@ -331,6 +330,8 @@ impl App {
                 "{shown} holds your home folder, so it was left alone"
             ));
         }
+        grimoire_core::projects_shelf::check_for_inner_projects(&real)
+            .map_err(|e| format!("Left {shown} alone. {e}"))?;
         let hidden = parent.join(format!(
             ".deleting-{}-{}",
             name.to_string_lossy(),
@@ -391,8 +392,8 @@ impl App {
             }
             Where::Free(p) => p,
         };
-        if let Err(e) = fs::create_dir_all(&root)
-            .map_err(anyhow::Error::from)
+        if let Err(e) = grimoire_core::projects_shelf::check_project_destination(&root)
+            .and_then(|()| fs::create_dir_all(&root).map_err(anyhow::Error::from))
             .and_then(|()| shape.scaffold(&root, None))
         {
             self.msg = format!(
@@ -906,6 +907,49 @@ pub(super) fn draw_delete_book(f: &mut Frame, app: &App, area: Rect, t: &Theme) 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nrev_141_007_nested_projects_are_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let series = dir.path().join("Series");
+        let current = dir.path().join("Current");
+        for path in [&series, &current] {
+            fs::create_dir_all(path).unwrap();
+            project::Template::Blank.scaffold(path, None).unwrap();
+        }
+        let mut app = App::with(
+            Project::load(&current).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let sequel = series.join("Other/Sequel");
+        app.create_book(sequel.to_str().unwrap(), project::Template::Blank);
+        assert!(!sequel.exists(), "{}", app.msg);
+        assert_eq!(app.project.root, current);
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&series, &alias).unwrap();
+        app.create_book(
+            alias.join("Child").to_str().unwrap(),
+            project::Template::Essay,
+        );
+        assert!(!alias.join("Child").exists());
+        fs::create_dir_all(sequel.join("manuscript")).unwrap();
+        let text = sequel.join("manuscript/only.md");
+        fs::write(&text, "keep me").unwrap();
+        assert!(app.delete_book(&series).is_err());
+        assert_eq!(fs::read_to_string(text).unwrap(), "keep me");
+        fs::rename(&sequel, series.join(".hidden")).unwrap();
+        assert!(app.delete_book(&series).is_err());
+        fs::rename(series.join(".hidden"), dir.path().join("Moved")).unwrap();
+        std::os::unix::fs::symlink(&current, series.join("link")).unwrap();
+        app.delete_book(&series).unwrap();
+        assert!(current.join("manuscript").is_dir());
+    }
 
     #[test]
     fn rc36_cr249_031_load_book_flushes_dirty_pdf_reading_place() {

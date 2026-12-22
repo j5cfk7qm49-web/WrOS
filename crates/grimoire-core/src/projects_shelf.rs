@@ -22,6 +22,67 @@ pub fn is_book(dir: &Path) -> bool {
     is_directory(dir) && is_directory(&dir.join("manuscript"))
 }
 
+/// Check the nearest existing path before creating any folders. Resolve
+/// aliases first so a link to a project's subfolder cannot hide the parent.
+pub fn check_project_destination(root: &Path) -> anyhow::Result<()> {
+    let absolute = std::path::absolute(root)?;
+    for candidate in absolute.ancestors() {
+        let existing = match candidate.canonicalize() {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for parent in existing
+            .ancestors()
+            .skip(usize::from(candidate == absolute))
+        {
+            match fs::symlink_metadata(parent.join("manuscript")) {
+                Ok(meta) if meta.is_dir() => {
+                    // A project may itself be called "manuscript". Its
+                    // container isn't automatically another project.
+                    if is_book(&parent.join("manuscript"))
+                        && !parent.join("project.toml").try_exists()?
+                        && !parent.join("novel.toml").try_exists()?
+                        && !parent.join(".grimoire").try_exists()?
+                    {
+                        continue;
+                    }
+                    anyhow::bail!(
+                        "Choose a folder outside the project at {}",
+                        parent.display()
+                    );
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// Deletion has no shelf depth or visibility cutoff. Never descend through
+/// a link and never treat an incomplete scan as permission to delete.
+pub fn check_for_inner_projects(root: &Path) -> anyhow::Result<()> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                if folder != root && entry.file_name() == "manuscript" {
+                    anyhow::bail!(
+                        "Another project is inside this folder at {}",
+                        folder.display()
+                    );
+                }
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_text(path: &Path) -> Option<String> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -72,10 +133,22 @@ const MAX_FOLDERS: usize = 5_000;
 
 /// Search breadth-first, with `top` at depth zero. Books are never descended into.
 pub fn find_books(top: &Path, depth: usize, limit: usize) -> Vec<ShelfBook> {
-    find_books_reading(top, depth, limit, MAX_FOLDERS)
+    find_books_reading(top, depth, limit, MAX_FOLDERS, false)
 }
 
-fn find_books_reading(top: &Path, depth: usize, limit: usize, folders: usize) -> Vec<ShelfBook> {
+/// The shelf also shows projects nested by older versions. Keep bulk
+/// migrations on the ordinary search, which stops at project boundaries.
+pub fn shelf_books(top: &Path, depth: usize, limit: usize) -> Vec<ShelfBook> {
+    find_books_reading(top, depth, limit, MAX_FOLDERS, true)
+}
+
+fn find_books_reading(
+    top: &Path,
+    depth: usize,
+    limit: usize,
+    folders: usize,
+    nested: bool,
+) -> Vec<ShelfBook> {
     let mut books = Vec::new();
     if limit == 0 {
         return books;
@@ -98,12 +171,16 @@ fn find_books_reading(top: &Path, depth: usize, limit: usize, folders: usize) ->
             books.push(ShelfBook {
                 title: title_of(&root),
                 project_id: project_id_of(&root),
-                root,
+                root: root.clone(),
             });
             if books.len() == limit {
                 break;
             }
-        } else if level < depth
+            if !nested {
+                continue;
+            }
+        }
+        if level < depth
             && let Ok(entries) = fs::read_dir(&root)
         {
             for entry in entries.flatten() {
@@ -190,6 +267,11 @@ mod tests {
         let found = find_books(&top, 3, 500);
         let titles: Vec<&str> = found.iter().map(|b| b.title.as_str()).collect();
         assert_eq!(titles, vec!["A", "Clip Says Hello World"]);
+        assert!(
+            shelf_books(&top, 3, 500)
+                .iter()
+                .any(|book| book.root == top.join("A/inner"))
+        );
         assert_eq!(found[1].root, clip);
         assert!(found[1].root.ends_with("Clip says Hello World."));
         fs::remove_dir_all(top).unwrap();
@@ -214,8 +296,8 @@ mod tests {
         }
         fs::create_dir(deep.join("shelf")).unwrap();
         book(&deep.join("shelf"), "Late");
-        assert!(find_books_reading(&deep, 3, 500, 50).is_empty());
-        assert_eq!(find_books_reading(&deep, 3, 500, 5_000).len(), 1);
+        assert!(find_books_reading(&deep, 3, 500, 50, false).is_empty());
+        assert_eq!(find_books_reading(&deep, 3, 500, 5_000, false).len(), 1);
         fs::remove_dir_all(top).unwrap();
         fs::remove_dir_all(deep).unwrap();
     }

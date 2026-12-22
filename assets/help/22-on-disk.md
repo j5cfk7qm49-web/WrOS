@@ -2,6 +2,8 @@
 
 A project is an ordinary folder you can open, copy and back up without WrOS. *Project › This project › Where this project is kept…* shows its location, sync and backup information. From there you can save a ZIP copy in `~/Documents/Copies` or move a project into `~/Documents`. See *Your projects*.
 
+Keep projects side by side. WrOS also lists older projects nested within its usual search depth and projects you opened recently. It checks even hidden and deeper folders for other projects before deleting one.
+
 ## The folder
 
 | Path | What it is |

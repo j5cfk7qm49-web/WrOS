@@ -626,6 +626,7 @@ fn same_location(a: &Path, b: &Path) -> bool {
 fn publish_project(from: &Path, home: &Path, name: &str) -> Result<PathBuf> {
     loop {
         let dest = unique(home, name);
+        crate::projects_shelf::check_project_destination(&dest)?;
         match crate::book_copy::rename_new(from, &dest) {
             Ok(()) => return Ok(dest),
             // Another open (or move) claimed this name after unique().

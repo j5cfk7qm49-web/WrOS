@@ -1939,6 +1939,7 @@ fn scaffold_title(root: &Path, title: Option<&str>) -> String {
 }
 
 fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
+    crate::projects_shelf::check_project_destination(root)?;
     let manuscript = Area::Manuscript.path(root);
     let settings = project_files::new_path(root, FileKind::Settings);
     let sources = root.join("sources.json");
@@ -1986,6 +1987,7 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
 /// after its folder). An empty shape gets only a manuscript folder; other
 /// shapes get the sections and starter pages.
 pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<()> {
+    crate::projects_shelf::check_project_destination(root)?;
     if root.join("manuscript").is_dir() {
         anyhow::bail!("{} already contains a manuscript/", root.display());
     }
