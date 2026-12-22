@@ -208,7 +208,7 @@ fn an_rc25_cache_gets_cards_without_replaying_the_outline() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v8\0"));
+    assert!(stamp.starts_with(b"paged-outline-v9\0"));
     stamp[b"paged-outline-v".len()] = b'4';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])
@@ -325,7 +325,7 @@ fn an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v8\0"));
+    assert!(stamp.starts_with(b"paged-outline-v9\0"));
     stamp[b"paged-outline-v".len()] = b'6';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])
