@@ -464,6 +464,9 @@ class Sync(unittest.TestCase):
         history = list((self.book / '.grimoire/history').rglob('*.md'))
         self.assertEqual([file.read_bytes() for file in history], [newer])
         self.assertIn('from-drive', history[0].name)
+        # Power went after the kept version was saved and before the base noted it.
+        record = next(self.service.state.glob('*/restored.json')).with_name('base.json')
+        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != scene}))
         (self.book / scene).write_text('intentional new revision')
         self.assertEqual(self.sync()['uploaded'], 1)
         self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
@@ -749,6 +752,31 @@ class Sync(unittest.TestCase):
                     self.assertEqual(last.read_text(), 'phone')
                 else:
                     self.assertIn(last.name, [p['path'] for p in retry['pending']])
+
+    def test_many_changed_files_do_not_list_their_folder_each_time(self):
+        self.service.enable(str(self.book))
+        files = [self.book / f'notes/note-{n}.md' for n in range(8)]
+        for file in files:
+            file.write_text('one')
+        self.sync()
+        for file in files:
+            file.write_text('two')
+        with mock.patch.object(self.service, 'rclone', side_effect=self.service.rclone) as run:
+            self.service.listings.clear()
+            self.assertEqual(self.sync()['uploaded'], len(files))
+        lists = [c.args for c in run.call_args_list if c.args[0] == 'lsjson' and '--stat' not in c.args]
+        self.assertEqual(len(lists), 2)  # the whole project once, then this folder once
+
+    def test_two_drive_files_with_one_name_are_never_replaced(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        digest = module.digests(self.remote / 'notes/ideas.md')[0]
+        self.service.listings.clear()
+        with mock.patch.object(self.service, 'scan_remote', return_value={'ideas.md': None}):
+            self.assertFalse(self.service.remote_unchanged('My Book', 'notes/ideas.md', digest))
+        self.service.listings.clear()
+        self.assertTrue(self.service.remote_unchanged('My Book', 'notes/ideas.md', digest))
+        self.assertTrue(self.service.remote_unchanged('My Book', 'notes/none.md', None))
 
     def test_a_drive_folder_owned_by_another_book_is_refused(self):
         (self.remote).mkdir(parents=True)

@@ -723,13 +723,17 @@ impl App {
             FormKind::NewDrive => "drive:WrOS-Backups".into(),
             FormKind::Restore | FormKind::RestoreWithSettings
                 if self.deck.shell.backup.status.snapshots.iter().any(|s| {
+                    // A shared name isn't enough when the backup is known to be of another
+                    // project that is still here.
+                    let from = Path::new(&s._path);
                     s.id == snapshot
-                        && (Path::new(&s._path) == self.project.root
-                            || self
-                                .project
-                                .root
-                                .file_name()
-                                .is_some_and(|name| name.to_string_lossy() == s.project))
+                        && (from == self.project.root
+                            || (!from.join("manuscript").is_dir()
+                                && self
+                                    .project
+                                    .root
+                                    .file_name()
+                                    .is_some_and(|name| name.to_string_lossy() == s.project)))
                 }) =>
             {
                 self.project.root.to_string_lossy().into_owned()

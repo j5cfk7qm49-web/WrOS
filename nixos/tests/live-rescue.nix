@@ -105,14 +105,18 @@ pkgs.testers.runNixOSTest {
         with subtest("test_rescue_device_pair"):
             foreign = rescue.succeed("sha256sum /dev/vdb1")
             assert "several LUKS" in probe("auto", "")
-            probe("pair", "--device /dev/vdc2 --rollback", ok=True)
-            rescue.succeed("test -f /run/probes/entered")
+            # Repair and rollback both work on this disk's own boot partition.
+            for args in ("--device /dev/vdc2", "--device /dev/vdc2 --rollback"):
+                probe("pair", args, ok=True)
+                rescue.succeed("test -f /run/probes/entered")
             rescue.succeed("${pkgs.dosfstools}/bin/fatlabel /dev/vdc1 OTHER; udevadm trigger /dev/vdc1; udevadm settle")
-            probe("missing", "--device /dev/vdc2 --rollback")
-            rescue.fail("test -e /run/probes/entered")
+            for args in ("--device /dev/vdc2", "--device /dev/vdc2 --rollback"):
+                probe("missing", args)
+                rescue.fail("test -e /run/probes/entered")
             assert rescue.succeed("sha256sum /dev/vdb1") == foreign
 
         with subtest("test_rescue_busy_mapper"):
+            rescue.succeed("${pkgs.dosfstools}/bin/fatlabel /dev/vdc1 WROS-ESP; udevadm trigger /dev/vdc1; udevadm settle")
             probe("fail")
             rescue.fail("test -e /run/probes/entered")
             probe("interrupt")

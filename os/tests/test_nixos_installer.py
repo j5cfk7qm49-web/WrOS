@@ -385,10 +385,16 @@ class Dialog(unittest.TestCase):
 
     def test_failed_layout_stops_before_passwords(self):
         channel = Channel(GOOD)
-        with self.assertRaisesRegex(RuntimeError, 'keyboard layout'):
-            backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=lambda _: self.fail('reached core'),
-                               target_identity=dict(IDENTITY), layout_runner=lambda _: False)
-        self.assertEqual([tag for tag, _ in channel.asked], ['wros/keyboard_layout'])
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'wros-target-failed'
+            with mock.patch.object(backend, 'FAILED_OUT', marker), \
+                    self.assertRaisesRegex(RuntimeError, 'keyboard layout'):
+                backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=lambda _: self.fail('reached core'),
+                                   target_identity=dict(IDENTITY), layout_runner=lambda _: False)
+            self.assertIn('keyboard layout', marker.read_text())
+        # The writer is told, and nothing else is asked.
+        self.assertEqual([tag for tag, _ in channel.asked], ['wros/keyboard_layout', 'wros/failed'])
+        self.assertIn('the disk is unchanged', channel.asked[-1][1])
 
     def test_a_short_password_is_asked_again(self):
         channel, _, payloads = self.run_dialog({'wros/user_password': ['short', 'long-enough']})

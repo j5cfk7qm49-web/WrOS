@@ -109,6 +109,15 @@ sibling_esp() {
     printf '%s\n' "${matches[0]}"
 }
 
+# Whether the selected disk has an EFI system partition, labelled or not. Unknown counts as yes.
+has_esp() {
+    local disk types
+    disk=$(lsblk -dnro PKNAME -- "$device") || return 0
+    [[ -n $disk && $disk != */* && $disk != *[[:space:]]* ]] || return 0
+    types=$(lsblk -nro PARTTYPE "/dev/$disk") || return 0
+    [[ ${types,,} == *c12a7328-f81f-11d2-ba4b-00a0c93ec93b* ]]
+}
+
 while (($# > 0)); do
     case $1 in
         --device)
@@ -169,9 +178,18 @@ mount_required -t ext4 -o rw,nodev "$root_device" "$TARGET"
 findmnt -rn -M "$TARGET" -S "$root_device" >/dev/null || die 'wrong rescue root'
 [[ -f $TARGET/etc/wros/release ]] || die 'mounted root does not contain /etc/wros/release'
 
-if ((do_rollback)); then
-    esp=$(sibling_esp) || die 'rollback needs one WrOS boot partition on the selected disk'
+# Both repairs rewrite the boot menu, so the disk's own boot partition must be mounted. Without
+# it they would write into the root and report success. Only a disk with no EFI partition at all
+# goes on without one, and never for a rollback.
+if esp=$(sibling_esp); then
     mount_required -t vfat "$esp" "$TARGET/boot"
+elif ((do_rollback)); then
+    die 'rollback needs one WrOS boot partition on the selected disk'
+elif has_esp; then
+    die 'repair needs one WrOS boot partition on the selected disk'
+else
+    esp=
+    note 'This disk has no EFI boot partition. Repairing the system only.'
 fi
 
 mount_required --bind /dev "$TARGET/dev"
@@ -184,9 +202,11 @@ mount_required -t tmpfs tmpfs "$TARGET/run"
 ln -s /nix/var/nix/profiles/system "$TARGET/run/current-system"
 
 status=0
-if ((do_rollback == 1)); then
+if [[ -n $esp ]]; then
     [[ $(sibling_esp) == "$esp" ]] && findmnt -rn -M "$TARGET/boot" -S "$esp" >/dev/null \
         || die 'cannot verify the selected boot partition'
+fi
+if ((do_rollback == 1)); then
     note 'Rolling back /nix/var/nix/profiles/system to the previous generation...'
     chroot "$TARGET" /run/current-system/sw/bin/env NIX_REMOTE=local /run/current-system/sw/bin/nix-env -p /nix/var/nix/profiles/system --rollback || status=$?
     if ((status == 0)); then

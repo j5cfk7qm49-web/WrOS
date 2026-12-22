@@ -2004,6 +2004,7 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
     // leave a project.toml that can't be read).
     let toml_title = toml::Value::String(title.clone()).to_string();
 
+    fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     write_new(
         &project_files::new_path(root, FileKind::Settings),
         &format!(

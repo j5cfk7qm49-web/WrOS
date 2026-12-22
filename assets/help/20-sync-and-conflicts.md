@@ -14,7 +14,9 @@ Create encrypted backup saves both buffers and refuses source conflicts. It
 stages a consistent saved project, creates an encrypted snapshot, restores it,
 and compares every file name, size and SHA-256 before reporting success. Select
 a snapshot for this project to keep your current writing and put different scene
-versions in History and missing scenes in Trash. The project keeps its Drive link.
+versions in History and missing scenes in Trash. The project keeps its Drive link. WrOS goes by the
+project's folder name, so if you have two projects with the same name, check
+the backup is from this one.
 To recover the full snapshot, including other files, choose a new folder.
 The restored copy starts with sync off. When you reconnect it to Drive,
 different Drive scenes go into History. Editing a restored scene lets it

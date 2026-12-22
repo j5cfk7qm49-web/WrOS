@@ -1526,6 +1526,7 @@ impl QueryCoordinator {
 
 #[cfg(test)]
 mod rc36_r158b_tests {
+    #[cfg(feature = "runtime")]
     use super::*;
 
     #[cfg(feature = "runtime")]

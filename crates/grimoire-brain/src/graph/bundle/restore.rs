@@ -909,7 +909,7 @@ fn inspect_history(
 thread_local! {static REPLACE_RECORDS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "runtime"))]
 mod tests {
     use super::*;
     use crate::bounded_store::PagedBrain;

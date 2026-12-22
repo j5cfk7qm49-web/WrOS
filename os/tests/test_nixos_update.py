@@ -1762,6 +1762,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                         self.engine.reconcile(**args)
                 self.assertEqual(self.engine.read_probation(store)['failed_logins'], 2)
                 self.assertEqual(self.engine.reconcile(**args)['status'], 'going-back')
+                self.assertFalse(self.engine.read_public_status(store.dir)['probation'])
                 self.assertTrue(self.engine.owned_trigger(trigger, store.staged))
                 self.assertIsNone(self.engine.read_probation(store))
                 self.engine.reconcile(**args)
@@ -1825,6 +1826,29 @@ class NixosUpdateEngineTests(unittest.TestCase):
             ready()
             self.assertEqual(sum('prune' in c for c in calls), 2)
             self.assertEqual(sum('--delete-generations' in c for c in calls), 1)
+
+    def test_a_failed_firmware_prune_is_tried_again_at_the_next_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args, store, tops = self._rc36_generations(Path(tmp))
+            replies = [1, 1, 0]
+            calls = []
+
+            def run(cmd):
+                if 'prune' not in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, replies.pop(0), '', '')
+
+            pending = store.dir / 'firmware-prune.json'
+            with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
+                self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                    current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                    trigger_path=args['trigger_path'], runner=run)
+                self.assertTrue(pending.exists())
+                for left in (True, False, False):
+                    self.assertEqual(self.engine.reconcile(**args, runner=run)['status'], 'idle')
+                    self.assertEqual(pending.exists(), left)
+            self.assertEqual(len(calls), 3)
 
     def test_interrupted_boot_switch_keeps_probation(self):
         for stop in ('keep_installed', 'start_probation', 'old', 'mismatch', 'ready'):

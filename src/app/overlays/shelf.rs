@@ -393,7 +393,6 @@ impl App {
             Where::Free(p) => p,
         };
         if let Err(e) = grimoire_core::projects_shelf::check_project_destination(&root)
-            .and_then(|()| fs::create_dir_all(&root).map_err(anyhow::Error::from))
             .and_then(|()| shape.scaffold(&root, None))
         {
             self.msg = format!(

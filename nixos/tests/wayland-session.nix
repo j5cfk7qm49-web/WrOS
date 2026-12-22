@@ -151,10 +151,11 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u writer -x sway | head -1").strip() == sway_pid
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
 
-    def crash_paths():
+    def crash_paths(control):
+        # Every chapter has a Scene One. The open one holds the words this test already saved.
         project = "/home/writer/Documents/Grimoire"
         scene = wayland.succeed(
-            f"find {project}/manuscript -type f -name 01-Scene-One.md"
+            f"grep -rlF --include='*.md' -- {shlex.quote(control)} {project}/manuscript"
         ).splitlines()
         assert len(scene) == 1, scene
         return scene[0], project + "/.grimoire/recovery" + scene[0][len(project):]
@@ -183,10 +184,12 @@ pkgs.testers.runNixOSTest {
         assert "SceneOne" in before_text.replace(" ", ""), (
             f"Scene One is not open before the crash: {before_text!r}"
         )
-        scene, recovery = crash_paths()
         control = "SAVEDCONTROL"
         wayland.send_chars(control)
-        wayland.wait_until_succeeds(f"grep -Fq {control} {shlex.quote(scene)}", timeout=25)
+        wayland.wait_until_succeeds(
+            f"grep -rFq {control} /home/writer/Documents/Grimoire/manuscript", timeout=25
+        )
+        scene, recovery = crash_paths(control)
         # The previous broad postcondition passes even before a crash.
         wayland.succeed(f"grep -rFq {control} /home/writer")
         assert wayland.execute(dirty_probe(control, scene, recovery) + "true")[0] == 10

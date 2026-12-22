@@ -109,6 +109,7 @@ pkgs.testers.runNixOSTest {
         for attempt in range(2):
             machine.fail(
                 "systemd-run --wait --collect -p DynamicUser=yes -p CacheDirectory=wros-stick-reader "
+                "-p Environment=PATH=/run/current-system/sw/bin "
                 "sh -ec 'cd \"$CACHE_DIRECTORY\"; mkdir wros-stick-abcdefgh; "
                 "head -c 1048576 /dev/zero > wros-stick-abcdefgh/nix-store.squashfs; kill -KILL $$'"
             )

@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [features]
-runtime = ["dep:grimoire-core", "dep:libc", "dep:rusqlite", "dep:tempfile"]
+runtime = ["dep:grimoire-core", "dep:rusqlite", "dep:tempfile"]
 qualification = ["runtime", "dep:automerge", "rusqlite/backup"]
 
 [[bin]]
@@ -33,7 +33,7 @@ tempfile = { workspace = true, optional = true }
 thiserror = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = { workspace = true, optional = true }
+libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
