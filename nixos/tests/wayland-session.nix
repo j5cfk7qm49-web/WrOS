@@ -151,7 +151,24 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u writer -x sway | head -1").strip() == sway_pid
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
 
-    with subtest("Mid-session sway crash flushes recovery and returns to greetd without a second editor"):
+    def crash_paths():
+        project = "/home/writer/Documents/Grimoire"
+        scene = wayland.succeed(
+            f"find {project}/manuscript -type f -name 01-Scene-One.md"
+        ).splitlines()
+        assert len(scene) == 1, scene
+        return scene[0], project + "/.grimoire/recovery" + scene[0][len(project):]
+
+    def dirty_probe(marker, scene, recovery):
+        # 10 means already saved. Any read error must also prevent the kill.
+        return (
+            f"for path in {shlex.quote(scene)} {shlex.quote(recovery)}; do "
+            f"if [ \"$path\" = {shlex.quote(recovery)} ] && [ ! -e \"$path\" ] && [ ! -L \"$path\" ]; then continue; fi; "
+            f"if grep -F -- {shlex.quote(marker)} \"$path\" >/dev/null; then exit 10; "
+            "else test $? = 1 || exit 11; fi; done; "
+        )
+
+    with subtest("test_crash_preserves_dirty_scene"):
         # First launch opens on the read-only Project Format guide with focus in
         # the tree. Jump to Scene One via Ctrl-K so focus lands in the editor.
         wayland.send_key("ctrl-k")
@@ -160,24 +177,36 @@ pkgs.testers.runNixOSTest {
         time.sleep(0.5)
         wayland.send_key("ret")
         time.sleep(1)
-        # Type unsaved words into Scene One, then kill sway abruptly before autosave.
-        # OCR reads the title bar reliably but not the typed marker, so the screen check only
-        # proves Scene One is open; the marker on disk after the crash is the real proof.
-        wayland.send_chars("CRASHRECOVERYMARKER")
-        time.sleep(1)
         wayland.screenshot("wayland-session-before-crash")
         before_text = wayland.get_screen_text()
         print(f"before-crash OCR: {before_text!r}")
         assert "SceneOne" in before_text.replace(" ", ""), (
             f"Scene One is not open before the crash: {before_text!r}"
         )
-        wayland.succeed("pkill -KILL -u writer -x sway")
+        scene, recovery = crash_paths()
+        control = "SAVEDCONTROL"
+        wayland.send_chars(control)
+        wayland.wait_until_succeeds(f"grep -Fq {control} {shlex.quote(scene)}", timeout=25)
+        # The previous broad postcondition passes even before a crash.
+        wayland.succeed(f"grep -rFq {control} /home/writer")
+        assert wayland.execute(dirty_probe(control, scene, recovery) + "true")[0] == 10
+
+        marker = "CRASHRECOVERYMARKER"
+        probe = dirty_probe(marker, scene, recovery)
+        start = time.monotonic()
+        wayland.send_chars(marker[:-1])
+        final = time.monotonic()
+        wayland.send_chars(marker[-1])
+        time.sleep(0.25)
+        wayland.succeed(probe + "pkill -KILL -u writer -x sway")
+        end = time.monotonic()
+        assert end - final < 2 and end - start < 20, "Cannot prove signal preceded autosave"
         wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
         # Never start a second editor after a mid-session crash.
         wayland.fail("pgrep -u writer -x grimoire")
         # The unsaved marker must be flushed to the project or recovery file on disk.
-        wayland.succeed("grep -rn 'CRASHRECOVERYMARKER' /home/writer")
+        assert wayland.execute(probe + "true")[0] == 10, "Missing crash marker after exit"
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
         # greetd does not pass its service environment into sessions, so the

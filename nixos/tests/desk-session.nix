@@ -183,13 +183,36 @@ pkgs.testers.runNixOSTest {
         desk.send_key("ret")
         desk.send_chars(marker)
 
+    def crash_paths():
+        project = "/home/writer/Documents/Grimoire"
+        scene = desk.succeed(
+            f"find {project}/manuscript -type f -name 01-Scene-One.md"
+        ).splitlines()
+        assert len(scene) == 1, scene
+        return scene[0], project + "/.grimoire/recovery" + scene[0][len(project):]
+
+    def dirty_probe(marker, scene, recovery):
+        # 10 means already saved. Any read error must also prevent the kill.
+        return (
+            f"for path in {shlex.quote(scene)} {shlex.quote(recovery)}; do "
+            f"if [ \"$path\" = {shlex.quote(recovery)} ] && [ ! -e \"$path\" ] && [ ! -L \"$path\" ]; then continue; fi; "
+            f"if grep -F -- {shlex.quote(marker)} \"$path\" >/dev/null; then exit 10; "
+            "else test $? = 1 || exit 11; fi; done; "
+        )
+
     def signal_dirty(signal, pid, marker):
-        # Give the last key time to reach the editor, then signal the process. Autosave may
-        # already have saved the words; say which case this run tested.
+        wait_ocr(r"Scene *One")
+        scene, recovery = crash_paths()
+        probe = dirty_probe(marker, scene, recovery)
+        start = time.monotonic()
+        type_draft(marker[:-1])
+        final = time.monotonic()
+        desk.send_key(marker[-1])
         time.sleep(0.25)
-        check = marker_in(marker)
-        unsaved = desk.succeed(f"if {check}; then echo saved; else echo unsaved; fi; kill -{signal} {pid}").strip()
-        print(f"{marker}: {unsaved} when signalled")
+        desk.succeed(probe + f"kill -{signal} {int(pid)}")
+        end = time.monotonic()
+        assert end - final < 2 and end - start < 20, "Cannot prove signal preceded autosave"
+        return scene, recovery
 
     def power_row(index):
         desk.send_key("f10")
@@ -323,6 +346,9 @@ pkgs.testers.runNixOSTest {
         old_sway, old_app = writer_pids()
         type_draft("Killed draft")
         saved("Killed draft")
+        with subtest("test_signal_dirty_rejects_autosaved_marker"):
+            scene, recovery = crash_paths()
+            assert desk.execute(dirty_probe("Killed draft", scene, recovery) + "true")[0] == 10
         desk.succeed(f"kill -KILL {old_app}")
         signed_out(old_sway, old_app)
         sign_in()
@@ -333,21 +359,21 @@ pkgs.testers.runNixOSTest {
     with subtest("SIGTERM of Grimoire saves the unsaved draft and signs out cleanly"):
         find_action("Scene One")
         old_sway, old_app = writer_pids()
-        type_draft("Terminated draft")
-        signal_dirty("TERM", old_app, "Terminated draft")
+        scene, recovery = signal_dirty("TERM", old_app, "Terminated draft")
         signed_out(old_sway, old_app)
-        saved("Terminated draft")
-        desk.fail(marker_in("Terminated draft", RECOVERY))
+        desk.succeed(marker_in("Terminated draft", scene))
+        desk.fail(marker_in("Terminated draft", recovery))
 
     with subtest("SIGKILL of sway returns to sign-in with the draft saved or recoverable"):
         sign_in()
         wait_pair("splitv", 0.60, 0)
         find_action("Scene One")
         old_sway, old_app = writer_pids()
-        type_draft("Compositor draft")
-        signal_dirty("KILL", old_sway, "Compositor draft")
+        scene, recovery = signal_dirty("KILL", old_sway, "Compositor draft")
         signed_out(old_sway, old_app)
-        saved_by_exit = desk.execute(marker_in("Compositor draft"))[0] == 0
+        saved_by_exit = desk.execute(marker_in("Compositor draft", scene))[0] == 0
+        if not saved_by_exit:
+            desk.succeed(marker_in("Compositor draft", recovery))
         print(f"Compositor failure saved directly: {saved_by_exit}")
         sign_in()
         if not saved_by_exit:
