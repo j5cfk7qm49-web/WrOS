@@ -226,7 +226,9 @@ fn rc36_maj_b_006_ambiguous_fields_never_pick_an_arbitrary_type() {
     let mut f = Fixture::new();
     for ty in ["Interview", "Source"] {
         f.brain.add_type(f.source, ty).unwrap();
-        f.brain.add_field_to_type(ty, "Date", ValueKind::Date, false, true).unwrap();
+        f.brain
+            .add_field_to_type(ty, "Date", ValueKind::Date, false, true)
+            .unwrap();
     }
     assert!(f.brain.field_named(f.source, " date ").is_err());
     assert_eq!(f.brain.field_named(f.source, "other").unwrap(), None);

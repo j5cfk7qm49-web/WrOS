@@ -410,20 +410,27 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
 #[test]
 fn rc36_cr253_024_pick_a_tenth_card_version() {
     let (mut h, note, _, _) = card_set_conflict("ten-card-versions");
-    let NodeId::Note(token) = note else { unreachable!() };
+    let NodeId::Note(token) = note else {
+        unreachable!()
+    };
     for device in 3..=10 {
         let id = OpId { clock: 10, device };
         let text = format!("question :: answer {device}");
-        store(&mut h.d).append(Edit {
-            id,
-            dependencies: BTreeSet::from([token]),
-            change: Change::NoteCards {
-                node: note,
-                content: Box::new(Change::EditText { token, text: text.clone() }),
-                cards: grimoire_brain::review::cards_for_text(&text, &[], id),
-                added_links: BTreeSet::new(),
-            },
-        }).unwrap();
+        store(&mut h.d)
+            .append(Edit {
+                id,
+                dependencies: BTreeSet::from([token]),
+                change: Change::NoteCards {
+                    node: note,
+                    content: Box::new(Change::EditText {
+                        token,
+                        text: text.clone(),
+                    }),
+                    cards: grimoire_brain::review::cards_for_text(&text, &[], id),
+                    added_links: BTreeSet::new(),
+                },
+            })
+            .unwrap();
     }
     h.d.app.switch_desk_view(DeskView::Study);
     h.d.draw();

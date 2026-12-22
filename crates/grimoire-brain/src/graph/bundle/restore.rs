@@ -135,11 +135,22 @@ pub fn restore_bundle_isolated(
     destination: &Path,
     options: &RestoreOptions,
 ) -> Result<RestoreReport, BundleError> {
-    restore_with_io(bundle_dir,destination,options,sync_directory,|before,after|fs::rename(before,after))
+    restore_with_io(
+        bundle_dir,
+        destination,
+        options,
+        sync_directory,
+        |before, after| fs::rename(before, after),
+    )
 }
 
-fn restore_with_io(bundle_dir:&Path,destination:&Path,options:&RestoreOptions,
-    sync:impl Fn(&Path)->io::Result<()>,rename:impl Fn(&Path,&Path)->io::Result<()>) -> Result<RestoreReport,BundleError> {
+fn restore_with_io(
+    bundle_dir: &Path,
+    destination: &Path,
+    options: &RestoreOptions,
+    sync: impl Fn(&Path) -> io::Result<()>,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<RestoreReport, BundleError> {
     // 1. Validate the bundle completely before creating or modifying anything.
     let (inspection, checkpoint, writers) = validate_bundle_with_checkpoint(bundle_dir)?;
 
@@ -205,10 +216,17 @@ fn restore_with_io(bundle_dir:&Path,destination:&Path,options:&RestoreOptions,
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    sync(parent).map_err(|source| io::Error::other(ActivatedLibrary {
-        destination: destination.to_owned(), source,
-    }))?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    sync(parent).map_err(|source| {
+        io::Error::other(ActivatedLibrary {
+            destination: destination.to_owned(),
+            source,
+        })
+    })?;
     Ok(RestoreReport {
         destination: destination.to_owned(),
         store_root: destination.join("store"),
@@ -221,7 +239,9 @@ fn restore_with_io(bundle_dir:&Path,destination:&Path,options:&RestoreOptions,
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Library activated at {destination}, but its folder could not be synced. Inspect this copy before retrying. {source}")]
+#[error(
+    "Library activated at {destination}, but its folder could not be synced. Inspect this copy before retrying. {source}"
+)]
 pub struct ActivatedLibrary {
     pub destination: PathBuf,
     #[source]
@@ -315,7 +335,6 @@ fn copy_verified_blob(
     expected_sha256: &str,
     expected_size: Option<u64>,
 ) -> Result<(), BundleError> {
-
     let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -360,7 +379,10 @@ pub(super) fn validate_bundle_with_checkpoint(
         return Err(BundleError::InterruptedExport(bundle_dir.to_owned()));
     }
 
-    let required = |name| open_member(bundle_dir, name).map_err(|_| BundleError::InterruptedExport(bundle_dir.to_owned()));
+    let required = |name| {
+        open_member(bundle_dir, name)
+            .map_err(|_| BundleError::InterruptedExport(bundle_dir.to_owned()))
+    };
     required(COMPLETE_MARKER)?;
     let mut hash = String::new();
     required(MANIFEST_HASH_FILE)?.read_to_string(&mut hash)?;
@@ -439,7 +461,7 @@ pub(super) fn validate_bundle_with_checkpoint(
         }
         match &entry.availability {
             AttachmentStatus::Included { relative_path } => {
-                let mut file = open_member(bundle_dir,relative_path)?;
+                let mut file = open_member(bundle_dir, relative_path)?;
                 let mut hasher = Sha256::new();
                 let actual_size = io::copy(&mut file, &mut hasher)?;
                 let actual_hash = format!("{:x}", hasher.finalize());
@@ -550,7 +572,8 @@ pub(super) fn validate_bundle_with_checkpoint(
         }
     }
 
-    let (conflicts, unresolved_references) = inspect_history(&history, &missing_blobs, &unsupported_payloads)?;
+    let (conflicts, unresolved_references) =
+        inspect_history(&history, &missing_blobs, &unsupported_payloads)?;
 
     Ok((
         InspectionReport {
@@ -579,44 +602,68 @@ pub(super) fn validate_bundle_with_checkpoint(
 fn open_member(bundle_dir: &Path, relative: &str) -> Result<File, BundleError> {
     verify_relative_bundle_path(bundle_dir, relative)?;
     let mut parts = Path::new(relative).components().peekable();
-    #[cfg(target_os="linux")]
+    #[cfg(target_os = "linux")]
     let mut dir = {
         use std::os::unix::fs::OpenOptionsExt;
-        OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_PATH | libc::O_NOFOLLOW).open(bundle_dir)?
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_PATH | libc::O_NOFOLLOW)
+            .open(bundle_dir)?
     };
-    #[cfg(not(target_os="linux"))]
+    #[cfg(not(target_os = "linux"))]
     let mut path = bundle_dir.to_path_buf();
     while let Some(part) = parts.next() {
         let std::path::Component::Normal(name) = part else {
-            return Err(BundleError::BadInventory(format!("Invalid bundle member {relative}")));
+            return Err(BundleError::BadInventory(format!(
+                "Invalid bundle member {relative}"
+            )));
         };
         let last = parts.peek().is_none();
-        #[cfg(target_os="linux")]
+        #[cfg(target_os = "linux")]
         let file = {
             use std::os::fd::AsRawFd;
             use std::os::unix::fs::OpenOptionsExt;
-            let path = PathBuf::from(format!("/proc/self/fd/{}",dir.as_raw_fd())).join(name);
-            let flags = if last { libc::O_NONBLOCK } else { libc::O_DIRECTORY | libc::O_PATH };
-            OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | flags).open(path)
-                .map_err(|e|BundleError::BadInventory(format!("Cannot open bundle member {relative}: {e}")))?
+            let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name);
+            let flags = if last {
+                libc::O_NONBLOCK
+            } else {
+                libc::O_DIRECTORY | libc::O_PATH
+            };
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | flags)
+                .open(path)
+                .map_err(|e| {
+                    BundleError::BadInventory(format!("Cannot open bundle member {relative}: {e}"))
+                })?
         };
-        #[cfg(not(target_os="linux"))]
+        #[cfg(not(target_os = "linux"))]
         let file = {
             path.push(name);
             if path.symlink_metadata()?.is_symlink() {
-                return Err(BundleError::BadInventory(format!("Linked bundle member {relative}")));
+                return Err(BundleError::BadInventory(format!(
+                    "Linked bundle member {relative}"
+                )));
             }
-            if !last { continue; }
+            if !last {
+                continue;
+            }
             File::open(&path)?
         };
         if last {
-            if file.metadata()?.is_file() { return Ok(file); }
+            if file.metadata()?.is_file() {
+                return Ok(file);
+            }
             break;
         }
-        #[cfg(target_os="linux")]
-        { dir = file; }
+        #[cfg(target_os = "linux")]
+        {
+            dir = file;
+        }
     }
-    Err(BundleError::BadInventory(format!("Expected a regular file at {relative}")))
+    Err(BundleError::BadInventory(format!(
+        "Expected a regular file at {relative}"
+    )))
 }
 
 fn read_and_verify_digest(bundle_dir: &Path, digest: &FileDigest) -> Result<Vec<u8>, BundleError> {
@@ -656,7 +703,7 @@ fn read_and_verify_records(
             "Invalid SHA-256 digest for record stream".into(),
         ));
     }
-    let file = open_member(bundle_dir,&digest.relative_path)?;
+    let file = open_member(bundle_dir, &digest.relative_path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut actual_bytes = 0u64;
@@ -667,7 +714,9 @@ fn read_and_verify_records(
     for index in 0usize.. {
         line.clear();
         let read = reader.read_line(&mut line)?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         actual_bytes += read as u64;
         hasher.update(line.as_bytes());
         if line.trim().is_empty() {
@@ -701,10 +750,12 @@ fn read_and_verify_records(
     }
 
     #[cfg(test)]
-    REPLACE_RECORDS.with(|swap| if swap.replace(false) {
-        fs::write(bundle_dir.join(&digest.relative_path),b"changed").unwrap();
+    REPLACE_RECORDS.with(|swap| {
+        if swap.replace(false) {
+            fs::write(bundle_dir.join(&digest.relative_path), b"changed").unwrap();
+        }
     });
-    let actual_hash = format!("{:x}",hasher.finalize());
+    let actual_hash = format!("{:x}", hasher.finalize());
     if actual_bytes != digest.bytes {
         return Err(BundleError::BadInventory(format!(
             "Record stream '{}' size mismatch: expected {}, got {}",
@@ -734,7 +785,7 @@ fn read_and_verify_records(
 fn inspect_history(
     history: &History,
     missing_blobs: &[MissingBlob],
-    unsupported: &[(Domain,u32)],
+    unsupported: &[(Domain, u32)],
 ) -> Result<(ConflictSummary, UnresolvedSummary), BundleError> {
     let snapshot = history.v1_snapshot()?;
     let lift = snapshot.lift_legacy();
@@ -796,39 +847,60 @@ fn inspect_history(
 
     // Unknown versions remain inspectable, but supported payloads must
     // actually replay before the bundle can be offered for activation.
-    let supported = |domain| !unsupported.iter().any(|(d,_)| *d == domain);
+    let supported = |domain| !unsupported.iter().any(|(d, _)| *d == domain);
     if supported(Domain::Items) {
-        use crate::graph::items::{ItemGraph,ItemStatus};
-        let items=ItemGraph::replay(history).map_err(|err|
-            BundleError::BadInventory(format!("Invalid Outline history: {err}")))?;
-        conflicts.conflicted_text_tokens=items.items().values().flat_map(|item| &item.tokens)
-            .filter(|token| token.alternatives.len()>1).count();
+        use crate::graph::items::{ItemGraph, ItemStatus};
+        let items = ItemGraph::replay(history)
+            .map_err(|err| BundleError::BadInventory(format!("Invalid Outline history: {err}")))?;
+        conflicts.conflicted_text_tokens = items
+            .items()
+            .values()
+            .flat_map(|item| &item.tokens)
+            .filter(|token| token.alternatives.len() > 1)
+            .count();
         if supported(Domain::Edges) {
-            let edges=crate::graph::edges::EdgeState::replay_history(history).map_err(|err|
-                BundleError::BadInventory(format!("Invalid link history: {err}")))?;
-            conflicts.conflicted_edges=edges.conflicted_edges().len();
-            unresolved_references.dangling_edges=edges.edges().values()
+            let edges = crate::graph::edges::EdgeState::replay_history(history)
+                .map_err(|err| BundleError::BadInventory(format!("Invalid link history: {err}")))?;
+            conflicts.conflicted_edges = edges.conflicted_edges().len();
+            unresolved_references.dangling_edges = edges
+                .edges()
+                .values()
                 .filter(|record| record.is_live())
-                .filter(|record| [record.edge.from,record.edge.to].iter()
-                    .any(|id| !matches!(items.status(*id),ItemStatus::Live|ItemStatus::Unfiled)))
+                .filter(|record| {
+                    [record.edge.from, record.edge.to].iter().any(|id| {
+                        !matches!(items.status(*id), ItemStatus::Live | ItemStatus::Unfiled)
+                    })
+                })
                 .count();
         }
     }
     if supported(Domain::Fields) {
-        use crate::graph::fields::{FieldCommand,FieldStore};
-        let mut fields=FieldStore::from_legacy_lift(&lift);
-        let mut ids:BTreeSet<_>=lift.entries.keys().copied().collect();
-        for (&id,command) in &history.commands {
-            if history.graph_pending.contains(&id) { continue; }
-            for subchange in command.changes.iter().filter(|change|change.domain==Domain::Fields) {
-                let change=FieldCommand::decode(subchange).map_err(|err|
-                    BundleError::BadInventory(format!("Invalid field history: {err}")))?;
-                if let FieldCommand::SetEntry{id,..}=&change { ids.insert(*id); }
-                fields.apply_command(crate::graph::OperationId::Graph(id),&change);
+        use crate::graph::fields::{FieldCommand, FieldStore};
+        let mut fields = FieldStore::from_legacy_lift(&lift);
+        let mut ids: BTreeSet<_> = lift.entries.keys().copied().collect();
+        for (&id, command) in &history.commands {
+            if history.graph_pending.contains(&id) {
+                continue;
+            }
+            for subchange in command
+                .changes
+                .iter()
+                .filter(|change| change.domain == Domain::Fields)
+            {
+                let change = FieldCommand::decode(subchange).map_err(|err| {
+                    BundleError::BadInventory(format!("Invalid field history: {err}"))
+                })?;
+                if let FieldCommand::SetEntry { id, .. } = &change {
+                    ids.insert(*id);
+                }
+                fields.apply_command(crate::graph::OperationId::Graph(id), &change);
             }
         }
-        conflicts.conflicted_fields=ids.into_iter().filter_map(|id|fields.entry(id))
-            .filter(|entry|entry.versions.len()>1).count();
+        conflicts.conflicted_fields = ids
+            .into_iter()
+            .filter_map(|id| fields.entry(id))
+            .filter(|entry| entry.versions.len() > 1)
+            .count();
     }
     Ok((conflicts, unresolved_references))
 }
@@ -836,105 +908,150 @@ fn inspect_history(
 #[cfg(test)]
 thread_local! {static REPLACE_RECORDS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 
-#[cfg(all(test,target_os="linux"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::bounded_store::PagedBrain;
-    use crate::graph::bundle::{ExportOptions,export_replica,export_library_dir,plan_isolated_restore};
-    use crate::graph::publication::{Subchange,Command};
+    use crate::graph::bundle::{
+        ExportOptions, export_library_dir, export_replica, plan_isolated_restore,
+    };
+    use crate::graph::publication::{Command, Subchange};
     use crate::model::Place;
-    use std::os::unix::fs::{symlink,MetadataExt};
+    use std::os::unix::fs::{MetadataExt, symlink};
 
-    fn bundle(dir:&Path)->PathBuf {
-        let bundle=dir.join("bundle");
-        let replica=PagedLoroStore::new(11).unwrap();
-        export_replica(&replica,&bundle,&ExportOptions::default()).unwrap();
+    fn bundle(dir: &Path) -> PathBuf {
+        let bundle = dir.join("bundle");
+        let replica = PagedLoroStore::new(11).unwrap();
+        export_replica(&replica, &bundle, &ExportOptions::default()).unwrap();
         bundle
     }
 
     #[test]
     fn rc36_cr250_091_bundle_components_must_not_be_links() {
-        for relative in [COMPLETE_MARKER,MANIFEST_FILE,MANIFEST_HASH_FILE,crate::graph::bundle::format::AUTHORITY_DIR,crate::graph::bundle::format::RECORDS_FILE] {
-            let dir=tempfile::tempdir().unwrap();
-            let bundle=bundle(dir.path());
-            let path=bundle.join(relative);
-            let outside=dir.path().join("outside");
-            fs::rename(&path,&outside).unwrap();
-            symlink(outside,path).unwrap();
-            assert!(validate_bundle(&bundle).is_err(),"{relative}");
+        for relative in [
+            COMPLETE_MARKER,
+            MANIFEST_FILE,
+            MANIFEST_HASH_FILE,
+            crate::graph::bundle::format::AUTHORITY_DIR,
+            crate::graph::bundle::format::RECORDS_FILE,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = bundle(dir.path());
+            let path = bundle.join(relative);
+            let outside = dir.path().join("outside");
+            fs::rename(&path, &outside).unwrap();
+            symlink(outside, path).unwrap();
+            assert!(validate_bundle(&bundle).is_err(), "{relative}");
         }
     }
 
     #[test]
     fn rc36_cr250_064_and_092_failed_activation_preserves_empty_directory() {
-        for fail_sync in [true,false] {
-            let dir=tempfile::tempdir().unwrap();
-            let source=bundle(dir.path());
-            let target=dir.path().join("dest");
+        for fail_sync in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = bundle(dir.path());
+            let target = dir.path().join("dest");
             fs::create_dir(&target).unwrap();
-            let inode=target.metadata().unwrap().ino();
-            let result=restore_with_io(&source,&target,&RestoreOptions::default(),
-                |_| if fail_sync {Err(io::Error::other("staging sync failed"))}else{Ok(())},
-                |_,_|Err(io::Error::other("rename failed")));
+            let inode = target.metadata().unwrap().ino();
+            let result = restore_with_io(
+                &source,
+                &target,
+                &RestoreOptions::default(),
+                |_| {
+                    if fail_sync {
+                        Err(io::Error::other("staging sync failed"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_, _| Err(io::Error::other("rename failed")),
+            );
             assert!(result.is_err());
-            assert_eq!(target.metadata().unwrap().ino(),inode);
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(),2);
+            assert_eq!(target.metadata().unwrap().ino(), inode);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         }
     }
 
     #[test]
     fn rc36_cr250_093_durability_failure_identifies_activated_copy() {
-        let dir=tempfile::tempdir().unwrap();
-        let target=dir.path().join("dest");
-        let source=bundle(dir.path());
-        let err=restore_with_io(&source,&target,&RestoreOptions::default(),
-            |path| if path==dir.path(){Err(io::Error::other("parent sync failed"))}else{Ok(())},
-            |a,b|fs::rename(a,b)).unwrap_err().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dest");
+        let source = bundle(dir.path());
+        let err = restore_with_io(
+            &source,
+            &target,
+            &RestoreOptions::default(),
+            |path| {
+                if path == dir.path() {
+                    Err(io::Error::other("parent sync failed"))
+                } else {
+                    Ok(())
+                }
+            },
+            |a, b| fs::rename(a, b),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(target.join("device-id").is_file());
-        assert!(err.contains("activated") && err.contains(&target.display().to_string()),"{err}");
+        assert!(
+            err.contains("activated") && err.contains(&target.display().to_string()),
+            "{err}"
+        );
     }
 
     #[test]
     fn rc36_cr250_094_digest_and_parse_share_bytes() {
-        let dir=tempfile::tempdir().unwrap();
-        let source=bundle(dir.path());
-        REPLACE_RECORDS.with(|swap|swap.set(true));
+        let dir = tempfile::tempdir().unwrap();
+        let source = bundle(dir.path());
+        REPLACE_RECORDS.with(|swap| swap.set(true));
         validate_bundle(&source).unwrap();
-        assert!(!REPLACE_RECORDS.with(|swap|swap.get()));
+        assert!(!REPLACE_RECORDS.with(|swap| swap.get()));
         assert!(validate_bundle(&source).is_err());
     }
 
     #[test]
     fn rc36_cr250_095_graph_edge_to_deleted_note_is_dangling() {
-        let dir=tempfile::tempdir().unwrap();
-        let library=dir.path().join("library");
-        let mut brain=PagedBrain::open_library(&library,&dir.path().join("cache")).unwrap();
-        let first=brain.create_note_with_text(Place::default(),"A").unwrap();
-        let second=brain.create_note_with_text(Place::default(),"B").unwrap();
-        brain.add_link(first,second).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let mut brain = PagedBrain::open_library(&library, &dir.path().join("cache")).unwrap();
+        let first = brain.create_note_with_text(Place::default(), "A").unwrap();
+        let second = brain.create_note_with_text(Place::default(), "B").unwrap();
+        brain.add_link(first, second).unwrap();
         brain.delete_everywhere(second).unwrap();
-        let dest=dir.path().join("bundle");
-        export_library_dir(&library,&dest,&ExportOptions::default()).unwrap();
-        assert_eq!(validate_bundle(&dest).unwrap().unresolved_references.dangling_edges,1);
+        let dest = dir.path().join("bundle");
+        export_library_dir(&library, &dest, &ExportOptions::default()).unwrap();
+        assert_eq!(
+            validate_bundle(&dest)
+                .unwrap()
+                .unresolved_references
+                .dangling_edges,
+            1
+        );
     }
 
     #[test]
     fn rc36_maj_b_013_opaque_items_prevents_activation() {
-        let dir=tempfile::tempdir().unwrap();
-        let library=dir.path().join("library");
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
         fs::create_dir(&library).unwrap();
-        let mut disk=Journal::<PagedLoroStore>::open(&library.join("store"),11).unwrap();
-        let (id,dependencies)=disk.graph_history().unwrap().next_graph(11).unwrap();
-        let bad=Command{version:ENVELOPE_VERSION,library:LibraryId(123),id,dependencies,legacy:vec![],
-            changes:vec![Subchange::encode(Domain::Items,1,&"opaque").unwrap()]};
-        disk.append_graph(&bad,&[]).unwrap();
+        let mut disk = Journal::<PagedLoroStore>::open(&library.join("store"), 11).unwrap();
+        let (id, dependencies) = disk.graph_history().unwrap().next_graph(11).unwrap();
+        let bad = Command {
+            version: ENVELOPE_VERSION,
+            library: LibraryId(123),
+            id,
+            dependencies,
+            legacy: vec![],
+            changes: vec![Subchange::encode(Domain::Items, 1, &"opaque").unwrap()],
+        };
+        disk.append_graph(&bad, &[]).unwrap();
         drop(disk);
-        let dest=dir.path().join("bundle");
-        export_library_dir(&library,&dest,&ExportOptions::default()).unwrap();
-        let options=RestoreOptions::default();
-        assert!(plan_isolated_restore(&dest,&options).is_err());
-        let target=dir.path().join("dest");
-        assert!(restore_bundle_isolated(&dest,&target,&options).is_err());
+        let dest = dir.path().join("bundle");
+        export_library_dir(&library, &dest, &ExportOptions::default()).unwrap();
+        let options = RestoreOptions::default();
+        assert!(plan_isolated_restore(&dest, &options).is_err());
+        let target = dir.path().join("dest");
+        assert!(restore_bundle_isolated(&dest, &target, &options).is_err());
         assert!(!target.exists());
     }
 }

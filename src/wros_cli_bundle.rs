@@ -147,11 +147,16 @@ pub fn restore_bundle_with_live(
     live: &Path,
     require_blobs: bool,
 ) -> Result<RestoreReport> {
-    restore_with_cache(bundle,destination,live,require_blobs,tempfile::tempdir)
+    restore_with_cache(bundle, destination, live, require_blobs, tempfile::tempdir)
 }
 
-fn restore_with_cache(bundle: &Path, destination:&Path,live:&Path,require_blobs:bool,
-    cache:impl FnOnce()->std::io::Result<tempfile::TempDir>)->Result<RestoreReport>{
+fn restore_with_cache(
+    bundle: &Path,
+    destination: &Path,
+    live: &Path,
+    require_blobs: bool,
+    cache: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
+) -> Result<RestoreReport> {
     let legacy = live.with_file_name("Brain");
     if path_is_inside(destination, live)? || path_is_inside(destination, &legacy)? {
         bail!("Choose a new folder outside your live Commonplace library");
@@ -228,14 +233,25 @@ fn format_restore_summary(report: &RestoreReport) -> String {
 #[cfg(test)]
 #[test]
 fn rc36_cr254_a01_cache_failure_preserves_activated_library() {
-    let dir=tempfile::tempdir().unwrap();
-    let live=dir.path().join("live");
-    let bundle=dir.path().join("bundle");
-    let new=dir.path().join("new");
-    let mut brain=PagedBrain::open_library(&live,&dir.path().join("cache")).unwrap();
-    brain.create_note_with_text(Default::default(),"Keep these words").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live");
+    let bundle = dir.path().join("bundle");
+    let new = dir.path().join("new");
+    let mut brain = PagedBrain::open_library(&live, &dir.path().join("cache")).unwrap();
+    brain
+        .create_note_with_text(Default::default(), "Keep these words")
+        .unwrap();
     brain.export_wros_bundle(&bundle).unwrap();
-    let error=restore_with_cache(&bundle,&new,&live,false,||Err(std::io::Error::other("cache unavailable"))).unwrap_err().to_string();
+    let error = restore_with_cache(&bundle, &new, &live, false, || {
+        Err(std::io::Error::other("cache unavailable"))
+    })
+    .unwrap_err()
+    .to_string();
     assert!(new.join("device-id").is_file());
-    assert!(error.contains("activated") && error.contains(&new.display().to_string()) && error.contains("verify"),"{error}");
+    assert!(
+        error.contains("activated")
+            && error.contains(&new.display().to_string())
+            && error.contains("verify"),
+        "{error}"
+    );
 }

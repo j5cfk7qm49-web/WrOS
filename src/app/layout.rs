@@ -1752,7 +1752,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("layout.json");
         let legacy = tmp.path().join("legacy.json");
-        let mut state = State { available: true, ..State::default() };
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
         state.use_project_records(tmp.path(), &path, &legacy);
         state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
         state.confirm_record(&path).unwrap();

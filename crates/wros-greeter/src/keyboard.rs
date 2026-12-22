@@ -495,8 +495,11 @@ mod tests {
         keyboard.choose(1);
         preview(&mut keyboard, now);
         let confirm = keyboard.enter(now).unwrap();
-        keyboard.receive(&confirm,
-            Ok(br#"{"status":"committed","layout":"colemak","boot_sync_warning":true}"#), now);
+        keyboard.receive(
+            &confirm,
+            Ok(br#"{"status":"committed","layout":"colemak","boot_sync_warning":true}"#),
+            now,
+        );
         assert!(keyboard.open && keyboard.verified && keyboard.preview.is_none());
         assert!(keyboard.tick(now + Duration::from_secs(20)).is_none());
         assert!(keyboard.notice.contains("unlock") && keyboard.notice.contains("Escape"));

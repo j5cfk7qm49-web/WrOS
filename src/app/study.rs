@@ -62,6 +62,7 @@ struct ConflictReview {
     item: NodeId,
     versions: ConflictVersions,
     options: Vec<ConflictOption>,
+    page_start: usize,
     attached_reviews: usize,
     editor: Editor,
     preferred_cards: Option<Vec<Card>>,
@@ -197,6 +198,7 @@ impl ConflictReview {
             item: conflict.item,
             versions: conflict.versions(),
             options,
+            page_start: 0,
             attached_reviews: conflict.attached_events.len(),
             editor,
             preferred_cards,
@@ -216,7 +218,11 @@ impl ConflictReview {
             out.push_str(&format!(" ({} prior reviews kept)", self.attached_reviews));
         }
         out.push('\n');
-        for (idx, option) in self.options.iter().enumerate() {
+        if self.options.len() > 9 {
+            out.push_str(&format!("\nVersions {}–{} of {} · [ previous · ] next",
+                self.page_start + 1, (self.page_start + 9).min(self.options.len()), self.options.len()));
+        }
+        for (idx, option) in self.options.iter().skip(self.page_start).take(9).enumerate() {
             out.push_str(&format!(
                 "\n{}. [{}] {}",
                 idx + 1,
@@ -580,8 +586,17 @@ impl StudyDesk {
                 return Ok(None);
             }
             match key.code {
+                KeyCode::Char(c @ ('[' | ']')) if conflict.options.len() > 9 => {
+                    if c == '[' {
+                        conflict.page_start = conflict.page_start.saturating_sub(9);
+                    } else if conflict.page_start + 9 < conflict.options.len() {
+                        conflict.page_start += 9;
+                    }
+                    self.scroll = 0;
+                    return Ok(None);
+                }
                 KeyCode::Char(c @ '1'..='9') => {
-                    let idx = (u32::from(c) - u32::from('1')) as usize;
+                    let idx = conflict.page_start + (u32::from(c) - u32::from('1')) as usize;
                     if let Some(option) = conflict.options.get(idx).cloned() {
                         conflict.editor = Editor::from_text(&option.text);
                         conflict.picked_text = option

@@ -1477,8 +1477,12 @@ fn requested_view(app: &App, view: DeskView) -> bool {
     }
 }
 
-fn route_inactive_input(app: &mut App, view: DeskView, event: &WindowEvent,
-    pointer: impl FnOnce(&mut App, &WindowEvent) -> bool) -> bool {
+fn route_inactive_input(
+    app: &mut App,
+    view: DeskView,
+    event: &WindowEvent,
+    pointer: impl FnOnce(&mut App, &WindowEvent) -> bool,
+) -> bool {
     if view == DeskView::Read && matches!(event, WindowEvent::PointerMove { .. }) {
         // The press carries only a cell. Keep the precise entry pixel for PDF hit testing.
         pointer(app, event);
@@ -2166,65 +2170,97 @@ mod tests {
 
     #[test]
     fn rc36_cr249_045_inactive_read_updates_pixel_before_click() {
-        let (_dir,mut app)=paired_app();
-        app.desk_view=DeskView::Write;
-        let window=companion_window();
-        let cell=CellPos { column:4, row:1 };
-        let movement=WindowEvent::PointerMove {window,cell,pixel:(72,16)};
-        let mut pixel=(-1,-1);
-        assert!(!route_inactive_input(&mut app,DeskView::Read,&movement,|_,event| {
-            if let WindowEvent::PointerMove {pixel:next,..}=event {pixel=*next;}
-            false
-        }));
-        assert_eq!(app.desk_view,DeskView::Write);
-        let click=WindowEvent::PointerButton {window,cell,button:PointerButton::Left,pressed:true};
-        assert!(route_inactive_input(&mut app,DeskView::Read,&click,|_,_|panic!("press delivered before activation")));
-        assert_eq!(app.desk_view,DeskView::Read);
-        assert_eq!(pixel,(72,16));
+        let (_dir, mut app) = paired_app();
+        app.desk_view = DeskView::Write;
+        let window = companion_window();
+        let cell = CellPos { column: 4, row: 1 };
+        let movement = WindowEvent::PointerMove {
+            window,
+            cell,
+            pixel: (72, 16),
+        };
+        let mut pixel = (-1, -1);
+        assert!(!route_inactive_input(
+            &mut app,
+            DeskView::Read,
+            &movement,
+            |_, event| {
+                if let WindowEvent::PointerMove { pixel: next, .. } = event {
+                    pixel = *next;
+                }
+                false
+            }
+        ));
+        assert_eq!(app.desk_view, DeskView::Write);
+        let click = WindowEvent::PointerButton {
+            window,
+            cell,
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        assert!(route_inactive_input(
+            &mut app,
+            DeskView::Read,
+            &click,
+            |_, _| panic!("press delivered before activation")
+        ));
+        assert_eq!(app.desk_view, DeskView::Read);
+        assert_eq!(pixel, (72, 16));
     }
 
     #[test]
     fn rc36_cr242_015_closed_book_stays_closed_in_rollback() {
         let (_dir, mut app) = paired_app();
-        let mut desk = Desk {confirmed: app.pair.saved.clone(), ..Desk::default()};
+        let mut desk = Desk {
+            confirmed: app.pair.saved.clone(),
+            ..Desk::default()
+        };
         app.pair.remember_book(Some("a".repeat(64)));
-        desk.remember_arrangement(&mut app,false);
+        desk.remember_arrangement(&mut app, false);
         assert_eq!(desk.confirmed, app.pair.saved);
         app.pair.remember_book(None);
-        desk.remember_arrangement(&mut app,false);
+        desk.remember_arrangement(&mut app, false);
         assert_eq!(desk.confirmed, app.pair.saved);
     }
 
     #[test]
     fn rc36_cr242_013_retry_clears_only_its_own_notice() {
-        for newer in [false,true] {
+        for newer in [false, true] {
             let (dir, mut app) = paired_app();
             let mut desk = Desk::default();
             let records = dir.path().join("profile/desk-layouts");
             std::fs::create_dir_all(records.parent().unwrap()).unwrap();
-            std::fs::write(&records,"").unwrap();
+            std::fs::write(&records, "").unwrap();
             app.pair.remember_book(Some("a".repeat(64)));
-            desk.remember_arrangement(&mut app,false);
+            desk.remember_arrangement(&mut app, false);
             assert!(app.msg.contains("Could not remember this arrangement"));
             assert!(desk.book_retry_at.is_some());
             std::fs::remove_file(records).unwrap();
-            if newer { app.msg = "Draft saved".into(); }
-            desk.remember_arrangement(&mut app,false);
-            assert_eq!(app.msg, if newer {"Draft saved"} else {""});
+            if newer {
+                app.msg = "Draft saved".into();
+            }
+            desk.remember_arrangement(&mut app, false);
+            assert_eq!(app.msg, if newer { "Draft saved" } else { "" });
         }
     }
 
     #[test]
     fn rc36_cr214_050_tab_stays_in_fullscreen_write() {
-        use crate::app::{Focus,Key};
+        use crate::app::{Focus, Key};
         let dir = tempfile::tempdir().unwrap();
         let scene = dir.path().join("manuscript/01-Chapter-One/01-Scene.md");
         std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
-        std::fs::write(scene,"draft").unwrap();
-        let mut app = App::with(Project::load(dir.path()).unwrap(), Setup {
-            music: Default::default(), theme: crate::theme::default_theme(),
-            settings: Default::default(), background:false,
-        }).unwrap();
+        std::fs::write(scene, "draft").unwrap();
+        let mut app = App::with(
+            Project::load(dir.path()).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         app.deck.state.current_mut().outline = true;
         app.desk_view = DeskView::Write;
         app.pair.mode = Mode::Focus;
@@ -2232,12 +2268,12 @@ mod tests {
         app.focus = Focus::Editor;
         assert!(app.open.is_some());
         app.cycle_focus(true);
-        assert_eq!(app.focus,Focus::Editor);
+        assert_eq!(app.focus, Focus::Editor);
         app.on_editor_key(Key::Char('Z'));
         assert!(app.editor.text().contains('Z'));
         app.pair.mode = Mode::Pair;
         app.cycle_focus(false);
-        assert_eq!(app.focus,Focus::Tree);
+        assert_eq!(app.focus, Focus::Tree);
     }
 
     #[test]

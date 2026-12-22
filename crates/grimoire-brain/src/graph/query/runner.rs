@@ -1540,22 +1540,40 @@ mod rc36_r158b_tests {
                       CASE WHEN i=50000 THEN 'alpha' ELSE 'beta' END,
                       CASE WHEN i=50000 THEN '{"Text":"alpha"}' ELSE '{"Text":"beta"}' END, 'live'
                FROM nums;"#,
-        ).unwrap();
-        let saved = crate::graph::query::SavedDefinition::from(crate::schema::SavedQuery::Text("alpha".into()));
+        )
+        .unwrap();
+        let saved = crate::graph::query::SavedDefinition::from(crate::schema::SavedQuery::Text(
+            "alpha".into(),
+        ));
         let checked = crate::graph::query::check_definition(&saved, Limits::default()).unwrap();
         let stamp = ReadStamp {
-            revision: Revision {library:crate::graph::LibraryId(1),frontier:Default::default(),schema:1},
-            status:crate::graph::projection::IndexStatus::Current,
+            revision: Revision {
+                library: crate::graph::LibraryId(1),
+                frontier: Default::default(),
+                schema: 1,
+            },
+            status: crate::graph::projection::IndexStatus::Current,
         };
-        let cancel=CancelHandle::default();
-        let start=Instant::now();
-        let result=run_sqlite_query(&mut conn,&stamp,RunRequest {
-            request_id:RequestId(1),saved:&saved,checked:&checked,config:RunnerConfig::default(),
-            cursor:None,cancel:&cancel,
-        }).unwrap();
-        let RunOutcome::Complete(run)=result else {panic!("query did not finish")};
-        assert_eq!(run.page.page.rows.len(),1);
-        assert!(start.elapsed()<std::time::Duration::from_secs(1));
+        let cancel = CancelHandle::default();
+        let start = Instant::now();
+        let result = run_sqlite_query(
+            &mut conn,
+            &stamp,
+            RunRequest {
+                request_id: RequestId(1),
+                saved: &saved,
+                checked: &checked,
+                config: RunnerConfig::default(),
+                cursor: None,
+                cancel: &cancel,
+            },
+        )
+        .unwrap();
+        let RunOutcome::Complete(run) = result else {
+            panic!("query did not finish")
+        };
+        assert_eq!(run.page.page.rows.len(), 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[cfg(feature = "runtime")]

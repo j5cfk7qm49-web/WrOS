@@ -2,6 +2,8 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
+
 - Restore earlier scenes into this book's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. Older versions do not understand the separate restore sync state.
 
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.

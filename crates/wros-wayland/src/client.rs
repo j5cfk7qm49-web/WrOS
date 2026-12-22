@@ -851,8 +851,15 @@ impl WaylandPresenter {
         self.connection
             .flush()
             .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
-        self.state.before_detach.retain(|event| !matches!(event, WindowEvent::Key { .. } |
-            WindowEvent::PointerMove { .. } | WindowEvent::PointerButton { .. } | WindowEvent::PointerScroll { .. }));
+        self.state.before_detach.retain(|event| {
+            !matches!(
+                event,
+                WindowEvent::Key { .. }
+                    | WindowEvent::PointerMove { .. }
+                    | WindowEvent::PointerButton { .. }
+                    | WindowEvent::PointerScroll { .. }
+            )
+        });
         self.state.table.drain_input();
         Ok(())
     }
@@ -1340,23 +1347,30 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
             state.before_detach.extend(state.table.drain_events());
             state.before_detach.retain(|event| match event {
                 WindowEvent::Key { .. } => keys,
-                WindowEvent::PointerMove { .. } | WindowEvent::PointerButton { .. }
-                    | WindowEvent::PointerScroll { .. } => pointer,
+                WindowEvent::PointerMove { .. }
+                | WindowEvent::PointerButton { .. }
+                | WindowEvent::PointerScroll { .. } => pointer,
                 _ => true,
             });
         }
         if keys {
-            state.keyboard.get_or_insert_with(|| seat.get_keyboard(qh, ()));
+            state
+                .keyboard
+                .get_or_insert_with(|| seat.get_keyboard(qh, ()));
         } else if let Some(old) = state.keyboard.take() {
             state.repeat_info = None;
             state.xkb.forget_keymap();
             if let Some(id) = state.table.keyboard_focus() {
                 state.table.handle_keyboard_leave(id);
             }
-            if old.version() >= 3 { old.release(); }
+            if old.version() >= 3 {
+                old.release();
+            }
         }
         if pointer {
-            state.pointer.get_or_insert_with(|| seat.get_pointer(qh, ()));
+            state
+                .pointer
+                .get_or_insert_with(|| seat.get_pointer(qh, ()));
         } else if let Some(old) = state.pointer.take() {
             if let Some(id) = state.table.pointer_focus() {
                 state.table.handle_pointer_leave(id);
@@ -1364,7 +1378,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
                     slot.pointer_cell = crate::CellPos { column: 0, row: 0 };
                 }
             }
-            if old.version() >= 3 { old.release(); }
+            if old.version() >= 3 {
+                old.release();
+            }
         }
     }
 }
@@ -1378,7 +1394,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if state.keyboard.as_ref() != Some(device) { return; }
+        if state.keyboard.as_ref() != Some(device) {
+            return;
+        }
         match event {
             wl_keyboard::Event::Keymap {
                 format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
@@ -1446,7 +1464,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if state.pointer.as_ref() != Some(device) { return; }
+        if state.pointer.as_ref() != Some(device) {
+            return;
+        }
         match event {
             wl_pointer::Event::Enter {
                 surface,
@@ -1616,27 +1636,42 @@ mod tests {
     }
 
     #[test]
-    fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>> {
+    fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>>
+    {
         use std::io::Read;
-        let (mut p, mut wire) = layer_presenter(&[10,11], false)?;
+        let (mut p, mut wire) = layer_presenter(&[10, 11], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         p.state.wm_base = Some(registry.bind(4, 5, &qh, ()));
         let mut windows = Vec::new();
-        for (name, factor, width) in [(10,1,960),(11,2,961)] {
+        for (name, factor, width) in [(10, 1, 960), (11, 2, 961)] {
             let output = p.state.output_proxies[&name].clone();
-            <ClientState as Dispatch<wl_output::WlOutput, u32>>::event(&mut p.state, &output, wl_output::Event::Scale {factor}, &name, &p.connection, &qh);
-            let size = PixelSize {width, height: width - 420};
+            <ClientState as Dispatch<wl_output::WlOutput, u32>>::event(
+                &mut p.state,
+                &output,
+                wl_output::Event::Scale { factor },
+                &name,
+                &p.connection,
+                &qh,
+            );
+            let size = PixelSize {
+                width,
+                height: width - 420,
+            };
             let id = p.open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
-            p.state.table.handle_configure(id,size);
+            p.state.table.handle_configure(id, size);
             p.state.live.get_mut(&id).unwrap().configured = true;
             assert!(p.present(id)?);
             let slot = p.window(id).unwrap();
             let cells = slot.cell_size;
-            p.state.table.handle_pointer_enter(id, f64::from(width-1), f64::from(size.height-1));
+            p.state.table.handle_pointer_enter(
+                id,
+                f64::from(width - 1),
+                f64::from(size.height - 1),
+            );
             let pos = p.window(id).unwrap().pointer_cell;
             assert_eq!((pos.column + 1, pos.row + 1), (cells.columns, cells.rows));
-            windows.push((id,size));
+            windows.push((id, size));
         }
         assert!(p.outputs().iter().any(|output| output.scale == 2));
         p.state.remove_output(11);
@@ -1645,18 +1680,21 @@ mod tests {
         let mut bytes = Vec::new();
         let err = wire.read_to_end(&mut bytes).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        let words = bytes.chunks_exact(4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())).collect::<Vec<_>>();
+        let words = bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
         for (id, size) in windows {
             let live = &p.state.live[&id];
             let mut scale = 1;
             let mut attached = None;
             let mut at = 0;
             while at < words.len() {
-                let header = words[at+1];
+                let header = words[at + 1];
                 if words[at] == live.surface.id().protocol_id() {
                     match header & 0xffff {
-                        8 => scale = words[at+2],
-                        1 => attached = Some(words[at+2]),
+                        8 => scale = words[at + 2],
+                        1 => attached = Some(words[at + 2]),
                         _ => {}
                     }
                 }
@@ -1678,36 +1716,56 @@ mod tests {
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
         p.state.seat = Some(seat.clone());
-        let id = p.state.table.open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
         let caps = |state: &mut ClientState, value| {
-            <ClientState as Dispatch<wl_seat::WlSeat, ()>>::event(state, &seat, wl_seat::Event::Capabilities {
-                capabilities: WEnum::Value(value)
-            }, &(), &p.connection, &qh);
+            <ClientState as Dispatch<wl_seat::WlSeat, ()>>::event(
+                state,
+                &seat,
+                wl_seat::Event::Capabilities {
+                    capabilities: WEnum::Value(value),
+                },
+                &(),
+                &p.connection,
+                &qh,
+            );
         };
         let k = wl_seat::Capability::Keyboard;
         let m = wl_seat::Capability::Pointer;
-        caps(&mut p.state,k|m);
+        caps(&mut p.state, k | m);
         let old = p.state.keyboard.clone().unwrap();
         let pointer = p.state.pointer.clone().unwrap();
         p.state.table.handle_keyboard_enter(id);
-        p.state.table.handle_pointer_enter(id,30.0,30.0);
-        p.state.repeat_info = Some((20,300));
-        caps(&mut p.state,m);
+        p.state.table.handle_pointer_enter(id, 30.0, 30.0);
+        p.state.repeat_info = Some((20, 300));
+        caps(&mut p.state, m);
         assert!(p.state.keyboard.is_none() && p.state.repeat_info.is_none());
-        assert_eq!(p.state.table.keyboard_focus(),None);
-        assert_eq!(p.state.table.pointer_focus(),Some(id));
-        caps(&mut p.state,k|m);
+        assert_eq!(p.state.table.keyboard_focus(), None);
+        assert_eq!(p.state.table.pointer_focus(), Some(id));
+        caps(&mut p.state, k | m);
         let new = p.state.keyboard.clone().unwrap();
-        assert_ne!(old,new);
-        assert_eq!(p.state.pointer.as_ref(),Some(&pointer));
-        <ClientState as Dispatch<wl_keyboard::WlKeyboard, ()>>::event(&mut p.state,&old,wl_keyboard::Event::RepeatInfo {rate: 10,delay: 100},&(),&p.connection,&qh);
+        assert_ne!(old, new);
+        assert_eq!(p.state.pointer.as_ref(), Some(&pointer));
+        <ClientState as Dispatch<wl_keyboard::WlKeyboard, ()>>::event(
+            &mut p.state,
+            &old,
+            wl_keyboard::Event::RepeatInfo {
+                rate: 10,
+                delay: 100,
+            },
+            &(),
+            &p.connection,
+            &qh,
+        );
         assert!(p.state.repeat_info.is_none());
-        caps(&mut p.state,k);
+        caps(&mut p.state, k);
         assert!(p.state.pointer.is_none());
-        assert_eq!(p.state.table.pointer_focus(),None);
-        caps(&mut p.state,k|m);
-        assert_ne!(p.state.pointer.as_ref(),Some(&pointer));
-        assert_eq!(p.state.keyboard.as_ref(),Some(&new));
+        assert_eq!(p.state.table.pointer_focus(), None);
+        caps(&mut p.state, k | m);
+        assert_ne!(p.state.pointer.as_ref(), Some(&pointer));
+        assert_eq!(p.state.keyboard.as_ref(), Some(&new));
         Ok(())
     }
 

@@ -13,16 +13,30 @@ impl Runner for Fake {
 fn confirm_warns_about_unlock_layout() {
     struct Output(&'static str);
     impl Runner for Output {
-        fn run(&mut self, _: &Invocation) -> Result<String> { Ok(self.0.into()) }
+        fn run(&mut self, _: &Invocation) -> Result<String> {
+            Ok(self.0.into())
+        }
     }
     for (reply, warning) in [
-        (r#"{"status":"committed","layout":"colemak","boot_sync_warning":true}"#,true),
-        (r#"{"status":"committed","layout":"colemak"}"#,false),
+        (
+            r#"{"status":"committed","layout":"colemak","boot_sync_warning":true}"#,
+            true,
+        ),
+        (r#"{"status":"committed","layout":"colemak"}"#, false),
     ] {
-        let mut backend = Linux { runner: Output(reply), sys: "/missing".into(),
-            etc: "/missing".into(), storage: "/missing".into() };
-        let Reply::Message(message) = backend.request(Request::KeyboardConfirm("a".repeat(32))).unwrap() else { panic!() };
-        assert_eq!(message.contains("unlock"),warning);
+        let mut backend = Linux {
+            runner: Output(reply),
+            sys: "/missing".into(),
+            etc: "/missing".into(),
+            storage: "/missing".into(),
+        };
+        let Reply::Message(message) = backend
+            .request(Request::KeyboardConfirm("a".repeat(32)))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(message.contains("unlock"), warning);
     }
 }
 

@@ -103,7 +103,9 @@ impl Form {
                 "Repository (absolute path or drive:Folder)",
                 "Recovery key file",
             ],
-            FormKind::Restore | FormKind::RestoreWithSettings => &["This book or a new folder (absolute path)"],
+            FormKind::Restore | FormKind::RestoreWithSettings => {
+                &["This book or a new folder (absolute path)"]
+            }
             FormKind::RestoreCommonplace => &["New folder (absolute path)"],
             FormKind::ExportKey => &["New recovery key file (absolute path)"],
             FormKind::Google => &["Paste authorization JSON (hidden)"],
@@ -721,9 +723,17 @@ impl App {
             FormKind::NewDrive => "drive:WrOS-Backups".into(),
             FormKind::Restore | FormKind::RestoreWithSettings
                 if self.deck.shell.backup.status.snapshots.iter().any(|s| {
-                    s.id == snapshot && (Path::new(&s._path) == self.project.root
-                        || self.project.root.file_name().is_some_and(|name| name.to_string_lossy() == s.project))
-                }) => self.project.root.to_string_lossy().into_owned(),
+                    s.id == snapshot
+                        && (Path::new(&s._path) == self.project.root
+                            || self
+                                .project
+                                .root
+                                .file_name()
+                                .is_some_and(|name| name.to_string_lossy() == s.project))
+                }) =>
+            {
+                self.project.root.to_string_lossy().into_owned()
+            }
             FormKind::Restore | FormKind::RestoreWithSettings => self
                 .project
                 .root

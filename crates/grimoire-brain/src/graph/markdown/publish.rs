@@ -1649,7 +1649,10 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<InspectedLatest>, Export
         Err(err) => return Err(ExportError::Io(err)),
     };
     if !is_exporter_folder(&target) {
-        return Err(foreign_latest_error(chosen));
+        return Err(ExportError::InvalidDestination(format!(
+            "The folder '{}' may contain an older export. WrOS cannot verify its contents. Choose a new folder.",
+            target.display()
+        )));
     }
     Ok(Some(InspectedLatest {
         name,

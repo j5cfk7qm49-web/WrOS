@@ -373,10 +373,11 @@ impl<R: Runner> Backend for Linux<R> {
         }
         if matches!(request, Request::KeyboardConfirm(_))
             && let Ok(reply) = serde_json::from_str::<serde_json::Value>(&output)
-            && reply["status"] == "committed" && reply["boot_sync_warning"] == true
+            && reply["status"] == "committed"
+            && reply["boot_sync_warning"] == true
         {
             return Ok(Reply::Message(
-                "Sign-in changed. Disk unlock may use the previous layout or QWERTY.".into()
+                "Sign-in changed. Disk unlock may use the previous layout or QWERTY.".into(),
             ));
         }
         if matches!(request, Request::KeyboardPreview(_)) {
