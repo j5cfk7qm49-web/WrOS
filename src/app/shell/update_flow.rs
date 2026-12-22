@@ -48,10 +48,12 @@ pub struct UpdateFlow {
     /// The confirmed review and its folder that the chain stages. Kept apart from `review`,
     /// which leaving the update screens drops, so the writer can look elsewhere meanwhile.
     pub chained: Option<(wros_sys::UpdateReview, String)>,
-    /// When to read the status once after login, for probation and an automatic go-back.
+    /// Next local probation read, independent of manual checks and the update chain.
     pub health_at: Option<std::time::Instant>,
     pub health_checked: bool,
-    /// This run of the app told the system that the new version starts.
+    health_reading: bool,
+    health_retries: u8,
+    /// A dispatched request never authorizes file renames during probation.
     pub ready_reported: bool,
     /// This run of the app said that WrOS went back by itself.
     pub went_back_noticed: bool,
@@ -1061,11 +1063,26 @@ impl App {
         }
         self.deck.request(Request::GoBackToPreviousVersion);
     }
-    /// Once after login, in an installed appliance session: read the update status so a new
+    fn retry_update_health(&mut self) {
+        let flow = &mut self.deck.shell.update_flow;
+        flow.health_reading = false;
+        let delay = Duration::from_secs(5 << flow.health_retries);
+        flow.health_retries = (flow.health_retries + 1).min(4);
+        flow.health_at = Some(std::time::Instant::now() + delay);
+    }
+
+    /// In an installed appliance session, read the update status so a new
     /// version on probation can report that it starts, and an automatic go-back is said.
     pub(crate) fn tick_update_health(&mut self) {
         let flow = &mut self.deck.shell.update_flow;
-        if !self.deck.online_updates || flow.health_checked {
+        if !self.deck.online_updates
+            || flow.health_checked
+            || flow.health_reading
+            || flow.chain.is_some()
+            || self.deck.power_pending
+            || self.deck.preview.is_some()
+            || self.deck.shell.warm_preview.is_some()
+        {
             return;
         }
         let due = *flow
@@ -1074,8 +1091,13 @@ impl App {
         if std::time::Instant::now() < due || self.deck.busy {
             return;
         }
-        flow.health_checked = true;
-        self.refresh_recovery();
+        // Keep the cached status available to the writer while the worker reads.
+        self.deck.request(Request::RecoveryStatus);
+        if self.deck.busy {
+            self.deck.shell.update_flow.health_reading = true;
+        } else {
+            self.retry_update_health();
+        }
     }
     pub(crate) fn on_recovery_for_health(&mut self) {
         let Some(recovery) = &self.deck.shell.recovery else {
@@ -1090,10 +1112,25 @@ impl App {
             );
         }
         let flow = &mut self.deck.shell.update_flow;
-        if probation && !flow.ready_reported && !self.deck.busy {
-            flow.ready_reported = true;
-            self.deck.request(Request::ReportUpdateReady);
+        if !flow.health_reading {
+            return;
         }
+        flow.health_reading = false;
+        if !probation {
+            flow.health_checked = true;
+            return;
+        }
+        if self.deck.online_updates
+            && !self.deck.busy
+            && !self.deck.power_pending
+            && flow.chain.is_none()
+        {
+            self.deck.request(Request::ReportUpdateReady);
+            if self.deck.busy {
+                return;
+            }
+        }
+        self.retry_update_health();
     }
     pub(super) fn update_open_staged(&mut self) {
         self.deck.shell.nav.open(Route::UpdateStaged);
@@ -1306,6 +1343,8 @@ impl App {
     /// Cancel and repair succeeded: show the helper's words, then re-read.
     pub(crate) fn on_update_message(&mut self, request: &Request, message: &str) {
         match request {
+            // Both busy and success arrive as messages. Confirm via a fresh status.
+            Request::ReportUpdateReady => self.retry_update_health(),
             Request::CancelStagedUpdates => {
                 self.deck.shell.update_flow.staged = None;
                 self.deck.shell.update_flow.last_result = Some(message.to_string());
@@ -1330,6 +1369,10 @@ impl App {
     /// the request was an update request and has been handled.
     pub(crate) fn on_update_error(&mut self, request: &Request, error: &str) -> bool {
         match request {
+            Request::ReportUpdateReady => self.retry_update_health(),
+            Request::RecoveryStatus if self.deck.shell.update_flow.health_reading => {
+                self.retry_update_health()
+            }
             Request::AddDeviceFirmware => {
                 let text = format!("Could not finish adding device firmware: {error}");
                 self.deck.shell.update_flow.last_result = Some(text.clone());
@@ -1467,5 +1510,101 @@ impl App {
             _ => return false,
         }
         true
+    }
+}
+
+#[test]
+fn busy_ready_rechecks_probation_until_acknowledged() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use wros_sys::{Backend, Reply, Simulated};
+
+    struct Health {
+        calls: Arc<Mutex<Vec<Request>>>,
+        fail: bool,
+        reads: usize,
+        reports: usize,
+    }
+    impl Backend for Health {
+        fn simulated(&self) -> bool {
+            true
+        }
+        fn request(&mut self, request: Request) -> anyhow::Result<Reply> {
+            self.calls.lock().unwrap().push(request.clone());
+            match request {
+                Request::RecoveryStatus => {
+                    self.reads += 1;
+                    if self.fail && self.reads == 1 {
+                        anyhow::bail!("read failed");
+                    }
+                    let mut recovery = Simulated::laptop().recovery;
+                    recovery.probation = self.reports < 2;
+                    Ok(Reply::Recovery(recovery))
+                }
+                Request::ReportUpdateReady => {
+                    self.reports += 1;
+                    if self.fail && self.reports == 1 {
+                        anyhow::bail!("send failed");
+                    }
+                    Ok(Reply::Message(
+                        if self.reports == 1 { "busy" } else { "ready" }.into(),
+                    ))
+                }
+                _ => anyhow::bail!("unexpected system request"),
+            }
+        }
+    }
+    for fail in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let mut app = App::with(
+            grimoire_core::project::Project::load(dir.path()).unwrap(),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        app.deck.use_test_backend(Box::new(Health {
+            calls: calls.clone(),
+            fail,
+            reads: 0,
+            reports: 0,
+        }));
+        app.deck.online_updates = true;
+        app.deck.shell.update_flow.health_at = Some(Instant::now());
+        app.deck.shell.update_flow.chain = Some(Chain::Staging { restart: true });
+        app.tick_deck();
+        assert!(!app.deck.busy);
+        app.deck.shell.update_flow.chain = None;
+        for step in 0..(3 + usize::from(fail)) {
+            app.deck.shell.update_flow.health_at = Some(Instant::now());
+            app.tick_deck();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.deck.busy {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+                app.tick_deck();
+            }
+            if step < 2 + usize::from(fail) {
+                assert!(!app.names_may_move());
+            }
+            app.tick_deck();
+            assert!(!app.deck.busy);
+        }
+        app.deck.shell.update_flow.health_at = Some(Instant::now());
+        app.tick_deck();
+        assert!(!app.deck.busy);
+        let mut expected = vec![Request::RecoveryStatus];
+        if fail {
+            expected.push(Request::RecoveryStatus);
+        }
+        for _ in 0..2 {
+            expected.extend([Request::ReportUpdateReady, Request::RecoveryStatus]);
+        }
+        assert_eq!(*calls.lock().unwrap(), expected);
     }
 }

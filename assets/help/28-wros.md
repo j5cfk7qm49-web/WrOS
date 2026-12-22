@@ -116,6 +116,8 @@ you can restart offline.
 If the staged update lists missing firmware, those devices may stop working.
 WrOS waits for you to choose whether to restart or cancel. An update that lacks
 firmware this laptop needs early in startup can't be staged.
+After sign-in, WrOS checks locally that a new version has started. If the
+system is busy, WrOS retries in the background. You can keep writing offline.
 Each installed version keeps its own firmware. **Go back to** `<version>` starts
 the previous version with the firmware it had before. If WrOS can't rebuild an
 older version's startup firmware, the boot menu can still use the copy it already
