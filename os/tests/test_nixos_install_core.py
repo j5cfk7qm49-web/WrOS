@@ -258,13 +258,21 @@ class Backend(unittest.TestCase):
 
         seen = []
         backend.run_dialog(Channel(), 'vdb', '0' * 32, core_runner=seen.append,
-                           target_identity=dict(IDENTITY))
+                           target_identity=dict(IDENTITY), layout_runner=lambda _: True)
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0]['target_disk'], 'vdb')
         self.assertEqual(seen[0]['target_identity'], IDENTITY)
 
 
 class Payload(unittest.TestCase):
+    def test_reserved_keys_account_rejected_before_install(self):
+        import io
+        from unittest.mock import patch
+        data = {'target_disk': 'vdb', 'target_identity': IDENTITY, 'username': 'wros-keys',
+                'luks_passphrase': 'x' * 8, 'user_password': 'y' * 8, 'session_nonce': '0' * 32}
+        with patch('sys.argv', ['wros-install-core']), self.assertRaisesRegex(ValueError, 'username'):
+            core.read_credentials_from_stream(io.BytesIO(json.dumps(data).encode()))
+
     def test_the_disk_identity_is_required(self):
         import io
         import json

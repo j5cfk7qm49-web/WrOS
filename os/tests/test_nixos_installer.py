@@ -356,7 +356,7 @@ class Dialog(unittest.TestCase):
         payloads = []
         runner = core_runner or (lambda payload: payloads.append(payload) or {'passed': True})
         backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=runner,
-                           target_identity=dict(IDENTITY), layout_runner=layouts.append)
+                           target_identity=dict(IDENTITY), layout_runner=lambda layout: layouts.append(layout) or True)
         return channel, layouts, payloads
 
     def test_a_bad_hostname_or_username_is_asked_again_before_anything_is_erased(self):
@@ -376,6 +376,19 @@ class Dialog(unittest.TestCase):
         self.assertIsNotNone(core.USERNAME_RE.fullmatch(payloads[0]['username']))
         self.assertEqual(backend.HOSTNAME_RE.pattern, core.HOSTNAME_RE.pattern)
         self.assertEqual(backend.USERNAME_RE.pattern, core.USERNAME_RE.pattern)
+
+    def test_reserved_keys_account_reprompts(self):
+        channel, _, payloads = self.run_dialog({'wros/username': ['wros-keys', 'writer']})
+        questions = [tag for tag, _ in channel.asked]
+        self.assertEqual(questions[:questions.index('wros/user_password')].count('wros/username'), 2)
+        self.assertEqual([p['username'] for p in payloads], ['writer'])
+
+    def test_failed_layout_stops_before_passwords(self):
+        channel = Channel(GOOD)
+        with self.assertRaisesRegex(RuntimeError, 'keyboard layout'):
+            backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=lambda _: self.fail('reached core'),
+                               target_identity=dict(IDENTITY), layout_runner=lambda _: False)
+        self.assertEqual([tag for tag, _ in channel.asked], ['wros/keyboard_layout'])
 
     def test_a_short_password_is_asked_again(self):
         channel, _, payloads = self.run_dialog({'wros/user_password': ['short', 'long-enough']})
@@ -433,7 +446,7 @@ class Dialog(unittest.TestCase):
             backend.show_step(channel, 35, 'Copying WrOS onto the disk')
             return {'passed': True}
         backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=runner,
-                           target_identity=dict(IDENTITY), layout_runner=lambda layout: None)
+                           target_identity=dict(IDENTITY), layout_runner=lambda layout: True)
         self.assertIn('PROGRESS INFO wros/step', channel.sent)
         self.assertIn('PROGRESS SET 35', channel.sent)
         self.assertEqual(channel.defined['wros/step'][0], 'Copying WrOS onto the disk')
@@ -447,7 +460,7 @@ class Dialog(unittest.TestCase):
                 channel = Channel(GOOD)
                 with self.assertRaises(RuntimeError) as raised:
                     backend.run_dialog(channel, 'mmcblk0', '0' * 32, core_runner=fail,
-                                       target_identity=dict(IDENTITY), layout_runner=lambda layout: None)
+                                       target_identity=dict(IDENTITY), layout_runner=lambda layout: True)
                 self.assertNotIn('writer-secret', str(raised.exception))
                 text = marker.read_text()
             self.assertIn('[hidden] was rejected', text)
@@ -470,7 +483,7 @@ class Dialog(unittest.TestCase):
             with mock.patch.object(backend, 'FAILED_OUT', marker):
                 with self.assertRaises(RuntimeError):
                     backend.run_dialog(Gone(GOOD), 'mmcblk0', '0' * 32, core_runner=fail,
-                                       target_identity=dict(IDENTITY), layout_runner=lambda layout: None)
+                                       target_identity=dict(IDENTITY), layout_runner=lambda layout: True)
                 self.assertIn('nixos-install failed', marker.read_text())
 
 

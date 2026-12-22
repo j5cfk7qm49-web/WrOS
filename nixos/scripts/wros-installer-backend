@@ -35,7 +35,7 @@ INSTALLER_CONSOLE = '/dev/tty7'
 # instead of failing after the erase confirmation (#139).
 USERNAME_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}$')
 HOSTNAME_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
-RESERVED_USERNAMES = ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd')
+RESERVED_USERNAMES = ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd', 'wros-keys')
 STEP_PREFIX = 'wros-step '
 REASON_LIMIT = 400
 
@@ -109,8 +109,7 @@ def password_problem(value):
 
 def apply_live_layout(layout, run=subprocess.run):
     """Switch the installer's own keyboard to the chosen layout at once, so the passwords typed
-    next are the ones the unlock screen will expect (#133). Best effort: the install goes on
-    with the old layout if the keymap cannot be loaded."""
+    next are the ones the unlock screen will expect (#133)."""
     path = KEYMAPS_DIR / f'{layout}.map'
     if not path.is_file():
         return False
@@ -175,8 +174,10 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             )
             if ans is None:
                 continue
+            if (ans not in ('qwerty', 'colemak', 'colemak-dh-ansi', 'colemak-dh-iso')
+                    or not (layout_runner or apply_live_layout)(ans)):
+                raise RuntimeError('Could not apply the keyboard layout. Installation stopped before erase.')
             answers['keyboard_layout'] = ans
-            (layout_runner or apply_live_layout)(ans)
             idx += 1
         elif step == 'hostname':
             log_step('asking step hostname')

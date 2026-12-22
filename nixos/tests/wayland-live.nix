@@ -162,12 +162,30 @@ pkgs.testers.runNixOSTest {
             timeout=30,
         )
 
-        # 1. Keyboard layout (qwerty default)
-        wait_installer_step(live, "keyboard-layout", "wayland-installer-01-layout", timeout=45)
-        live.send_key("ret")
+        def wait_visit(step, visit):
+            live.wait_until_succeeds(
+                f"test $(journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step}$' -o cat | wc -l) -ge {visit}",
+                timeout=45,
+            )
+            time.sleep(0.8)
 
-        # 2. Appliance hostname (wros default)
-        wait_installer_step(live, "hostname", "wayland-installer-02-hostname", timeout=60)
+        # Only inspect visible hostname input. Back discards the probe.
+        wait_installer_step(live, "keyboard-layout", "wayland-installer-01-layout", timeout=45)
+        for visit, direction, letter in [(1, "down", "f"), (2, "up", "e")]:
+            with subtest(f"Physical E types {letter} on hostname visit {visit}"):
+                live.send_key(direction)
+                live.send_key("ret")
+                wait_visit("hostname", visit)
+                for _ in range(4):
+                    live.send_key("e")
+                live.wait_for_text(letter * 4, timeout=20)
+                live.send_key("esc")
+                wait_visit("keyboard-layout", visit + 1)
+
+        # Install with Colemak. The unchanged default hostname must still work.
+        live.send_key("down")
+        live.send_key("ret")
+        wait_visit("hostname", 3)
         live.send_key("ret")
 
         # 3. Writer display name (Writer default)
@@ -180,13 +198,15 @@ pkgs.testers.runNixOSTest {
 
         # 5. Writer account password
         wait_installer_step(live, "user-password", "wayland-installer-05-password", timeout=45)
-        live.send_chars("writer-secret-password")
+        for _ in range(11):
+            live.send_key("a")
         time.sleep(0.3)
         live.send_key("ret")
 
         # 6. Disk encryption passphrase
         wait_installer_step(live, "disk-passphrase", "wayland-installer-06-passphrase", timeout=45)
-        live.send_chars("disk-secret-passphrase")
+        for _ in range(12):
+            live.send_key("e")
         time.sleep(0.3)
         live.send_key("ret")
 
@@ -222,8 +242,8 @@ pkgs.testers.runNixOSTest {
         # Verify journal recorded completion and never logged any secret.
         inst_log = live.succeed("journalctl -b --no-pager --grep 'wros-installer-backend:'")
         assert "wros-installer-backend: installation complete" in inst_log, inst_log
-        assert "writer-secret-password" not in inst_log, inst_log
-        assert "disk-secret-passphrase" not in inst_log, inst_log
+        assert "a" * 11 not in inst_log
+        assert "f" * 12 not in inst_log and "e" * 12 not in inst_log
 
         outcome = json.loads(live.succeed("cat /run/wros-installer/outcome.json"))
         assert outcome.get("outcome") == "completed", outcome
@@ -238,6 +258,9 @@ pkgs.testers.runNixOSTest {
         # Verify GPT + encrypted target labels and tty1 Wayland live session resumed.
         live.succeed("blkid -L WROS-ESP")
         live.succeed("blkid -L WROS-LUKS")
+        # Generate the synthetic input inside the guest, with no secret in argv.
+        live.succeed("head -c 12 /dev/zero | tr '\\000' '\\146' | "
+                     "cryptsetup open --test-passphrase --key-file - /dev/disk/by-label/WROS-LUKS")
         live.succeed("pgrep -u wros-live -x sway")
         live.succeed("pgrep -u wros-live -x grimoire")
 
