@@ -190,6 +190,8 @@ Choose **Help › Interactive tutorial…** to see all 50 lessons. Press `d` to 
 
 The writing application runs as the writer. Ctrl+Alt+F2 opens the authenticated maintenance console. The installer applies your chosen keyboard layout before asking for passwords. If it cannot switch, it stops before erasing the disk. Choose a login name other than the reserved `wros-keys`. The NixOS installer creates an encrypted installation and a writer account; root stays locked. Screen locking, guarded suspend, signed generation updates, rollback and phone linking are implemented. VM tests establish their tested behavior, not physical suspend/resume or general hardware qualification.
 
+For rescue from a USB stick, disconnect other encrypted disks first. Going back needs the boot partition on the same disk. If rescue says the disk may remain unlocked, stay with the laptop until it is powered off.
+
 When you install from a WrOS USB stick, WrOS checks the firmware this laptop
 needs before erasing the selected disk, then copies it from the stick.
 That includes supported Wi-Fi, display and sound hardware.

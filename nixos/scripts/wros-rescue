@@ -37,34 +37,76 @@ die() {
 }
 
 release() {
-    local index
-    set +e
+    local index attempt path
     for ((index = ${#mounted[@]} - 1; index >= 0; index--)); do
-        umount "${mounted[index]}" 2>/dev/null || umount -l "${mounted[index]}" 2>/dev/null
+        path=${mounted[index]}
+        for attempt in 1 2 3 4 5; do
+            if umount "$path" 2>/dev/null && ! mountpoint -q "$path"; then
+                unset 'mounted[index]'
+                break
+            fi
+            sleep 0.5
+        done
+        [[ ! -v mounted[index] ]] || return 1
     done
-    mounted=()
-    if [[ $luks_open -eq 1 ]]; then
-        cryptsetup close "$mapping" >/dev/null 2>&1
-        luks_open=0
+    if ((luks_open)); then
+        for attempt in 1 2 3 4 5; do
+            if cryptsetup close "$mapping" >/dev/null 2>&1; then
+                [[ ! -e /dev/mapper/$mapping ]] || return 1
+                luks_open=0
+                return 0
+            fi
+            sleep 0.5
+        done
+        return 1
     fi
-    set -e
+    return 0
 }
 
 on_exit() {
     local status=$?
     trap - EXIT
-    release
+    trap '' INT TERM HUP
+    if ! release; then
+        die 'Cleanup failed. The disk may remain unlocked. Do not leave the laptop unattended.'
+    fi
     exit "$status"
 }
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP
 
-list_luks_partitions() {
-    lsblk -rn -o PATH,FSTYPE,TYPE | awk '$2 == "crypto_LUKS" && $3 == "part" { print $1 }'
+# Defer a signal until a successful acquisition has been recorded for cleanup.
+interrupted=0
+resume_signals() {
+    trap 'exit 130' INT TERM HUP
+    ((interrupted == 0)) || exit 130
 }
 
-push_mount() {
-    mounted+=("$1")
+mount_required() {
+    local path=${!#}
+    [[ ! -L $path ]] || die "refusing linked mount point $path"
+    mkdir -p "$path"
+    mountpoint -q "$path" && die "already mounted at $path"
+    trap 'interrupted=1' INT TERM HUP
+    mount "$@" || die "could not mount $path"
+    mounted+=("$path")
+    resume_signals
+    mountpoint -q "$path" || die "mount missing at $path"
+}
+
+sibling_esp() {
+    local disk rows path kind label fs
+    local -a matches=()
+    disk=$(lsblk -dnro PKNAME -- "$device") || return 1
+    [[ -n $disk && $disk != */* && $disk != *[[:space:]]* ]] || return 1
+    rows=$(lsblk -nrpo PATH,TYPE,LABEL,FSTYPE "/dev/$disk") || return 1
+    while read -r path kind label fs; do
+        if [[ $kind == part && $label == WROS-ESP && $fs == vfat ]]; then
+            matches+=("$path")
+        fi
+    done <<<"$rows"
+    ((${#matches[@]} == 1)) || return 1
+    printf '%s\n' "${matches[0]}"
 }
 
 while (($# > 0)); do
@@ -94,11 +136,14 @@ grep -Eq '(^| )(boot=live|wros\.live=1)( |$)' "$CMDLINE" 2>/dev/null \
 [[ -t 0 && -t 1 ]] || die 'needs an interactive terminal; the disk passphrase is read from it'
 { : </dev/tty; } 2>/dev/null || die 'no controlling terminal for the passphrase prompt'
 
-if [[ -z $device && -b /dev/disk/by-label/WROS-LUKS ]]; then
-    device=$(readlink -f /dev/disk/by-label/WROS-LUKS)
-fi
 if [[ -z $device ]]; then
-    mapfile -t candidates < <(list_luks_partitions)
+    rows=$(lsblk -rn -o PATH,FSTYPE,TYPE) || die 'could not list disks'
+    candidates=()
+    while read -r path fs kind; do
+        if [[ $fs == crypto_LUKS && $kind == part ]]; then
+            candidates+=("$path")
+        fi
+    done <<<"$rows"
     case ${#candidates[@]} in
         0) die 'no LUKS partition found; check the disk is attached' ;;
         1) device=${candidates[0]} ;;
@@ -107,42 +152,41 @@ if [[ -z $device ]]; then
 fi
 
 cryptsetup isLuks "$device" || die "$device is not a LUKS container"
+[[ ! -L $TARGET ]] || die 'refusing linked rescue directory'
 mkdir -p "$TARGET"
+mountpoint -q "$TARGET" && die 'rescue directory already mounted'
 chmod 0700 "$TARGET"
+root_device="/dev/mapper/$mapping"
+[[ ! -e $root_device ]] || die 'the rescue mapping is already in use'
 
 note "Unlocking $device as $mapping. Type the disk passphrase when asked."
+trap 'interrupted=1' INT TERM HUP
 cryptsetup open --type luks --tries 3 "$device" "$mapping" </dev/tty || die 'could not unlock the disk'
 luks_open=1
+resume_signals
 
-root_device="/dev/mapper/$mapping"
-if [[ -b /dev/disk/by-label/WROS-ROOT ]]; then
-    root_device=$(readlink -f /dev/disk/by-label/WROS-ROOT)
-fi
-
-mount -t ext4 -o rw,nodev "$root_device" "$TARGET"
-push_mount "$TARGET"
+mount_required -t ext4 -o rw,nodev "$root_device" "$TARGET"
+findmnt -rn -M "$TARGET" -S "$root_device" >/dev/null || die 'wrong rescue root'
 [[ -f $TARGET/etc/wros/release ]] || die 'mounted root does not contain /etc/wros/release'
 
-if [[ -b /dev/disk/by-label/WROS-ESP ]]; then
-    mkdir -p "$TARGET/boot"
-    mount -t vfat /dev/disk/by-label/WROS-ESP "$TARGET/boot"
-    push_mount "$TARGET/boot"
+if ((do_rollback)); then
+    esp=$(sibling_esp) || die 'rollback needs one WrOS boot partition on the selected disk'
+    mount_required -t vfat "$esp" "$TARGET/boot"
 fi
 
-for pseudo in dev dev/pts proc sys run; do
-    mkdir -p "$TARGET/$pseudo"
-done
-mount --bind /dev "$TARGET/dev" && push_mount "$TARGET/dev"
-mount --bind /dev/pts "$TARGET/dev/pts" && push_mount "$TARGET/dev/pts"
-mount -t proc proc "$TARGET/proc" && push_mount "$TARGET/proc"
-mount -t sysfs sysfs "$TARGET/sys" && push_mount "$TARGET/sys"
-mount -t tmpfs tmpfs "$TARGET/run" && push_mount "$TARGET/run"
+mount_required --bind /dev "$TARGET/dev"
+mount_required --bind /dev/pts "$TARGET/dev/pts"
+mount_required -t proc proc "$TARGET/proc"
+mount_required -t sysfs sysfs "$TARGET/sys"
+mount_required -t tmpfs tmpfs "$TARGET/run"
 # The fresh /run has no current-system: point it at the installed system's profile (as nixos-enter
 # does), so the installed tools below are found inside the chroot.
 ln -s /nix/var/nix/profiles/system "$TARGET/run/current-system"
 
 status=0
 if ((do_rollback == 1)); then
+    [[ $(sibling_esp) == "$esp" ]] && findmnt -rn -M "$TARGET/boot" -S "$esp" >/dev/null \
+        || die 'cannot verify the selected boot partition'
     note 'Rolling back /nix/var/nix/profiles/system to the previous generation...'
     chroot "$TARGET" /run/current-system/sw/bin/env NIX_REMOTE=local /run/current-system/sw/bin/nix-env -p /nix/var/nix/profiles/system --rollback || status=$?
     if ((status == 0)); then
@@ -155,7 +199,12 @@ else
     printf '%s\n' "$output"
 fi
 
-release
+trap 'interrupted=1' INT TERM HUP
+if ! release; then
+    trap - EXIT
+    die 'Cleanup failed. The disk may remain unlocked. Do not leave the laptop unattended.'
+fi
+resume_signals
 sync
 ((status == 0)) || die 'rescue repair failed; the disk is unmounted and locked.'
 note 'Rescue finished; the disk is unmounted and locked. Remove the live media and reboot.'
