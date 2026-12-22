@@ -49,12 +49,23 @@ impl Default for RestoreOptions {
 }
 
 impl RestoreOptions {
-    pub(crate) fn resolve_device_id(&self, exported_from: Option<u64>) -> Result<u64, BundleError> {
+    pub(crate) fn resolve_device_id(
+        &self,
+        exported_from: Option<u64>,
+        writers: &BTreeSet<u64>,
+    ) -> Result<u64, BundleError> {
         match self.device_id {
             Some(0) => Err(BundleError::InvalidDeviceId),
-            Some(id) if Some(id) == exported_from => Err(BundleError::ReusedDeviceId(id)),
+            Some(id) if Some(id) == exported_from || writers.contains(&id) => {
+                Err(BundleError::ReusedDeviceId(id))
+            }
             Some(id) => Ok(id),
-            None => Ok(generate_fresh_device_id(exported_from)),
+            None => loop {
+                let id = generate_fresh_device_id(exported_from);
+                if !writers.contains(&id) {
+                    break Ok(id);
+                }
+            },
         }
     }
 }
@@ -110,7 +121,7 @@ pub struct RestoreReport {
 /// Validate a WrOS bundle completely in read-only mode without touching any
 /// live library or writing to disk.
 pub fn validate_bundle(bundle_dir: &Path) -> Result<InspectionReport, BundleError> {
-    let (inspection, _checkpoint) = validate_bundle_with_checkpoint(bundle_dir)?;
+    let (inspection, _, _) = validate_bundle_with_checkpoint(bundle_dir)?;
     Ok(inspection)
 }
 
@@ -125,7 +136,7 @@ pub fn restore_bundle_isolated(
     options: &RestoreOptions,
 ) -> Result<RestoreReport, BundleError> {
     // 1. Validate the bundle completely before creating or modifying anything.
-    let (inspection, checkpoint) = validate_bundle_with_checkpoint(bundle_dir)?;
+    let (inspection, checkpoint, writers) = validate_bundle_with_checkpoint(bundle_dir)?;
 
     if let Some(unknown) = inspection.unknown_records.first() {
         return Err(BundleError::UnsupportedRecordVersion {
@@ -158,7 +169,8 @@ pub fn restore_bundle_isolated(
     //    can never be overwritten or touched.
     let pre_existing_empty_dir = check_isolated_destination(destination)?;
 
-    let device_id = options.resolve_device_id(inspection.manifest.exported_from_device)?;
+    let device_id =
+        options.resolve_device_id(inspection.manifest.exported_from_device, &writers)?;
 
     let parent = destination.parent().ok_or_else(|| {
         BundleError::Io(io::Error::new(
@@ -332,9 +344,9 @@ fn copy_verified_blob(
     Ok(())
 }
 
-fn validate_bundle_with_checkpoint(
+pub(super) fn validate_bundle_with_checkpoint(
     bundle_dir: &Path,
-) -> Result<(InspectionReport, Checkpoint), BundleError> {
+) -> Result<(InspectionReport, Checkpoint, BTreeSet<u64>), BundleError> {
     if !bundle_dir.is_dir() {
         return Err(BundleError::InterruptedExport(bundle_dir.to_owned()));
     }
@@ -557,6 +569,12 @@ fn validate_bundle_with_checkpoint(
             unsupported_payloads,
         },
         checkpoint,
+        history
+            .legacy
+            .keys()
+            .map(|id| id.device)
+            .chain(history.commands.keys().map(|id| id.device))
+            .collect(),
     ))
 }
 

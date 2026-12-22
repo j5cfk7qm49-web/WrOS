@@ -37,50 +37,28 @@ fn resolve_path(path: &Path) -> Result<PathBuf, BundleError> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    let normalized = normalize_lexical(&absolute);
-
-    // Canonicalize the deepest existing ancestor so symlinks cannot hide an
-    // export or restore destination inside a live library.
-    let mut existing = normalized.as_path();
-    let mut suffix = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        suffix.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        existing = parent;
-    }
-    let mut base = if existing.exists() {
-        existing.canonicalize()?
-    } else {
-        existing.to_path_buf()
-    };
-    for part in suffix.into_iter().rev() {
-        base.push(part);
-    }
-    Ok(base)
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
+    // Follow a link before interpreting a subsequent parent component.
+    // Beyond a missing component there is no link to resolve yet.
     let mut out = PathBuf::new();
-    for component in path.components() {
+    for component in absolute.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !matches!(
-                    out.components().next_back(),
-                    Some(Component::RootDir | Component::Prefix(_))
-                ) {
-                    out.pop();
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                match out.symlink_metadata() {
+                    Ok(info) if info.is_symlink() => out = out.canonicalize()?,
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
                 }
             }
             other => out.push(other.as_os_str()),
         }
     }
-    out
+    Ok(out)
 }
 
 /// Export a WrOS bundle from `library_root` after refusing any existing
@@ -125,6 +103,7 @@ impl PagedBrain {
     /// Authority boundary 1/4: pin the current committed generation of this
     /// library without reading derived SQLite caches.
     pub fn pin_generation(&self) -> Result<PinnedGeneration, BundleError> {
+        self.journal.require_healthy()?;
         if let Some(library_root) = self.library_root.as_deref() {
             pin_store_dir(&library_root.join("store"))
         } else {
@@ -139,14 +118,56 @@ impl PagedBrain {
         since: &CausalFrontier,
         max_bytes: usize,
     ) -> Result<UpdateSlice, BundleError> {
+        self.journal.require_healthy()?;
         enumerate_updates_since(self.journal.replica(), since, max_bytes)
     }
 
     /// Authority boundary 3/4: resolve local SHA-256 media availability for
     /// this library's history.
     pub fn resolve_media_inventory(&self) -> Result<Vec<MediaResolution>, BundleError> {
+        self.journal.require_healthy()?;
         let history = self.journal.replica().graph_history()?;
         let files = self.library_root.as_deref().map(|root| root.join("files"));
         resolve_media_inventory(&history, files.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Place;
+
+    #[cfg(unix)]
+    #[test]
+    fn rc36_cr254_002_parent_is_relative_to_link_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Commonplace");
+        std::fs::create_dir_all(root.join("files")).unwrap();
+        let link = dir.path().join("alias");
+        std::os::unix::fs::symlink(root.join("files"), &link).unwrap();
+        assert!(path_is_inside(&link.join("../export"), &root).unwrap());
+        assert!(!path_is_inside(&link.join("../../outside"), &root).unwrap());
+    }
+
+    #[test]
+    fn rc36_cr254_003_failed_import_cannot_publish_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = PagedBrain::open(&dir.path().join("source"), 1).unwrap();
+        source
+            .create_note_with_text(Place::default(), "unsaved")
+            .unwrap();
+        let snapshot = source.pin_generation().unwrap().checkpoint.snapshot;
+        let target = dir.path().join("target");
+        let mut brain = PagedBrain::open(&target, 2).unwrap();
+        std::fs::create_dir(target.join("journal/00000000000000000001.update")).unwrap();
+        assert!(brain.import(&snapshot).is_err());
+        assert!(brain.project().is_err());
+        assert!(brain.pin_generation().is_err());
+        assert!(
+            brain
+                .enumerate_updates_since(&CausalFrontier::default(), 4096)
+                .is_err()
+        );
+        assert!(brain.resolve_media_inventory().is_err());
     }
 }

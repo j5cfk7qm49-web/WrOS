@@ -29,7 +29,7 @@ use crate::graph::bundle::format::{
     sha256_hex,
 };
 use crate::graph::bundle::restore::{
-    ConflictSummary, RestoreOptions, UnresolvedSummary, validate_bundle,
+    ConflictSummary, RestoreOptions, UnresolvedSummary, validate_bundle_with_checkpoint,
 };
 use crate::graph::fields::{EntryId, FieldCommand, Value};
 use crate::graph::projection::rebuild::supported_payload_version;
@@ -217,7 +217,9 @@ pub(crate) fn pin_loaded_store(loaded: &ReadOnlyStore) -> Result<PinnedGeneratio
 pub struct UpdateSlice {
     pub library_id: Option<LibraryId>,
     pub from_frontier: CausalFrontier,
+    /// Resume from this boundary, even when the sender has more to send.
     pub to_frontier: CausalFrontier,
+    pub sender_head: CausalFrontier,
     pub edits: Vec<Edit>,
     pub commands: Vec<Command>,
     pub truncated: bool,
@@ -235,29 +237,26 @@ pub fn enumerate_updates_since(
 ) -> Result<UpdateSlice, BundleError> {
     let history = replica.graph_history()?;
     let replica_has_pending = replica.has_pending()?;
-    let to_frontier = CausalFrontier::from_history(&history, replica_has_pending);
+    let sender_head = CausalFrontier::from_history(&history, replica_has_pending);
 
     let (covered_legacy, covered_graph) = causal_closure(&history, &since.tips);
 
     let mut edits = Vec::new();
     let mut commands = Vec::new();
-    let mut used_bytes = 0usize;
+    // The receipt covers the JSON pair [edits,commands], including commas.
+    let mut used_bytes = b"[[],[]]".len();
     let mut truncated = false;
 
     for (id, edit) in &history.legacy {
         if covered_legacy.contains(id) {
             continue;
         }
-        let encoded = serde_json::to_vec(edit)?;
-        if used_bytes + encoded.len() > max_bytes && (!edits.is_empty() || !commands.is_empty()) {
+        let size = serde_json::to_vec(edit)?.len() + usize::from(!edits.is_empty());
+        if size > max_bytes.saturating_sub(used_bytes) {
             truncated = true;
             break;
         }
-        if encoded.len() > max_bytes && max_bytes > 0 {
-            truncated = true;
-            break;
-        }
-        used_bytes += encoded.len();
+        used_bytes += size;
         edits.push(edit.clone());
     }
 
@@ -266,22 +265,40 @@ pub fn enumerate_updates_since(
             if covered_graph.contains(id) {
                 continue;
             }
-            let encoded = serde_json::to_vec(command)?;
-            if used_bytes + encoded.len() > max_bytes && (!edits.is_empty() || !commands.is_empty())
-            {
+            let size = serde_json::to_vec(command)?.len() + usize::from(!commands.is_empty());
+            if size > max_bytes.saturating_sub(used_bytes) {
                 truncated = true;
                 break;
             }
-            if encoded.len() > max_bytes && max_bytes > 0 {
-                truncated = true;
-                break;
-            }
-            used_bytes += encoded.len();
+            used_bytes += size;
             commands.push(command.clone());
         }
     }
 
-    let hash_payload = serde_json::to_vec(&(&edits, &commands))?;
+    let to_frontier = if edits.is_empty() && commands.is_empty() {
+        since.clone()
+    } else {
+        let mut legacy: BTreeMap<_, _> = history
+            .legacy
+            .into_iter()
+            .filter(|(id, _)| covered_legacy.contains(id) || since.legacy_pending.contains(id))
+            .collect();
+        let mut graph: BTreeMap<_, _> = history
+            .commands
+            .into_iter()
+            .filter(|(id, _)| covered_graph.contains(id) || since.graph_pending.contains(id))
+            .collect();
+        legacy.extend(edits.iter().map(|e| (e.id, e.clone())));
+        graph.extend(commands.iter().map(|c| (c.id, c.clone())));
+        CausalFrontier::from_history(&History::new(legacy, graph)?, false)
+    };
+    // A budget below seven bytes cannot carry even the empty JSON pair.
+    // Return a zero-byte no-transfer result instead of a usable receipt.
+    let hash_payload = if used_bytes > max_bytes {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&(&edits, &commands))?
+    };
     let sha256 = sha256_hex(&hash_payload);
 
     Ok(UpdateSlice {
@@ -291,10 +308,9 @@ pub fn enumerate_updates_since(
         edits,
         commands,
         truncated,
-        has_pending: replica_has_pending
-            || !history.legacy_pending.is_empty()
-            || !history.graph_pending.is_empty(),
-        serialized_bytes: used_bytes,
+        has_pending: sender_head.has_pending,
+        sender_head,
+        serialized_bytes: hash_payload.len(),
         sha256,
     })
 }
@@ -530,7 +546,23 @@ fn classify_checkpoint_import(
 
     let edits: Vec<Edit> = remote_history.legacy.values().cloned().collect();
     let commands: Vec<Command> = remote_history.commands.values().cloned().collect();
-    classify_operations_inner(local_history, receipt_sha256, true, &edits, &commands)
+    let mut result =
+        classify_operations_inner(local_history, receipt_sha256, true, &edits, &commands);
+    if checkpoint.pending.is_some()
+        && matches!(
+            result.outcome,
+            ImportOutcome::AlreadyPresent | ImportOutcome::Applied
+        )
+    {
+        // Loro has parked bytes whose missing dependencies are not graph IDs.
+        result.outcome = ImportOutcome::WaitingForDependencies {
+            missing_legacy: BTreeSet::new(),
+            missing_graph: BTreeSet::new(),
+        };
+        result.applied_frontier = None;
+        result.next_revision = None;
+    }
+    result
 }
 
 fn classify_operations_import(
@@ -1275,8 +1307,9 @@ pub fn plan_isolated_restore(
     bundle_dir: &Path,
     options: &RestoreOptions,
 ) -> Result<IsolatedRestorePlan, BundleError> {
-    let inspection = validate_bundle(bundle_dir)?;
-    let fresh_device_id = options.resolve_device_id(inspection.manifest.exported_from_device)?;
+    let (inspection, _, writers) = validate_bundle_with_checkpoint(bundle_dir)?;
+    let fresh_device_id =
+        options.resolve_device_id(inspection.manifest.exported_from_device, &writers)?;
     let mut blockers = Vec::new();
     if !inspection.unknown_records.is_empty() {
         blockers.push(format!(
@@ -1307,4 +1340,120 @@ pub fn plan_isolated_restore(
         can_activate: blockers.is_empty(),
         blockers,
     })
+}
+
+#[cfg(test)]
+mod rc36_input {
+    use super::*;
+    use crate::graph::bundle::{ExportOptions, export_replica, restore_bundle_isolated};
+    use crate::model::Place;
+
+    fn note(clock: u64) -> Edit {
+        let id = OpId { clock, device: 11 };
+        Edit {
+            id,
+            dependencies: if clock == 1 {
+                BTreeSet::new()
+            } else {
+                [OpId {
+                    clock: clock - 1,
+                    ..id
+                }]
+                .into()
+            },
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: format!("Note {clock}"),
+                tag: None,
+            },
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_083_framing_and_084_resume() {
+        let mut store = PagedLoroStore::new(11).unwrap();
+        store.append(note(1)).unwrap();
+        store.append(note(2)).unwrap();
+        let since = CausalFrontier::default();
+        let bytes = serde_json::to_vec(&(vec![note(1)], Vec::<Command>::new())).unwrap();
+        for limit in [0, 1, bytes.len() - 1] {
+            let slice = enumerate_updates_since(&store, &since, limit).unwrap();
+            assert!(slice.truncated && slice.edits.is_empty());
+            assert!(slice.serialized_bytes <= limit);
+            assert_eq!(slice.to_frontier, since);
+        }
+        let slice = enumerate_updates_since(&store, &since, bytes.len()).unwrap();
+        assert_eq!(slice.edits, [note(1)]);
+        assert_eq!(slice.serialized_bytes, bytes.len());
+        assert_eq!(slice.sha256, sha256_hex(&bytes));
+        assert_eq!(slice.to_frontier.legacy_edit_count, 1);
+        assert_eq!(slice.sender_head.legacy_edit_count, 2);
+        let tail = enumerate_updates_since(&store, &slice.to_frontier, 4096).unwrap();
+        assert_eq!(tail.edits, [note(2)]);
+        assert!(!tail.truncated);
+        assert_eq!(tail.to_frontier, pin_replica(&store).unwrap().frontier);
+    }
+
+    #[test]
+    fn rc36_cr250_085_parked_update_needs_dependencies() {
+        let mut sender = PagedLoroStore::new(11).unwrap();
+        let base = sender.append(note(1)).unwrap();
+        sender.append(note(2)).unwrap();
+        let parked = sender.append(note(3)).unwrap();
+        let mut local = PagedLoroStore::new(12).unwrap();
+        local.import(&base).unwrap();
+        let mut remote = PagedLoroStore::new(13).unwrap();
+        remote.import(&base).unwrap();
+        remote.import(&parked).unwrap();
+        let checkpoint = remote.checkpoint().unwrap();
+        assert!(checkpoint.pending.is_some());
+        let result = validate_and_classify_import(
+            &local,
+            &ImportCandidate::Checkpoint {
+                receipt_sha256: checkpoint_receipt_sha256(&checkpoint),
+                checkpoint,
+            },
+        );
+        assert!(matches!(
+            result.outcome,
+            ImportOutcome::WaitingForDependencies { .. }
+        ));
+        assert!(result.applied_frontier.is_none());
+    }
+
+    #[test]
+    fn rc36_cr250_086_restore_rejects_historical_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("bundle");
+        let target = dir.path().join("restore");
+        let mut store = PagedLoroStore::new(11).unwrap();
+        store.append(note(1)).unwrap();
+        export_replica(
+            &store,
+            &bundle,
+            &ExportOptions {
+                source_device: Some(12),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let options = RestoreOptions {
+            device_id: Some(11),
+            ..Default::default()
+        };
+        assert!(matches!(
+            plan_isolated_restore(&bundle, &options),
+            Err(BundleError::ReusedDeviceId(11))
+        ));
+        assert!(matches!(
+            restore_bundle_isolated(&bundle, &target, &options),
+            Err(BundleError::ReusedDeviceId(11))
+        ));
+        assert!(!target.exists());
+        assert!(
+            plan_isolated_restore(&bundle, &RestoreOptions::default())
+                .unwrap()
+                .can_activate
+        );
+    }
 }
