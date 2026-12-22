@@ -13,6 +13,7 @@
 import argparse
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -101,7 +102,8 @@ def check_bundle(tar, outdir, version, *, keyring=KEYRING, pin=PIN):
         # the runner has no Nix store at all. Stand in for it, as tools/build-nixos-update-bundle.py does.
         store = Path(trust) / 'store'
         store.mkdir()
-        manifest = json.loads((outdir / engine.CLOSURE_MANIFEST_NAME).read_bytes())
+        manifest_raw = (outdir / engine.CLOSURE_MANIFEST_NAME).read_bytes()
+        manifest = json.loads(manifest_raw)
         baseline = manifest.get('baseline') if isinstance(manifest, dict) else None
         if isinstance(baseline, str) and engine.STORE_PATH_RE.fullmatch(baseline):
             (store / Path(baseline).name).mkdir()
@@ -111,6 +113,16 @@ def check_bundle(tar, outdir, version, *, keyring=KEYRING, pin=PIN):
             package_keyring=Path('/nonexistent'), store_dir=store, allow_upstream_missing=True)
     if verified['version'] != version:
         raise ValueError(f'bundle publishes wros {verified["version"]}, not {version}')
+    # A laptop only downloads its own drivers. The channel must serve them all.
+    if hashlib.sha256(manifest_raw).hexdigest() != verified['packages'][0]['sha256']:
+        raise ValueError('closure manifest changed during verification')
+    closure = engine.parse_closure_manifest(manifest_raw)
+    prefix = engine.firmware_prefix(closure)
+    for package in closure['firmware'].values():
+        for item in package['files']:
+            relative = prefix + item['path']
+            if not (outdir / relative).is_file():
+                raise ValueError(f'bundle lacks firmware file: {relative}')
     # The engine checks each file against the signed manifest, not that every package's archive
     # is there: rc15 first went out with sudo.pam's archive missing, and the update failed when
     # the laptop restarted to install it.
