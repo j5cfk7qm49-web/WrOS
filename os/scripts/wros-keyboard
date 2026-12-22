@@ -128,12 +128,27 @@ class KeyboardManager:
 
     def sync_boot(self, record):
         if self.boot_sync is None:
-            return
+            return True
+        volume = self.boot_sync.parent
+        path = self.boot_sync / "keyboard.json"
         try:
-            if not self.boot_sync.is_symlink():
-                atomic_json(self.boot_sync / "keyboard.json", record)
-        except OSError:
-            pass
+            if (volume.is_symlink() or not volume.is_mount()
+                    or self.boot_sync.is_symlink() or path.is_symlink()):
+                return False
+            try:
+                atomic_json(path, record)
+            except OSError:
+                # FAT can refuse chmod after a successful rename. Verify
+                # what the unlock prompt will actually read.
+                pass
+            if (not volume.is_mount() or self.boot_sync.is_symlink()
+                    or path.is_symlink() or not path.is_file()):
+                return False
+            with path.open("rb") as source:
+                data = source.read(8193)
+            return len(data) <= 8192 and json.loads(data) == record
+        except (OSError, ValueError, RecursionError):
+            return False
 
     def saved(self):
         if not self.config.exists():
@@ -291,14 +306,17 @@ class KeyboardManager:
         committed = {"layout": p["layout"], "generation": p["token"], "version": 1}
         atomic_json(self.config, committed)
         self._try_write_sway_config(p["layout"])
-        self.sync_boot(committed)
+        boot_synced = self.sync_boot(committed)
         self.pending.unlink()
         # A failed cancellation cannot change the committed state.
         try:
             self.timer("stop")
         except Exception:
             pass
-        return {"status": "committed", "layout": p["layout"]}
+        reply = {"status": "committed", "layout": p["layout"]}
+        if not boot_synced:
+            reply["boot_sync_warning"] = True
+        return reply
 
 
 def main():
