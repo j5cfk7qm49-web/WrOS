@@ -57,4 +57,6 @@ Settings are remembered in `~/.config/grimoire/`, and the manuscript's look and 
 
 Press `f` in *Tools › Progress › Edits…* to change whether footnotes count toward the project total and today's words in the lower bar and on the Progress page. See *Recorded edits, goals and daily challenges*.
 
+In the recovery menu, restoring from Google Drive asks before starting the network. If you decline or the network cannot start, WrOS leaves your project alone. Local restores need no network.
+
 On an installed laptop, open **Settings › Updates and recovery › Updates** and choose **Firmware for a new device** after plugging in a device that needs firmware. WrOS can get matching firmware from the update site or, when offline, from a WrOS USB stick. Let an update's backup and staging finish, then install or cancel the staged update before adding device firmware. See *WrOS*.
