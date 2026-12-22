@@ -10,6 +10,8 @@
 
 - WrOS warns you when it saves a keyboard layout for sign-in but cannot verify that disk unlock will use it.
 
+- Backup retries protect the last verified copy, and large verified Commonplace backups restore at the record limit. Library Drop checks Drive copies before filing them, restarts changed listings and reports when to reconnect.
+
 - Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.
 
 - Captured quotes stay out of Study after Outline edits. Saving an EPUB capture again restores a missing Library link. WrOS asks you to choose again if a card's position or saved version has changed.

@@ -38,6 +38,11 @@ list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
 
+A queued backup that passes its restore check on retry is kept as the latest
+verified copy. In Library, **Review drops…** returns to the first page if the
+Drive inbox changes between pages. WrOS needs a Drive checksum to check each
+file. If one is missing, wait for the upload to finish and refresh.
+
 ## Projects on Google Drive
 
 Open Settings › Backups and accounts › Google Drive › Your Drive files.

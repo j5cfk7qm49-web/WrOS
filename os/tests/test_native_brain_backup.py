@@ -85,6 +85,28 @@ class BrainBackup(unittest.TestCase):
         self.assertFalse((target / "store/journal/00000000000000000002.update").exists())
         self.assertTrue((self.journal / "00000000000000000002.update").exists())
 
+    def test_verified_brain_at_record_limit_restores(self):
+        self.service.configure(str(self.root / "encrypted"))
+        checked(self.journal / "00000000000000000002.update", b"two")
+        with patch.object(backend, "MAX_FILES", 4), patch.object(Path, "home", return_value=self.root):
+            for count in (2, 3):
+                if count == 3:
+                    (self.library / "files" / self.media).unlink()
+                    checked(self.journal / "00000000000000000003.update", b"three")
+                result = self.service.backup_brain(str(self.library), revision=str(count) * 64)
+                target = self.root / f"restore-{count}"
+                snapshot = self.service.latest()[str(self.library)]["id"]
+                self.assertTrue(result["brain_snapshots"])
+                self.service.restore(snapshot, str(target))
+                self.assertNotEqual((target / "device-id").read_text().strip(), "10")
+                for source in [*self.journal.iterdir(), *(self.library / "files").iterdir()]:
+                    self.assertEqual((target / source.relative_to(self.library)).read_bytes(), source.read_bytes())
+                with self.assertRaises(ValueError):
+                    backend.inventory(target)
+            checked(self.journal / "00000000000000000004.update", b"four")
+            with self.assertRaises(ValueError):
+                backend.brain_inventory(self.library)
+
     def test_pinning_hardlinks_committed_records_and_refuses_corruption(self):
         stage = self.root / "pinned"
         stage.mkdir()

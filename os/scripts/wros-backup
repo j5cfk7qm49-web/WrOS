@@ -416,14 +416,14 @@ def publish_directory(source, target):
         os.close(fd)
 
 
-def inventory(root, copy_to=None):
+def inventory(root, copy_to=None, *, brain=False):
     files, directories, total = {}, [], 0
     def visit(directory, prefix='', depth=0):
         nonlocal total
         require(depth <= 64, 'Project nesting exceeds the supported backup depth.')
         for name in sorted(os.listdir(directory)):
             relative = prefix + name
-            require(len(files) + len(directories) < MAX_FILES, 'Project exceeds 100,000 backup entries.')
+            require(len(files) + len(directories) < MAX_FILES + (2 if brain else 0), 'Project exceeds 100,000 backup entries.')
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             require(not stat.S_ISLNK(info.st_mode), 'Project contains a symbolic link; resolve it before backup. No partial backup is verified.')
             if stat.S_ISDIR(info.st_mode):
@@ -836,7 +836,7 @@ class Service:
                         and entry.get('kind', TAG) == kind),
                       key=lambda item: item['time'], reverse=True)
 
-    def restore_into(self, snapshot, target, phase='Checking the snapshot by restoring it'):
+    def restore_into(self, snapshot, target, phase='Checking the snapshot by restoring it', *, brain=False):
         self.restic(['restore', snapshot['id'] + ':' + snapshot['path'], '--target', str(target), '--verify', '--overwrite', 'never'],
                     phase=phase)
         manifest = target/MANIFEST
@@ -855,7 +855,7 @@ class Service:
             require(inventory(profile) == expected['profile'],
                     'The settings saved with this backup differ; restore is not verified.')
         progress('Comparing every restored file')
-        actual = inventory(target)
+        actual = inventory(target, brain=brain)
         require(actual == expected['inventory'], 'Restored file names, bytes or SHA-256 hashes differ; restore is not verified.')
         return actual, profile
 
@@ -1027,6 +1027,7 @@ class Service:
                         if inventory_digest(actual) == digest:
                             self.current['verified'][candidate['id']] = now()
                             self.save()
+                            self.record_latest(root, candidate)
                             self.dequeue_project(root)
                             recovered = True
                             break
@@ -1310,7 +1311,7 @@ class Service:
         profile = None
         try:
             try:
-                actual, profile = self.restore_into(snapshot, stage, phase="Restoring the snapshot")
+                actual, profile = self.restore_into(snapshot, stage, phase="Restoring the snapshot", brain=brain)
                 if brain:
                     require(profile is None and brain_inventory(stage) == actual, 'Invalid Commonplace backup layout.')
                     device = secrets.randbelow((1 << 64) - 2) + 1
@@ -1940,6 +1941,8 @@ class Service:
             elif raw_size > library_media_max_bytes(kind):
                 limit_mib = library_media_max_bytes(kind) // (1024**2)
                 status, reason = 'oversized', f'File exceeds the {limit_mib} MiB limit.'
+            elif not md5:
+                status, reason = 'unreadable', 'No Drive checksum. Refresh when the upload finishes.'
             else:
                 status, reason = 'ready', ''
             entries.append({
@@ -1955,6 +1958,19 @@ class Service:
             })
         entries.sort(key=lambda e: (e['name'].casefold(), e['id'], e['modified'], e['size']))
         total = len(entries)
+        # The next request runs in a new process. An offset only makes sense
+        # against the same sorted inbox, including files removed since page one.
+        stamp = self.state / 'library-drop.sha256'
+        digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).digest()
+        if offset:
+            try:
+                with private_file(stamp).open('rb') as stream:
+                    if stream.read(len(digest) + 1) != digest:
+                        offset = 0
+            except FileNotFoundError:
+                offset = 0
+        if not offset:
+            atomic_private(stamp, digest)
         page = entries[offset:offset + limit]
         return {
             'folder': 'drive:' + LIBRARY_DROP_FOLDER,
@@ -2022,9 +2038,8 @@ class Service:
             raise ValueError(changed)
         if expected_modified and modified != expected_modified:
             raise ValueError(changed)
-        if expected_md5 and digest and digest != expected_md5.lower():
-            raise ValueError(changed)
-        if expected_md5 and not digest:
+        require(digest, 'No Drive checksum. Refresh when the upload finishes.')
+        if expected_md5 and digest != expected_md5.lower():
             raise ValueError(changed)
         target = safe_new_path(destination)
         require(target.parent.parent == self.state.resolve()
@@ -2066,12 +2081,14 @@ class Service:
             if status != 0:
                 errors.seek(0)
                 self._record_google_failure(rclone_failure_kind(errors.read(65536).decode('utf-8', errors='replace')))
-            require(received == size and (not digest or hashed_md5.hexdigest() == digest),
+            require(received == size and hashed_md5.hexdigest() == digest,
                     'This Drive file changed while it was being downloaded. Refresh and review it again.')
             # Post-transfer source check: confirm the remote entry did not change or vanish mid-copy.
             try:
                 after = self._find_unique_drive_file(folder, name)
             except ValueError as err:
+                if self.google_meta and self.google_meta['state'] == 'reauthorization-required':
+                    raise
                 raise ValueError('This Drive file changed while it was being downloaded. Refresh and review it again.') from err
             after_id = str(after.get('ID') or '')[:128]
             after_size = after.get('Size')
@@ -2082,6 +2099,9 @@ class Service:
                     'This Drive file changed while it was being downloaded. Refresh and review it again.')
             staging.flush()
             os.fsync(staging.fileno())
+            if self.google_meta and self.google_meta['state'] == 'offline':
+                self.google_meta.update(state='connected', verified_at=now(), last_error='')
+                self.save_account()
             os.link(staging.name, target)
         return {
             'size': received,

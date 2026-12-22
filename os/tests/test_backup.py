@@ -800,6 +800,27 @@ class EncryptedBackup(unittest.TestCase):
             module.Service(self.service.state)
         self.assertEqual(self.service.queue_path.read_bytes(), future_queue)
 
+    def test_recovered_auto_is_protected_from_unverified_successor(self):
+        self.initialize()
+        with mock.patch.object(self.service, 'restore_into', side_effect=InterruptedError()), self.assertRaises(InterruptedError):
+            self.service.backup(str(self.project), automatic=True)
+        candidate = self.service.snapshots()[0]['id']
+        with mock.patch.object(self.service, 'record_latest', side_effect=OSError()), self.assertRaises(ValueError):
+            self.service.run_queue()
+        pending = module.Service(self.service.state)
+        self.assertEqual(len(pending.queue), 1)
+        pending.run_queue()
+        reopened = module.Service(self.service.state)
+        self.assertEqual(reopened.latest()[str(self.project.resolve())]['id'], candidate)
+        self.assertEqual([s['id'] for s in reopened.snapshots()], [candidate])
+        rows = [{'id': candidate, 'time': '2026-12-01T10:00:00Z', 'paths': ['/book'], 'tags': ['auto']},
+                {'id': 'a' * 64, 'time': '2026-12-01T11:00:00Z', 'paths': ['/book'], 'tags': ['auto']}]
+        when = module.datetime(2026, 12, 9, tzinfo=module.timezone.utc)
+        self.assertIn(candidate, module.retention_forget(rows, when))
+        with mock.patch.object(reopened, 'restic', return_value=json.dumps(rows)) as restic:
+            self.assertNotIn(candidate, reopened.prune(now=when))
+            self.assertFalse(any(candidate in call.args[0] for call in restic.call_args_list))
+
     def test_real_interrupted_upload_is_reverified_without_duplicate_snapshot(self):
         self.initialize()
         with mock.patch.object(self.service, 'restore_into', side_effect=InterruptedError('fixture interruption')):
