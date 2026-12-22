@@ -84,8 +84,9 @@ answer, write `front ::` and put each answer line in a child note.
   when you quit (or closes cleanly if left blank).
   Pasting into a card draft turns line breaks and tabs into spaces and
   drops control characters.
-- Quotes captured from a PDF never turn into accidental cards, even if the
-  quoted text contains `::`, `:::` or `{{...}}`.
+- PDF and EPUB captures stay out of Study when you edit the note and keep
+  its source record. Saving a correction also clears cards made from the
+  quote by older versions. Use **Make card…** to study it separately.
 - Open **Study** (`Super+4`) to review due cards. Press `Enter` or `Space` to
   reveal the answer, `0` to `5` to grade it, `F` to filter by a `#tag` or saved
   search, `↑` and `↓` to scroll, `R` to refresh, and `Esc` for the menu.

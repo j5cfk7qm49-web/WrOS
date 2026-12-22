@@ -70,7 +70,7 @@ pub use crate::sqlite_ledger::SqliteLedger;
 
 const LIVE_DB: &str = "live.sqlite";
 const DEVICE_FILE: &str = "device-id";
-const LIVE_VIEW: &[u8] = b"paged-outline-v8\0";
+const LIVE_VIEW: &[u8] = b"paged-outline-v9\0";
 const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
 pub struct PagedBrain {
@@ -82,6 +82,7 @@ pub struct PagedBrain {
     readable: Option<ReadableWorker>,
     readable_started: bool,
     graph: Option<placements::GraphCache>,
+    study_cache: Option<(crate::graph::projection::Revision, crate::graph::study::StudyState)>,
     #[cfg(target_os = "linux")]
     epub_history: Option<(String, std::collections::HashSet<String>)>,
     #[cfg(feature = "qualification")]
@@ -224,6 +225,7 @@ impl PagedBrain {
             readable: None,
             readable_started: false,
             graph: None,
+            study_cache: None,
             #[cfg(target_os = "linux")]
             epub_history: None,
             #[cfg(feature = "qualification")]
@@ -530,6 +532,15 @@ impl PagedBrain {
         Ok(())
     }
 
+    fn missing_links(&self, node: NodeId, mut links: BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>> {
+        if !links.is_empty() {
+            for present in search::details(&self.view, node)?.links {
+                links.remove(&present);
+            }
+        }
+        Ok(links)
+    }
+
     fn require_visible(&self, node: NodeId) -> Result<()> {
         if read_note(&self.view, node)?.is_none() {
             return Err("This Brain note is hidden or missing".into());
@@ -772,11 +783,12 @@ impl PagedBrain {
         text: &str,
         added_links: BTreeSet<NodeId>,
     ) -> Result<bool> {
-        self.set_linked_note(node, text, added_links, true)
+        self.set_linked_note(node, text, added_links, !matches!(
+            epub_reference::parse_note_body(text), epub_reference::ParsedEpubNote::Valid { .. })
+            && !matches!(pdf_reference::parse_note_body(text), pdf_reference::ParsedNote::Valid { .. }))
     }
 
-    /// Without `derive_cards`, the note keeps whatever cards it already has
-    /// and its new text never adds any.
+    /// A capture stores an explicit empty set, even when older versions made cards.
     fn set_linked_note(
         &mut self,
         node: NodeId,
@@ -787,8 +799,16 @@ impl PagedBrain {
         self.refresh_view()?;
         let (old, target) =
             edit_target(&self.view, node)?.ok_or("This Brain note is hidden or missing")?;
-        if old == text {
-            return Ok(false);
+        let added_links = self.missing_links(node, added_links)?;
+        if old == text
+            && (derive_cards || review_projection::note_cards(&self.view, node)?.is_empty()) {
+            if added_links.is_empty() {
+                return Ok(false);
+            }
+            if added_links.len() == 1 && let Some(&link) = added_links.first() {
+                self.set_link(node, link, true)?;
+                return Ok(true);
+            }
         }
         for target in &added_links {
             self.require_visible(*target)?;
@@ -818,7 +838,7 @@ impl PagedBrain {
             let cards = if derive_cards {
                 cards_for_text(next_text, &previous, edit.id)
             } else {
-                previous.clone()
+                Vec::new()
             };
             if !previous.is_empty() || !cards.is_empty() || !added_links.is_empty() || !derive_cards
             {
@@ -1008,4 +1028,183 @@ fn library_device(library: &Path) -> Result<u64> {
     }
     sync_directory(library)?;
     Ok(device)
+}
+
+#[cfg(test)]
+mod rc36_capture {
+use chrono::NaiveDate;
+use crate::bounded_store::PagedBrain;
+use crate::epub_reference::{
+    EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget, EpubSpan,
+    LOCATOR_VERSION,  RECORD_VERSION,
+};
+use crate::library::{Edition, EditionKey, bibliography_for_work};
+use crate::model::{Builtin, NodeId, Place};
+
+fn setup() -> (tempfile::TempDir, PagedBrain, EditionKey, NodeId) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temporary directory: {e}"));
+    let mut brain =
+        PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+            .unwrap_or_else(|e| panic!("test Library: {e}"));
+    let edition = brain
+        .create_work(
+            Place::default(),
+            Edition::new(
+                bibliography_for_work(Builtin::Book, "Along the Estuary", &[]),
+                1_700_000_000,
+            ),
+        )
+        .unwrap_or_else(|e| panic!("create work: {e}"));
+    let date = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap_or_else(|| panic!("test date"));
+    let today = brain
+        .ensure_today(date)
+        .unwrap_or_else(|e| panic!("today note: {e}"));
+    (dir, brain, edition, today)
+}
+
+fn place(grapheme: u64, excerpt: &str) -> EpubPlace {
+    EpubPlace {
+        href: "OEBPS/ch1.xhtml".into(),
+        version: 1,
+        block: 0,
+        grapheme,
+        element: vec![1, 2, 1],
+        cfi: None,
+        before: String::new(),
+        excerpt: excerpt.into(),
+        after: String::new(),
+    }
+}
+
+fn highlight(edition: EditionKey, hash: &str, quote: &str, capture: &str) -> EpubSourceReference {
+    EpubSourceReference {
+        version: RECORD_VERSION,
+        target: EpubSourceTarget {
+            edition,
+            media_sha256: hash.into(),
+        },
+        display: EpubSourceDisplay {
+            title: "Along the Estuary".into(),
+            credits: "Mira Rao".into(),
+            section: Some("Section 1".into()),
+            quote: Some(quote.into()),
+        },
+        locator: EpubLocator {
+            locator_version: LOCATOR_VERSION,
+            start: place(0, quote),
+            span: Some(EpubSpan {
+                end: place(quote.chars().count() as u64 - 1, "."),
+                exact_quote: quote.into(),
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+        },
+        capture: capture.into(),
+    }
+}
+
+
+fn saved() -> (tempfile::TempDir, PagedBrain, EpubSourceReference, NodeId) {
+ let (dir,mut brain,edition,_)=setup();
+ let reference=highlight(edition,&"a".repeat(64),"Tide :: Water movement.","00000000000000a1");
+ let node=brain.save_epub_capture(Place::default(),"Prose",&reference).unwrap();
+ (dir,brain,reference,node)
+}
+
+#[test]
+fn rc36_cr251_001_restore_missing_link_once() {
+ let (_dir,mut brain,reference,node)=saved();
+ let work=reference.target.edition.work;
+ brain.set_link(node,work,false).unwrap();
+ assert_eq!(brain.backlink_count(work).unwrap(),0);
+ assert_eq!(brain.save_epub_capture(Place::default(),"Prose",&reference).unwrap(),node);
+ assert_eq!(brain.backlink_count(work).unwrap(),1);
+ assert!(!brain.update_epub_capture(node,"Prose",&reference).unwrap());
+}
+
+#[test]
+fn rc36_cr251_002_edit_preserves_capture_suppression() {
+ let (dir,mut brain,_,node)=saved();
+ let body=brain.note(node).unwrap().unwrap().replace("Prose","My note");
+ assert!(brain.set_note(node,&body).unwrap());
+ let other=brain.create_note_with_text(Place::default(),"Term :: Answer").unwrap();
+ drop(brain);
+ let mut brain=PagedBrain::open_library(&dir.path().join("Commonplace"),&dir.path().join("cache")).unwrap();
+ let due=brain.due_cards(4102444800,None).unwrap();
+ assert_eq!(due.count,1);
+ assert_eq!(due.next.unwrap().key.node,other);
+}
+
+#[test]
+fn rc36_cr251_006_v8_rebuilds_missing_marks() {
+ let (dir,mut brain,reference,_)=saved();
+ let hash=&reference.target.media_sha256;
+ assert_eq!(brain.epub_references_for_media(hash).unwrap().len(),1);
+ brain.view.execute("DELETE FROM epub_references",[]).unwrap();
+ crate::projection::stamp_view(&brain.view,&brain.stamp_with_prefix(b"paged-outline-v8\0")).unwrap();
+ drop(brain);
+ let mut brain=PagedBrain::open_library(&dir.path().join("Commonplace"),&dir.path().join("cache")).unwrap();
+ assert_eq!(brain.epub_references_for_media(hash).unwrap().len(),1);
+}
+use crate::pdf_reference::{
+    ANCHOR_VERSION, CharSpan, PdfHighlightAnchor, PdfRect, PdfSourceDisplay, PdfSourceReference,
+    PdfSourceTarget, RECORD_VERSION as PDF_VERSION, TEXT_LAYER_VERSION,
+};
+fn sample_reference(
+    edition: crate::library::EditionKey,
+    quote: &str,
+) -> PdfSourceReference {
+    let crop = PdfRect {
+        left: 36.0,
+        bottom: 36.0,
+        right: 576.0,
+        top: 756.0,
+    };
+    PdfSourceReference {
+        version: PDF_VERSION,
+        target: PdfSourceTarget {
+            edition,
+            media_sha256: "a".repeat(64),
+            page_index: 0,
+        },
+        display: PdfSourceDisplay {
+            title: "Along the Estuary".into(),
+            credits: "Mira Rao".into(),
+            page_label: Some("12".into()),
+            page_count: Some(96),
+            quote: Some(quote.to_owned()),
+        },
+        anchor: Some(PdfHighlightAnchor {
+            anchor_version: ANCHOR_VERSION,
+            text_layer_version: TEXT_LAYER_VERSION,
+            crop,
+            rotation: 0,
+            rects: vec![PdfRect {
+                left: 10.0,
+                bottom: 200.0,
+                right: 140.0,
+                top: 212.0,
+            }],
+            char_span: Some(CharSpan {
+                start: 0,
+                end: quote.len() as u32,
+            }),
+            char_spans: Vec::new(),
+            exact_quote: quote.to_owned(),
+            prefix: String::new(),
+            suffix: String::new(),
+        }),
+    }
+}
+
+
+#[test]
+fn rc36_cr251_003_pdf_edit_clears_old_cards() {
+ let (_dir,mut brain,edition,_)=setup();
+ let node=brain.create_note_with_text(Place::default(),"Term :: Answer").unwrap();
+ assert_eq!(brain.due_cards(4102444800,None).unwrap().count,1);
+ let reference=sample_reference(edition,"Quote");
+ assert!(brain.update_pdf_capture(node,"Corrected",&reference).unwrap());
+ assert_eq!(brain.due_cards(4102444800,None).unwrap().count,0);
+}
 }

@@ -10,6 +10,8 @@
 
 - Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.
 
+- Captured quotes stay out of Study after Outline edits. Saving an EPUB capture again restores a missing Library link. WrOS asks you to choose again if a card's position or saved version has changed.
+
 - Story Spark (`spark/state.json`) now allows up to 64 MiB, drops the 256 export receipt count cap, and checks both the Save and Scene targets before starting a scene export. WrOS rc35 cannot open `spark/state.json` once it grows past rc35's 1 MiB or 256-receipt limits.
 
 - USB rescue refuses ambiguous disks, checks the boot partition before going back, and warns if it cannot lock the disk again.
