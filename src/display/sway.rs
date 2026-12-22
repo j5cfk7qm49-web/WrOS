@@ -337,6 +337,14 @@ fn effective_spans(
     Some(spans)
 }
 
+/// A clamped edge can fall between adjacent permille positions. When an
+/// actual edge already rounds to the requested share, retain its pixel
+/// coordinate instead of forcing it onto the coarser grid.
+fn same_edge_share(edge: u32, total: u32, prefix: u16) -> bool {
+    total != 0
+        && (u64::from(edge) * 1000 + u64::from(total) / 2) / u64::from(total) == u64::from(prefix)
+}
+
 /// Resize one boundary using the room in the children on either side of it.
 /// Keep the resulting boundary positions representable by the saved shares.
 pub(crate) fn move_divider_shares(
@@ -449,6 +457,8 @@ pub(crate) fn move_divider_shares(
             return false;
         };
         let mut offset = 0i64;
+        let mut intended_edge = 0;
+        let mut target = 0;
         if requested.contains(&0)
             || projected
                 .into_iter()
@@ -456,10 +466,12 @@ pub(crate) fn move_divider_shares(
                 .enumerate()
                 .any(|(i, (actual, intended))| {
                     offset += i64::from(actual) - i64::from(intended);
+                    intended_edge += intended;
+                    target += requested[i];
                     if i == left {
                         (delta + offset).signum() != delta.signum()
                     } else {
-                        offset != 0
+                        offset != 0 && !(applied && same_edge_share(intended_edge, total, target))
                     }
                 })
         {
@@ -530,9 +542,18 @@ fn resize_dividers(conn: &mut Connection, sway: &Node, layout: &LayoutNode) -> i
     };
     let mut expected = i64::from(axis_start(sway.rect, *orientation));
     let mut moves = Vec::new();
-    for (pair, span) in sway.nodes.windows(2).zip(spans) {
+    let start = expected;
+    let mut prefix = 0;
+    for ((pair, span), share) in sway.nodes.windows(2).zip(spans).zip(shares) {
+        prefix += share;
         expected += i64::from(span);
         let actual = i64::from(axis_start(pair[1].rect, *orientation));
+        if children.len() > 2
+            && u32::try_from(actual - start)
+                .is_ok_and(|edge| same_edge_share(edge, axis(sway.rect, *orientation), prefix))
+        {
+            continue;
+        }
         let delta = expected - actual;
         if delta != 0 {
             moves.push((pair[0].id, delta));
@@ -2182,6 +2203,55 @@ pub(super) mod tests {
             if before == after {
                 assert!(!commands.iter().any(|cmd| cmd.contains("resize")));
             }
+        }
+    }
+
+    #[test]
+    fn rc36_cr242_016_unrepresentable_neighbour_stays_put() {
+        let axis = Orientation::Horizontal;
+        let views = [
+            DeskView::Write,
+            DeskView::Read,
+            DeskView::Outline,
+            DeskView::Study,
+        ];
+        let children = [
+            LayoutNode::leaf(views[0]),
+            LayoutNode::container(
+                axis,
+                vec![LayoutNode::leaf(views[1]), LayoutNode::leaf(views[2])],
+            ),
+            LayoutNode::leaf(views[3]),
+        ];
+        for total in [1360, 1366, 1367] {
+            let mut shares = [500, 100, 400];
+            let before = effective_spans(total, axis, &shares, &children).unwrap();
+            let mut x = 0;
+            let rects = views
+                .into_iter()
+                .zip([before[0], 100, 100, before[2]])
+                .map(|(view, w)| {
+                    let width = i64::from(w);
+                    let rect = ViewRect {
+                        x,
+                        y: 0,
+                        width,
+                        height: 768,
+                    };
+                    x += width;
+                    (view, rect)
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                move_divider_shares(axis, &children, &mut shares, 0, 450, &rects, true),
+                "{total}"
+            );
+            assert!(same_edge_share(
+                before[0] + before[1],
+                total,
+                shares[0] + shares[1]
+            ));
+            assert!(!same_edge_share(before[0], total, shares[0]));
         }
     }
 
