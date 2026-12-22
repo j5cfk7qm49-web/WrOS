@@ -32,6 +32,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import uuid
 
 REMOTE = 'wros-google:'
@@ -245,8 +246,8 @@ class Service:
 
     # ------------------------------------------------------------- identity
 
-    def identity(self, root):
-        value = read_json(root / '.grimoire/sync.json', None)
+    def identity(self, root, name='sync.json'):
+        value = read_json(root / '.grimoire' / name, None)
         if value is None:
             return None
         valid = isinstance(value, dict) and value.get('version') == 1
@@ -288,6 +289,8 @@ class Service:
     def enable(self, project):
         root = self.book(project)
         existing = self.identity(root)
+        restored = None if existing else self.identity(root, 'restore-sync.json')
+        existing = existing or restored
         project_id = existing['project_id'] if existing else str(uuid.uuid4())
         folder = existing['drive_folder'] if existing else None
         if folder is None:
@@ -304,11 +307,20 @@ class Service:
                     f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
         self.write_marker(folder, project_id)
         identity = {'version': 1, 'project_id': project_id, 'drive_folder': folder}
+        if restored:
+            # The original project's last agreement with Drive does not
+            # describe this restored copy, even on the original laptop.
+            identity['restore_id'] = secrets.token_hex(16)
+        elif existing and 'restore_id' in existing:
+            identity['restore_id'] = existing['restore_id']
         target = root / '.grimoire/sync.json'
         target.parent.mkdir(exist_ok=True)
         temp = target.with_name('.sync.json-' + secrets.token_hex(6))
         temp.write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
         os.replace(temp, target)
+        sync_directory(target.parent)
+        if restored:
+            target.with_name('restore-sync.json').unlink()
         return {'status': 'enabled', 'drive_folder': folder, 'message': f'Syncing with Google Drive › {LIVE}/{folder}.'}
 
     def disable(self, project):
@@ -405,8 +417,16 @@ class Service:
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
-        home = self.state / project_id
+        restore_id = identity.get('restore_id')
+        if 'restore_id' in identity:
+            require(isinstance(restore_id, str) and re.fullmatch('[0-9a-f]{32}', restore_id),
+                    'Invalid restore identity.')
+        home = self.state / (f'{project_id}-{restore_id}' if restore_id else project_id)
         home.mkdir(exist_ok=True, mode=0o700)
+        protected = read_json(home / 'restored.json', {}) if restore_id else {}
+        require(all(safe_relative(path) and isinstance(pair, list) and len(pair) == 2
+                    and all(isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
+                    for path, pair in protected.items()), 'Invalid restored scene record.')
         base = read_json(home / 'base.json', {})
         require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
                     for k, v in base.items()), 'Sync stopped: invalid base.json.')
@@ -430,8 +450,22 @@ class Service:
             local = scan_local(root)
             remote = self.scan_remote(folder)
             paused = {p['path'] for p in pending}
-            actions = [(path, action) for path, action in plan(base, local, remote, first=not base)
-                       if path not in paused]
+            # A restored scene and a newer Drive scene can intentionally differ.
+            # Keep both until the writer actually edits the recovered draft.
+            actions = []
+            for path, action in plan(base, local, remote, first=not base):
+                if path in paused:
+                    continue
+                if restore_id and path.lower().endswith('.md'):
+                    pair = protected.get(path)
+                    if pair and local.get(path) == pair[0]:
+                        if remote.get(path) in (None, pair[1]):
+                            continue
+                        if local[path] != remote[path]:
+                            action = 'history'
+                    elif path not in base and action == 'park':
+                        action = 'history'
+                actions.append((path, action))
             deletes = sum(action in ('delete_local', 'delete_remote') for _, action in actions)
             emptied = bool(base) and (not local or not remote)
             if deletes and (deletes > DELETE_LIMIT or emptied) and not allow_deletes:
@@ -445,7 +479,7 @@ class Service:
             for path, action in work:
                 if action in ('upload', 'adopt'):
                     projected[path] = local[path]
-                elif action in ('download', 'park'):
+                elif action in ('download', 'park', 'history'):
                     projected[path] = remote[path]
             state_bytes('base.json', projected)
             if owner is None:
@@ -453,6 +487,15 @@ class Service:
             stamp = datetime.now().astimezone()
             for index, (path, action) in enumerate(work):
                 progress('Syncing with Google Drive', index / max(len(work), 1))
+                if action == 'history':
+                    if not self.save_drive_history(root, folder, path, remote[path], stamp):
+                        summary['skipped'].append(path)
+                        continue
+                    protected[path] = [local[path], remote[path]]
+                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
+                    base[path] = remote[path]
+                    write_private(home / 'base.json', state_bytes('base.json', base))
+                    continue
                 done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
                                   stamp, timeline)
                 if done == 'skipped':
@@ -471,6 +514,9 @@ class Service:
                 if isinstance(done, dict):
                     self.remember(home, base, path, remote[path], root / done['parked'])
                 write_private(home / 'base.json', state_bytes('base.json', base))
+                if path in protected and done != 'skipped':
+                    del protected[path]
+                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc)}
         # Merge bases of settled files are no longer needed.
@@ -482,6 +528,8 @@ class Service:
         summary['synced_at'] = datetime.now(timezone.utc).isoformat()
         summary['message'] = (f"Synced: {summary['uploaded']} up, {summary['downloaded']} down, "
                               f"{summary['deleted']} deleted" + (f", {len(pending)} to merge" if pending else '') + '.')
+        if protected:
+            summary['message'] += f' Drive versions kept in scene history: {len(protected)}.'
         if unverifiable:
             summary['message'] += f' Skipped {len(unverifiable)} without a Google Drive checksum.'
         changed = len(summary['skipped']) - len(unverifiable)
@@ -521,6 +569,31 @@ class Service:
         if expected is None:
             return not os.path.lexists(path)
         return path.is_file() and not path.is_symlink() and digests(path)[0] == expected
+
+    def save_drive_history(self, root, folder, relative, expected, stamp):
+        scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')
+        directory = root
+        for name in ('.grimoire', 'history', *scene.parts):
+            directory /= name
+            directory.mkdir(mode=0o700, exist_ok=True)
+            require(stat.S_ISDIR(directory.lstat().st_mode), 'Unsafe scene history folder.')
+        temp = self.download_to(folder, relative, directory)
+        try:
+            digest, sha = digests(temp)
+            if digest != expected:
+                return False
+            target = directory / f'{stamp:%Y-%m-%d_%H%M%S}-from-drive-{sha}.md'
+            with temp.open('rb') as stream:
+                os.fsync(stream.fileno())
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                require(stat.S_ISREG(target.lstat().st_mode) and digests(target)[1] == sha,
+                        'Existing Drive history copy differs.')
+            sync_directory(directory)
+            return True
+        finally:
+            temp.unlink(missing_ok=True)
 
     def apply(self, root, folder, home, base, relative, action, local_md5, remote_md5, stamp, timeline):
         local = root / relative

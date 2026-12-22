@@ -1,4 +1,4 @@
-//! Native setup, encrypted snapshots and restore-to-new-folder controls.
+//! Native setup, encrypted snapshots and project recovery controls.
 use super::*;
 use crate::backup_service::{self as service, QueuedBackup, Request, Secret, Status};
 use crate::sync_service::{self, Reply as SyncReply, Request as Sync};
@@ -43,8 +43,8 @@ impl Form {
             FormKind::NewLocal => "New encrypted backup on a local drive",
             FormKind::NewDrive => "New encrypted backup on Google Drive",
             FormKind::Connect => "Connect an existing encrypted repository",
-            FormKind::Restore => "Restore snapshot into a NEW folder",
-            FormKind::RestoreWithSettings => "Restore snapshot and your settings into a NEW folder",
+            FormKind::Restore => "Restore snapshot",
+            FormKind::RestoreWithSettings => "Restore snapshot and your settings",
             FormKind::RestoreCommonplace => "Restore Commonplace into a new isolated folder",
             FormKind::ExportKey => "Export recovery key to a safe separate place",
             FormKind::Google => "Connect Google Drive from a trusted computer",
@@ -103,9 +103,8 @@ impl Form {
                 "Repository (absolute path or drive:Folder)",
                 "Recovery key file",
             ],
-            FormKind::Restore | FormKind::RestoreWithSettings | FormKind::RestoreCommonplace => {
-                &["New folder (absolute path)"]
-            }
+            FormKind::Restore | FormKind::RestoreWithSettings => &["This book or a new folder (absolute path)"],
+            FormKind::RestoreCommonplace => &["New folder (absolute path)"],
             FormKind::ExportKey => &["New recovery key file (absolute path)"],
             FormKind::Google => &["Paste authorization JSON (hidden)"],
             FormKind::GoogleFile => &["Authorization file (absolute path)"],
@@ -151,7 +150,8 @@ impl Form {
                 "Open the isolated copy to review its notes before bringing them back.".into(),
             );
         } else if matches!(self.kind, FormKind::Restore | FormKind::RestoreWithSettings) {
-            rows.push("Existing folders are refused. Every restored file is hash checked.".into());
+            rows.push("This book keeps its text. Older scenes go to history or Trash.".into());
+            rows.push("A new folder gets the full verified copy with Drive sync off.".into());
             if self.kind == FormKind::RestoreWithSettings {
                 rows.push("Your current settings are kept in a dated folder first.".into());
             }
@@ -719,6 +719,11 @@ impl App {
                 .to_string_lossy()
                 .into_owned(),
             FormKind::NewDrive => "drive:WrOS-Backups".into(),
+            FormKind::Restore | FormKind::RestoreWithSettings
+                if self.deck.shell.backup.status.snapshots.iter().any(|s| {
+                    s.id == snapshot && (Path::new(&s._path) == self.project.root
+                        || self.project.root.file_name().is_some_and(|name| name.to_string_lossy() == s.project))
+                }) => self.project.root.to_string_lossy().into_owned(),
             FormKind::Restore | FormKind::RestoreWithSettings => self
                 .project
                 .root

@@ -421,7 +421,7 @@ pub(super) fn backup_rows(app: &App) -> Vec<Entry> {
         }
     }
     rows.push(Entry::info(
-        "Select a snapshot below to restore into a NEW folder.",
+        "Restore earlier scenes to history and Trash, or choose a new folder.",
     ));
     rows.push(Entry::info(
         "Keep local backups on another device; folders can share the same disk.",

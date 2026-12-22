@@ -4814,7 +4814,16 @@ impl App {
             .into_iter()
             .map(|v| HistoryItem::Version {
                 when: v.when,
-                label: None,
+                label: v.file.file_name().and_then(|name| {
+                    let name = name.to_string_lossy();
+                    if name.contains("-from-backup-") {
+                        Some("From backup".into())
+                    } else if name.contains("-from-drive-") {
+                        Some("From Drive".into())
+                    } else {
+                        None
+                    }
+                }),
                 text: v.text,
                 from_timeline: false,
             })

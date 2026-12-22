@@ -24,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import unicodedata
 import uuid
 
 MAX_FILES = 100_000
@@ -414,6 +415,80 @@ def publish_directory(source, target):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def scene_directory(root, folder):
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in folder.parts:
+            require(name not in ('.', '..', '/'), 'Unsafe history folder.')
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)
+                os.fsync(fd)
+            except FileExistsError:
+                pass
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def merge_saved_scenes(stage, target, snapshot, actual):
+    current = inventory(target)
+    stamp = restic_time(snapshot['time']).astimezone().strftime('%Y-%m-%d_%H%M%S')
+    versions = deleted = 0
+    origins = []
+    for relative, entry in actual['files'].items():
+        scene = Path(relative)
+        if (scene.suffix.lower() != '.md' or any(part.startswith('.') for part in scene.parts)
+                or current['files'].get(relative) == entry):
+            continue
+        require(not any(ord(c) < 32 for c in relative), 'Invalid scene name in backup.')
+        missing = relative not in current['files']
+        key = hashlib.sha256((relative + entry['sha256']).encode()).hexdigest()[:20]
+        if missing:
+            folder = Path('.grimoire/trash')
+            name = f'{stamp}-{scene.stem[:38]}-from-backup-{key}.md'
+        else:
+            folder = Path('.grimoire/history') / unicodedata.normalize('NFC', str(scene.with_suffix('')))
+            name = f'{stamp}-from-backup-{key}.md'
+        fd = scene_directory(target, folder)
+        try:
+            try:
+                os.link(stage / relative, name, dst_dir_fd=fd, follow_symlinks=False)
+            except FileExistsError:
+                # A retry must never replace a previous recovery copy.
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as saved:
+                    require(stat.S_ISREG(os.fstat(saved.fileno()).st_mode)
+                            and hashlib.file_digest(saved, 'sha256').hexdigest() == entry['sha256'],
+                            'An existing recovery copy differs.')
+            if missing:
+                origins.append(f'{name}\t{relative}\n'.encode())
+                deleted += 1
+            else:
+                versions += 1
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    if origins:
+        fd = scene_directory(target, Path('.grimoire/trash'))
+        try:
+            flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open('.origins', flags, 0o600, dir_fd=fd), 'a+b') as stream:
+                info = os.fstat(stream.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unsafe Trash origin record.')
+                stream.seek(0)
+                existing = set(stream)
+                stream.writelines(line for line in origins if line not in existing)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return f'From backup: {versions} scene versions in history, {deleted} scenes in Trash. Current files kept.'
 
 
 def inventory(root, copy_to=None, *, brain=False):
@@ -1290,9 +1365,10 @@ class Service:
             message += ' Skipped settings that no longer apply on this system: ' + ', '.join(skipped) + '.'
         return message
 
-    def restore(self, identifier, destination, settings=False):
+    def restore(self, identifier, destination, settings=False, project=None):
         require(re.fullmatch('[a-f0-9]{64}', identifier or ''), 'Choose an exact snapshot from the refreshed list.')
-        target = safe_new_path(destination)
+        merge = bool(project and destination == project)
+        target = self.validate_project_root(project) if merge else safe_new_path(destination)
         require(not target.is_relative_to(self.state.resolve()), 'Restore outside backup state/credentials.')
         if self.current and not self.current['repository'].startswith('drive:'):
             require(not target.is_relative_to(Path(self.repository(self.current['repository']))), 'Restore outside the repository.')
@@ -1301,6 +1377,9 @@ class Service:
         if brain:
             snapshot = next((row for row in self.snapshots(kind=BRAIN_TAG) if row['id'] == identifier), None)
         require(snapshot is not None, 'Snapshot no longer available; refresh the list.')
+        if merge:
+            require(not brain and snapshot['project'] == target.name[:80],
+                    'Choose the matching book or a new folder.')
         if brain:
             for name in ('Commonplace', 'Brain'):
                 live = (Path.home()/'Documents'/name).resolve()
@@ -1316,14 +1395,26 @@ class Service:
                     require(profile is None and brain_inventory(stage) == actual, 'Invalid Commonplace backup layout.')
                     device = secrets.randbelow((1 << 64) - 2) + 1
                     write_private(stage/'device-id', (str(device) + '\n').encode(), exclusive=True)
-                publish_directory(stage, target)
+                if merge:
+                    message = merge_saved_scenes(stage, target, snapshot, actual)
+                    shutil.rmtree(stage)
+                else:
+                    link = stage / '.grimoire/sync.json'
+                    if not brain and link.exists():
+                        # Keep a hint for explicit relinking, never an active identity.
+                        hint = link.with_name('restore-sync.json')
+                        require(not hint.exists(), 'An older restore hint already exists.')
+                        link.rename(hint)
+                    publish_directory(stage, target)
+                    message = 'Restore verified and saved in ' + str(target) + '. Open that folder explicitly to review it.'
             except Exception:
+                if merge:
+                    raise ValueError('Restore incomplete. Current scenes kept. Check history, Trash and ' + str(stage)) from None
                 # Preserve interrupted/failed restores under an explicit incomplete
                 # name. Nothing is opened as a verified restored book automatically.
                 raise ValueError('Restore incomplete; original book unchanged. Review ' + str(stage)) from None
             self.current['verified'][identifier] = now()
             self.save()
-            message = 'Restore verified and saved in ' + str(target) + '. Open that folder explicitly to review it.'
             if settings:
                 message += self.apply_profile(profile) if profile else ' This backup has no settings saved with it.'
         finally:
@@ -2265,11 +2356,12 @@ def dispatch(service, request):
     if operation == 'forget':
         return service.forget_project(request['project'])
     if operation == 'restore':
-        if request.get('project'):
+        if request.get('project') and request['destination'] != request['project']:
             target = safe_new_path(request['destination'])
             require(not target.is_relative_to(Path(request['project']).resolve(strict=True)),
                     'Restore outside the active project so the original book remains unchanged.')
-        return service.restore(request['snapshot'], request['destination'], settings=request.get('settings') is True)
+        return service.restore(request['snapshot'], request['destination'], settings=request.get('settings') is True,
+                               project=request.get('project'))
     if operation == 'export-key':
         return service.export_key(request['destination'])
     if operation == 'link-phone':
