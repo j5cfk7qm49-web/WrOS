@@ -34,6 +34,26 @@ class Kit(unittest.TestCase):
         result = self.invoke("--verify-corpus", check=True)
         self.assertIn(f"Verified {len(hashes)} corpus hashes", result.stdout)
 
+    def test_report_cannot_replace_input(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            owner = root / "private"
+            owner.mkdir()
+            source = owner / "draft.pdf"
+            saved = (self.corpus / "paper.pdf").read_bytes()
+            source.write_bytes(saved)
+            alias = root / "alias"
+            alias.symlink_to(owner, target_is_directory=True)
+            args = ["--measure", "hardware", "--pdf-dir", str(owner), "--output"]
+            for target in (source, alias / source.name):
+                result = self.invoke(*args, str(target))
+                self.assertEqual(source.read_bytes(), saved)
+                self.assertNotEqual(result.returncode, 0)
+            output = owner / "previous.json"
+            output.write_text("old report")
+            self.invoke(*args, str(output), check=True)
+            self.assertIn("machine", json.loads(output.read_text()))
+
     def test_wrapper_argument_parsing(self):
         self.assertIn("--pdf-dir", self.invoke("--help", check=True).stdout)
         self.assertEqual(self.invoke("--quick", "--full").returncode, 2)

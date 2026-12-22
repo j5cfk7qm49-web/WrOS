@@ -516,12 +516,16 @@ def hp_run(args):
                         "pdftotext": args.pdftotext, "tesseract": args.tesseract, "hayro": args.hayro},
               "settings": {"fit_width_px": FIT_WIDTH, "trials": args.trials, "process_timeout_s": args.timeout,
                            "memory_mib_per_process": args.memory_mib, "omp_thread_limit": 1, "tesseract_oem": 1}}
-    if "hardware" in measurements:
-        report["machine"] = hp_hardware(args.corpus, output)
     cases = manifest["cases"].copy()
     if args.pdf_dir:
         cases += [{"private": path} for path in sorted(args.pdf_dir.iterdir())
                   if path.is_file() and path.suffix.lower() == ".pdf"]
+    sources = [args.corpus / "MANIFEST.json", args.pdfium]
+    sources.extend(args.corpus / name for name in manifest["sha256"])
+    sources.extend(case["private"] for case in cases if "private" in case)
+    check_report_path(output, sources)
+    if "hardware" in measurements:
+        report["machine"] = hp_hardware(args.corpus, output)
     page_measures = measurements & {"smoke", "start", "render", "extract", "ocr"}
     with tempfile.TemporaryDirectory(prefix=".wros-hp-measure-", dir=output.parent) as directory:
         work = Path(directory)
@@ -549,7 +553,7 @@ def hp_run(args):
         if not args.measure and deadline - time.monotonic() > 1:
             report["warm_ocr_window"] = hp_load(args, work, deadline=deadline)
     report["elapsed_s"] = round(time.monotonic() - started, 2)
-    write_report(report, output)
+    write_report(report, output, sources)
     errors = sum(isinstance(value, dict) and "error" in value
                  for result in [report, *samples] for value in result.values())
     errors += report.get("smoke") is False
@@ -558,13 +562,19 @@ def hp_run(args):
     return int(errors > 0)
 
 
-def write_report(report, output):
+def check_report_path(output, sources):
+    if output.exists() and any(output.samefile(source) for source in sources):
+        raise SystemExit("Choose a report file separate from the benchmark inputs")
+
+
+def write_report(report, output, sources):
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
             json.dump(report, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
+        check_report_path(output, sources)
         temporary.replace(output)
     finally:
         temporary.unlink(missing_ok=True)
@@ -578,6 +588,12 @@ def run(args):
         ("English", args.english, args.english_page, "eng", args.english_truth),
         ("Chinese", args.chinese, args.chinese_page, args.chinese_language, args.chinese_truth),
     ]
+    sources = [args.pdfium]
+    for _, pdf, _, _, truth in corpus:
+        sources.append(pdf)
+        if truth:
+            sources.append(truth)
+    check_report_path(args.output, sources)
     report = {
         "schema": 1,
         "machine": machine(),
@@ -634,7 +650,7 @@ def run(args):
                     "peak_rss_kib": max(t["peak_rss_kib"] for t in trials),
                 })
             report["samples"].append(sample)
-    write_report(report, args.output)
+    write_report(report, args.output, sources)
 
 
 def write_image_pdf(path, width, height, pixels, *, dpi=200, jbig2=False):
@@ -732,7 +748,7 @@ def parse_args():
     benchmark.add_argument("--trials", type=int, default=3)
     benchmark.add_argument("--timeout", type=int, default=120)
     benchmark.add_argument("--memory-mib", type=int, default=1024)
-    benchmark.add_argument("--output", type=Path, required=True)
+    benchmark.add_argument("--output", type=Path, required=True, help="Report separate from PDFs and truth files")
 
     hp = sub.add_parser("hp-measure", help="measure the HP Stream corpus")
     hp.add_argument("--corpus", type=Path, required=True)
@@ -751,7 +767,7 @@ def parse_args():
     hp.add_argument("--trials", type=int, default=2, help="warm repetitions per case")
     hp.add_argument("--timeout", type=int, default=120, help="per-process limit in seconds")
     hp.add_argument("--memory-mib", type=int, default=1024, help="per-process address space limit")
-    hp.add_argument("--output", type=Path, help="default: ~/hp-measure-YYYY-MM-DD.json")
+    hp.add_argument("--output", type=Path, help="Report separate from inputs (default: ~/hp-measure-YYYY-MM-DD.json)")
     render = sub.add_parser("pdfium-render", help=argparse.SUPPRESS)
     render.add_argument("library", type=Path)
     render.add_argument("pdf", type=Path)

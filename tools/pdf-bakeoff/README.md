@@ -31,6 +31,8 @@ export PDFIUM_LIB="${PDFIUM_DIR}/lib/libpdfium.so"
 export PATH="${POPPLER_DIR}/bin:${PATH}"
 ```
 
+For extraction, pass fixture names without paths or extensions to `--only`. Keep engine directories and outputs free of links and separate from the reference files. The runner checks all selected fixtures before launching an engine.
+
 Both Python runners default to a fresh private (`0700`) temporary directory created via `tempfile.mkdtemp()` and print its path at the end. If `--out` is passed and already exists, the runner refuses symlinks, non-directories, directories not owned by the current user, or directories with group/other permission bits set.
 
 1. Dynamic-library smoke test:

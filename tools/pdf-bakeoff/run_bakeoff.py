@@ -201,11 +201,31 @@ def main() -> None:
         "--only",
         nargs="+",
         default=DEFAULT_FIXTURES,
-        help="Fixture base names to run (without extension).",
+        help="Fixture base names only, without directory or extension.",
     )
     args = parser.parse_args()
 
+    for stem in args.only:
+        if stem in ("", ".", "..") or "/" in stem or "\\" in stem:
+            parser.error("--only requires single fixture basenames")
+    references = [(args.fixtures / f"{stem}.{ext}").stat()
+                  for stem in args.only for ext in ("pdf", "txt")]
     out_dir = prepare_private_out_dir(args.out, "pdf-bakeoff-extract-")
+    outputs = [out_dir / "results.json"]
+    for engine in [*ENGINES, "pdfium_chars_cold"]:
+        folder = out_dir / engine
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            parser.error("unsafe engine directory")
+        outputs.extend(folder / f"{stem}.txt" for stem in args.only)
+    for path in outputs:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or any(os.path.samestat(info, ref) for ref in references)):
+            parser.error("output must be a separate, unlinked file")
+
     results = {}
     for engine in ENGINES:
         (out_dir / engine).mkdir(parents=True, exist_ok=True)
