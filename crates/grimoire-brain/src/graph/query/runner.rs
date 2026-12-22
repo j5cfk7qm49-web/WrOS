@@ -52,8 +52,9 @@ pub struct RequestId(pub u64);
 pub struct RunnerConfig {
     /// Core AST, row, candidate, and wall-time budgets from Session 8.
     pub limits: Limits,
-    /// Maximum private temp/scratch space (in bytes) allowed for intermediate
-    /// rule tables, indexes, sorts, and CTE working sets.
+    /// Accounted scratch bytes for intermediate tables and indexes. SQLite
+    /// may briefly spill a sort beyond this figure before the next check.
+    /// Candidate and wall-time limits still apply.
     pub scratch_budget_bytes: usize,
     /// Per-connection SQLite page cache limit in KiB (passed as negative
     /// `PRAGMA cache_size`).
@@ -1526,6 +1527,36 @@ impl QueryCoordinator {
 #[cfg(test)]
 mod rc36_r158b_tests {
     use super::*;
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_050_indexed_text_query_fits_default_deadline() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(QUERY_SCHEMA_SQL).unwrap();
+        conn.execute_batch(
+            r#"WITH RECURSIVE nums(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM nums WHERE i<50000)
+               INSERT INTO graph_items(item, body, body_json, status)
+               SELECT printf('n-%016x-%016x',i,1),
+                      CASE WHEN i=50000 THEN 'alpha' ELSE 'beta' END,
+                      CASE WHEN i=50000 THEN '{"Text":"alpha"}' ELSE '{"Text":"beta"}' END, 'live'
+               FROM nums;"#,
+        ).unwrap();
+        let saved = crate::graph::query::SavedDefinition::from(crate::schema::SavedQuery::Text("alpha".into()));
+        let checked = crate::graph::query::check_definition(&saved, Limits::default()).unwrap();
+        let stamp = ReadStamp {
+            revision: Revision {library:crate::graph::LibraryId(1),frontier:Default::default(),schema:1},
+            status:crate::graph::projection::IndexStatus::Current,
+        };
+        let cancel=CancelHandle::default();
+        let start=Instant::now();
+        let result=run_sqlite_query(&mut conn,&stamp,RunRequest {
+            request_id:RequestId(1),saved:&saved,checked:&checked,config:RunnerConfig::default(),
+            cursor:None,cancel:&cancel,
+        }).unwrap();
+        let RunOutcome::Complete(run)=result else {panic!("query did not finish")};
+        assert_eq!(run.page.page.rows.len(),1);
+        assert!(start.elapsed()<std::time::Duration::from_secs(1));
+    }
 
     #[cfg(feature = "runtime")]
     #[test]

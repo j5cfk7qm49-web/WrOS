@@ -378,6 +378,20 @@ mod tests {
  }
 
  #[test]
+ fn rc36_cr252_001_card_and_placement_publish_together() {
+ let (_dir,mut brain)=setup();
+ let node=brain.create_note(Place::default()).unwrap();
+ let parent=brain.create_note(Place::default()).unwrap();
+ let anchor=brain.place_existing(node,Some(parent),None).unwrap().placement.unwrap();
+ let draft=CardDraft::standalone("River :: Thames",None,OpId{device:1,clock:1});
+ let (new,cards)=brain.create_placed_card_note(Some(parent),Some(anchor),&draft).unwrap();
+ assert_eq!(cards.len(),1);
+ let history=brain.journal.graph_history().unwrap();
+ let NodeId::Note(id)=new else {unreachable!()};
+ assert!(history.commands.values().any(|command| command.legacy.iter().any(|member| member.id==id)));
+ }
+
+ #[test]
  fn rc36_cr253_027_missing_anchor_does_not_create_a_card() {
  let (_dir,mut brain)=setup();
  let node=brain.create_note(Place::default()).unwrap();
