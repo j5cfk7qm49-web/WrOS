@@ -1137,7 +1137,20 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
     fingerprint, release_text = verify_signed_metadata(meta, keyring=keyring, signers=signers)
     if fingerprint != manifest.get('signer_fingerprint'):
         fail('retained signature signer differs from the staged signer')
-    release = parse_release(release_text, now=stage_time, suites=suites)
+    signed_at = stage_time
+    if mode == 'apply' and manifest.get('rollback'):
+        # A new rollback has its own age limit. Only the exact retained
+        # release may use the date on which it originally passed validation.
+        previous = staged.parent / 'previous'
+        original = revalidate_staged_nixos(previous, keyring=keyring, signers=signers,
+                                            now=reference, mode='rollback', suites=suites,
+                                            store_dir=store_dir)['manifest']
+        if (original.get('rollback') or original['transaction_id'] != manifest.get('rollback_source')
+                or any(original.get(key) != manifest.get(key) for key in
+                       ('metadata', 'review_id', 'toplevel', 'wros_version', 'signer_fingerprint'))):
+            fail('staged rollback no longer matches the previous update')
+        signed_at = parse_iso(original['recorded_at_utc'], 'original staging')
+    release = parse_release(release_text, now=signed_at, suites=suites)
     going_back = mode == 'rollback' or bool(manifest.get('rollback'))
     if mode == 'apply' and not going_back and last_applied is not None and release['date'] <= last_applied:
         fail('staged update is not newer than the last applied update (replay refused)')
@@ -1146,6 +1159,8 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
     if hashlib.sha256(closure_raw).hexdigest() != expected_sha or len(closure_raw) != expected_size:
         fail('retained closure-manifest.json does not match retained signed Release')
     closure = parse_closure_manifest(closure_raw)
+    if manifest.get('toplevel') != closure['toplevel'] or manifest.get('wros_version') != closure['version']:
+        fail('staged target does not match the signed closure')
     if not going_back and not store_has_path(closure['toplevel'], store_dir=store_dir):
         verify_closure_archives(staged, closure, store_dir=store_dir, allow_skipped_present=True)
     return {
@@ -1648,6 +1663,28 @@ def cleanup_failed_generation(*, profile, before_gens, before_current, failed_to
     }
 
 
+def restore_rollback_profile(profile, before_gens, before_current, manifest, grub_cfg, run):
+    """Restore only the selection made by this rollback. Never remove a generation."""
+    generations, current = system_generations(profile)
+    prior = before_gens.get(before_current)
+    if not prior or generations.get(before_current) != prior:
+        fail('cannot verify the prior profile generation after failed rollback')
+    if current != before_current:
+        if (generations.get(current) != manifest['toplevel']
+                or current != manifest.get('generation', current)
+                or ('generation' not in manifest and current in before_gens)):
+            fail('profile changed independently during rollback')
+        result = run(['nix-env', '-p', str(profile), '--switch-generation', str(before_current)])
+        generations, current = system_generations(profile)
+        if result.returncode or current != before_current or generations.get(current) != prior:
+            fail('could not restore the prior profile after failed rollback')
+    repair = run([str(Path(prior) / 'bin/switch-to-configuration'), 'boot'])
+    generations, current = system_generations(profile)
+    if (repair.returncode or current != before_current or generations.get(current) != prior
+            or not Path(grub_cfg).is_file() or not _grub_references_system(grub_cfg, prior)):
+        fail('could not verify the prior boot menu after failed rollback')
+
+
 def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                              keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                              store_dir=Path('/nix/store'), profile=DEFAULT_PROFILE,
@@ -1655,6 +1692,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                              booted_system=DEFAULT_BOOTED_SYSTEM,
                              booted_file=DEFAULT_BOOTED_GENERATIONS,
                              gcroots_dir=DEFAULT_GCROOTS_DIR,
+                             grub_cfg=Path('/boot/grub/grub.cfg'),
                              runner=None, now=None, live=False, **_unused):
     store = Store(state_dir)
     trigger_path = Path(trigger_path)
@@ -1683,7 +1721,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
         if live and not manifest.get('live_apply'):
             fail('staged update requires a system restart')
         labels = [f'wros {manifest["wros_version"]}']
-        store.append('applying', tx_id, when, packages=labels, toplevel=manifest['toplevel'],
+        store.append('applying', tx_id, when, packages=labels, toplevel=manifest['toplevel'], live=live,
                      rollback=bool(manifest.get('rollback')), automatic=bool(manifest.get('automatic')))
         unlink_trigger(trigger_path)
         before_gens, before_current = system_generations(profile)
@@ -1698,7 +1736,12 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                                      generation=manifest.get('generation'))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             cleanup = {'cleaned_generations': [], 'errors': []}
-            if not details['rollback']:
+            if details['rollback']:
+                try:
+                    restore_rollback_profile(profile, before_gens, before_current, manifest, grub_cfg, run)
+                except (OSError, ValueError, subprocess.SubprocessError) as recovery_error:
+                    cleanup['errors'].append(str(recovery_error))
+            else:
                 try:
                     cleanup = cleanup_failed_generation(
                         profile=profile, before_gens=before_gens, before_current=before_current,
@@ -1714,8 +1757,13 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                 extra['cleaned_generations'] = cleanup['cleaned_generations']
             if cleanup.get('errors'):
                 extra['cleanup_errors'] = cleanup['errors']
-            store.append('failed', tx_id, when, packages=labels, error=str(exc), **extra)
+            error = str(exc)
+            if details['rollback'] and cleanup['errors']:
+                error += f". Boot recovery failed: {cleanup['errors'][0]}"
+            store.append('failed', tx_id, when, packages=labels, error=error, **extra)
             store.publish(trigger_path)
+            if error != str(exc):
+                raise ValueError(error) from exc
             raise
         # Once the closure is in /nix/store, remove staged/cache/ so installed/ and previous/
         # never retain duplicate NAR copies on the 32 GB eMMC (U4).
@@ -1781,17 +1829,37 @@ def apply_staged_now(**kwargs):
 
 
 def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
-                                 current_system=DEFAULT_CURRENT_SYSTEM, trigger_path=DEFAULT_TRIGGER, run=None):
+                                 current_system=DEFAULT_CURRENT_SYSTEM, trigger_path=DEFAULT_TRIGGER, run=None,
+                                 retry_only=False):
     """Delete older system generations and collect unreferenced store paths once healthy (U4)."""
     run = run or _base.default_runner
     with store.exclusive():
         if os.path.lexists(trigger_path):
             return  # the staged firmware set is not in the profile until apply
+        pending = store.dir / 'firmware-prune.json'
+        if retry_only:
+            if not pending.exists() or os.path.lexists(store.probation_path) or store.staged.exists():
+                return
+            saved = json.loads(read_regular_bytes(pending, 4096))
+            generations, number = system_generations(profile)
+            top = current_toplevel(current_system)
+            if (not top or generations.get(number) != top or saved != {'generation': number, 'toplevel': top}):
+                return
+            if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
+                pending.unlink()
+                fsync_dir(store.dir)
+            return
         update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
         # Keep the current generation and at most 1 previous generation in the system profile.
         deleted = run(['nix-env', '-p', str(profile), '--delete-generations', '+2'])
         if deleted.returncode == 0:
-            run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)])
+            generations, number = system_generations(profile)
+            top = current_toplevel(current_system)
+            if top and generations.get(number) == top:
+                json_write(pending, {'generation': number, 'toplevel': top})
+            if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
+                pending.unlink(missing_ok=True)
+                fsync_dir(store.dir)
         run(['nix-collect-garbage'])
 
 
@@ -1799,12 +1867,14 @@ def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRI
                   profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
                   current_system=DEFAULT_CURRENT_SYSTEM, runner=None):
     res = _base.report_health(what, state_dir=state_dir, trigger_path=trigger_path)
-    if what == 'ready' and res.get('status') == 'ready':
+    if what == 'ready' and res.get('status') in ('ready', 'none'):
         try:
             prune_old_generations_and_gc(
                 Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
-                current_system=current_system, trigger_path=trigger_path, run=runner)
-        except Exception:
+                current_system=current_system, trigger_path=trigger_path, run=runner,
+                retry_only=res['status'] == 'none')
+        except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
+            # A failed firmware prune must not change the healthy boot result.
             pass
     return res
 
@@ -1825,7 +1895,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
                           trigger_path=DEFAULT_TRIGGER, when=None,
                           version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
                           store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
-                          automatic=False, profile=DEFAULT_PROFILE):
+                          automatic=False, profile=DEFAULT_PROFILE, probation_id=None):
     when = clock(when)
     if os.path.lexists(trigger_path):
         fail('another offline update is already pending; original preserved')
@@ -1840,7 +1910,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
     if target is not None:
         return stage_generation_rollback(
             store, target, trigger_path=Path(trigger_path), when=when, version_file=version_file,
-            current_system=current_system, gcroots_dir=gcroots_dir, automatic=automatic)
+            current_system=current_system, gcroots_dir=gcroots_dir, automatic=automatic, probation_id=probation_id)
     if not store.previous.is_dir() or store.previous.is_symlink():
         fail('there is no previous version to go back to')
     try:
@@ -1865,6 +1935,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
     try:
         shutil.copytree(store.previous, partial, symlinks=True)
         manifest = prev_manifest | {
+            'rollback_source': prev_manifest['transaction_id'],
             'transaction_id': tx_id,
             'recorded_at_utc': when.isoformat(),
             'rollback': True,
@@ -1882,7 +1953,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
         raise
     labels = [f'wros {prev_ver}']
     store.append('staged', tx_id, when, packages=labels, review_id=manifest['review_id'],
-                 rollback=True, automatic=automatic, signer=details['fingerprint'],
+                 rollback=True, automatic=automatic, probation_id=probation_id, signer=details['fingerprint'],
                  suite=details['release']['suite'], date=details['release']['date'].isoformat(),
                  toplevel=prev_top)
     os.symlink(str(store.staged), trigger_path)
@@ -1901,7 +1972,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
 
 
 def stage_generation_rollback(store, target, *, trigger_path, when, version_file, current_system,
-                              gcroots_dir, automatic):
+                              gcroots_dir, automatic, probation_id=None):
     """Stage going back to an existing system generation; applied in the same offline boot as an
     update (so cancel, probation and the recovery menu work unchanged), by
     nix-env --switch-generation."""
@@ -1938,7 +2009,7 @@ def stage_generation_rollback(store, target, *, trigger_path, when, version_file
         shutil.rmtree(partial, ignore_errors=True)
         raise
     store.append('staged', tx_id, when, packages=[f'wros {prev_ver}'], review_id=review_id,
-                 rollback=True, automatic=automatic, toplevel=prev_top, generation=number)
+                 rollback=True, automatic=automatic, probation_id=probation_id, toplevel=prev_top, generation=number)
     os.symlink(str(store.staged), trigger_path)
     fsync_dir(Path(trigger_path).parent)
     update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
@@ -2017,11 +2088,41 @@ def repair_updates(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
         return {'status': 'failed', 'message': str(exc)}
 
 
+def recover_boot_probation(store, latest, *, profile, current_system, booted_system,
+                           keyring, signers, store_dir, when):
+    target = latest.get('toplevel')
+    if (latest.get('rollback') or latest.get('live') or not target
+            or os.path.lexists(store.probation_path)
+            or current_toplevel(booted_system) != target or current_toplevel(current_system) != target):
+        return
+    generations, current = system_generations(profile)
+    if generations.get(current) != target:
+        return
+    # A crash may leave the verified transaction on either side of keep_installed.
+    candidates = [tree for tree in (store.staged, store.installed)
+                  if _manifest_toplevel(tree / 'manifest.json') == target]
+    if len(candidates) != 1:
+        return
+    try:
+        details = revalidate_staged_nixos(candidates[0], keyring=keyring, signers=signers,
+                                          now=when, mode='recovery', store_dir=store_dir)
+    except (ValueError, KeyError, TypeError):
+        return
+    if (details['rollback'] or details['tx_id'] != latest['transaction_id']
+            or details['closure']['toplevel'] != target):
+        return
+    floor = store.last_applied()
+    if floor and floor > details['release']['date']:
+        return
+    start_probation(store, latest['transaction_id'])
+
+
 def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
               keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
               version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
               store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
-              profile=DEFAULT_PROFILE, runner=None, now=None, **_unused):
+              profile=DEFAULT_PROFILE, runner=None, now=None, booted_system=DEFAULT_BOOTED_SYSTEM,
+              **_unused):
     store = Store(state_dir)
     if not os.path.lexists(store.dir):
         return {'status': 'idle', 'message': 'No update state.'}
@@ -2033,6 +2134,9 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
             finish_keeping(store, records, Path(trigger_path))
             latest = records[-1] if records else None
             if latest is not None and latest['state'] == 'applying':
+                recover_boot_probation(store, latest, profile=profile, current_system=current_system,
+                                       booted_system=booted_system, keyring=keyring, signers=signers,
+                                       store_dir=store_dir, when=when)
                 store.append('interrupted', latest['transaction_id'], when,
                              error='update switch was interrupted before completion')
             probation = read_probation(store)
@@ -2043,11 +2147,41 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                 can_go_back = (previous_generation(profile, store_dir=store_dir) is not None
                                or store.previous.is_dir())
                 if probation['failed_logins'] >= PROBATION_FAILED_LOGINS and can_go_back:
+                    # A full disk or a crash between journal commit and symlink
+                    # creation must leave enough evidence to resume exactly once.
+                    json_write(store.probation_path, probation)
+                    trigger = Path(trigger_path)
+                    parent_id = probation.get('transaction_id')
+                    if (latest and latest['state'] == 'staged' and latest.get('automatic')
+                            and latest.get('rollback') and parent_id and latest.get('probation_id') == parent_id):
+                        if staged_format(store.staged) == GENERATION_FORMAT:
+                            checked = revalidate_generation_rollback(store.staged, profile=profile,
+                                                                     store_dir=store_dir)
+                            target = previous_generation(profile, store_dir=store_dir)
+                            if not target or target[:2] != (checked['manifest']['generation'], latest['toplevel']):
+                                fail('the automatic rollback generation changed')
+                        else:
+                            checked = revalidate_staged_nixos(store.staged, keyring=keyring, signers=signers,
+                                                              now=when, store_dir=store_dir)
+                        manifest = checked['manifest']
+                        if (not manifest.get('automatic') or not checked['rollback']
+                                or checked['tx_id'] != latest['transaction_id']
+                                or manifest.get('toplevel') != latest.get('toplevel')):
+                            fail('automatic rollback does not match the recorded transaction')
+                        if not os.path.lexists(trigger):
+                            os.symlink(str(store.staged), trigger)
+                        if not owned_trigger(trigger, store.staged):
+                            fail('another offline update is already pending; original preserved')
+                        fsync_dir(trigger.parent)
+                        update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
+                        store.publish(trigger)
+                    else:
+                        stage_rollback_locked(
+                            store, keyring=keyring, signers=signers, trigger_path=trigger,
+                            when=when, version_file=version_file, current_system=current_system,
+                            store_dir=store_dir, gcroots_dir=gcroots_dir, automatic=True, profile=profile,
+                            probation_id=parent_id)
                     end_probation(store)
-                    stage_rollback_locked(
-                        store, keyring=keyring, signers=signers, trigger_path=Path(trigger_path),
-                        when=when, version_file=version_file, current_system=current_system,
-                        store_dir=store_dir, gcroots_dir=gcroots_dir, automatic=True, profile=profile)
                     return {'status': 'going-back',
                             'message': 'The new version did not start twice; going back to the previous one.'}
                 json_write(store.probation_path, probation)
@@ -2832,7 +2966,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
         else:
             directory.chmod(0o755)
     total_nar = sum(entry['nar_size'] for _, _, entry in wanted)
-    require_free_space(sets_dir, 3 * total_nar)
+    require_free_space(sets_dir, 3 * total_nar + 4096 * len(wanted))
 
     # Root opens the removable block device read-only (O_NOFOLLOW) and passes only that fd
     # into the unprivileged sandboxed reader. Root never mounts or traverses the stick.
@@ -2855,6 +2989,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
         if result.returncode != 0:
             fail(f'could not read firmware from the WrOS USB stick: {_tail(result)}')
 
+        require_free_space(sets_dir, 2 * total_nar + 4096 * len(wanted))
         nar_bundle.seek(0)
         # A bounded anonymous file holds the exact bytes verified, so import neither rereads the
         # removable medium nor leaves a staging file behind if this process is interrupted.
@@ -2865,6 +3000,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
                 fail('firmware on the WrOS USB stick failed SHA-256 or size check: trailing data')
             export_stream.write(struct.pack('<Q', 0))  # end of export stream
             export_stream.seek(0)
+            require_free_space(sets_dir, total_nar)
             imported = run(['nix-store', '--import'], stdin=export_stream)
             forget_valid_store_paths()
             if imported.returncode != 0:
