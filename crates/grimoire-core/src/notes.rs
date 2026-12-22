@@ -459,6 +459,15 @@ mod tests {
     }
 
     #[test]
+    fn rc36_risk_c_004_long_tk_lines_keep_bounded_context_and_positions() {
+        let text = format!("Intro\n{}end", "é TK ".repeat(4096));
+        let found = marks(&text);
+        assert_eq!(found.len(), 4096);
+        assert!(found.iter().all(|m| m.snippet.chars().count() <= 256 && m.snippet.contains("TK")));
+        assert_eq!((found[4095].line, found[4095].col), (1, 4095 * 5 + 2));
+    }
+
+    #[test]
     fn marks_give_line_column_and_a_glimpse() {
         let t = "One.\nTwo %% check the\ndates %% three TK four.";
         let m = marks(t);

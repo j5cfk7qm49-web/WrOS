@@ -582,6 +582,25 @@ mod tests {
     }
 
     #[test]
+    fn rc36_cr251_004_literal_source_is_a_note() {
+        let reference = sample(false);
+        let line = reference.source_line();
+        let literal = compose_note_body(&line, &reference).unwrap();
+        let generated = compose_note_body("", &reference).unwrap();
+        assert_ne!(literal, generated);
+        assert!(matches!(parse_note_body(&literal), ParsedEpubNote::Valid { user_note, .. } if user_note == line));
+        assert!(matches!(parse_note_body(&generated), ParsedEpubNote::Valid { user_note, .. } if user_note.is_empty()));
+        let legacy = format!("{line}\n\n{MARKER_V1_PREFIX}{}", serde_json::to_string(&reference).unwrap());
+        assert!(matches!(parse_note_body(&legacy), ParsedEpubNote::Valid { user_note, .. } if user_note.is_empty()));
+    }
+
+    #[test]
+    fn rc36_cr251_005_broken_marker_preserves_every_line() {
+        let prose = "Notes\n\n[wros-epub-source is prose\n  Keep this line.  \n";
+        assert!(matches!(parse_note_body(prose), ParsedEpubNote::Invalid { visible_text, .. } if visible_text == prose));
+    }
+
+    #[test]
     fn epub_and_pdf_markers_never_read_each_other() {
         let body = compose_note_body("Note", &sample(true)).unwrap();
         assert!(matches!(

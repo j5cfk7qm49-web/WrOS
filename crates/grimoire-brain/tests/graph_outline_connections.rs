@@ -222,6 +222,17 @@ fn a_relationship_needs_a_name() {
 use grimoire_brain::graph::fields::ValueKind;
 
 #[test]
+fn rc36_maj_b_006_ambiguous_fields_never_pick_an_arbitrary_type() {
+    let mut f = Fixture::new();
+    for ty in ["Interview", "Source"] {
+        f.brain.add_type(f.source, ty).unwrap();
+        f.brain.add_field_to_type(ty, "Date", ValueKind::Date, false, true).unwrap();
+    }
+    assert!(f.brain.field_named(f.source, " date ").is_err());
+    assert_eq!(f.brain.field_named(f.source, "other").unwrap(), None);
+}
+
+#[test]
 fn an_item_can_have_two_types_and_gets_both_types_fields() {
     let mut f = Fixture::new();
     f.brain.add_type(f.source, "Interview").unwrap();

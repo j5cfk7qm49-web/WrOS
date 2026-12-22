@@ -2585,6 +2585,21 @@ mod tests {
     /// first export (arbitrary text, missing target, unmarked target, or symlink)
     /// must cause the folder to be refused and leave LATEST.txt intact.
     #[test]
+    fn rc36_cr253_034_old_export_without_inner_marker_is_preserved() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("old");
+        drop(StagingDir::create_for(&out)?);
+        fs::create_dir(out.join("export-0001"))?;
+        let file = out.join("export-0001/notes.md");
+        fs::write(&file, b"keep")?;
+        fs::write(out.join(LATEST_FILENAME), b"export-0001\n")?;
+        assert!(matches!(StagingDir::create_for(&out),
+            Err(ExportError::InvalidDestination(message)) if message.contains("older export")));
+        assert_eq!(fs::read(file)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
     fn r129_f3_foreign_latest_txt_is_refused_and_kept() -> TestResult {
         let tmp = TempDir::new()?;
         let cancel = CancelHandle::default();

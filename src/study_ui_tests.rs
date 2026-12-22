@@ -408,6 +408,37 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
 }
 
 #[test]
+fn rc36_cr253_024_pick_a_tenth_card_version() {
+    let (mut h, note, _, _) = card_set_conflict("ten-card-versions");
+    let NodeId::Note(token) = note else { unreachable!() };
+    for device in 3..=10 {
+        let id = OpId { clock: 10, device };
+        let text = format!("question :: answer {device}");
+        store(&mut h.d).append(Edit {
+            id,
+            dependencies: BTreeSet::from([token]),
+            change: Change::NoteCards {
+                node: note,
+                content: Box::new(Change::EditText { token, text: text.clone() }),
+                cards: grimoire_brain::review::cards_for_text(&text, &[], id),
+                added_links: BTreeSet::new(),
+            },
+        }).unwrap();
+    }
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char(']'));
+    h.d.draw();
+    assert!(h.d.shows("Versions 10"));
+    h.d.key(KeyCode::Char('['));
+    h.d.draw();
+    assert!(h.d.shows("Versions 1"));
+    h.d.key(KeyCode::Char(']'));
+    h.d.key(KeyCode::Char('1'));
+    assert!(h.d.app.msg.contains("Picked version 10"));
+}
+
+#[test]
 fn picking_the_other_card_set_version_saves_that_card_set() {
     let (mut h, note, _, cloze_cards) = card_set_conflict("card-set-conflict-other");
     h.d.app.switch_desk_view(DeskView::Study);
