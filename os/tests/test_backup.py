@@ -475,6 +475,51 @@ class EncryptedBackup(unittest.TestCase):
         self.assertTrue(result['snapshots'][0]['restore_checked_at'])
         self.assertFalse((restored/module.MANIFEST).exists())
 
+    def test_rc36_restore_keeps_current_scenes_and_drive_identity(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        scene = self.project / 'manuscript/01-scène.md'
+        old = scene.read_bytes()
+        missing = self.project / 'manuscript/gone.md'
+        missing.write_text('deleted')
+        same = self.project / 'manuscript/unchanged.md'
+        same.write_text('unchanged')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        scene.write_text('newer')
+        missing.unlink()
+        local = self.project / 'manuscript/local.md'
+        local.write_text('only here')
+        request = {'operation': 'restore', 'snapshot': snapshot['id'],
+                   'project': str(self.project), 'destination': str(self.project)}
+        before = link.read_bytes()
+        for _ in range(2):
+            result = module.dispatch(self.service, request)
+            self.assertIn('history', result['notice'])
+            self.assertIn('Trash', result['notice'])
+        self.assertEqual(link.read_bytes(), before)
+        self.assertEqual(scene.read_text(), 'newer')
+        self.assertEqual(local.read_text(), 'only here')
+        self.assertEqual(same.read_text(), 'unchanged')
+        self.assertFalse(missing.exists())
+        history = list((self.project / '.grimoire/history').rglob('*.md'))
+        self.assertEqual([file.read_bytes() for file in history], [old])
+        self.assertIn('from-backup', history[0].name)
+        trash = self.project / '.grimoire/trash'
+        saved = list(trash.glob('*from-backup*.md'))
+        self.assertEqual([file.read_text() for file in saved], ['deleted'])
+        self.assertIn(saved[0].name + '\tmanuscript/gone.md', (trash / '.origins').read_text())
+
+    def test_rc36_isolated_restore_does_not_start_drive_sync(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        restored = self.base / 'restored'
+        self.service.restore(snapshot['id'], str(restored))
+        self.assertFalse((restored / '.grimoire/sync.json').exists())
+        self.assertEqual((restored / '.grimoire/restore-sync.json').read_bytes(), link.read_bytes())
+
     def test_existing_restore_destination_and_repository_overlap_never_overwrite(self):
         self.initialize()
         result = self.service.backup(str(self.project))

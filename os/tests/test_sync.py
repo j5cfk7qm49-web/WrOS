@@ -440,6 +440,27 @@ class Sync(unittest.TestCase):
         self.assertEqual(history_files(self.drive), [])
         self.assertEqual(self.sync(timeline=True)['changed'], [])
 
+    def test_rc36_relinked_restore_uses_history_instead_of_uploading_over_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        newer = (self.remote / scene).read_bytes()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / scene).write_text('older copy')
+        self.service.enable(str(self.book))
+        for _ in range(2):
+            result = self.sync()
+            self.assertEqual((result['status'], result['uploaded'], result['parked']), ('synced', 0, []))
+            self.assertEqual((self.remote / scene).read_bytes(), newer)
+            self.assertEqual((self.book / scene).read_text(), 'older copy')
+        history = list((self.book / '.grimoire/history').rglob('*.md'))
+        self.assertEqual([file.read_bytes() for file in history], [newer])
+        self.assertIn('from-drive', history[0].name)
+        (self.book / scene).write_text('intentional new revision')
+        self.assertEqual(self.sync()['uploaded'], 1)
+        self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
+
     def test_edits_on_both_sides_park_drives_version_and_pause_that_file(self):
         self.service.enable(str(self.book))
         self.sync()
