@@ -3,6 +3,7 @@ alias remote standing in for Drive. Google is never contacted."""
 import importlib.machinery
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -775,6 +776,68 @@ class Sync(unittest.TestCase):
         self.assertEqual(result['downloaded'], 0)
         self.assertEqual(result['changed'], [])
         self.assertEqual(result['skipped'], ['notes/ideas.md'])
+
+    def race(self, change_remote, saves):
+        """Sync once, with the editor saving after the last check and before the swap."""
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        change_remote(self.remote / 'notes/ideas.md')
+        real, real_rename = module.rename_with, os.rename
+        pending = list(saves)
+
+        def swap(source, target, flags):
+            if pending and Path(target) == note:
+                editor_save(note, pending.pop(0))
+            return real(source, target, flags)
+
+        def rename(source, target, **kwargs):
+            if pending and Path(source) == note:
+                editor_save(note, pending.pop(0))
+            return real_rename(source, target, **kwargs)
+
+        def editor_save(path, text):
+            new = path.with_name('.editor')
+            new.write_text(text)
+            os.replace(new, path)
+
+        with mock.patch.object(module, 'rename_with', swap), mock.patch.object(module.os, 'rename', rename):
+            result = self.sync()
+        self.assertEqual(pending, [])
+        self.assertEqual([p.name for p in note.parent.iterdir() if p.name.startswith('.')], [])
+        return note, result
+
+    def test_a_save_that_lands_during_a_download_is_put_back(self):
+        note, result = self.race(lambda f: f.write_text('From the phone.\n'), ['Typed meanwhile.\n'])
+        self.assertEqual(note.read_text(), 'Typed meanwhile.\n')
+        self.assertEqual((result['downloaded'], result['skipped']), (0, ['notes/ideas.md']))
+        # Next time both versions are kept, as for any scene changed in two places.
+        again = self.sync()
+        self.assertEqual([p['path'] for p in again['pending']], ['notes/ideas.md'])
+        self.assertEqual((self.book / again['pending'][0]['parked']).read_text(), 'From the phone.\n')
+        self.assertEqual(note.read_text(), 'Typed meanwhile.\n')
+
+    def test_two_saves_during_a_download_are_both_kept(self):
+        note, result = self.race(lambda f: f.write_text('From the phone.\n'), ['First.\n', 'Second.\n'])
+        self.assertEqual(result['downloaded'], 0)
+        texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
+        self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
+
+    def test_a_save_that_lands_during_a_delete_stays(self):
+        note, result = self.race(lambda f: f.unlink(), ['Typed meanwhile.\n'])
+        self.assertEqual(note.read_text(), 'Typed meanwhile.\n')
+        self.assertEqual((result['deleted'], result['skipped']), (0, ['notes/ideas.md']))
+
+    def test_a_drive_without_the_swap_still_syncs(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/ideas.md').write_text('From the phone.\n')
+        (self.remote / 'notes/new.md').write_text('New on the phone.\n')
+        with mock.patch.object(module, 'rename_with', return_value=False):
+            result = self.sync()
+        self.assertEqual(result['downloaded'], 2)
+        self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'From the phone.\n')
+        self.assertEqual((self.book / 'notes/new.md').read_text(), 'New on the phone.\n')
 
 
 if __name__ == '__main__':

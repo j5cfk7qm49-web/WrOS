@@ -19,6 +19,8 @@ Drive state:
 Hidden files and folders (.grimoire, .git) and parked copies never sync.
 """
 from datetime import datetime, timezone
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -35,6 +37,8 @@ import tempfile
 import unicodedata
 import uuid
 
+AT_FDCWD = -100
+RENAME_NOREPLACE, RENAME_EXCHANGE = 1, 2  # linux/fs.h
 REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
@@ -81,6 +85,17 @@ def sync_directory(directory):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def rename_with(source, target, flags):
+    """renameat2(2). False when this drive has no such operation."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), flags) == 0:
+        return True
+    error = ctypes.get_errno()
+    if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+        return False
+    raise OSError(error, os.strerror(error), str(target))
 
 
 def state_bytes(name, value):
@@ -571,6 +586,65 @@ class Service:
             return not os.path.lexists(path)
         return path.is_file() and not path.is_symlink() and digests(path)[0] == expected
 
+    def replace_local(self, temp, local, expected):
+        """Put Drive's file `temp` at `local`, but only over the version this run read.
+
+        The editor can save between the check and the replacement, so the check is made again
+        on what came out. Its newer words go straight back. False means nothing was replaced."""
+        if not self.unchanged(local, expected):
+            return False
+        try:
+            if expected is None:
+                if not rename_with(temp, local, RENAME_NOREPLACE):
+                    os.replace(temp, local)
+                return True
+            if not rename_with(temp, local, RENAME_EXCHANGE):
+                os.replace(temp, local)
+                return True
+        except (FileExistsError, FileNotFoundError):
+            return False
+        if self.unchanged(temp, expected):
+            return True
+        self.put_back(temp, local)
+        return False
+
+    def put_back(self, temp, local):
+        """Return a newer save that came out of `local`. `temp` is left holding Drive's file,
+        which the caller discards, unless yet another save landed: then that one is kept."""
+        ours = digests(local)[0]
+        rename_with(temp, local, RENAME_EXCHANGE)
+        if digests(temp)[0] != ours:
+            self.keep_beside(temp, local)
+
+    def keep_beside(self, temp, local):
+        stamp = datetime.now()
+        for n in range(1, 1000):
+            count = '' if n == 1 else f' {n}'
+            kept = local.with_name(f'{local.stem} (from WrOS, {stamp:%Y-%m-%d %H-%M}){count}{local.suffix}')
+            try:
+                os.link(temp, kept)
+                return
+            except FileExistsError:
+                continue
+        raise ValueError('Too many copies of this scene are waiting to be merged.')
+
+    def delete_local(self, local, expected):
+        """Remove the version this run read. A save that lands meanwhile stays."""
+        if not self.unchanged(local, expected):
+            return False
+        temp = local.with_name('.wros-sync-' + secrets.token_hex(8))
+        os.rename(local, temp)
+        if not self.unchanged(temp, expected):
+            try:
+                if not rename_with(temp, local, RENAME_NOREPLACE):
+                    os.link(temp, local)
+            except FileExistsError:
+                self.keep_beside(temp, local)
+            temp.unlink(missing_ok=True)
+            return False
+        temp.unlink()
+        return True
+
     def save_drive_history(self, root, folder, relative, expected, stamp):
         scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')
         directory = root
@@ -638,9 +712,8 @@ class Service:
                 self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
             if self.before_replace:
                 self.before_replace(local)
-            if not self.unchanged(local, local_md5):
+            if not self.delete_local(local, local_md5):
                 return 'skipped'
-            local.unlink()
             base.pop(relative, None)
             return 'deleted'
         if action == 'download':
@@ -652,9 +725,9 @@ class Service:
                     self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
                 if self.before_replace:
                     self.before_replace(local)
-                if not self.unchanged(local, local_md5):
+                if not self.replace_local(temp, local, local_md5):
                     return 'skipped'
-                os.replace(temp, local)
+                sync_directory(local.parent)
             finally:
                 if temp.exists():
                     temp.unlink()

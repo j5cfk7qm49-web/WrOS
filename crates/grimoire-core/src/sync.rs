@@ -11,6 +11,7 @@
 //! is written and the caller is handed both versions to sort out — which is
 //! the one thing a writing app must never get wrong.
 
+#[cfg(not(target_os = "linux"))]
 use crate::project::write_atomic;
 use anyhow::{Context, Result};
 use std::fs;
@@ -140,6 +141,142 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
         let on_disk = fs::read_to_string(path).unwrap_or_default();
         return Ok(SaveOutcome::Conflict { on_disk });
     }
+    publish_guarded(path, text, seen, &|| {})
+}
+
+/// Swap two files in one step, so that neither is ever missing or lost.
+#[cfg(target_os = "linux")]
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))
+    };
+    let (a, b) = (name(a)?, name(b)?);
+    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// This drive has no such operation, as opposed to the operation failing.
+#[cfg(target_os = "linux")]
+fn unsupported(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    )
+}
+
+/// Put `text` at `path`, whose bytes matched `seen` a moment ago. Writing and flushing the new
+/// text takes long enough for Drive sync or another program to save there too, so the check is
+/// made again on whatever the new text replaced. If that was something unseen, it is put
+/// straight back and reported as the conflict it is. `staged` runs once the text is on disk and
+/// before it takes its place; tests use it to be the other program.
+#[cfg(target_os = "linux")]
+fn publish_guarded(
+    path: &Path,
+    text: &str,
+    seen: Option<Fingerprint>,
+    staged: &dyn Fn(),
+) -> Result<SaveOutcome> {
+    let replace = |tmp: &Path| -> Result<SaveOutcome> {
+        fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        crate::atomic::sync_parent(path);
+        Ok(SaveOutcome::Written)
+    };
+    let conflict = || {
+        Ok(SaveOutcome::Conflict {
+            on_disk: fs::read_to_string(path).unwrap_or_default(),
+        })
+    };
+    let tmp = crate::atomic::stage(path, text.as_bytes())?;
+    staged();
+    let Some(seen) = seen else {
+        // Nothing was there. Anything that is now belongs to someone else.
+        return match publish_no_clobber(&tmp, path) {
+            Ok(()) => {
+                crate::atomic::sync_parent(path);
+                Ok(SaveOutcome::Written)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                conflict()
+            }
+            // No way to refuse an existing file here: look once more, then write as before.
+            Err(_) if fs::symlink_metadata(path).is_ok() => {
+                let _ = fs::remove_file(&tmp);
+                conflict()
+            }
+            Err(_) => replace(&tmp).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            }),
+        };
+    };
+    match exchange(&tmp, path) {
+        Ok(()) => {}
+        Err(e) if unsupported(&e) => {
+            // Look once more, then write as before.
+            if Fingerprint::read(path) != Some(seen) {
+                let _ = fs::remove_file(&tmp);
+                return conflict();
+            }
+            return replace(&tmp).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            });
+        }
+        // Deleted or moved since the first look.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() => {
+            let _ = fs::remove_file(&tmp);
+            return conflict();
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("replacing {}", path.display()));
+        }
+    }
+    // The new text is in place and `tmp` holds what it replaced.
+    if matches!(probe(&tmp), Probe::Bytes(b) if Fingerprint::of_bytes(&b) == seen) {
+        let _ = fs::remove_file(&tmp);
+        crate::atomic::sync_parent(path);
+        return Ok(SaveOutcome::Written);
+    }
+    // Someone else's version came out. Put it back where they saved it.
+    if exchange(&tmp, path).is_err() {
+        // Both are still on disk. Give theirs a name the writer can find.
+        preserve_exchanged_inode(&tmp, path);
+        crate::atomic::sync_parent(path);
+        return Ok(SaveOutcome::Written);
+    }
+    // `tmp` is ours again, unless yet another save landed in between.
+    if matches!(probe(&tmp), Probe::Bytes(b) if b == text.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+    } else {
+        preserve_exchanged_inode(&tmp, path);
+    }
+    crate::atomic::sync_parent(path);
+    conflict()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publish_guarded(
+    path: &Path,
+    text: &str,
+    _seen: Option<Fingerprint>,
+    _staged: &dyn Fn(),
+) -> Result<SaveOutcome> {
     write_atomic(path, text)?;
     Ok(SaveOutcome::Written)
 }
@@ -428,7 +565,7 @@ fn park_with(
 /// Publish a fully written private sibling `tmp` to `dest` without replacing
 /// any existing file. Retrying on `AlreadyExists` lets concurrent callers land
 /// under distinct names even where hard links are unavailable.
-fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::ffi::CString;
@@ -834,6 +971,71 @@ mod tests {
             "the paragraph written on the sofa\n"
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What `scene.md` and its folder hold after another program acts between check and save.
+    #[cfg(target_os = "linux")]
+    fn raced(
+        tag: &str,
+        before: Option<&str>,
+        other: &dyn Fn(&Path),
+    ) -> (SaveOutcome, Option<String>, usize) {
+        let d = scratch(tag);
+        let f = d.join("scene.md");
+        if let Some(before) = before {
+            fs::write(&f, before).unwrap();
+        }
+        let seen = Fingerprint::read(&f);
+        let out = publish_guarded(&f, "evening version\n", seen, &|| other(&f)).unwrap();
+        let files = fs::read_dir(&d).unwrap().count();
+        let left = fs::read_to_string(&f).ok();
+        fs::remove_dir_all(&d).unwrap();
+        (out, left, files)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_that_lands_during_ours_is_kept_and_reported() {
+        let theirs = "the paragraph written on the sofa\n";
+        let clash = SaveOutcome::Conflict {
+            on_disk: theirs.into(),
+        };
+        // Replaced the way Drive sync does it, and written in place.
+        let replaced = raced("race-replace", Some("morning\n"), &|f| {
+            let new = f.with_extension("new");
+            fs::write(&new, theirs).unwrap();
+            fs::rename(new, f).unwrap();
+        });
+        assert_eq!(replaced, (clash, Some(theirs.into()), 1));
+        let in_place = raced("race-write", Some("morning\n"), &|f| {
+            fs::write(f, theirs).unwrap()
+        });
+        assert_eq!(in_place, replaced);
+        // A new scene, where nothing was expected.
+        let created = raced("race-new", None, &|f| fs::write(f, theirs).unwrap());
+        assert_eq!(created, replaced);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_deleted_during_our_save_is_not_brought_back() {
+        let gone = raced("race-delete", Some("morning\n"), &|f| {
+            fs::remove_file(f).unwrap()
+        });
+        let nothing = SaveOutcome::Conflict {
+            on_disk: String::new(),
+        };
+        assert_eq!(gone, (nothing, None, 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_undisturbed_save_leaves_nothing_behind() {
+        let saved = Some("evening version\n".to_string());
+        for before in [Some("morning\n"), None] {
+            let quiet = raced("race-quiet", before, &|_| {});
+            assert_eq!(quiet, (SaveOutcome::Written, saved.clone(), 1));
+        }
     }
 
     #[test]

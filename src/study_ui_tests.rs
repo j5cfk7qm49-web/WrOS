@@ -87,6 +87,67 @@ fn sample_pdf_ref(edition: grimoire_brain::library::EditionKey, quote: &str) -> 
 }
 
 #[test]
+fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
+    let mut h = harness("date-jump");
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Largest ocean :: Pacific")
+        .unwrap();
+    let today = chrono::Local::now();
+    let reviews = |h: &mut StudyHarness| {
+        store(&mut h.d)
+            .study_session(i64::MAX / 2, StudyFilter::All)
+            .unwrap()
+            .due_count()
+    };
+    assert_eq!(reviews(&mut h), 1);
+
+    // The clock is ten years ahead. Saying no saves nothing.
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(3650)));
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    h.d.draw();
+    assert!(h.d.shows("Is today really"));
+    h.d.key(KeyCode::Char('5'));
+    h.d.key(KeyCode::Char('n'));
+    h.d.draw();
+    assert!(!h.d.shows("Is today really"));
+    assert!(h.d.app.msg.contains("Grade not saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+
+    // With the date put right, grading asks nothing.
+    h.d.app.commonplace.set_study_clock(None);
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("0 due"), "info: {}", h.d.info());
+
+    // Back after a long break: yes saves it, and the next grade doesn't ask.
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(400)));
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Longest river :: Nile")
+        .unwrap();
+    h.d.app.switch_desk_view(DeskView::Outline);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.info().contains("2 due"), "info: {}", h.d.info());
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("0 due"), "info: {}", h.d.info());
+}
+
+#[test]
 fn multi_placed_card_appears_once_in_study_and_grades_once() {
     let mut h = harness("multi");
     {

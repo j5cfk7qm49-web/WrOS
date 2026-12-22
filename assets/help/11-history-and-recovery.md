@@ -19,15 +19,15 @@ On WrOS, every project keeps a timeline of small saves, writing sessions and cha
 - `PgUp` `PgDn` or `Space` scroll the differences.
 - `Enter` restores that full scene, including its front matter details such as synopsis and compile settings. When those details differ from now, the preview warns you before you restore. Restoring is itself undoable, and today's words go into the history first.
 
-Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
+Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A long history opens with the newest hundred copies or so, and a `+` after the count means there are more. Go down to the last one and WrOS reads the next lot. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
 
 ## Recovery
 
 If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
 
-- **Restore them**: the saved versions go into each scene's history first.
+- **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history.
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
-- **Decide later**: asked again next time.
+- **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone.
 
 If the scene some of those words belonged to has gone since (deleted, or renamed on another computer), they're still offered. Restoring keeps them in the Trash as a file marked *recovered*, to read, copy from, or bring back with `u`.
 

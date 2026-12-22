@@ -1799,6 +1799,66 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.assertIn(tops[2], grub.read_text())
                     self.assertTrue(self.engine.stage_rollback(**args)['rollback'])
 
+    def test_installed_downloads_are_cleared_once_the_version_is_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args, store, tops = self._rc36_generations(root)
+            cache = root / 'online'
+            cache.mkdir()
+
+            def download(name, version):
+                folder = cache / name
+                (folder / 'cache').mkdir(parents=True)
+                if version:
+                    (folder / 'closure-manifest.json').write_text(json.dumps({'version': version}))
+                return folder
+
+            older = download('a' * 16, '0.1.0~rc1')
+            running = download('b' * 16, '0.1.0~rc2')
+            damaged = download('c' * 16, None)
+            waiting = download('d' * 16, '0.1.0~rc3')
+            partial = download('.partial-' + 'e' * 16, None)
+            other = download('keep-me', None)
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'file').write_text('safe')
+            link = cache / ('f' * 16)
+            link.symlink_to(outside)
+
+            def ready(what='ready'):
+                with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
+                    return self.engine.report_health(what, download_cache=cache, state_dir=store.dir,
+                        profile=args['profile'], version_file=args['version_file'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'],
+                        runner=lambda cmd: subprocess.CompletedProcess(cmd, 0, '', ''))
+
+            ready('started')
+            self.assertTrue(running.exists())  # not proved yet
+            lock = self.engine.open_fetch_lock(cache)
+            self.engine.clear_installed_downloads(cache=cache, version_file=args['version_file'],
+                                                  current_system=args['current_system'])
+            self.assertTrue(older.exists())  # a download is running
+            os.close(lock)
+            self.assertEqual(ready()['status'], 'ready')
+            for gone in (older, running, damaged):
+                self.assertFalse(gone.exists(), gone)
+            for kept in (waiting, partial, other, link, outside / 'file'):
+                self.assertTrue(kept.exists(), kept)
+
+    def test_a_new_fetch_clears_the_downloads_it_replaces(self):
+        with tempfile.TemporaryDirectory(prefix='wros-firmware-fetch-') as tmp:
+            got, paths, online, cache, *_ = self._firmware_update(Path(tmp))
+            replaced = cache / ('0' * 16)
+            replaced.mkdir()
+            unrelated = cache / 'keep-me'
+            unrelated.mkdir()
+            again = self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(again['path'], got['path'])
+            self.assertTrue(Path(got['path']).is_dir())
+            self.assertFalse(replaced.exists())
+            self.assertTrue(unrelated.exists())
+
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

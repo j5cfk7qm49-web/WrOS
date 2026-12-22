@@ -272,6 +272,66 @@ pub fn clear(root: &Path, scene: &Path) {
     remove_safe_recovery_file(root, &file);
 }
 
+/// Between a scene's name and the time its words were set aside, in the name of a copy the writer
+/// chose to decide about later. Saves only ever touch the plain name, so such a copy stays until
+/// it is restored or sent to the Trash. An older version that doesn't know the name offers it as
+/// words whose scene is gone, which also keeps them.
+const LATER: &str = ".later-";
+
+/// The scene a set-aside copy belongs to, or `None` for an ordinary recovery copy.
+fn set_aside_scene(scene: &Path) -> Option<PathBuf> {
+    let name = scene.file_name()?.to_str()?.strip_suffix(".md")?;
+    let (stem, stamp) = name.rsplit_once(LATER)?;
+    let numbers = stamp.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    (!stem.is_empty() && !stamp.is_empty() && numbers)
+        .then(|| scene.with_file_name(format!("{stem}.md")))
+}
+
+/// The writer will decide about this copy later: move it out of the way of the scene's own saves.
+/// A copy already set aside stays where it is.
+pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
+    if item.set_aside {
+        return Ok(());
+    }
+    if !is_safe_recovery_file(root, &item.file) {
+        anyhow::bail!("recovery path {} is unavailable", item.file.display());
+    }
+    let stem = item
+        .file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("the recovery copy has no readable name")?;
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for n in 1..1000 {
+        let count = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let to = item
+            .file
+            .with_file_name(format!("{stem}{LATER}{stamp}{count}.md"));
+        match crate::sync::publish_no_clobber(&item.file, &to) {
+            Ok(()) => {
+                crate::atomic::sync_parent(&to);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("setting aside {}", item.file.display()));
+            }
+        }
+    }
+    anyhow::bail!("too many copies set aside for {}", item.title)
+}
+
+/// These words are safe somewhere else now, so the recovery copy can go.
+pub fn settle(root: &Path, item: &Pending) {
+    remove_safe_recovery_file(root, &item.file);
+}
+
 /// A recovered copy that differs from what's saved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
@@ -282,6 +342,8 @@ pub struct Pending {
     pub saved_words: usize,
     pub recovered_words: usize,
     pub when: Option<SystemTime>,
+    /// The writer chose to decide about it later, so saves leave it alone.
+    pub set_aside: bool,
 }
 
 /// Recovered copies worth offering. A copy identical to the saved scene is
@@ -301,7 +363,13 @@ pub fn pending(p: &Project) -> Vec<Pending> {
         let Ok(rel) = file.strip_prefix(&base) else {
             continue;
         };
-        let scene = p.root.join(rel);
+        let mut scene = p.root.join(rel);
+        // A real scene with a name like that keeps its own copy.
+        let owner = set_aside_scene(&scene).filter(|_| !p.nodes.iter().any(|n| n.path == scene));
+        let set_aside = owner.is_some();
+        if let Some(owner) = owner {
+            scene = owner;
+        }
         let Some((text, when)) = read_safe_recovery_file(&p.root, &file) else {
             continue;
         };
@@ -311,7 +379,10 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .find(|n| n.kind == Kind::Scene && n.path == scene)
         else {
             if matches!(scene.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-                out.push(orphan(scene, file, text, when));
+                out.push(Pending {
+                    set_aside,
+                    ..orphan(scene, file, text, when)
+                });
             }
             continue;
         };
@@ -328,8 +399,11 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             saved_words: node.words(),
             recovered_words: crate::notes::count_words(&body),
             text,
+            set_aside,
         });
     }
+    // Several copies of one scene are listed together, newest first.
+    out.sort_by(|a, b| a.scene.cmp(&b.scene).then_with(|| b.when.cmp(&a.when)));
     out
 }
 
@@ -356,6 +430,7 @@ fn orphan(scene: PathBuf, file: PathBuf, text: String, when: Option<SystemTime>)
         saved_words: 0,
         recovered_words: crate::notes::count_words(&body),
         text,
+        set_aside: false,
     }
 }
 
@@ -444,6 +519,61 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    #[test]
+    fn words_to_decide_about_later_survive_saves_and_a_second_crash() {
+        let d = book("later");
+        let p = Project::load(&d).unwrap();
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        keep(&d, &scene, "First crash.\n").unwrap();
+        let found = pending(&p);
+        assert!(!found[0].set_aside);
+        decide_later(&d, &found[0]).unwrap();
+
+        // An ordinary save clears its own copy, and a second crash writes a new one.
+        clear(&d, &scene);
+        keep(&d, &scene, "Second crash.\n").unwrap();
+        let found = pending(&p);
+        let mut texts: Vec<_> = found
+            .iter()
+            .map(|i| (i.text.as_str(), i.set_aside, i.title.as_str()))
+            .collect();
+        texts.sort_unstable();
+        assert_eq!(
+            texts,
+            [
+                ("First crash.\n", true, "Gravel"),
+                ("Second crash.\n", false, "Gravel")
+            ]
+        );
+        assert!(found.iter().all(|i| i.scene == scene));
+
+        // Asked again, both can wait again. Neither lands on the other.
+        for item in &found {
+            decide_later(&d, item).unwrap();
+        }
+        let again = pending(&p);
+        assert_eq!(again.len(), 2);
+        assert!(again.iter().all(|i| i.set_aside));
+        for item in &again {
+            settle(&d, item);
+        }
+        assert!(pending(&p).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_scene_whose_own_name_looks_set_aside_keeps_its_own_copy() {
+        let d = book("later-name");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.later-12.md");
+        fs::write(&scene, "Saved.\n").unwrap();
+        let p = Project::load(&d).unwrap();
+        keep(&d, &scene, "Unsaved.\n").unwrap();
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert_eq!((&found[0].scene, found[0].set_aside), (&scene, false));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

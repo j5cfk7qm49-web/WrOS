@@ -73,8 +73,15 @@ const DEVICE_FILE: &str = "device-id";
 const LIVE_VIEW: &[u8] = b"paged-outline-v9\0";
 const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
+/// Edits kept as separate files before an idle checkpoint gathers them up. Two checkpoints'
+/// worth stay on disk, so this is far below the 100,000 records a backup accepts.
+pub const IDLE_CHECKPOINT_EDITS: usize = 5_000;
+
 pub struct PagedBrain {
     journal: Journal<PagedLoroStore>,
+    // The edits still uncovered after the last idle checkpoint, which updates waiting for a
+    // missing dependency can hold back. Wait for as many again before the next try.
+    checkpoint_held: usize,
     store_root: PathBuf,
     library_root: Option<PathBuf>,
     view: Connection,
@@ -221,6 +228,7 @@ impl PagedBrain {
         create_view(&view)?;
         Ok(Self {
             journal,
+            checkpoint_held: 0,
             store_root: root.to_owned(),
             library_root: None,
             view,
@@ -1004,6 +1012,20 @@ impl PagedBrain {
         Ok(())
     }
 
+    /// Whether `edits` have gathered since the last checkpoint and nothing is in its way.
+    pub fn checkpoint_due(&self, edits: usize) -> bool {
+        !self.needs_reopen()
+            && !self.journal.pinned()
+            && self.journal.edits_to_replay() >= self.checkpoint_held.saturating_add(edits)
+    }
+
+    /// The checkpoint WrOS takes by itself while nobody is writing notes.
+    pub fn idle_checkpoint(&mut self) -> Result<()> {
+        self.checkpoint()?;
+        self.checkpoint_held = self.journal.edits_to_replay();
+        Ok(())
+    }
+
     pub fn checkpoint(&mut self) -> Result<()> {
         self.journal.checkpoint()?;
         if self.readable.is_some() {
@@ -1135,6 +1157,34 @@ mod rc36_capture {
             .save_epub_capture(Place::default(), "Prose", &reference)
             .unwrap();
         (dir, brain, reference, node)
+    }
+
+    #[test]
+    fn rc36_risk_b_001_idle_checkpoints_bound_the_journal() {
+        let (dir, mut brain, _, node) = saved();
+        let root = dir.path().join("Commonplace/store/journal");
+        let files = || std::fs::read_dir(&root).unwrap().count();
+        const EVERY: usize = 6;
+        let mut most = 0;
+        for edit in 0..60 {
+            brain.set_note(node, &format!("Edit {edit}")).unwrap();
+            most = most.max(files());
+            if brain.checkpoint_due(EVERY) {
+                brain.idle_checkpoint().unwrap();
+                assert!(
+                    !brain.checkpoint_due(EVERY),
+                    "covered edits are not counted again"
+                );
+            }
+        }
+        // One edit can save more than one record, so allow a cycle's overshoot.
+        assert!(most <= 4 * EVERY, "{most} journal files");
+        assert!(files() < 60);
+        drop(brain);
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        assert_eq!(brain.note(node).unwrap().unwrap(), "Edit 59");
     }
 
     #[test]

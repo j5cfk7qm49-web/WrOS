@@ -74,6 +74,32 @@ pub(crate) fn write_with(
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
     wait: &dyn Fn(u64),
 ) -> Result<()> {
+    let tmp = stage(path, bytes)?;
+    let mut last = None;
+    for pause in std::iter::once(0).chain(BACKOFF_MS) {
+        if pause > 0 {
+            wait(pause);
+        }
+        match rename(&tmp, path) {
+            Ok(()) => {
+                sync_parent(path);
+                return Ok(());
+            }
+            // The folder itself went away: waiting won't bring it back.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
+                last = Some(e);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    let e = last.unwrap_or_else(|| io::Error::other("the file couldn't be replaced"));
+    Err(e).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// The complete new bytes, on disk in a hidden sibling of `path`, ready to be moved into place.
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     // Exclusive creation keeps overlapping saves and stale temporary files
     // from sharing an inode. Never truncate or remove a file we did not create.
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -105,32 +131,12 @@ pub(crate) fn write_with(
         let _ = fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("writing {}", path.display()));
     }
-    let mut last = None;
-    for pause in std::iter::once(0).chain(BACKOFF_MS) {
-        if pause > 0 {
-            wait(pause);
-        }
-        match rename(&tmp, path) {
-            Ok(()) => {
-                sync_parent(path);
-                return Ok(());
-            }
-            // The folder itself went away: waiting won't bring it back.
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
-                last = Some(e);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let _ = fs::remove_file(&tmp);
-    let e = last.unwrap_or_else(|| io::Error::other("the file couldn't be replaced"));
-    Err(e).with_context(|| format!("replacing {}", path.display()))
+    Ok(tmp)
 }
 
 /// Make the rename itself durable, where the platform allows: a crash just
 /// after saving then can't bring the old version back.
-fn sync_parent(path: &Path) {
+pub(crate) fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {

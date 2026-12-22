@@ -621,6 +621,35 @@ pub enum HistoryItem {
     Session(String),
 }
 
+/// One page of a scene's saved copies for the history list, and where the next one starts.
+pub(crate) fn saved_copies(
+    root: &Path,
+    scene: &Path,
+    after: Option<&Path>,
+) -> (Vec<HistoryItem>, Option<PathBuf>) {
+    let (copies, more) = history::page(root, scene, after);
+    let older = copies.last().filter(|_| more).map(|v| v.file.clone());
+    let items = copies
+        .into_iter()
+        .map(|v| HistoryItem::Version {
+            when: v.when,
+            label: v.file.file_name().and_then(|name| {
+                let name = name.to_string_lossy();
+                if name.contains("-from-backup-") {
+                    Some("From backup".into())
+                } else if name.contains("-from-drive-") {
+                    Some("From Drive".into())
+                } else {
+                    None
+                }
+            }),
+            text: v.text,
+            from_timeline: false,
+        })
+        .collect();
+    (items, older)
+}
+
 #[derive(Debug, Clone)]
 pub enum HistoryTimeline {
     Off,
@@ -988,6 +1017,8 @@ pub enum Overlay {
         scene: PathBuf,
         title: String,
         versions: Vec<HistoryItem>,
+        /// The last saved copy read, when older ones are still on disk.
+        older: Option<PathBuf>,
         timeline: HistoryTimeline,
         sel: usize,
         scroll: usize,
@@ -4810,24 +4841,7 @@ impl App {
         // Keep what's there now, so the list always starts from here.
         self.commit_saves();
         let n = &self.project.nodes[idx];
-        let versions: Vec<_> = history::versions(&self.project.root, &n.path)
-            .into_iter()
-            .map(|v| HistoryItem::Version {
-                when: v.when,
-                label: v.file.file_name().and_then(|name| {
-                    let name = name.to_string_lossy();
-                    if name.contains("-from-backup-") {
-                        Some("From backup".into())
-                    } else if name.contains("-from-drive-") {
-                        Some("From Drive".into())
-                    } else {
-                        None
-                    }
-                }),
-                text: v.text,
-                from_timeline: false,
-            })
-            .collect();
+        let (versions, older) = saved_copies(&self.project.root, &n.path, None);
         if self.timeline.is_none() && versions.is_empty() {
             self.msg = format!("no history for {} yet · it's kept as you write", n.title);
             return;
@@ -4842,6 +4856,7 @@ impl App {
             scene: n.path.clone(),
             title: n.title.clone(),
             versions,
+            older,
             timeline,
             sel: 0,
             scroll: 0,

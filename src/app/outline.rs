@@ -310,6 +310,24 @@ impl CommonplaceDesk {
         self.store.as_ref().and_then(PagedBrain::version_id)
     }
 
+    /// Gather the edits saved one file at a time into a checkpoint, once `edits` of them wait.
+    /// A failure leaves every saved file in place and opens the library again from them.
+    pub(super) fn idle_checkpoint(&mut self, edits: usize) -> anyhow::Result<bool> {
+        let Some(store) = self
+            .store
+            .as_mut()
+            .filter(|store| store.checkpoint_due(edits))
+        else {
+            return Ok(false);
+        };
+        if let Err(error) = store.idle_checkpoint() {
+            self.reopen_failed_store();
+            self.open_store()?;
+            return Err(anyhow::Error::msg(error));
+        }
+        Ok(true)
+    }
+
     pub(super) fn next_copy_error(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::readable_error)
     }
@@ -347,6 +365,11 @@ impl CommonplaceDesk {
         self.other_outline = None;
         self.side_visible = false;
         self.side_area = Rect::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_study_clock(&mut self, clock: Option<chrono::DateTime<chrono::Local>>) {
+        self.study.clock = clock;
     }
 
     #[cfg(test)]

@@ -318,6 +318,19 @@ impl<S: Replica> Journal<S> {
         Ok(())
     }
 
+    /// Saved edits that opening the library still has to replay, since the last checkpoint
+    /// that covered everything.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn edits_to_replay(&self) -> usize {
+        self.replay_count
+    }
+
+    /// An export is reading the current files, so a checkpoint could not tidy them yet.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn pinned(&self) -> bool {
+        self.active_pins.load(Ordering::Acquire) > 0
+    }
+
     fn save_update(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         self.save_update_inner(bytes, false)
     }

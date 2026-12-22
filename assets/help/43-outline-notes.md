@@ -90,6 +90,11 @@ answer, write `front ::` and put each answer line in a child note.
 - Open **Study** (`Super+4`) to review due cards. Press `Enter` or `Space` to
   reveal the answer, `0` to `5` to grade it, `F` to filter by a `#tag` or saved
   search, `↑` and `↓` to scroll, `R` to refresh, and `Esc` for the menu.
+- If it's been two months or more since you last graded a card, Study shows
+  today's date and asks if it's right before it saves the grade. Press `Y` to
+  save it. Press `N` if the date is wrong, then set it in **Settings › System
+  › Date and time**. A card graded on the wrong day can stay hidden for a long
+  time.
 - A card placed in more than one outline shows up once in Study and grades
   once. Child-supplied answers follow the live child order. Deleted cards hide
   from Study until you restore them, keeping their review history.

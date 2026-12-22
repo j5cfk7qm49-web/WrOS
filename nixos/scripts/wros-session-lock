@@ -24,6 +24,8 @@ SUSPEND_WAIT = 4
 # The desk has not requested logind sleep yet. Allow all three startup attempts
 # and the time spent reaping and replacing their workers.
 DESK_SUSPEND_WAIT = 25
+# --sleep-from-desk writes this once the lock screen covers the desk, then waits for the unlock.
+COVERED = b'covered\n'
 RETRY = 0.3
 REAP = 1
 LIVE_MARKERS = (
@@ -405,7 +407,7 @@ def run_owner(runtime, wayland, display, ipc, pid, pidfd, listener, lease):
                 pass
 
 
-def run_lock(suspend_wait=None):
+def run_lock(suspend_wait=None, until_unlock=False):
     if os.geteuid() == 0 or is_live_session():
         return 1
     suspend = suspend_wait is not None
@@ -439,9 +441,22 @@ def run_lock(suspend_wait=None):
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 return 1
+            # Join for the unlock before asking about coverage, so an unlock cannot fall
+            # between the two and leave this caller waiting on a later lock.
+            unlock = stack.enter_context(connect(rendezvous)) if until_unlock else None
+            if unlock is not None:
+                if peer(unlock)[1] != os.geteuid():
+                    return 1
+                unlock.sendall(b'W')
             waiter.settimeout(remaining)
             waiter.sendall(b'S' if suspend else b'W')
-            return 0 if waiter.recv(1) == (b'L' if suspend else b'U') else 1
+            if waiter.recv(1) != (b'L' if suspend else b'U'):
+                return 1
+            if unlock is None:
+                return 0
+            os.write(1, COVERED)
+            unlock.settimeout(None)
+            return 0 if unlock.recv(1) == b'U' else 1
 
 
 def join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend):
@@ -501,6 +516,8 @@ def main(args):
             return run_lock(SUSPEND_WAIT)
         if args == ['--suspend-from-desk']:
             return run_lock(DESK_SUSPEND_WAIT)
+        if args == ['--sleep-from-desk']:
+            return run_lock(DESK_SUSPEND_WAIT, until_unlock=True)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         _log('lock request failed')
         return 1

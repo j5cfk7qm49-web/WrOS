@@ -64,6 +64,46 @@ pub fn versions(root: &Path, scene: &Path) -> Vec<Version> {
         .collect()
 }
 
+/// How many copies one page of history holds, and how much text it reads before it stops early.
+pub const PAGE: usize = 100;
+const PAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The next page of kept versions older than `after`, newest first, and whether older ones remain.
+/// Copies that can't be read are passed over, as in [`versions`].
+pub fn page(root: &Path, scene: &Path, after: Option<&Path>) -> (Vec<Version>, bool) {
+    page_within(root, scene, after, PAGE, PAGE_BYTES)
+}
+
+fn page_within(
+    root: &Path,
+    scene: &Path,
+    after: Option<&Path>,
+    count: usize,
+    bytes: usize,
+) -> (Vec<Version>, bool) {
+    let listed = stamped(root, scene);
+    let start = match after {
+        None => 0,
+        Some(last) => match listed.iter().position(|(file, _)| file == last) {
+            Some(at) => at + 1,
+            // The copy the last page ended on has gone. Don't guess at a place.
+            None => return (Vec::new(), false),
+        },
+    };
+    let mut out: Vec<Version> = Vec::new();
+    let mut read = 0;
+    for (file, when) in listed.into_iter().skip(start) {
+        if out.len() >= count || read >= bytes {
+            return (out, true);
+        }
+        if let Ok(text) = fs::read_to_string(&file) {
+            read += text.len();
+            out.push(Version { file, when, text });
+        }
+    }
+    (out, false)
+}
+
 /// The newest kept version that can be read, reading no more than it must.
 #[cfg(test)]
 fn newest(root: &Path, scene: &Path) -> Option<Version> {
@@ -608,6 +648,46 @@ mod tests {
         assert_eq!(kept[11].text, "Draft 1");
         assert!(!snapshot_at(&root, &scene, "Draft 12", None, now).unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn long_histories_are_read_a_page_at_a_time() {
+        let d = root("risk-c-002");
+        let scene = d.join("manuscript/01-Gravel.md");
+        let t = Local.with_ymd_and_hms(2026, 9, 16, 21, 0, 0).unwrap();
+        for n in 0..7 {
+            let when = t + Span::minutes(n);
+            snapshot_at(&d, &scene, &format!("draft {n}"), None, when).unwrap();
+        }
+        // One copy in the middle can't be read. It is passed over and nothing is lost after it.
+        let blocked =
+            dir_for(&d, &scene).join(format!("{}.md", (t + Span::minutes(3)).format(STAMP)));
+        fs::remove_file(&blocked).unwrap();
+        fs::create_dir_all(&blocked).unwrap();
+
+        let mut seen = Vec::new();
+        let mut after = None;
+        loop {
+            let (kept, more) = page_within(&d, &scene, after.as_deref(), 2, usize::MAX);
+            assert!(kept.len() <= 2);
+            after = kept.last().map(|v| v.file.clone());
+            seen.extend(kept);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(seen, versions(&d, &scene));
+        assert_eq!(seen[0].text, "draft 6");
+        assert_eq!(seen[5].text, "draft 0");
+
+        // Big scenes end a page early instead of filling memory.
+        let (kept, more) = page_within(&d, &scene, None, 100, 8);
+        assert_eq!((kept.len(), more), (2, true));
+        assert_eq!(
+            page_within(&d, &scene, Some(Path::new("gone.md")), 2, usize::MAX),
+            (Vec::new(), false)
+        );
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

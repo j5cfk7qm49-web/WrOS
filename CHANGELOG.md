@@ -6,6 +6,20 @@
 
 - Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. Older versions do not understand the separate restore sync state.
 
+- After Sleep, WrOS waits for your password before it says the session is unlocked or shows your writing again behind the lock screen.
+
+- Scene history opens a long scene's saved copies a page at a time, so years of copies no longer have to fit in memory at once. Nothing is removed.
+
+- Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
+
+- If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions.
+
+- Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
+
+- WrOS deletes an update's download once the new version has started properly, and clears older ones when it downloads the next. Going back doesn't use them.
+
+- Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps years of notes inside what an encrypted backup can hold.
+
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
 
 - Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.

@@ -489,9 +489,10 @@ pkgs.testers.runNixOSTest {
             pid = desk.succeed(LOCKER + " -o").strip()
             wait_for_lock_form(pid)
             journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
-            # The suspend handoff logs the successful locker exit just before it
-            # asks logind to sleep. The compositor must have confirmed coverage first.
-            assert journal.index("compositor locked") < journal.index("locker exited with exit status: 0"), journal
+            # The handoff logs coverage just before it asks logind to sleep. The
+            # compositor must have confirmed it first, and nothing is unlocked yet.
+            assert journal.index("compositor locked") < journal.index("lock screen covers the desk"), journal
+            assert "locker exited" not in journal, journal
             desk.screenshot("pair-before-suspend")
             check_lock_scanout()
             desk.succeed(f"touch {release}")
@@ -500,8 +501,16 @@ pkgs.testers.runNixOSTest {
             )
             assert desk.succeed(LOCKER + " -o").strip() == pid
             check_lock_scanout()
+            # Awake but still locked: writing must wait for the password (#243).
+            time.sleep(2)
+            journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
+            assert "writing display resumed" not in journal, journal
             desk.send_chars(PASSWORD + "\n")
             desk.wait_until_fails(LOCKER, timeout=30)
+            desk.wait_until_succeeds(
+                f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'writing display resumed after unlock'",
+                timeout=15,
+            )
             wait_pair("splith", 0.50, 1)
             saved("Before sleep draft")
             desk.send_key("ctrl-alt-tab")

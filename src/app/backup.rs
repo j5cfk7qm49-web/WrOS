@@ -223,6 +223,8 @@ pub struct AutoBackup {
     pub failure_noticed: bool,
 }
 pub const AUTO_PAUSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How long the manuscript rests before Commonplace may tidy its saved edits.
+const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 pub const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const AUTO_RETRY: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(15 * 60),
@@ -1164,11 +1166,29 @@ impl App {
         if observed.0 != revision {
             *observed = (revision.clone(), now);
         }
+        let unchanged_for = now.duration_since(observed.1);
+        let quiet = unchanged_for >= AUTO_PAUSE
+            && self
+                .last_edit
+                .is_none_or(|edit| now.duration_since(edit) >= CHECKPOINT_PAUSE);
+        if quiet && self.deck.shell.backup.job.is_none() {
+            // Before the backup, so the copy it takes is the tidied one.
+            match self
+                .commonplace
+                .idle_checkpoint(grimoire_brain::bounded_store::IDLE_CHECKPOINT_EDITS)
+            {
+                Ok(_) => {}
+                Err(error) => {
+                    self.msg = format!("Could not tidy Commonplace's saved edits · {error}");
+                    return;
+                }
+            }
+        }
         let backup = &mut self.deck.shell.backup;
         if !backup.status.configured
             || backup.job.is_some()
             || backup.status.brain_revisions.get(&library) == Some(&revision)
-            || now.duration_since(observed.1) < AUTO_PAUSE
+            || unchanged_for < AUTO_PAUSE
             || self
                 .commonplace
                 .backup_attempted

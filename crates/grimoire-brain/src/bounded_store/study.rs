@@ -63,6 +63,26 @@ impl PagedBrain {
         Ok(history_revision(&history))
     }
 
+    /// When a card was last graded here or on another device, in UTC seconds. Before the first
+    /// grade, when a note was last saved on this one. `None` when neither is known.
+    pub fn last_studied(&mut self) -> Result<Option<i64>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let graded = self
+            .current_study(&history)?
+            .all_review_events()
+            .values()
+            .map(|review| review.effective_at)
+            .max();
+        if graded.is_some() {
+            return Ok(graded);
+        }
+        let saved = std::fs::read_dir(self.store_root.join("journal"))?
+            .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
+            .max();
+        Ok(saved.map(|time| DateTime::<chrono::Utc>::from(time).timestamp()))
+    }
+
     /// Open a deduplicated `StudySession` at the current revision.
     pub fn study_session(&mut self, now: i64, filter: StudyFilter) -> Result<StudySession> {
         self.journal.require_healthy()?;

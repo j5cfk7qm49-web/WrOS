@@ -83,6 +83,7 @@ impl App {
             scene: path,
             title: "Project sources".into(),
             versions: Vec::new(),
+            older: None,
             timeline: loading,
             sel: 0,
             scroll: 0,

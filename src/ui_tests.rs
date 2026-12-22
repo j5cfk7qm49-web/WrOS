@@ -3458,6 +3458,54 @@ fn deciding_later_keeps_the_recovered_words() {
     assert_eq!(recovery::pending(&project).len(), 1);
 }
 
+#[test]
+fn recovered_words_left_for_later_outlive_an_edit_to_that_scene() {
+    let root = book("recover-later-edit", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "---\ntitle: Scene One\n---\nLater words.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    d.app.focus = d.app.editor_focus();
+    for c in "Typo fixed. ".chars() {
+        d.key(KeyCode::Char(c));
+    }
+    assert!(d.app.commit_saves());
+    let saved = fs::read_to_string(&scene).unwrap();
+    assert!(saved.contains("Typo fixed."));
+
+    // Next time they're offered again, and restoring them settles the matter.
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 1));
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Later words."));
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
+#[test]
+fn restoring_two_recovered_copies_keeps_the_older_one_in_history() {
+    let root = book("recover-two", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 2));
+    d.key(KeyCode::Enter);
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap()
+            .contains("Second crash.")
+    );
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text.contains("First crash."))
+    );
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
 // ---- lists ------------------------------------------------------------------
 
 #[test]

@@ -17,6 +17,9 @@ impl App {
                 let (mut restored, mut orphans) = (0, 0);
                 let root = self.project.root.clone();
                 let mut left = 0;
+                // Copies whose words are safe once this save goes through.
+                let mut settled = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
                 for it in &items {
                     let Some(idx) = self.project.nodes.iter().position(|n| n.path == it.scene)
                     else {
@@ -32,6 +35,16 @@ impl App {
                         left += 1;
                         continue;
                     }
+                    // The newest copy becomes the scene. Older ones go into its history.
+                    if !seen.insert(it.scene.clone()) {
+                        if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {
+                            settled.push(it);
+                        }
+                        continue;
+                    }
+                    if it.set_aside {
+                        settled.push(it);
+                    }
                     let (front, body) = grimoire_core::project::split_frontmatter(&it.text);
                     self.project.nodes[idx].front = front;
                     self.project.nodes[idx].body = body;
@@ -41,6 +54,9 @@ impl App {
                 }
                 let saved = self.commit_saves();
                 if saved && self.project.dirty_count() == 0 {
+                    for it in settled {
+                        grimoire_core::recovery::settle(&root, it);
+                    }
                     if orphans > 0 {
                         let _ = self.reload_tree();
                     }
@@ -91,8 +107,26 @@ impl App {
                 }
             }
             (Key::Enter, _) | (Key::Esc, _) => {
+                let root = self.project.root.clone();
+                // Out of the way of the scene's own saves, which clear its usual copy.
+                let failed = items
+                    .iter()
+                    .filter(|it| grimoire_core::recovery::decide_later(&root, it).is_err())
+                    .count();
                 self.overlay = Overlay::None;
-                self.msg = "left for now · offered again next time".into();
+                self.msg = if failed == 0 {
+                    "left for now · offered again next time".into()
+                } else {
+                    format!(
+                        "couldn't set aside {failed} recovered cop{} · decide before you edit {}",
+                        if failed == 1 { "y" } else { "ies" },
+                        if failed == 1 {
+                            "that scene"
+                        } else {
+                            "those scenes"
+                        }
+                    )
+                };
             }
             _ => {}
         }

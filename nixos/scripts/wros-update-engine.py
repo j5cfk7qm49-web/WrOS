@@ -1863,7 +1863,8 @@ def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=
         run(['nix-collect-garbage'])
 
 
-def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
+def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                  state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                   profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
                   current_system=DEFAULT_CURRENT_SYSTEM, runner=None):
     res = _base.report_health(what, state_dir=state_dir, trigger_path=trigger_path)
@@ -1876,6 +1877,12 @@ def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRI
         except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
             # A failed firmware prune must not change the healthy boot result.
             pass
+        if res['status'] == 'ready':
+            try:
+                clear_installed_downloads(cache=download_cache, version_file=version_file,
+                                          current_system=current_system)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # neither may a download that could not be cleared
     return res
 
 
@@ -2618,6 +2625,54 @@ def _fetch_files(files, partial, base_url, mirror, opener, progress):
             stop()
 
 
+def open_fetch_lock(cache):
+    lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        return None
+    return lock
+
+
+def finished_downloads(cache):
+    """Complete online downloads, as fetch_online names them. Never a link, and never anything
+    else that happens to be in the folder. The caller holds the fetch lock."""
+    for entry in sorted(cache.iterdir()):
+        if re.fullmatch('[0-9a-f]{16}', entry.name):
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == TRUSTED_UID:
+                yield entry
+
+
+def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                              current_system=DEFAULT_CURRENT_SYSTEM):
+    """The running version has proved itself: its own download, and any older one, is finished
+    with. Going back uses the generation kept in the system profile, never these files. A newer
+    download is an update still to be installed, so it stays."""
+    cache = Path(cache)
+    if not cache.is_dir() or cache.is_symlink():
+        return
+    installed = current_installed_version(version_file=version_file, current_system=current_system)
+    if installed is None:
+        return
+    _make_fetch_dir(cache)
+    lock = open_fetch_lock(cache)
+    if lock is None:
+        return  # a download is running; the next update clears them
+    try:
+        for entry in finished_downloads(cache):
+            try:
+                manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
+                newer = compare_versions(manifest['version'], 'gt', installed)
+            except (OSError, ValueError, KeyError, TypeError):
+                newer = False  # nothing can be installed from it
+            if not newer:
+                shutil.rmtree(entry)
+    finally:
+        os.close(lock)
+
+
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                  keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                  version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
@@ -2632,12 +2687,8 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
     try:
         # One fetch at a time: every attempt for a release shares one partial folder (#179).
         _make_fetch_dir(cache, parents=True)
-        lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(lock)
-            lock = None
+        lock = open_fetch_lock(cache)
+        if lock is None:
             fail('Another WrOS update download is already running.')
         UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)  # a killed fetch may have left one
         inrelease, manifest_raw, closure = read_online_manifest(
@@ -2650,6 +2701,11 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         partial = cache / ('.partial-' + target.name)
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
+                shutil.rmtree(old)
+        # This release replaces every earlier download. Staging copies what it needs, so an
+        # update already waiting for its restart does not read from here.
+        for old in finished_downloads(cache):
+            if old != target:
                 shutil.rmtree(old)
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
@@ -3141,7 +3197,7 @@ def launcher_main(verb, argv, pkexec_uid, *, euid=None, runner=None, **paths):
             fail('usage: wros-update-healthy started|ready')
         return report_health(argv[0], runner=runner, **{
             k: v for k, v in paths.items()
-            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system')
+            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system', 'version_file')
         })
     if verb == 'fetch':
         if argv:

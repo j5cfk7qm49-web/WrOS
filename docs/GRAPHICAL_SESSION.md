@@ -74,8 +74,9 @@ supervisor to exit. When the Lock helper reports successful unlock, Grimoire
 first polls the Wayland connection without waiting. Focus loss in that batch
 still clears provisional input, including any keys queued before the lock
 screen took focus. Later input stays in order across paired-window focus
-switches during display resume. The Sleep helper reports that the lock screen
-is ready, so focus loss still clears queued input during the Sleep handoff.
+switches during display resume. For Sleep, the same helper reports that the
+lock screen covers the desk, WrOS asks for sleep, and the helper stays until
+that lock is unlocked. Grimoire resumes only then, with the same input check.
 
 Manual, idle and suspend requests share a supervisor. The desk allows retries
 before it requests sleep. The swayidle hook keeps its shorter readiness wait

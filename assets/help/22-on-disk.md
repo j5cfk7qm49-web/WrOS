@@ -135,6 +135,8 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 **File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
 
+Every change to a note is saved in a small file of its own. When about five thousand have built up, WrOS waits until you've left your notes alone for ten minutes, then gathers them into one checkpoint. It keeps the checkpoint before that one too.
+
 If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
 
 Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and the separate `device-id` file stay out of the bundle. The manifest includes the exporting device ID as `exported_from_device` when available. A restored copy gets a fresh ID. Missing source files never stop the export; the summary lists how many are missing and their hashes.
