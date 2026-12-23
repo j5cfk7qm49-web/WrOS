@@ -1897,7 +1897,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.fetch_online(cache=cache, **online, **paths)
                 self.assertTrue(replaced.exists())
                 self.assertTrue(Path(got['path'], 'closure-manifest.json').is_file())
-                self.assertTrue((cache / ('.partial-' + Path(got['path']).name)).is_dir())
+            with mock.patch.object(self.engine, '_fetch_files', wraps=self.engine._fetch_files) as fetched:
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(fetched.call_args.args[0], [])  # nothing is downloaded again
+            waiting()
             # And staging doesn't wait for ever on one that something else holds.
             other = os.open(got['path'], os.O_RDONLY)
             self.addCleanup(os.close, other)

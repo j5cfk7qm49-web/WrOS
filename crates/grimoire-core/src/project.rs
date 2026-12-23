@@ -2553,22 +2553,35 @@ impl std::fmt::Display for TrashedTo {
 }
 
 /// Held while the Trash's origin record is changed: a restore from backup adds to the same record
-/// from its own process. `None` where the folder can't be locked. The writer is waiting, so a
-/// restore stuck on a slow drive holds this up for two seconds at most.
-struct TrashLock(#[allow(dead_code)] Option<fs::File>);
+/// from its own process.
+enum TrashLock {
+    Held(#[allow(dead_code)] fs::File),
+    /// This folder can't be locked, here or by the restore.
+    Unsupported,
+    /// Still held after two seconds, by a restore on a slow drive. The writer is waiting, so this
+    /// goes no further, but the record may only be added to and never rewritten.
+    Busy,
+}
 
 impl TrashLock {
     fn take(trash: &Path) -> Self {
-        let folder = fs::File::open(trash).ok();
-        TrashLock(folder.filter(|folder| {
-            (0..40).any(|_| match folder.try_lock() {
-                Ok(()) => true,
-                Err(_) => {
+        let Ok(folder) = fs::File::open(trash) else {
+            return TrashLock::Unsupported;
+        };
+        for _ in 0..40 {
+            match folder.try_lock() {
+                Ok(()) => return TrashLock::Held(folder),
+                Err(fs::TryLockError::WouldBlock) => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
-                    false
                 }
-            })
-        }))
+                Err(fs::TryLockError::Error(_)) => return TrashLock::Unsupported,
+            }
+        }
+        TrashLock::Busy
+    }
+
+    fn may_rewrite(&self) -> bool {
+        !matches!(self, TrashLock::Busy)
     }
 }
 
@@ -2577,11 +2590,26 @@ impl TrashLock {
 pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     if let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) {
         let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
-        let _lock = TrashLock::take(&trash_dir(root));
+        let lock = TrashLock::take(&trash_dir(root));
         let origins = trash_dir(root).join(ORIGINS);
         let mut text = fs::read_to_string(&origins).unwrap_or_default();
-        text.push_str(&line);
-        let _ = crate::atomic::write_text(&origins, &text);
+        if lock.may_rewrite() {
+            text.push_str(&line);
+            let _ = crate::atomic::write_text(&origins, &text);
+        } else {
+            use std::io::Write;
+            // The restore adds to the end of this same file, so neither can undo the other.
+            let cut_short = !text.is_empty() && !text.ends_with('\n');
+            let line = format!("{}{line}", if cut_short { "\n" } else { "" });
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&origins)
+                .and_then(|mut file| {
+                    file.write_all(line.as_bytes())?;
+                    file.sync_all()
+                });
+        }
     }
 }
 
@@ -2757,8 +2785,11 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     if !top {
         return Ok((target, note));
     }
-    let _lock = TrashLock::take(&trash_dir(root));
-    if let Ok(text) = fs::read_to_string(&origins) {
+    // A record left behind is for a name that is gone, and does no harm.
+    let lock = TrashLock::take(&trash_dir(root));
+    if lock.may_rewrite()
+        && let Ok(text) = fs::read_to_string(&origins)
+    {
         let kept: String = text
             .lines()
             .filter(|l| l.split_once('\t').is_none_or(|(went, _)| went != name))
@@ -2771,7 +2802,10 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
 
 /// Remove the restore record only when the Trash contains nothing else.
 pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
-    let _lock = TrashLock::take(trash);
+    let lock = TrashLock::take(trash);
+    if !lock.may_rewrite() {
+        return Ok(false); // a restore is putting scenes in it right now
+    }
     for entry in fs::read_dir(trash)? {
         if entry?.file_name() != ORIGINS {
             return Ok(false);
@@ -3889,6 +3923,20 @@ mod tests {
         assert_eq!(
             fs::read_to_string(trash.join(ORIGINS)).unwrap(),
             "restored.md\tmanuscript/restored.md\ngone.md\tmanuscript/gone.md\n"
+        );
+
+        // Held for longer than a writer should wait, the record is still only added to, and the
+        // Trash isn't taken for empty.
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        let same = fs::File::open(trash.join(ORIGINS)).unwrap();
+        note_trash_origin(&root, &trash.join("late.md"), &root.join("notes/late.md"));
+        assert!(!finish_emptying_trash(&trash).unwrap());
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut &same, &mut text).unwrap();
+        assert!(
+            text.ends_with("gone.md\nlate.md\tnotes/late.md\n"),
+            "{text}"
         );
         fs::remove_dir_all(&root).unwrap();
     }
