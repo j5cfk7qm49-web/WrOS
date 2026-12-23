@@ -2935,6 +2935,14 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         target = dir.join(format!("{stem}-{n}{ext}"));
         n += 1;
     }
+    // From before the move: once the name is free, another window can trash something under it, and
+    // that has a line of its own.
+    let ours: Vec<String> = read_origins(&trash_dir(root))
+        .text
+        .lines()
+        .filter(|l| l.split_once('\t').is_some_and(|(went, _)| went == name))
+        .map(str::to_string)
+        .collect();
     crate::review_notes::tracked_rename(trashed, &target)
         .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
     // The record belongs to what was deleted; a scene out of a deleted
@@ -2951,14 +2959,20 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         ..
     } = read_origins(&trash);
     if lock.may_rewrite() && whole && !text.is_empty() {
-        let kept: String = text
-            .lines()
-            .filter(|l| l.split_once('\t').is_none_or(|(went, _)| went != name))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        write_origins(&trash, &kept, &waiting);
+        write_origins(&trash, &without_lines(&text, ours), &waiting);
     }
     Ok((target, note))
+}
+
+/// `text` without `gone`, each of which goes once.
+fn without_lines(text: &str, mut gone: Vec<String>) -> String {
+    text.lines()
+        .filter(|line| {
+            let at = gone.iter().position(|g| g == line);
+            at.map(|at| gone.swap_remove(at)).is_none()
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 /// Remove the restore record only when the Trash contains nothing else.
@@ -4135,6 +4149,16 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    #[test]
+    fn a_restore_leaves_the_record_of_what_took_its_name_in_the_trash() {
+        let ours = "1-Dust.md\tmanuscript/Dust.md";
+        let text = format!("0-Old.md\tnotes/Old.md\n{ours}\n1-Dust.md\tnotes/Dust.md\n{ours}\n");
+        assert_eq!(
+            without_lines(&text, vec![ours.into()]),
+            format!("0-Old.md\tnotes/Old.md\n1-Dust.md\tnotes/Dust.md\n{ours}\n")
+        );
+    }
+
     #[test]
     fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
         use std::os::unix::fs::PermissionsExt;

@@ -340,7 +340,14 @@ impl CommonplaceDesk {
         else {
             return Ok(false);
         };
-        if let Err(error) = store.idle_checkpoint() {
+        let done = store.idle_checkpoint();
+        // In a library that had no saves before, this is when the first one's time is taken. It has
+        // to outlive the store too.
+        let first = store.saved_before();
+        first_saved()
+            .entry(self.commonplace_path())
+            .and_modify(|known| *known = known.or(first));
+        if let Err(error) = done {
             self.reopen_failed_store();
             self.open_store()?;
             return Err(anyhow::Error::msg(error));
@@ -2636,6 +2643,38 @@ pub(super) fn draw_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_save_in_a_new_library_is_remembered_past_checkpoints_and_reopening() {
+        let home = tempfile::tempdir().unwrap();
+        let library = home.path().join("Commonplace");
+        let mut desk = CommonplaceDesk::default();
+        desk.set_paths(library.clone(), home.path().join("cache"));
+        let note = |desk: &mut CommonplaceDesk, text: &str| {
+            let store = desk.open_store().unwrap();
+            store
+                .create_note_with_text(grimoire_brain::model::Place::default(), text)
+                .unwrap();
+        };
+        note(&mut desk, "First");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        for entry in fs::read_dir(library.join("store/journal")).unwrap() {
+            let file = fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        for text in ["Second", "Third"] {
+            assert!(desk.idle_checkpoint(0).unwrap());
+            note(&mut desk, text);
+        }
+        assert!(desk.idle_checkpoint(0).unwrap());
+        desk.store = None;
+        let (last, graded) = desk.open_store().unwrap().last_studied().unwrap().unwrap();
+        let long_ago = chrono::DateTime::<chrono::Utc>::from(long_ago).timestamp();
+        assert_eq!((last, graded), (long_ago, false));
+    }
 
     #[test]
     fn old_brain_folder_moves_to_commonplace_once() {
