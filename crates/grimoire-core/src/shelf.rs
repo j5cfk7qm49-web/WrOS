@@ -278,6 +278,9 @@ where
         .unwrap_or_else(|| name.clone());
 
     let mut entries = entries_of_with(root, read_dir)?;
+    if entries.len() > MOST_ENTRIES {
+        bail!("this project has too many files to save as a single copy (over 100,000)");
+    }
     // A portable copy must not claim the original project's Drive folder.
     entries.retain(|(_, inside, _)| !inside.eq_ignore_ascii_case(".grimoire/sync.json"));
     let mut tmp = tempfile::Builder::new()
@@ -438,6 +441,9 @@ pub fn newest_copy(
 /// megabytes; this is only here so a file that isn't a project can't fill a disk.
 const MOST: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The most files and folders a copy may hold, the same as a backup or Drive sync.
+const MOST_ENTRIES: usize = 100_000;
+
 /// Open a copy: unpack the book in `copy` into `home` as a book of its own,
 /// under its own folder name (numbered if that's taken). Nothing already
 /// there is touched, and the copy stays as it was. Returns the new book.
@@ -451,6 +457,9 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
     let file = fs::File::open(copy).with_context(|| format!("opening {}", copy.display()))?;
     let mut z = zip::ZipArchive::new(&file).with_context(not_ours)?;
     reject_duplicate_names(&file, z.central_directory_start())?;
+    if z.len() > MOST_ENTRIES {
+        bail!("{}: it holds far too many files", not_ours());
+    }
 
     // Every entry, by a path that can't climb out of where it's put.
     let mut entries = Vec::new();
@@ -530,7 +539,16 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
                 }
                 format!("writing {}", to.display())
             })?;
-        io::copy(&mut z.by_index(i)?, &mut file)?;
+        // The sizes added up above are only what the file says. Hold it to them.
+        let entry = z.by_index(i)?;
+        let size = entry.size();
+        if io::copy(
+            &mut io::Read::take(entry, size.saturating_add(1)),
+            &mut file,
+        )? > size
+        {
+            bail!("{}: {name:?} is larger than it says", not_ours());
+        }
     }
     // A hand-made archive can identify an empty project by its settings alone.
     fs::create_dir_all(staging.path().join("manuscript"))?;
@@ -769,6 +787,40 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
         assert!(copy.is_file());
+    }
+
+    #[test]
+    fn open_copy_holds_an_entry_to_the_size_it_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&copy).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("project.toml", opts).unwrap();
+        zip.start_file("manuscript/one.md", opts).unwrap();
+        let written = 3 * 1024 * 1024u32;
+        io::copy(
+            &mut io::Read::take(io::repeat(b'a'), written.into()),
+            &mut zip,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let home = dir.path().join("home");
+        assert!(open_copy(&copy, &home).is_ok());
+
+        // Say one byte wherever the real size is written.
+        let mut bytes = fs::read(&copy).unwrap();
+        let at: Vec<_> = (0..bytes.len() - 4)
+            .filter(|&i| bytes[i..i + 4] == written.to_le_bytes())
+            .collect();
+        assert!(!at.is_empty());
+        for i in at {
+            bytes[i..i + 4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        fs::write(&copy, bytes).unwrap();
+        let home = dir.path().join("second");
+        let err = format!("{:#}", open_copy(&copy, &home).unwrap_err());
+        assert!(err.contains("larger than it says"), "{err}");
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]

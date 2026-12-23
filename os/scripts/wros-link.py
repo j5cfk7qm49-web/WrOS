@@ -310,6 +310,7 @@ DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 FULL_SCOPE = 'https://www.googleapis.com/auth/drive'
 LIMITED_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 LINK_SECONDS = 25 * 60   # Google's device code lasts 30 minutes
+REQUEST_SECONDS = 5      # for a whole callback request
 MAILBOX_SECONDS = 180    # after the laptop is approved, the phone has already saved the code
 MAILBOX_PREFIX = 'WrOS linking '
 
@@ -371,14 +372,17 @@ class Listener:
             client, _ = self.server.accept()
         except (socket.timeout, OSError):
             return None, None
-        client.settimeout(5)
+        # A limit for all of it: anyone on the network can connect, and must not hold this up.
+        until = time.monotonic() + REQUEST_SECONDS
         try:
             request = b''
-            while b'\r\n\r\n' not in request and len(request) < 8192:
+            while b'\r\n\r\n' not in request and len(request) < 8192 and time.monotonic() < until:
+                client.settimeout(max(until - time.monotonic(), 0.01))
                 chunk = client.recv(2048)
                 if not chunk:
                     break
                 request += chunk
+            client.settimeout(5)
             line = request.split(b'\r\n', 1)[0].decode('ascii', 'replace').split(' ')
             if len(line) == 3 and line[0] == 'GET':
                 target = urllib.parse.urlsplit(line[1])

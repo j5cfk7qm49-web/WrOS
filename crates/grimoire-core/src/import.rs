@@ -112,6 +112,27 @@ impl DraftText {
     }
 }
 
+// A draft can come from anyone, and a Word file is a zip: a small one can unpack to more than the
+// laptop holds. These are far past any real draft.
+const MAX_DRAFT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SCENES: usize = 10_000;
+const MAX_WORD_NODES: u32 = 4_000_000;
+const MAX_WORD_DEPTH: usize = 128;
+
+/// All of `from`, or an error once it passes the limit, however long it claimed to be.
+fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(MAX_DRAFT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_DRAFT_BYTES,
+        "{} has more than 64 MB of text, too much to bring in as one draft",
+        path.display()
+    );
+    Ok(bytes)
+}
+
 /// Read the draft at `path`.
 pub fn read(path: &Path) -> Result<Draft> {
     let ext = path
@@ -125,7 +146,9 @@ pub fn read(path: &Path) -> Result<Draft> {
             (blocks, None, footnotes)
         }
         "md" | "markdown" | "txt" | "text" => {
-            let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let file =
+                std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+            let raw = read_limited(file, path)?;
             let text = decode(&raw).replace("\r\n", "\n");
             let (front, body) = split_frontmatter(&text);
             (
@@ -168,6 +191,11 @@ pub fn read(path: &Path) -> Result<Draft> {
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
     }
+    ensure!(
+        draft.scenes() <= MAX_SCENES,
+        "{} splits into more than 10,000 scenes, too many for one project",
+        path.display()
+    );
     Ok(draft)
 }
 
@@ -732,12 +760,70 @@ fn docx_part(path: &Path, name: &str) -> Result<Option<String>> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file)
         .with_context(|| format!("{} isn't a Word file Grimoire can open", path.display()))?;
-    let Ok(mut entry) = zip.by_name(name) else {
+    let Ok(entry) = zip.by_name(name) else {
         return Ok(None);
     };
-    let mut xml = String::new();
-    entry.read_to_string(&mut xml)?;
+    let xml = String::from_utf8(read_limited(entry, path)?)
+        .with_context(|| format!("reading {}", path.display()))?;
     Ok(Some(xml))
+}
+
+/// How deep the tags in `xml` go. The parser works its way down with the program's own stack, so
+/// this has to be known before it starts.
+fn xml_depth(xml: &str) -> usize {
+    let (mut rest, mut depth, mut deepest) = (xml, 0usize, 0);
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            let Some(end) = rest[open.len()..].find(close) else {
+                break;
+            };
+            rest = &rest[open.len() + end + close.len()..];
+            continue;
+        }
+        // A `>` inside quotes (0x27 is the single one) doesn't end the tag.
+        let mut quote = None;
+        let end = rest.bytes().position(|c| match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if c == b'"' || c == 0x27 {
+                    quote = Some(c);
+                }
+                c == b'>'
+            }
+        });
+        let Some(end) = end else { break };
+        let tag = &rest[..end];
+        if tag.starts_with("</") {
+            depth = depth.saturating_sub(1);
+        } else if !tag.ends_with('/') && !tag.starts_with("<!") {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+        rest = &rest[end + 1..];
+    }
+    deepest
+}
+
+/// Parse one part of a Word file, refusing one built to be slow or huge.
+fn parse_word<'a>(xml: &'a str, what: &'static str) -> Result<roxmltree::Document<'a>> {
+    ensure!(
+        xml_depth(xml) <= MAX_WORD_DEPTH,
+        "{what}: it is nested too deeply"
+    );
+    let options = roxmltree::ParsingOptions {
+        nodes_limit: MAX_WORD_NODES,
+        ..Default::default()
+    };
+    roxmltree::Document::parse_with_options(xml, options).context(what)
 }
 
 /// What the draft's styles mean, from styles.xml.
@@ -756,7 +842,7 @@ fn read_styles(path: &Path) -> Result<Styles> {
     let Some(xml) = docx_part(path, "word/styles.xml")? else {
         return Ok(out);
     };
-    let doc = roxmltree::Document::parse(&xml).context("reading the Word file's styles")?;
+    let doc = parse_word(&xml, "reading the Word file's styles")?;
     for style in doc.descendants().filter(|n| n.has_tag_name((W, "style"))) {
         let Some(id) = style.attribute((W, "styleId")) else {
             continue;
@@ -891,8 +977,20 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
     let Some(xml) = docx_part(path, "word/document.xml")? else {
         bail!("{} has no document inside it", path.display());
     };
-    let doc = roxmltree::Document::parse(&xml).context("reading the Word file")?;
+    let doc = parse_word(&xml, "reading the Word file")?;
     let mut out = Vec::new();
+    // A text box is read with the paragraph around it, and a footnote with each scene that has
+    // it, so the draft can grow past the file it came from.
+    let mut total = 0;
+    let mut grow = |bytes: usize| {
+        total += bytes as u64;
+        ensure!(
+            total <= MAX_DRAFT_BYTES,
+            "{} has more than 64 MB of text, too much to bring in as one draft",
+            path.display()
+        );
+        Ok(())
+    };
     for p in doc.descendants().filter(|n| n.has_tag_name((W, "p"))) {
         let style = p
             .children()
@@ -907,6 +1005,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
+        grow(text.len())?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
@@ -936,7 +1035,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
     {
         let xml = docx_part(path, "word/footnotes.xml")?
             .context("the Word file has footnote references but no footnote part")?;
-        let doc = roxmltree::Document::parse(&xml).context("reading the Word file's footnotes")?;
+        let doc = parse_word(&xml, "reading the Word file's footnotes")?;
         for note in doc
             .root_element()
             .children()
@@ -949,6 +1048,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
             let mut paragraphs = Vec::new();
             for p in note.descendants().filter(|n| n.has_tag_name((W, "p"))) {
                 let (text, nested) = docx_paragraph(p, &styles, false)?;
+                grow(text.len())?;
                 ensure!(
                     nested.is_empty(),
                     "a Word footnote contains another footnote reference"
@@ -965,7 +1065,10 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
         for block in &out {
             if let Block::Footnoted(_, ids) = block {
                 for id in ids {
-                    ensure!(footnotes.contains_key(id), "Word footnote {id} is missing");
+                    let note = footnotes
+                        .get(id)
+                        .with_context(|| format!("Word footnote {id} is missing"))?;
+                    grow(note.len())?;
                 }
             }
         }
@@ -1171,6 +1274,92 @@ mod tests {
         assert_eq!(paras[2], "It was *very* late.");
         assert_eq!(paras[4], "**Morning.**");
         assert_eq!(builtin_heading("Heading2"), Some(2));
+    }
+
+    #[test]
+    fn tag_depth_is_counted_before_parsing() {
+        for (xml, depth) in [
+            ("", 0),
+            ("<a/>", 0),
+            ("<a><b/><b></b></a>", 2),
+            (
+                "<?xml version='1.0'?><!-- <x><x><x> --><a><![CDATA[<x><x>]]></a>",
+                1,
+            ),
+            (r#"<a t="/>"><b t='</a>'><c/></b></a>"#, 2),
+            ("<a><b", 1),
+            ("</a></a><a>", 1),
+        ] {
+            assert_eq!(xml_depth(xml), depth, "{xml}");
+        }
+        let nested = |n| "<a>".repeat(n) + &"</a>".repeat(n);
+        assert!(parse_word(&nested(MAX_WORD_DEPTH), "test").is_ok());
+        assert!(parse_word(&nested(MAX_WORD_DEPTH + 1), "test").is_err());
+    }
+
+    #[test]
+    fn a_draft_built_to_fill_the_laptop_is_refused() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("grimoire-huge-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let word = |document: &str, footnotes: &str| {
+            let path = dir.join("draft.docx");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, body, tag) in [
+                ("word/document.xml", document, "document"),
+                ("word/footnotes.xml", footnotes, "footnotes"),
+            ] {
+                zip.start_file(name, options).unwrap();
+                write!(zip, r#"<w:{tag} xmlns:w="{W}">{body}</w:{tag}>"#).unwrap();
+            }
+            zip.finish().unwrap();
+            read(&path).map(|_| ()).map_err(|e| format!("{e:#}"))
+        };
+        let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+
+        // A file that claims little and unpacks to a lot.
+        let path = dir.join("bomb.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::copy(
+            &mut std::io::repeat(b' ').take(MAX_DRAFT_BYTES + 1),
+            &mut zip,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert!(path.metadata().unwrap().len() < 1024 * 1024);
+        assert!(format!("{:#}", read(&path).unwrap_err()).contains("64 MB"));
+
+        // Tags inside tags, without end.
+        let deep = "<w:p>".repeat(50_000) + &"</w:p>".repeat(50_000);
+        assert!(word(&deep, "").unwrap_err().contains("nested"));
+
+        // One long footnote, used in every scene.
+        let note = "word ".repeat(20_000);
+        let uses =
+            r#"<w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#.repeat(1_000);
+        let notes = format!(r#"<w:footnote w:id="7">{}</w:footnote>"#, para(&note));
+        assert!(word(&uses, &notes).unwrap_err().contains("64 MB"));
+
+        // Thousands of tiny scenes, each one a file.
+        let text = dir.join("scenes.txt");
+        std::fs::write(&text, "x\n\n***\n\n".repeat(MAX_SCENES + 1)).unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 scenes"));
+
+        // A text file longer than any draft.
+        std::fs::File::create(&text)
+            .unwrap()
+            .set_len(MAX_DRAFT_BYTES * 1024)
+            .unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("64 MB"));
+
+        assert_eq!(word(&para("An ordinary draft."), ""), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

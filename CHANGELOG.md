@@ -14,6 +14,10 @@
 
 - If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
 
+- Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 scenes, so a file built to be enormous can't use up the laptop's memory.
+
+- Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone can't be held up by another device on the same Wi-Fi.
+
 - Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size, or too big for the memory that's free, before reading them.
 
 - Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
