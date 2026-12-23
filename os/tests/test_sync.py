@@ -911,12 +911,19 @@ class Sync(unittest.TestCase):
             self.assertEqual((stopped['status'], len(stopped['parked'])), ('refused', 1))
             # Not ready to be merged: the base doesn't know Drive's version yet.
             self.assertNotIn(path, [p['path'] for p in stopped['pending']])
+            # Nor while Drive can't be reached to put that right.
+            with mock.patch.object(self.service, 'marker', side_effect=module.Offline('Offline.')):
+                waiting = self.sync()
+            self.assertEqual(waiting['status'], 'offline')
+            self.assertNotIn(path, [p['path'] for p in waiting['pending']])
             retry = self.sync()
             self.assertEqual(retry['uploaded'], 0)
             self.assertEqual((self.remote / path).read_text(), 'theirs')
             self.assertEqual((self.book / path).read_text(), 'mine')
             parked = next(p for p in retry['pending'] if p['path'] == path)
             self.assertEqual((self.book / parked['parked']).read_text(), 'theirs')
+            with mock.patch.object(self.service, 'marker', side_effect=module.Offline('Offline.')):
+                self.assertIn(path, [p['path'] for p in self.sync()['pending']])
 
     def test_rc36_risk_d_002_large_adoption_respects_previous_reader(self):
         self.service.enable(str(self.book))

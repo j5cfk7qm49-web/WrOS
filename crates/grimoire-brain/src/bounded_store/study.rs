@@ -414,6 +414,53 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_capture_unchanged_while_its_text_conflicts_changes_nothing() {
+        use crate::model::{Change, Edit};
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut here = PagedBrain::open(dirs[0].path(), 1).unwrap();
+        let mut there = PagedBrain::open(dirs[1].path(), 2).unwrap();
+        let id = |clock, device| OpId { clock, device };
+        let token = id(1, 1);
+        let created = here
+            .append(Edit {
+                id: token,
+                dependencies: BTreeSet::new(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "River :: Thames".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        there.import(&created).unwrap();
+        let amend = |device, text: &str| Edit {
+            id: id(10, device),
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: text.into(),
+            },
+        };
+        here.append(amend(1, "River :: River Thames")).unwrap();
+        let update = there.append(amend(2, "River :: The Thames")).unwrap();
+        here.import(&update).unwrap();
+        let node = NodeId::Note(token);
+        let shown = here.note(node).unwrap().unwrap();
+        let before = here.study_revision().unwrap();
+        // As a capture is saved. Its old cards are still there.
+        assert!(
+            !here
+                .set_linked_note(node, &shown, BTreeSet::new(), false)
+                .unwrap()
+        );
+        assert_eq!(here.study_revision().unwrap(), before);
+        assert!(
+            here.set_linked_note(node, "Something else", BTreeSet::new(), false)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn rc36_cr253_014_exact_pick_never_derives_a_replacement() {
         let (_dir, mut brain) = setup();
         let node = brain

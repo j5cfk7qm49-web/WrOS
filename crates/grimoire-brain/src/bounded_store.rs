@@ -835,7 +835,10 @@ impl PagedBrain {
             edit_target(&self.view, node)?.ok_or("This Brain note is hidden or missing")?;
         let added_links = self.missing_links(node, added_links)?;
         if old == text
-            && (derive_cards || review_projection::note_cards(&self.view, node)?.is_empty())
+            && (derive_cards
+                // Text in conflict can't be saved from here, so its old cards wait too.
+                || matches!(target, TextTarget::Multiple)
+                || review_projection::note_cards(&self.view, node)?.is_empty())
         {
             if added_links.is_empty() {
                 return Ok(false);

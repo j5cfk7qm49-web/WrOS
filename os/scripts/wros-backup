@@ -486,6 +486,11 @@ def place_copy(source, name, folder):
         os.unlink(temporary, dir_fd=folder)
 
 
+def project_label(root):
+    """The name a backup is given. The app compares it with the open project's (`backup_label`)."""
+    return ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+
+
 def drive_project(root):
     """The Drive identity saved with a project or a backup of it, or None."""
     for name in ('sync.json', 'restore-sync.json'):
@@ -1130,7 +1135,7 @@ class Service:
 
     def enqueue_project(self, root, inv, error_note=''):
         digest = inventory_digest(inv)
-        label = ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+        label = project_label(root)
         project_str = str(root)
         for item in self.queue:
             if item['project'] == project_str:
@@ -1276,7 +1281,7 @@ class Service:
             if self.write_profile(stage/PROFILE):
                 manifest['profile'] = inventory(stage/PROFILE)
             (stage/MANIFEST).write_text(json.dumps(manifest), encoding='utf-8')
-            label = ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+            label = project_label(root)
             tags = ['--tag', TAG, '--tag', 'project:' + label, '--tag', 'queue:' + queued['id']]
             if 'profile' in manifest:
                 tags += ['--tag', 'profile']
@@ -1483,7 +1488,7 @@ class Service:
             snapshot = next((row for row in self.snapshots(kind=BRAIN_TAG) if row['id'] == identifier), None)
         require(snapshot is not None, 'Snapshot no longer available; refresh the list.')
         if merge:
-            require(not brain and snapshot['project'] == target.name[:80],
+            require(not brain and snapshot['project'] == project_label(target),
                     'Choose the matching project or a new folder.')
         if brain:
             for name in ('Commonplace', 'Brain'):

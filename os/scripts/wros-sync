@@ -280,6 +280,19 @@ def plan(base, local, remote, first):
     return actions
 
 
+def mergeable(entry, base):
+    """The app settles the conflicts it is given, so one waits until the base knows the Drive version
+    that was kept. Settled before that, it would come back. Until then the base still has what both
+    sides last agreed on, or nothing."""
+    known = base.get(entry['path'])
+    if not entry.get('merge_base'):
+        return known is not None
+    try:
+        return digests(entry['merge_base'])[0] != known
+    except OSError:
+        return known is not None
+
+
 class Offline(Exception):
     pass
 
@@ -620,8 +633,7 @@ class Service:
                 continue
             pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
-                   'deletes': 0, 'pending': pending, 'changed': [], 'message': ''}
-        ready = list(pending)
+                   'deletes': 0, 'pending': [e for e in pending if mergeable(e, base)], 'changed': [], 'message': ''}
         try:
             progress('Comparing with Google Drive')
             owner = self.marker(folder)
@@ -654,6 +666,7 @@ class Service:
                     protected |= {path: [None, remote[path]] for path in held_back}
                     record('restored.json', protected)
                 record('base.json', base)
+                summary['pending'] = [e for e in pending if mergeable(e, base)]
                 if held_back:
                     for path in held_back:
                         protected.pop(path, None)
@@ -777,7 +790,8 @@ class Service:
                     protected[path] = [None, base.get(path)]
                     record('restored.json', protected)
                 record('base.json', base)
-                ready = list(pending)
+                if isinstance(done, dict):
+                    summary['pending'] = [e for e in pending if mergeable(e, base)]
                 if decided:
                     del protected[path]
                     record('restored.json', protected)
@@ -789,9 +803,7 @@ class Service:
             if not (summary['changed'] or summary['parked'] or self.busy):
                 raise
             # The app has to hear of the files that did change, or it would go on showing the old ones.
-            # It merges what is pending, so a conflict waits until the base knows about it. Merged
-            # before that, it would come back.
-            return summary | {'status': 'refused', 'message': explain(exc) + self.busy_note(), 'pending': ready}
+            return summary | {'status': 'refused', 'message': explain(exc) + self.busy_note()}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():

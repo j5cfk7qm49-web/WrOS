@@ -31,6 +31,12 @@ class DriveBooks(unittest.TestCase):
                              exclusive=True)
         self.project_id = '12345678-1234-4234-8234-123456789abc'
 
+    def test_project_labels(self):
+        # `a_backup_label_is_the_one_the_helper_writes` in backup.rs has the same ones.
+        for name, label in (('My Novel', 'My Novel'), ('My\u00a0No\tvel', 'MyNovel'),
+                            ('é' * 90, 'é' * 80), ('\x07', 'Book')):
+            self.assertEqual(module.project_label(Path('/books') / name), label)
+
     def test_lists_only_visible_child_folders_and_inspects_books_and_markers(self):
         top = self.remote / 'WrOS'
         synced = top / 'Clip says Hello World.'
