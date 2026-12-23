@@ -211,7 +211,8 @@ pkgs.testers.runNixOSTest {
         # Never start a second editor after a mid-session crash.
         wayland.fail("pgrep -u writer -x grimoire")
         # The unsaved marker must be flushed to the project or recovery file on disk.
-        assert wayland.execute(probe + "true")[0] == 10, "Missing crash marker after exit"
+        found = wayland.execute(f"grep -oa 'CRASHRECOVER[A-Za-z]*' {shlex.quote(scene)} {shlex.quote(recovery)}")[1]
+        assert wayland.execute(probe + "true")[0] == 10, f"Missing crash marker after exit: {found!r}"
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
         # greetd does not pass its service environment into sessions, so the
