@@ -1072,6 +1072,33 @@ class Sync(unittest.TestCase):
         with mock.patch.object(module.os, 'fsync', fsync), mock.patch.object(module, 'rename_with', swap):
             self.assertEqual(self.sync()['downloaded'], 1)
 
+    def test_a_program_that_opened_drives_file_in_that_instant_loses_nothing(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        (self.remote / 'notes/ideas.md').write_text('From the phone.\n')
+        real, opened = module.rename_with, []
+
+        def swap(source, target, flags):
+            if Path(target) == note and flags == module.RENAME_EXCHANGE:
+                if opened:
+                    return real(source, target, flags)
+                (note.parent / '.editor').write_text('Typed meanwhile.\n')
+                os.replace(note.parent / '.editor', note)
+                done = real(source, target, flags)
+                opened.append(note.open('a'))
+                return done
+            return real(source, target, flags)
+
+        with mock.patch.object(module, 'rename_with', swap):
+            self.assertEqual(self.sync()['downloaded'], 0)
+        with opened[0] as stream:
+            stream.write('And one line more.\n')
+        self.assertEqual(note.read_text(), 'Typed meanwhile.\n')
+        texts = [p.read_text() for p in note.parent.glob('ideas*.md')]
+        self.assertIn('From the phone.\nAnd one line more.\n', texts)
+        self.assertEqual([p.name for p in note.parent.iterdir() if p.name.startswith('.')], [])
+
     def test_a_save_just_before_the_plain_replacement_is_kept(self):
         self.service.enable(str(self.book))
         self.sync()

@@ -264,7 +264,8 @@ fn publish_guarded(
 
 /// `tmp` holds a version that `ours` replaced at `path` before anyone had seen it. Put it back. A
 /// program that saves on top meanwhile has seen what it replaced, so its version is the newest
-/// and stays the scene. Whatever ends up in `tmp` other than `ours` gets a name beside the scene.
+/// and stays the scene. Whatever ends up in `tmp` gets a name beside the scene, even `ours`: it was
+/// the scene for an instant, and a program that opened it then may still write to it.
 /// `swapped` runs before each swap; tests use it to be the other program.
 #[cfg(target_os = "linux")]
 fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<()> {
@@ -289,11 +290,6 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
             break;
         }
         placed = putting;
-    }
-    if holds(tmp).is_some_and(|b| b == ours) {
-        // The caller still has these words.
-        let _ = fs::remove_file(tmp);
-        return Ok(());
     }
     let kept = preserve_exchanged_inode(tmp, path);
     anyhow::ensure!(
@@ -1041,14 +1037,19 @@ mod tests {
             fs::write(&new, theirs).unwrap();
             fs::rename(new, f).unwrap();
         });
-        assert_eq!(replaced, (clash, Some(theirs.into()), 1));
+        // Ours was the scene for an instant, so it is kept beside it.
+        assert_eq!(replaced, (clash, Some(theirs.into()), 2));
         let in_place = raced("race-write", Some("morning\n"), &|f| {
             fs::write(f, theirs).unwrap()
         });
         assert_eq!(in_place, replaced);
         // A new scene, where nothing was expected.
+        // A new scene never took anyone's place.
         let created = raced("race-new", None, &|f| fs::write(f, theirs).unwrap());
-        assert_eq!(created, replaced);
+        assert_eq!(
+            (created.0, created.1, created.2),
+            (replaced.0, replaced.1, 1)
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1062,7 +1063,7 @@ mod tests {
             &'static [&'static str],
         );
         let cases: [Case; 4] = [
-            (&[], "theirs\n", &[]),
+            (&[], "theirs\n", &["evening version\n"]),
             // One more save on top of ours: it stays the scene, and theirs is kept beside it.
             (&[Some("newer\n")], "newer\n", &["theirs\n"]),
             (
@@ -1125,6 +1126,43 @@ mod tests {
             assert_eq!(texts, beside, "case {n}");
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_opened_our_version_in_that_instant_loses_nothing() {
+        use std::cell::RefCell;
+        use std::io::Write;
+        let d = scratch("race-open");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let opened = RefCell::new(None);
+        publish_guarded(
+            &f,
+            "evening version\n",
+            seen,
+            &|| fs::write(&f, "theirs\n").unwrap(),
+            &|| {
+                let file = fs::OpenOptions::new().append(true).open(&f).unwrap();
+                opened.borrow_mut().get_or_insert(file);
+            },
+        )
+        .unwrap();
+        // It writes long after the clash is settled.
+        let mut file = opened.into_inner().unwrap();
+        file.write_all(b"and one line more\n").unwrap();
+        drop(file);
+        let texts: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "theirs\n");
+        assert!(
+            texts.contains(&"evening version\nand one line more\n".to_string()),
+            "{texts:?}"
+        );
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]

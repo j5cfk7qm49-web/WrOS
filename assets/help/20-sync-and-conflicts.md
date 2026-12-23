@@ -56,6 +56,9 @@ If you save at the very moment sync brings in a file, or sync is cut off partway
 can find words it can't safely put back. It keeps them beside the scene as
 *Scene (from WrOS, date)*, or *Recovered from an interrupted sync (from WrOS, date)* if it
 can't tell which scene they're from. Read that copy before you delete it.
+If another program saves a scene in the same instant as WrOS, you can find an extra copy
+of your own words beside it. WrOS keeps it in case that program is still writing to it.
+Once you've checked it, you can delete it.
 
 Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is

@@ -766,11 +766,12 @@ class Service:
             return not os.path.lexists(path)
         return path.is_file() and not path.is_symlink() and digests(path)[0] == expected
 
-    def replace_local(self, temp, local, expected):
+    def replace_local(self, temp, local, expected, known):
         """Put Drive's file `temp` at `local`, but only over the version this run read.
 
         The editor can save between the check and the replacement, so the check is made again
-        on what came out. Its newer words go straight back. False means nothing was replaced."""
+        on what came out. Its newer words go straight back. False means nothing was replaced.
+        `known` is what the caller may discard afterwards: nothing, once the files have swapped."""
         if not self.unchanged(local, expected):
             return False
         # Its contents have to be on disk before its name is, or a power cut could leave the scene
@@ -793,6 +794,7 @@ class Service:
                 return True
         except (FileExistsError, FileNotFoundError):
             return False
+        known.clear()
         try:
             replaced = self.unchanged(temp, expected)
         except OSError:
@@ -804,9 +806,10 @@ class Service:
         return False
 
     def put_back(self, temp, local, fresh):
-        """Return a newer save that came out of `local`. The caller discards `temp`, so unless it
-        then holds Drive's file, whose checksum is `fresh`, what it holds is kept first. The editor
-        can save again meanwhile. Its newest save stays the scene, and the one before is kept."""
+        """Return a newer save that came out of `local`, where Drive's file, whose checksum is
+        `fresh`, now is. The editor can save again meanwhile. Its newest save stays the scene, and
+        what is left in `temp` is kept beside it. That goes for Drive's file too: it was the scene
+        for an instant, and a program that opened it then may still write to it."""
         def holds():
             try:
                 return digests(temp)[0]
@@ -828,8 +831,7 @@ class Service:
             if out is not None and out == placed:
                 break
             placed = putting
-        if holds() != fresh:
-            self.keep_beside(temp, local)
+        self.keep_beside(temp, local)
 
     def discard(self, temp, known):
         """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
@@ -1006,7 +1008,7 @@ class Service:
                     self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
                 if self.before_replace:
                     self.before_replace(local)
-                if not self.replace_local(temp, local, local_md5):
+                if not self.replace_local(temp, local, local_md5, known):
                     return 'skipped'
                 known.add(local_md5)  # what came out is the version Drive's has replaced
                 sync_directory(local.parent)
