@@ -97,7 +97,11 @@ fn page_within(
     let mut read = 0;
     for (file, when) in listed.into_iter().skip(start) {
         if out.len() >= count || read >= bytes {
-            return (out, true);
+            // Only another copy counts, not something else with a date for a name.
+            if file.is_file() {
+                return (out, true);
+            }
+            continue;
         }
         if let Ok(text) = fs::read_to_string(&file) {
             read += text.len();
@@ -697,6 +701,13 @@ mod tests {
         // Big scenes end a page early instead of filling memory.
         let (kept, more) = page_within(&d, &scene, None, 100, 8);
         assert_eq!((kept.len(), more), (2, true));
+        // Something unreadable after the last copy isn't another page.
+        let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
+        assert_eq!((kept.len(), more), (3, false));
+        fs::create_dir_all(dir_for(&d, &scene).join("2020-01-01_000000.md")).unwrap();
+        let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
+        assert_eq!((kept.len(), more), (3, false));
+
         // The copy a page ended on can go before the next one is read.
         let gone = seen[1].file.clone();
         fs::remove_file(&gone).unwrap();

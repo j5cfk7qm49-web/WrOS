@@ -317,12 +317,18 @@ impl StudyDesk {
         Local::now()
     }
 
-    fn save_grade(&mut self, store: &mut PagedBrain, grade: u8) -> anyhow::Result<Option<String>> {
+    /// `now` is the time that was checked, so a clock that moves meanwhile changes nothing.
+    fn save_grade(
+        &mut self,
+        store: &mut PagedBrain,
+        grade: u8,
+        now: DateTime<Local>,
+    ) -> anyhow::Result<Option<String>> {
         let Some(card) = self.due.first() else {
             return Ok(None);
         };
         store
-            .study_grade_card(card.key, grade, self.now().fixed_offset())
+            .study_grade_card(card.key, grade, now.fixed_offset())
             .map_err(anyhow::Error::msg)?;
         self.reviewed = self.reviewed.saturating_add(1);
         self.revealed = false;
@@ -637,7 +643,7 @@ impl StudyDesk {
                 }
                 KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
                     self.date_question = None;
-                    self.save_grade(store, grade)
+                    self.save_grade(store, grade, now)
                 }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {
                     self.date_question = None;
@@ -815,7 +821,7 @@ impl StudyDesk {
                     });
                     return Ok(None);
                 }
-                return self.save_grade(store, grade);
+                return self.save_grade(store, grade, now);
             }
             _ => {}
         }

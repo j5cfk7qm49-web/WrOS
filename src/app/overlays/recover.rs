@@ -68,9 +68,10 @@ impl App {
                 }
                 let saved = self.commit_saves();
                 if saved && self.project.dirty_count() == 0 {
-                    for it in settled {
-                        grimoire_core::recovery::settle(&root, it);
-                    }
+                    let uncleared = settled
+                        .into_iter()
+                        .filter(|it| grimoire_core::recovery::settle(&root, it).is_err())
+                        .count();
                     if orphans > 0 {
                         let _ = self.reload_tree();
                     }
@@ -90,6 +91,12 @@ impl App {
                             if n == 1 { "is" } else { "are" }
                         ),
                     };
+                    if uncleared > 0 {
+                        self.msg.push_str(&format!(
+                            " · {uncleared} recovered cop{} couldn't be cleared and will be offered again",
+                            if uncleared == 1 { "y" } else { "ies" }
+                        ));
+                    }
                     if left > 0 {
                         self.msg.push_str(&format!(
                             " · {left} draft(s) left in recovery: the scene can't be read, or its history can't be written"

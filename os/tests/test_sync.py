@@ -891,6 +891,49 @@ class Sync(unittest.TestCase):
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
 
+    def test_a_newer_save_is_kept_when_it_cannot_be_swapped_back(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                self.service.enable(str(self.book))
+                self.sync()
+                note = self.book / 'notes/ideas.md'
+                (self.remote / 'notes/ideas.md').write_text(f'From the phone {missing}.\n')
+                real, swaps = module.rename_with, []
+
+                def swap(source, target, flags):
+                    if flags != module.RENAME_EXCHANGE:
+                        return real(source, target, flags)
+                    swaps.append(target)
+                    if len(swaps) == 1:
+                        note.write_text(f'Typed {missing}.\n')
+                        return real(source, target, flags)
+                    if missing:
+                        note.unlink()  # the editor is between moving the old file and writing
+                        raise FileNotFoundError(2, 'No such file')
+                    raise OSError(5, 'Input/output error')
+
+                with mock.patch.object(module, 'rename_with', swap):
+                    self.assertEqual(self.sync()['downloaded'], 0)
+                self.assertEqual(len(swaps), 2)
+                self.assertIn(f'Typed {missing}.\n', [p.read_text() for p in note.parent.glob('ideas*.md')])
+                self.assertEqual(list(note.parent.glob('.wros-sync-*')), [])
+
+    def test_a_new_file_made_during_its_download_is_never_replaced(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/new.md').write_text('New on the phone.\n')
+        note, real = self.book / 'notes/new.md', module.rename_with
+
+        def swap(source, target, flags):
+            note.write_text('New on the laptop.\n')
+            return real(source, target, flags)
+
+        with mock.patch.object(module, 'rename_with', swap):
+            result = self.sync()
+        self.assertEqual(note.read_text(), 'New on the laptop.\n')
+        self.assertEqual((result['downloaded'], result['skipped']), (0, ['notes/new.md']))
+        self.assertEqual(list(note.parent.glob('.wros-sync-*')), [])
+
     def test_a_file_that_cannot_be_checked_after_moving_goes_back(self):
         for remote, text in ((None, 'Ideas.\n'), ('From the phone.\n', 'Ideas.\n')):
             with self.subTest(remote=remote):

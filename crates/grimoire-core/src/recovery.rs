@@ -330,8 +330,11 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
 }
 
 /// These words are safe somewhere else now, so the recovery copy can go.
-pub fn settle(root: &Path, item: &Pending) {
-    remove_safe_recovery_file(root, &item.file);
+pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
+    match try_remove_safe_recovery_file(root, &item.file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// A recovered copy that differs from what's saved.
@@ -555,7 +558,7 @@ mod tests {
         assert_eq!(again.len(), 2);
         assert!(again.iter().all(|i| i.set_aside));
         for item in &again {
-            settle(&d, item);
+            settle(&d, item).unwrap();
         }
         assert!(pending(&p).is_empty());
         let _ = fs::remove_dir_all(&d);

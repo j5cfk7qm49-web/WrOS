@@ -653,7 +653,14 @@ class Service:
     def put_back(self, temp, local, fresh):
         """Return a newer save that came out of `local`. The caller discards `temp`, so unless it
         then holds Drive's file, whose checksum is `fresh`, what it holds is kept first."""
-        rename_with(temp, local, RENAME_EXCHANGE)
+        try:
+            swapped = rename_with(temp, local, RENAME_EXCHANGE)
+        except OSError:
+            swapped = False
+        if not swapped:
+            # It could not go back over Drive's file, so it takes the free name or one beside it.
+            self.return_name(temp, local)
+            return
         try:
             discard = digests(temp)[0] == fresh
         except OSError:

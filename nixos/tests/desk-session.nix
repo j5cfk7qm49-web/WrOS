@@ -514,6 +514,10 @@ pkgs.testers.runNixOSTest {
                 f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'writing display resumed after unlock'",
                 timeout=15,
             )
+            # Writing came back only after the lock itself had let go.
+            journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
+            assert journal.count("writing display resumed") == 1, journal
+            assert journal.index("locker exited with exit status: 0") < journal.index("writing display resumed"), journal
             wait_pair("splith", 0.50, 1)
             saved("Before sleep draft")
             desk.send_key("ctrl-alt-tab")
