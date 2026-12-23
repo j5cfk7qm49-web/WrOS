@@ -1923,9 +1923,33 @@ class NixosUpdateEngineTests(unittest.TestCase):
             with mock.patch.object(self.engine, 'require_free_space', tight):
                 self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertEqual(room, [True, True, False])
+            # Neither goes if that wouldn't be enough.
+            for version in ('0.1.0~rc13', '99.0.0'):
+                waiting()
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': version}))
+                full = mock.Mock(f_bavail=0, f_frsize=4096)
+                with mock.patch.object(self.engine.os, 'statvfs', return_value=full), \
+                        self.assertRaisesRegex(ValueError, 'not enough free disk space'):
+                    self.engine.fetch_online(cache=cache, **online, **paths)
+                self.assertTrue(replaced.exists())
+                shutil.rmtree(replaced)
+            # One that can't be removed doesn't stop the update.
+            waiting()
+            real_rmtree = shutil.rmtree
+
+            def stubborn(path, *args, **kwargs):
+                if Path(path) == replaced:
+                    raise OSError(5, 'Input/output error')
+                return real_rmtree(path, *args, **kwargs)
+
+            with mock.patch.object(self.engine.shutil, 'rmtree', stubborn):
+                again = self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual((again['status'], replaced.exists()), ('fetched', True))
+            shutil.rmtree(replaced)
 
             # Nothing is taken from under staging, and no fetch starts.
             waiting()
+            paths['version_file'].write_text('0.1.0~rc13\n')  # so that it could be cleared
             with self.engine.bundle_in_use(got['path'], cache):
                 with self.assertRaisesRegex(ValueError, 'being downloaded or installed'):
                     self.engine.fetch_online(cache=cache, **online, **paths)
@@ -1940,18 +1964,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     pass
                 with self.engine.bundle_in_use(Path(tmp) / 'stick/update', cache):
                     pass
-            self.engine.fetch_online(cache=cache, **online, **paths)
+            self.engine.clear_installed_downloads(
+                cache=cache, version_file=paths['version_file'], current_system=paths['current_system'])
             self.assertFalse(replaced.exists())
 
-            # Nobody else can hold the lock, even by a file an older WrOS made for everyone.
-            path = cache / self.engine.FETCH_LOCK_NAME
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            path.chmod(0o644)
-            other = os.open(path, os.O_RDONLY)
-            self.addCleanup(os.close, other)
-            fcntl.flock(other, fcntl.LOCK_EX)
-            self.engine.fetch_online(cache=cache, **online, **paths)
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            # Nobody else can hold the lock, or needs to let go of the one an older WrOS made.
+            self.assertEqual((cache / self.engine.FETCH_LOCK_NAME).stat().st_mode & 0o777, 0o600)
+            old = os.open(cache / '.fetch.lock', os.O_RDWR | os.O_CREAT, 0o644)
+            self.addCleanup(os.close, old)
+            fcntl.flock(old, fcntl.LOCK_EX)
+            self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['status'], 'fetched')
 
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:

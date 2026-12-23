@@ -656,7 +656,9 @@ impl StudyDesk {
                     // The card can have changed in the desk's other half. That drops the question.
                     self.refresh(store)?;
                     if self.date_question.take().is_none() {
-                        return Ok(Some("That card has changed · check it again".into()));
+                        return Ok(Some(
+                            "Grade not saved · the card or the date has changed since".into(),
+                        ));
                     }
                     self.save_grade(store, grade, now)
                 }

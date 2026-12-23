@@ -343,6 +343,22 @@ impl CommonplaceDesk {
         self.bundle_export_job.is_some() || self.is_markdown_export_running()
     }
 
+    /// Close what is only being asked. A note or card being written stays.
+    fn close_boxes(&mut self) {
+        if let Some(outline) = &mut self.outline {
+            outline.prompt = None;
+            outline.panel = None;
+            outline.confirm = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_prompt_for_test(&self) -> bool {
+        self.outline
+            .as_ref()
+            .is_some_and(|outline| outline.prompt.is_some())
+    }
+
     /// Open the library again after a failed checkpoint that couldn't.
     pub(super) fn reopen_store(&mut self) -> anyhow::Result<()> {
         self.open_store().map(|_| ())
@@ -1794,6 +1810,20 @@ impl App {
                     return;
                 }
                 _ => {}
+            }
+        }
+        // A tidy that failed can leave the library closed with a box open over the list.
+        if self.commonplace.outline.is_some()
+            && self.commonplace.store.is_none()
+            && let Err(error) = self.commonplace.reopen_store()
+        {
+            let leaving = key.code == KeyCode::Esc;
+            if !(leaving && matches!(self.desk_view, DeskView::Read | DeskView::Study)) {
+                if leaving {
+                    self.commonplace.close_boxes();
+                }
+                self.msg = format!("Could not open Commonplace · {error}");
+                return;
             }
         }
         if self.desk_view == DeskView::Read {

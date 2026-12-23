@@ -390,7 +390,10 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     if item.set_aside {
         return Ok(());
     }
-    if !is_safe_recovery_file(root, &item.file) {
+    // Another window that saves the scene clears the file. The words listed are still here.
+    let cleared =
+        matches!(item.file.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if !cleared && !is_safe_recovery_file(root, &item.file) {
         anyhow::bail!("recovery path {} is unavailable", item.file.display());
     }
     let base = dir(root);
@@ -652,6 +655,47 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
     }
 }
 
+/// Whether the process that was writing `file` can still be at it: another window in the middle of a
+/// save. Numbers are used again after a restart, so one that belongs to another program, or to a
+/// process younger than the file, isn't it.
+#[cfg(target_os = "linux")]
+fn still_saving(pid: u32, file: &Path) -> bool {
+    let proc = Path::new("/proc").join(pid.to_string());
+    let Ok(name) = fs::read_to_string(proc.join("comm")) else {
+        return false;
+    };
+    if fs::read_to_string("/proc/self/comm").is_ok_and(|own| own != name) {
+        return false;
+    }
+    let started = || -> Option<SystemTime> {
+        // Its start in clock ticks since boot is the 22nd field. The name before it can hold spaces.
+        let stat = fs::read_to_string(proc.join("stat")).ok()?;
+        let ticks: u64 = stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()?;
+        let boot: u64 = fs::read_to_string("/proc/stat")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("btime "))?
+            .trim()
+            .parse()
+            .ok()?;
+        // SAFETY: sysconf takes no pointers.
+        let rate = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+        let since = std::time::Duration::from_secs(boot + ticks / rate.max(1));
+        SystemTime::UNIX_EPOCH.checked_add(since)
+    };
+    let written = file.metadata().and_then(|m| m.modified());
+    match (started(), written) {
+        // The start is only known to about a second.
+        (Some(started), Ok(written)) => started <= written + std::time::Duration::from_secs(2),
+        _ => true,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn still_saving(_pid: u32, _file: &Path) -> bool {
+    true
+}
+
 /// Take in what saves cut off by a crash left hidden beside their scenes: the new text, or the
 /// version it had just replaced, which can be another program's. Each goes into its scene's
 /// history, or to the Trash if the scene is gone, and only then is the hidden file removed.
@@ -680,11 +724,7 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
             let Some((scene, pid)) = crate::atomic::staged_scene(&file) else {
                 continue;
             };
-            // Another window can be in the middle of one.
-            if pid == std::process::id()
-                || Path::new("/proc").join(pid.to_string()).exists()
-                || !entry.file_type().is_ok_and(|t| t.is_file())
-            {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) || still_saving(pid, &file) {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&file) else {
@@ -866,7 +906,7 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
     if !item.scene.starts_with(root.join(".grimoire")) {
         project::note_trash_origin(root, &target, &item.scene);
     }
-    try_remove_safe_recovery_file(root, &item.file, Some(&item.text)).with_context(|| {
+    settle(root, item).with_context(|| {
         format!(
             "kept in Trash at {}, but couldn't remove the recovery copy {}",
             target.display(),
@@ -1258,10 +1298,20 @@ mod tests {
         let own = left("01-Gravel.md", std::process::id().into());
         let other = folder.join(".~lock.notes.txt.4999995.tmp");
         fs::write(&own, "Half a sa").unwrap();
+        // One from before a restart, with a number that this process, or another program, has now.
+        let yesterday = SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let reused = folder.join(format!(".~lock.01-Gravel.md.{}.1.tmp", std::process::id()));
+        fs::write(&reused, "From before the restart.").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&reused)
+            .unwrap()
+            .set_modified(yesterday)
+            .unwrap();
         fs::write(&other, "Not a scene.").unwrap();
 
         let p = Project::load(&d).unwrap();
-        assert_eq!(adopt_interrupted_saves(&p), 4);
+        assert_eq!(adopt_interrupted_saves(&p), 5);
         assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(&scene).unwrap(), saved);
         let mut texts: Vec<_> = crate::history::versions(&d, &scene)
@@ -1269,7 +1319,14 @@ mod tests {
             .map(|v| v.text)
             .collect();
         texts.sort();
-        assert_eq!(texts, ["And a later save's.", "Another program's words."]);
+        assert_eq!(
+            texts,
+            [
+                "And a later save's.",
+                "Another program's words.",
+                "From before the restart."
+            ]
+        );
         let trash = project::trash_dir(&d);
         let gone = fs::read_dir(&trash)
             .unwrap()
@@ -1325,6 +1382,23 @@ mod tests {
         assert!(pending(&p).is_empty());
         #[cfg(unix)]
         assert!(!dir(&d).join(".set-aside").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn listed_words_are_kept_even_if_another_window_cleared_their_file() {
+        let d = book("later-cleared");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        keep(&d, &scene, "Listed.").unwrap();
+        let listed = pending(&Project::load(&d).unwrap());
+        clear(&d, &scene);
+        assert!(!listed[0].file.exists());
+        decide_later(&d, &listed[0]).unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!((found.len(), found[0].text.as_str()), (1, "Listed."));
+        settle(&d, &found[0]).unwrap();
+        let kept = keep_orphan(&d, &listed[0]).unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "Listed.");
         let _ = fs::remove_dir_all(&d);
     }
 

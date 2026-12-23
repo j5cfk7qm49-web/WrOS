@@ -1015,7 +1015,8 @@ class Sync(unittest.TestCase):
         (self.remote / 'notes/two\nlines.md').write_text('x')
         # Drive can hold a file where this laptop has a folder, and names no folder here can hold.
         rows = [{'Path': 'notes/' + 'n' * 300 + '.md', 'Size': 1, 'Hashes': {'md5': 'a' * 32}},
-                {'Path': 'notes/ideas.md/inside.md', 'Size': 1, 'Hashes': {'md5': 'b' * 32}}]
+                {'Path': 'notes/ideas.md/inside.md', 'Size': 1, 'Hashes': {'md5': 'b' * 32}},
+                {'Path': 'manuscript/01-Part', 'Size': 1, 'Hashes': {'md5': 'c' * 32}}]
         real = self.service.rclone
 
         def rclone(*args, **kwargs):
@@ -1027,8 +1028,8 @@ class Sync(unittest.TestCase):
         with mock.patch.object(self.service, 'rclone', rclone):
             result = self.sync()
         self.assertEqual((result['status'], result['downloaded']), ('synced', 2))
-        self.assertEqual(len(result['skipped']), 2)
-        self.assertIn('Skipped 2 without', result['message'])
+        self.assertEqual(len(result['skipped']), 3)
+        self.assertIn('Skipped 3 without', result['message'])
         self.assertNotIn('Sync again', result['message'])
         # rclone lists a line break as a look-alike, and that is the name it has here.
         odd = [p for p in (self.book / 'notes').iterdir() if p.name.startswith('two')]
@@ -1066,6 +1067,37 @@ class Sync(unittest.TestCase):
         left.write_text('A save.')
         self.assertEqual(self.service.keep_beside(left, self.book / name).name[:34],
                          'Recovered from an interrupted sync')
+
+    def test_a_name_with_a_look_alike_character_does_not_stop_the_rest(self):
+        self.service.enable(str(self.book))
+        odd, other = 'notes/Scene／1.md', 'notes/z-other.md'
+        for name in (odd, other):
+            (self.book / name).write_text('One.')
+        self.sync()
+        for text, count in (('Two.', 'downloaded'), (None, 'deleted')):
+            for name in (odd, other):
+                (self.remote / name).write_text(text) if text else (self.remote / name).unlink()
+            result = self.sync(timeline=False)
+            self.assertEqual((result['status'], result[count]), ('synced', 2), result)
+
+    def test_a_scene_moved_just_before_its_deletion_does_not_stop_the_rest(self):
+        self.service.enable(str(self.book))
+        (self.book / 'notes/z-other.md').write_text('Other.')
+        self.sync()
+        note, moved = self.book / 'notes/ideas.md', self.book / 'notes/moved.md'
+        for name in ('ideas.md', 'z-other.md'):
+            (self.remote / 'notes' / name).unlink()
+        real = module.swap_turn
+
+        def turn(directory):
+            if note.exists():
+                note.rename(moved)
+            return real(directory)
+
+        with mock.patch.object(module, 'swap_turn', turn):
+            result = self.sync()
+        self.assertEqual((result['status'], result['deleted'], result['skipped']), ('synced', 1, ['notes/ideas.md']))
+        self.assertTrue(moved.exists())
 
     def test_a_program_that_never_stops_saving_is_reported(self):
         self.service.enable(str(self.book))
@@ -1153,8 +1185,9 @@ class Sync(unittest.TestCase):
         with opened[0] as stream:
             stream.write('And one line more.\n')
         self.assertEqual(note.read_text(), 'Typed meanwhile.\n')
-        texts = [p.read_text() for p in note.parent.glob('ideas*.md')]
+        texts = {p.read_text(): p.name for p in note.parent.glob('ideas*.md')}
         self.assertIn('From the phone.\nAnd one line more.\n', texts)
+        self.assertIn('(from Drive, ', texts['From the phone.\nAnd one line more.\n'])
         self.assertEqual([p.name for p in note.parent.iterdir() if p.name.startswith('.')], [])
 
     def test_a_sprint_does_not_hold_up_files_at_the_top_of_the_project(self):

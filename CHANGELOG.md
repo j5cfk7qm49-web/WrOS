@@ -12,6 +12,10 @@
 
 - Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
 
+- If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you.
+
+- If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
+
 - If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
 
 - Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 chapters or scenes, so a file built to be enormous can't use up the laptop's memory.

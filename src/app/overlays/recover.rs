@@ -125,11 +125,13 @@ impl App {
                             " · {left} draft(s) left in recovery: the scene can't be read, or its history can't be written"
                         ));
                     }
-                    if stuck > 0 {
-                        self.msg.push_str(
-                            " · open this project again to decide, before you edit there",
-                        );
-                    }
+                }
+                // Whatever else happened: the next save of that scene would clear its words.
+                if stuck > 0 {
+                    self.msg.push_str(&format!(
+                        " · {stuck} recovered cop{} couldn't be moved · open this project again to decide, before you edit there",
+                        if stuck == 1 { "y" } else { "ies" }
+                    ));
                 }
             }
             (Key::Enter, 1) => {
@@ -138,7 +140,10 @@ impl App {
                 let root = self.project.root.clone();
                 let mut failed = 0;
                 for it in items.iter() {
-                    if project::trash(&root, &it.file).is_err() {
+                    // Another window can have cleared the file. The words are still here.
+                    if project::trash(&root, &it.file).is_err()
+                        && grimoire_core::recovery::keep_orphan(&root, it).is_err()
+                    {
                         failed += 1;
                     }
                 }

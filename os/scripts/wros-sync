@@ -775,6 +775,27 @@ class Service:
         name = f'{path.stem} ({stamp:%H-%M-%S} from {side}){path.suffix}'
         return REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
 
+    @contextmanager
+    def private_copy(self, home, local):
+        """This file as it is now, under a name rclone can't misread."""
+        with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
+            snapshot = Path(staging) / 'upload'
+            fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as source:
+                require(stat.S_ISREG(os.fstat(source.fileno()).st_mode),
+                        f'Only ordinary files sync; refusing {local.name}.')
+                with snapshot.open('xb') as destination:
+                    shutil.copyfileobj(source, destination)
+            yield snapshot
+
+    def keep_in_history(self, home, local, expected, folder, relative, stamp):
+        """Copy the laptop's version to Drive's history before it goes. False if it changed."""
+        with self.private_copy(home, local) as snapshot:
+            if digests(snapshot)[0] != expected:
+                return False
+            self.rclone('copyto', str(snapshot), self.history(folder, relative, 'WrOS', stamp))
+            return True
+
     def remember(self, home, base, relative, md5, source=None):
         base[relative] = md5
         copy = home / 'base' / relative
@@ -870,7 +891,7 @@ class Service:
                 settled = True
                 break
             placed = putting
-        kept = self.keep_beside(temp, local)
+        kept = self.keep_beside(temp, local, 'Drive' if holds() == fresh else 'WrOS')
         if not settled:
             self.busy.append(kept.name)
 
@@ -918,14 +939,14 @@ class Service:
                 temp.unlink(missing_ok=True)
         return rescued
 
-    def keep_beside(self, temp, local=None):
+    def keep_beside(self, temp, local=None, source='WrOS'):
         """Move `temp` to a new visible name next to `local`, and return it. Without a scene, or
         with one whose name has no room for more, it gets a name of its own: a shortened one could
-        be taken for a copy of some other scene."""
+        be taken for a copy of some other scene. `source` says whose words it holds."""
         when = f'{datetime.now():%Y-%m-%d %H-%M}'
         for n in range(1, 1000):
             count = '' if n == 1 else f' {n}'
-            name = local and f'{local.stem} (from WrOS, {when}){count}{local.suffix}'
+            name = local and f'{local.stem} (from {source}, {when}){count}{local.suffix}'
             if not name or len(os.fsencode(name)) > 255:
                 name = f'Recovered from an interrupted sync {when}{count}{(local or temp).suffix or ".md"}'
             kept = temp.with_name(name)
@@ -945,7 +966,10 @@ class Service:
             return False
         temp = aside(local.parent, local.name)
         with swap_turn(local.parent):
-            os.rename(local, temp)
+            try:
+                os.rename(local, temp)
+            except FileNotFoundError:
+                return False  # moved or deleted since the check
             try:
                 if self.unchanged(temp, expected):
                     temp.unlink()
@@ -1009,14 +1033,7 @@ class Service:
         if action == 'upload':
             # Upload and remember the same private snapshot. The writer can
             # save again while rclone runs without changing either version.
-            with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
-                snapshot = Path(staging) / 'upload'  # a name rclone can't misread
-                fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, 'rb') as source:
-                    require(stat.S_ISREG(os.fstat(source.fileno()).st_mode),
-                            f'Only ordinary files sync; refusing {relative}.')
-                    with snapshot.open('xb') as destination:
-                        shutil.copyfileobj(source, destination)
+            with self.private_copy(home, local) as snapshot:
                 if digests(snapshot)[0] != local_md5:
                     return 'skipped'
                 if not self.remote_unchanged(folder, relative, remote_md5):
@@ -1035,8 +1052,8 @@ class Service:
             base.pop(relative, None)
             return 'deleted'
         if action == 'delete_local':
-            if not timeline:
-                self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
+            if not timeline and not self.keep_in_history(home, local, local_md5, folder, relative, stamp):
+                return 'skipped'
             if self.before_replace:
                 self.before_replace(local)
             if not self.delete_local(local, local_md5):
@@ -1044,14 +1061,17 @@ class Service:
             base.pop(relative, None)
             return 'deleted'
         if action == 'download':
+            if local.is_dir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), relative)
             temp = self.download_to(folder, relative, local.parent)
             known = set()
             try:
                 known.add(digests(temp)[0])
                 if remote_md5 and remote_md5 not in known:
                     return 'skipped'
-                if local_md5 is not None and not timeline:
-                    self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
+                if (local_md5 is not None and not timeline
+                        and not self.keep_in_history(home, local, local_md5, folder, relative, stamp)):
+                    return 'skipped'
                 if self.before_replace:
                     self.before_replace(local)
                 if not self.replace_local(temp, local, local_md5, known):

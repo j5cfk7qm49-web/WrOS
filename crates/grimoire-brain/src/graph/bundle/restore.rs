@@ -1003,6 +1003,22 @@ mod tests {
         assert!(check_memory(GIB, None).is_ok());
         assert!(available_memory().unwrap() > 0);
 
+        // One that says truthfully that it is enormous.
+        let dir = tempfile::tempdir().unwrap();
+        let huge = bundle(dir.path());
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(huge.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest["authority"]["snapshot"]["bytes"] = (4096 * GIB).into();
+        let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(huge.join(MANIFEST_FILE), &manifest).unwrap();
+        fs::write(
+            huge.join(MANIFEST_HASH_FILE),
+            format!("{}\n", sha256_hex(&manifest)),
+        )
+        .unwrap();
+        let error = validate_bundle(&huge).err().unwrap().to_string();
+        assert!(error.contains("free memory"), "{error}");
+
         // Sparse files a thousand times the size of any laptop's memory.
         for relative in [
             MANIFEST_FILE.to_owned(),

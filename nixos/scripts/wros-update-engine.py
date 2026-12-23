@@ -2309,7 +2309,7 @@ FETCH_WORKERS = 4
 FETCH_TRIES = 4
 RETRY_PAUSE = 5  # seconds, doubled after each failed try
 FETCH_KEPT = 'Downloaded files are kept so the next try can continue.'
-FETCH_LOCK_NAME = '.fetch.lock'
+FETCH_LOCK_NAME = '.fetch-private.lock'  # an older WrOS's .fetch.lock could be opened by anyone
 
 
 class IncompleteDownload(ValueError):
@@ -2646,11 +2646,7 @@ def _fetch_files(files, partial, base_url, mirror, opener, progress):
 def open_fetch_lock(cache):
     """Held while downloads are fetched, cleared or staged from. None if something else has it.
     Anyone who can open the file could hold the lock, so nobody else can."""
-    path = cache / FETCH_LOCK_NAME
-    with suppress(FileNotFoundError):
-        if path.lstat().st_mode & 0o077:  # from an older WrOS
-            path.unlink()
-    lock = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -2714,18 +2710,52 @@ def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSIO
         os.close(lock)
 
 
+def newer_download(entry, version):
+    """Is this finished download of a later version? One that can't be read never is."""
+    try:
+        manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
+        return compare_versions(manifest['version'], 'gt', version)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def remove_download(entry):
+    """Clearing up must not stop an update. What can't be removed is tried again next time."""
+    try:
+        shutil.rmtree(entry)
+    except OSError as error:
+        print(f'Could not remove an old update download: {error}', file=sys.stderr)
+
+
 def remove_installed_downloads(cache, installed, keep=None):
     """Remove the finished downloads that are no newer than this version, other than `keep`."""
     for entry in finished_downloads(cache):
-        if entry == keep:
+        if entry != keep and not newer_download(entry, installed):
+            remove_download(entry)
+
+
+def make_room(cache, needed, version, target):
+    """An earlier download can still be installed without a network, so it stays until the new one
+    is ready, unless there isn't room for both. Then it goes, or no update could ever arrive. One
+    newer than what the channel offers goes last, and nothing goes unless it makes enough room."""
+    try:
+        return require_free_space(cache, needed)
+    except ValueError as error:
+        short = error
+    others = [entry for entry in finished_downloads(cache) if entry != target]
+    older = [entry for entry in others if not newer_download(entry, version)]
+    for chosen in (older, others):
+        space = os.statvfs(cache)
+        held = sum(item.lstat().st_blocks * 512 for entry in chosen for item in entry.rglob('*'))
+        if space.f_bavail * space.f_frsize + held < needed + MIN_FREE_BYTES:
             continue
+        for entry in chosen:
+            remove_download(entry)
         try:
-            manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
-            newer = compare_versions(manifest['version'], 'gt', installed)
-        except (OSError, ValueError, KeyError, TypeError):
-            newer = False  # nothing can be installed from it
-        if not newer:
-            shutil.rmtree(entry)
+            return require_free_space(cache, needed)
+        except ValueError as error:
+            short = error
+    raise short
 
 
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
@@ -2756,14 +2786,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         partial = cache / ('.partial-' + target.name)
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
-                shutil.rmtree(old)
+                remove_download(old)
         if installed is not None:
             remove_installed_downloads(cache, installed)
-
-        def remove_replaced():
-            # Staging copies what it needs, so an update already waiting for its restart does not
-            # read from here.
-            remove_installed_downloads(cache, closure['version'], keep=target)
 
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
@@ -2803,20 +2828,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 done += _saved_download_size(part, size, sha256, allow_short=True)
                 to_download.append(item)
 
-        # An earlier download can still be installed without a network, so it stays until this one
-        # is ready, unless there isn't room for both. Then it goes, or no update could ever arrive.
-        try:
-            require_free_space(cache, total - done)
-        except ValueError:
-            remove_replaced()
-            try:
-                require_free_space(cache, total - done)
-            except ValueError:
-                # Not even a newer one can stay then. The channel no longer offers it.
-                for other in finished_downloads(cache):
-                    if other != target:
-                        shutil.rmtree(other)
-                require_free_space(cache, total - done)
+        make_room(cache, total - done, closure['version'], target)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
@@ -2833,7 +2845,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         if target.exists():
             shutil.rmtree(target)
         os.replace(partial, target)
-        remove_replaced()
+        # Staging copies what it needs, so an update already waiting for its restart does not read
+        # from here.
+        remove_installed_downloads(cache, closure['version'], keep=target)
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:

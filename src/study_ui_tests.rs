@@ -147,6 +147,29 @@ fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
 }
 
 #[test]
+fn an_open_prompt_still_answers_when_commonplace_was_closed_under_it() {
+    let mut h = harness("prompt-closed");
+    h.d.key(KeyCode::Char('/'));
+    assert!(h.d.app.commonplace.has_prompt_for_test());
+    // It opens again by itself for the next key.
+    h.d.app.commonplace.close_store_for_test();
+    h.d.key(KeyCode::Char('a'));
+    assert!(h.d.app.commonplace.has_prompt_for_test());
+    assert!(h.d.app.commonplace.backup_observed.is_none() || h.d.app.msg.is_empty());
+    // If it can't, Esc still closes the prompt.
+    h.d.app.commonplace.close_store_for_test();
+    let library = h.d.app.commonplace.commonplace_path();
+    let away = library.with_file_name("Away");
+    std::fs::rename(&library, &away).unwrap();
+    std::fs::write(&library, "in the way").unwrap();
+    h.d.key(KeyCode::Char('b'));
+    assert!(h.d.app.commonplace.has_prompt_for_test());
+    assert!(h.d.app.msg.contains("Could not open"), "{}", h.d.app.msg);
+    h.d.key(KeyCode::Esc);
+    assert!(!h.d.app.commonplace.has_prompt_for_test());
+}
+
+#[test]
 fn the_date_question_remembers_the_last_session_when_commonplace_reopens() {
     let mut h = harness("date-reopen");
     let note = |h: &mut StudyHarness, text: &str| {

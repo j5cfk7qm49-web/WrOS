@@ -2984,9 +2984,11 @@ fn own_identity(path: &Path) -> Option<[i64; 4]> {
         let made = info.created().ok()?;
         let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
         let part = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let changed = info.modified().ok()?;
+        let changed = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some([
             part(info.len()),
-            0,
+            part(u64::try_from(changed.as_nanos()).unwrap_or(u64::MAX)),
             part(since.as_secs()),
             since.subsec_nanos().into(),
         ])

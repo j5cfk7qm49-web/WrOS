@@ -382,6 +382,9 @@ class Listener:
                 if not chunk:
                     break
                 request += chunk
+            if b'\r\n\r\n' not in request:
+                client.close()  # cut off, too long or too slow: never half a request
+                return None, None
             client.settimeout(5)
             line = request.split(b'\r\n', 1)[0].decode('ascii', 'replace').split(' ')
             if len(line) == 3 and line[0] == 'GET':

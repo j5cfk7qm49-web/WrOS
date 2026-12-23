@@ -259,6 +259,7 @@ fn publish_guarded(
             }),
         };
     };
+    let ours = held(&tmp);
     match exchange(&tmp, path) {
         Ok(()) => {}
         Err(e) if unsupported(&e) => {
@@ -288,7 +289,7 @@ fn publish_guarded(
         return Ok(SaveOutcome::Written);
     }
     // Someone else's version came out, so nothing here may be reported as saved.
-    let settled = put_back(&tmp, path, text.as_bytes(), swapped);
+    let settled = put_back(&tmp, path, ours, swapped);
     crate::atomic::sync_parent(path);
     settled?;
     conflict()
@@ -300,30 +301,27 @@ fn publish_guarded(
 /// the scene for an instant, and a program that opened it then may still write to it.
 /// `swapped` runs before each swap; tests use it to be the other program.
 #[cfg(target_os = "linux")]
-fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<()> {
-    let holds = |file: &Path| match probe(file) {
-        Probe::Bytes(b) => Some(b),
-        _ => None,
-    };
+fn put_back(tmp: &Path, path: &Path, ours: Option<Held>, swapped: &dyn Fn()) -> Result<()> {
     // It gets its name before anything else, and whatever comes out of the scene takes that name
     // in turn. If this stops anywhere, each version is where the writer can see it.
     let hidden = tmp;
     let tmp = &preserve_exchanged_inode(hidden, path);
-    let mut placed = Some(ours.to_vec());
+    let mut placed = ours;
     let mut settled = false;
+    let mut failed = None;
     // Each round but the first is another save landing within an instant of the last.
     for _ in 0..8 {
         swapped();
-        let putting = holds(tmp);
-        if exchange(tmp, path).is_err() {
-            // The scene was taken away, so its name is free. Otherwise keep this one beside it.
+        let putting = held(tmp);
+        if let Err(e) = exchange(tmp, path) {
+            // The scene was taken away, so its name is free.
             if publish_no_clobber(tmp, path).is_ok() {
                 return Ok(());
             }
-            settled = true;
+            failed = Some(e);
             break;
         }
-        let out = holds(tmp);
+        let out = held(tmp);
         if out.is_some() && out == placed {
             settled = true;
             break;
@@ -331,6 +329,14 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
         placed = putting;
     }
     crate::atomic::sync_parent(path);
+    if let Some(e) = failed {
+        return Err(e).with_context(|| {
+            format!(
+                "another version of this scene couldn't be put back · it's in {}",
+                tmp.display()
+            )
+        });
+    }
     anyhow::ensure!(
         tmp != hidden,
         "another version of this scene couldn't be given a name · it's in {}",
@@ -342,6 +348,22 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
         tmp.display()
     );
     Ok(())
+}
+
+/// Which file is at a path, and what it says. Another program can save the very same words as a
+/// file of its own, and can write other words into this one.
+#[cfg(target_os = "linux")]
+type Held = (u64, u64, Vec<u8>);
+
+#[cfg(target_os = "linux")]
+fn held(path: &Path) -> Option<Held> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let mut file = fs::File::open(path).ok()?;
+    let info = file.metadata().ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some((info.dev(), info.ino(), bytes))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1135,7 +1157,13 @@ mod tests {
             &'static str,
             &'static [&'static str],
         );
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
+            // The same words as ours, but another program's file: it is the newest all the same.
+            (
+                &[Some("evening version\n")],
+                "evening version\n",
+                &["theirs\n"],
+            ),
             (&[], "theirs\n", &["evening version\n"]),
             // One more save on top of ours: it stays the scene, and theirs is kept beside it.
             (&[Some("newer\n")], "newer\n", &["theirs\n"]),
@@ -1236,6 +1264,38 @@ mod tests {
             assert_eq!(visible.contains(&"newer\n".to_string()), stop == 1);
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_version_that_cannot_be_put_back_is_an_error_that_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-read-only");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let lock = |mode| fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+        let result = publish_guarded(
+            &f,
+            "evening version\n",
+            seen,
+            &|| fs::write(&f, "theirs\n").unwrap(),
+            &|| lock(0o555),
+        );
+        lock(0o755);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("couldn't be put back"), "{error}");
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| fs::read_to_string(p).unwrap() == "theirs\n")
+            .unwrap();
+        assert!(error.contains(kept.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "evening version\n");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]
