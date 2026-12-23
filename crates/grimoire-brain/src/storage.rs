@@ -71,7 +71,7 @@ pub type DurableStore = Journal<LoroStore>;
 
 pub struct Journal<S: Replica> {
     root: PathBuf,
-    _writer: File,
+    _writer: WriterLock,
     published: File,
     store: S,
     selected: Option<Slot>,
@@ -83,6 +83,16 @@ pub struct Journal<S: Replica> {
     failed: bool,
     #[cfg(feature = "runtime")]
     active_pins: Arc<AtomicUsize>,
+}
+
+/// Held while a library is open. A program WrOS starts has every open file for an instant, so closing
+/// this one isn't enough to let the library be opened again at once.
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 struct PublishGuard<'a>(&'a File);
@@ -132,6 +142,7 @@ impl<S: Replica> Journal<S> {
             Err(TryLockError::WouldBlock) => return Err(StorageError::WriterBusy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
+        let writer = WriterLock(writer);
         let published = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1258,5 +1269,22 @@ mod r129_f8_tests {
             matches!(err, StorageError::Io(ref io_err) if io_err.kind() == io::ErrorKind::NotFound),
             "expected NotFound error, got {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_library_opens_again_while_a_starting_program_still_has_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Journal::<LoroStore>::open(folder.path(), 1);
+        let first = open().unwrap();
+        assert!(matches!(open(), Err(StorageError::WriterBusy)));
+        let inherited = first._writer.0.try_clone().unwrap();
+        drop(first);
+        open().unwrap();
+        drop(inherited);
     }
 }
