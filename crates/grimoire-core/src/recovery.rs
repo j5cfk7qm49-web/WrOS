@@ -292,8 +292,10 @@ fn set_aside_scene(rel: &Path) -> Option<PathBuf> {
         .then(|| scene.to_path_buf())
 }
 
-/// The writer will decide about this copy later: move it out of the way of the scene's own saves.
-/// A copy already set aside stays where it is.
+/// The writer will decide about this copy later: keep it out of the way of the scene's own saves.
+/// A copy already set aside stays where it is. The words are written again rather than moved, so
+/// they are on disk under the new name before the old one goes, and a folder swapped for a link
+/// meanwhile can't have a live scene moved out from under the writer.
 pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     if item.set_aside {
         return Ok(());
@@ -315,14 +317,35 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
         let to = base.join(SET_ASIDE).join(folder).join(rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
         verify_real_dir_chain(root, parent, true)?;
-        match crate::sync::publish_no_clobber(&item.file, &to) {
-            Ok(()) => {
-                crate::atomic::sync_parent(&to);
-                return Ok(());
+        let staged = crate::atomic::stage(&to, item.text.as_bytes())?;
+        let kept = (|| {
+            if let Some(when) = item.when {
+                // Listed by when the words were kept, not when they were set aside.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&staged)?
+                    .set_modified(when)?;
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            crate::sync::publish_no_clobber(&staged, &to)?;
+            // Each new folder's name has to be on disk too, up to the recovery folder.
+            for folder in to.ancestors().skip(1).take_while(|f| f.starts_with(&base)) {
+                #[cfg(unix)]
+                fs::File::open(folder)?.sync_all()?;
+                #[cfg(not(unix))]
+                let _ = folder;
+            }
+            Ok::<_, io::Error>(())
+        })();
+        match kept {
+            Ok(()) => {
+                return try_remove_safe_recovery_file(root, &item.file)
+                    .with_context(|| format!("setting aside {}", item.file.display()));
+            }
             Err(e) => {
-                return Err(e).with_context(|| format!("setting aside {}", item.file.display()));
+                let _ = fs::remove_file(&staged);
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e).with_context(|| format!("setting aside {}", item.file.display()));
+                }
             }
         }
     }
@@ -530,7 +553,9 @@ mod tests {
         keep(&d, &scene, "First crash.\n").unwrap();
         let found = pending(&p);
         assert!(!found[0].set_aside);
+        let kept_at = found[0].when;
         decide_later(&d, &found[0]).unwrap();
+        assert!(!found[0].file.exists());
 
         // An ordinary save clears its own copy, and a second crash writes a new one.
         clear(&d, &scene);
@@ -549,6 +574,11 @@ mod tests {
             ]
         );
         assert!(found.iter().all(|i| i.scene == scene));
+        // Set aside with the time they were kept, and nothing half-written beside them.
+        let aside = found.iter().find(|i| i.set_aside).unwrap();
+        assert_eq!(aside.when, kept_at);
+        let folder = fs::read_dir(aside.file.parent().unwrap()).unwrap();
+        assert_eq!(folder.count(), 1);
 
         // Asked again, both can wait again. Neither lands on the other.
         for item in &found {

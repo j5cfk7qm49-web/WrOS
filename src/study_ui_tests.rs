@@ -110,6 +110,7 @@ fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
     h.d.key(KeyCode::Char('4'));
     h.d.draw();
     assert!(h.d.shows("Is today really"));
+    assert!(h.d.shows("You last saved a note on"));
     h.d.key(KeyCode::Char('5'));
     h.d.key(KeyCode::Char('n'));
     h.d.draw();

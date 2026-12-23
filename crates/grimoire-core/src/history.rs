@@ -97,8 +97,8 @@ fn page_within(
     let mut read = 0;
     for (file, when) in listed.into_iter().skip(start) {
         if out.len() >= count || read >= bytes {
-            // Only another copy counts, not something else with a date for a name.
-            if file.is_file() {
+            // Only another copy that can be read counts.
+            if fs::read_to_string(&file).is_ok() {
                 return (out, true);
             }
             continue;
@@ -705,6 +705,7 @@ mod tests {
         let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
         assert_eq!((kept.len(), more), (3, false));
         fs::create_dir_all(dir_for(&d, &scene).join("2020-01-01_000000.md")).unwrap();
+        fs::write(dir_for(&d, &scene).join("2020-01-01_000001.md"), b"ÿþ").unwrap();
         let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
         assert_eq!((kept.len(), more), (3, false));
 

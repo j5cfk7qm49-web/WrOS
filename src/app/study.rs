@@ -272,14 +272,21 @@ struct DateQuestion {
     grade: u8,
     now: DateTime<Local>,
     last: DateTime<Local>,
+    /// `last` is when a card was graded, not just when a note was saved.
+    graded: bool,
 }
 
 impl DateQuestion {
     fn text(&self) -> String {
         let day = |date: &DateTime<Local>| date.format("%-d %B %Y").to_string();
         format!(
-            "Is today really {}?\n\nYou last used Commonplace on {}. Study counts from today's date, so a card graded on the wrong day can stay hidden for a long time.",
+            "Is today really {}?\n\n{} on {}. Study counts from today's date, so a card graded on the wrong day can stay hidden for a long time.",
             day(&self.now),
+            if self.graded {
+                "You last studied"
+            } else {
+                "You last saved a note"
+            },
             day(&self.last)
         )
     }
@@ -439,6 +446,10 @@ impl StudyDesk {
             None => {
                 self.conflict = None;
             }
+        }
+        // A conflict comes before any grade.
+        if self.conflict.is_some() {
+            self.date_question = None;
         }
         Ok(())
     }
@@ -807,7 +818,7 @@ impl StudyDesk {
                 let grade = u8::try_from(u32::from(c) - u32::from('0')).unwrap_or(0);
                 let now = self.now();
                 let last = store.last_studied().map_err(anyhow::Error::msg)?;
-                if let Some(last) = last
+                if let Some((last, graded)) = last
                     && let Some(card) = self.due.first().cloned()
                     && now.timestamp().saturating_sub(last) > DATE_JUMP
                     && let Some(last) = DateTime::from_timestamp(last, 0)
@@ -818,6 +829,7 @@ impl StudyDesk {
                         grade,
                         now,
                         last: last.with_timezone(&Local),
+                        graded,
                     });
                     return Ok(None);
                 }
