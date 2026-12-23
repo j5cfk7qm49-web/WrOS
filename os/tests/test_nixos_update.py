@@ -1733,7 +1733,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.engine.apply_staged_transaction(**signed, runner=fake_runner, now=t3 + timedelta(minutes=5))
                 ver_file.write_text('0.1.0~rc15\n', encoding='utf-8')
                 self.assertEqual((store.previous / 'manifest.json').read_bytes(), original)
+                # Even if it was never put back before that update.
+                (store.previous / self.engine.ORIGINAL_MANIFEST).write_bytes(original)
+                self.engine.json_write(prev, json.loads(original) | {
+                    'rollback': True, 'transaction_id': 'e' * 32, 'recorded_at_utc': when.isoformat()})
                 self.engine.stage_rollback(**args, now=t3 + timedelta(minutes=6))
+                self.assertEqual(prev.read_bytes(), original)
                 result = self.engine.apply_staged_transaction(
                     **args, runner=fake_runner, now=t3 + timedelta(minutes=7))
                 self.assertEqual(result['toplevel'], top1)

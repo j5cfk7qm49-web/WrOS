@@ -791,7 +791,7 @@ class Service:
                     record('restored.json', protected)
                 record('base.json', base)
                 if isinstance(done, dict):
-                    summary['pending'] = [e for e in pending if mergeable(e, base)]
+                    summary['pending'].append(done)  # the base knows about it now
                 if decided:
                     del protected[path]
                     record('restored.json', protected)
