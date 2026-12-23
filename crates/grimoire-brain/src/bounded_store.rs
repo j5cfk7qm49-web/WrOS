@@ -1229,6 +1229,33 @@ mod rc36_capture {
         assert_eq!(brain.note(node).unwrap().unwrap(), "Edit 59");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_that_could_not_clear_up_is_due_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, mut brain, _, node) = saved();
+        let journal = dir.path().join("Commonplace/store/journal");
+        const EVERY: usize = 6;
+        let write = |brain: &mut PagedBrain| {
+            for edit in 0..EVERY {
+                brain.set_note(node, &format!("Edit {edit}")).unwrap();
+            }
+        };
+        write(&mut brain);
+        brain.idle_checkpoint().unwrap();
+        write(&mut brain);
+        let lock = |mode| {
+            std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o555);
+        let failed = brain.idle_checkpoint();
+        lock(0o755);
+        assert!(failed.is_err());
+        assert!(brain.checkpoint_due(EVERY));
+        brain.idle_checkpoint().unwrap();
+        assert!(!brain.checkpoint_due(EVERY));
+    }
+
     #[test]
     fn rc36_cr251_001_restore_missing_link_once() {
         let (_dir, mut brain, reference, node) = saved();

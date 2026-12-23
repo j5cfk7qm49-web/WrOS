@@ -1953,6 +1953,17 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.fetch_online(
                         cache=cache, **online, **{**paths, 'state_dir': state, 'version_file': running})
                 self.assertEqual(replaced.exists(), proving)
+            # Not even to make room.
+            (state / 'probation.json').write_text('{}')
+            replaced.mkdir(exist_ok=True)
+            (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc1'}))
+            for proving in ('0.1.0~rc1', None):
+                with mock.patch.object(self.engine, 'require_free_space', side_effect=ValueError('full')), \
+                        mock.patch.object(self.engine.os, 'statvfs',
+                                          return_value=mock.Mock(f_bavail=1 << 40, f_frsize=1)), \
+                        self.assertRaisesRegex(ValueError, 'full'):
+                    self.engine.make_room(cache, 1, '0.1.0~rc2', Path(got['path']), proving)
+                self.assertEqual(replaced.exists(), proving is not None)
             # Nor does a newer one that arrives meanwhile clear it.
             for proving in (True, False):
                 (state / 'probation.json').write_text('{}') if proving else (state / 'probation.json').unlink()

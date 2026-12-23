@@ -76,6 +76,18 @@ impl DeskView {
     }
 }
 
+/// When a note was last saved in each library before WrOS first opened it. It is kept for as long as
+/// WrOS runs: opening the library again, or switching projects, must not count this session's saves.
+fn first_saved()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Option<std::time::SystemTime>>>
+{
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static FIRST: LazyLock<
+        Mutex<std::collections::HashMap<PathBuf, Option<std::time::SystemTime>>>,
+    > = LazyLock::new(Mutex::default);
+    FIRST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Default)]
 pub struct CommonplaceDesk {
     pub(super) store: Option<PagedBrain>,
@@ -90,8 +102,6 @@ pub struct CommonplaceDesk {
     pub(crate) backup_attempted: Option<std::time::Instant>,
     pub(crate) checkpoint_failed: Option<std::time::Instant>,
     pub(crate) last_input: Option<std::time::Instant>,
-    /// The library, and when a note was last saved in it before this session.
-    first_saved: Option<(PathBuf, Option<std::time::SystemTime>)>,
     #[cfg(test)]
     pub(crate) fail_checkpoint: bool,
     paths: Option<(PathBuf, PathBuf)>,
@@ -393,7 +403,7 @@ impl CommonplaceDesk {
     #[cfg(test)]
     pub(crate) fn new_session_for_test(&mut self) {
         self.store = None;
-        self.first_saved = None;
+        first_saved().remove(&self.commonplace_path());
     }
 
     pub(super) fn next_copy_error(&self) -> Option<String> {
@@ -477,10 +487,10 @@ impl CommonplaceDesk {
             migrate_commonplace(&path)?;
             move_legacy_folder(&cache.with_file_name("brain"), &cache)?;
             let mut store = PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?;
-            match &self.first_saved {
-                Some((library, first)) if *library == path => store.keep_saved_before(*first),
-                _ => self.first_saved = Some((path, store.saved_before())),
-            }
+            let first = *first_saved()
+                .entry(path)
+                .or_insert_with(|| store.saved_before());
+            store.keep_saved_before(first);
             self.store = Some(store);
         }
         self.store.as_mut().context("Commonplace store unavailable")

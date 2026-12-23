@@ -2538,8 +2538,9 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
     }
     let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
         .with_context(|| format!("moving {} to the trash", path.display()))?;
+    let waiting = crate::recovery::set_aside_folders(root).unwrap_or_default();
     fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
-    crate::recovery::follow_all(root, &[(path.into(), target.clone())]);
+    crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);
     // Where it came from, so Restore can put it back there. A hidden file,
     // so the Trash section never shows it.
     note_trash_origin(root, &target, path);

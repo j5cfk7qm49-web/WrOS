@@ -352,15 +352,17 @@ impl<S: Replica> Journal<S> {
         }
         self.generation = generation;
         self.selected = Some(active);
-        if active.covered_through == self.journal_tail {
-            self.replay_count = 0;
-        }
         #[cfg(feature = "runtime")]
         let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
         #[cfg(not(feature = "runtime"))]
         let skip_prune = false;
         if !skip_prune {
+            // The count stays if this fails, so that the next try isn't put off until there are
+            // enough new edits again.
             prune_before(&self.root, previous)?;
+        }
+        if active.covered_through == self.journal_tail {
+            self.replay_count = 0;
         }
         Ok(())
     }

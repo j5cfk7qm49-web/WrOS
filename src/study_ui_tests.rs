@@ -243,6 +243,14 @@ fn the_date_question_remembers_the_last_session_when_commonplace_reopens() {
     note(&mut h, "This session");
     h.d.app.commonplace.close_store_for_test();
     assert_eq!(last(&mut h), before);
+    // Nor does switching to another project, which starts with a new Commonplace view.
+    let (library, cache) = (
+        h.d.app.commonplace.commonplace_path(),
+        h._data.path().join("cache"),
+    );
+    h.d.app.commonplace = Default::default();
+    h.d.app.commonplace.set_paths(library, cache);
+    assert_eq!(last(&mut h), before);
 }
 
 #[test]

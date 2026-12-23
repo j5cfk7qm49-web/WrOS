@@ -330,6 +330,7 @@ class Service:
         self.sizes = {}  # path -> bytes on Drive, from the last full listing
         self.busy = []  # copies holding the newest save of a scene that something keeps saving
         self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
+        self.replaced = False  # whether the file at hand was changed on this laptop
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -764,12 +765,12 @@ class Service:
                     if local[path] != protected[path][0]:
                         summary['skipped'].append(path)  # edited since: the next sync sends it
                     continue
-                landed = len(self.landed)
+                landed, self.replaced = len(self.landed), False
                 try:
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
                                       remote.get(path), stamp, timeline)
                 except BaseException as exc:
-                    if len(self.landed) > landed:
+                    if self.replaced or len(self.landed) > landed:
                         summary['changed'].append(path)
                         landed = len(self.landed)
                     # Moved or deleted since the laptop's files were listed: the next sync sees that.
@@ -1017,7 +1018,7 @@ class Service:
         try:
             if digests(temp)[0] in known:
                 temp.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
 
     def rescue_aside(self, root, folder, local, remote, base):
@@ -1048,7 +1049,8 @@ class Service:
                 own = name[len(ASIDE) + 17:]
                 original = temp.with_name(own) if own else None
                 path = original.relative_to(root).as_posix() if own else None
-                digest = digests(temp)[0]
+                seen = held(temp)
+                digest = seen[2]
                 if not own:
                     known = {digest} if any(self.unchanged(root / p, digest) for p in settled.get(digest, ())) else ()
                 else:
@@ -1060,15 +1062,17 @@ class Service:
                     if (digest not in known and digest == remote.get(path)
                             and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest):
                         known.add(digest)
-                if digest not in known:
-                    if path in base:
-                        self.return_name(temp, original)
-                    else:
-                        self.keep_beside(temp, original)
-                    rescued = True
-                elif in_use(temp):
-                    continue
-                temp.unlink(missing_ok=True)
+                if digest in known:
+                    if in_use(temp):
+                        continue
+                    if held(temp) == seen:  # nobody has it open, so it stays like this
+                        temp.unlink()
+                        continue
+                if path in base:
+                    self.return_name(temp, original)
+                else:
+                    self.keep_beside(temp, original)
+                rescued = True
         return rescued
 
     def keep_beside(self, temp, local=None, source='WrOS'):
@@ -1196,6 +1200,7 @@ class Service:
                 self.before_replace(local)
             if not self.delete_local(local, local_md5):
                 return 'skipped'
+            self.replaced = True
             base.pop(relative, None)
             return 'deleted'
         if action == 'download':
@@ -1214,6 +1219,7 @@ class Service:
                     self.before_replace(local)
                 if not self.replace_local(temp, local, local_md5, known):
                     return 'skipped'
+                self.replaced = True
                 known.add(local_md5)  # what came out is the version Drive's has replaced
                 sync_directory(local.parent)
             finally:

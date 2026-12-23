@@ -2802,15 +2802,17 @@ def remove_installed_downloads(cache, installed, keep=None, proving=None):
             remove_download(entry)
 
 
-def make_room(cache, needed, version, target):
+def make_room(cache, needed, version, target, proving=None):
     """An earlier download can still be installed without a network, so it stays until the new one
     is ready, unless there isn't room for both. Then it goes, or no update could ever arrive. One
-    newer than what the channel offers goes last, and nothing goes unless it makes enough room."""
+    newer than what the channel offers goes last, the one of a version still `proving` itself never
+    does, and nothing goes unless it makes enough room."""
     try:
         return require_free_space(cache, needed)
     except ValueError as error:
         short = error
-    others = [entry for entry in finished_downloads(cache) if entry != target]
+    others = [entry for entry in finished_downloads(cache)
+              if entry != target and not (proving and download_version(entry) == proving)]
     older = [entry for entry in others if not newer_download(entry, version)]
     for chosen in (older, others):
         space = os.statvfs(cache)
@@ -2899,7 +2901,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 done += _saved_download_size(part, size, sha256, allow_short=True)
                 to_download.append(item)
 
-        make_room(cache, total - done, closure['version'], target)
+        make_room(cache, total - done, closure['version'], target, proving)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)

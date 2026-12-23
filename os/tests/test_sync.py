@@ -1478,6 +1478,40 @@ class Sync(unittest.TestCase):
                 self.assertFalse(hidden.exists())
                 self.assertIn(text, [p.read_text() for p in note.parent.glob('*.md')])
 
+    def test_words_written_just_before_a_program_closes_a_hidden_file_are_kept(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        hidden = note.with_name(module.ASIDE + 'e' * 16 + '-ideas.md')
+        hidden.write_bytes(note.read_bytes())
+
+        def closes_now(path):
+            with hidden.open('ab') as program:
+                program.write(b'At the last moment.')
+            return False
+
+        with mock.patch.object(module, 'in_use', closes_now):
+            self.sync()
+        self.assertFalse(hidden.exists())
+        self.assertTrue(any('At the last moment.' in p.read_text() for p in note.parent.glob('*.md')))
+
+    def test_a_replaced_file_is_reported_even_if_what_follows_fails(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+        real, failed = module.sync_directory, []
+
+        def fails(directory):
+            if not failed and Path(directory) == self.book / 'notes':
+                failed.append(directory)
+                raise OSError(5, 'Input/output error')
+            return real(directory)
+
+        with mock.patch.object(module, 'sync_directory', fails):
+            result = self.sync()
+        self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'From the phone.')
+        self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
+
     def test_a_hidden_file_a_program_has_open_is_not_removed_under_it(self):
         self.service.enable(str(self.book))
         self.sync()

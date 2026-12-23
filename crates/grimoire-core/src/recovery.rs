@@ -398,16 +398,8 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     }
     let base = dir(root);
     let rel = item.file.strip_prefix(&base)?;
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    for n in 1..1000 {
-        let folder = if n == 1 {
-            format!("{stamp}")
-        } else {
-            format!("{stamp}-{n}")
-        };
-        let to = base.join(SET_ASIDE).join(folder).join(rel);
+    for _ in 1..1000 {
+        let to = fresh_set_aside(root).join(rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
         verify_real_dir_chain(root, parent, true)?;
         let staged = crate::atomic::stage(&to, item.text.as_bytes())?;
@@ -469,7 +461,7 @@ pub fn keep_unlisted(root: &Path, scene: &Path, listed: &[Pending]) -> Result<()
 
 /// Each time something was set aside, as a folder that mirrors the project.
 /// An error when it can't be told: what isn't listed may still be there.
-fn set_aside_folders(root: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn set_aside_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let base = dir(root).join(SET_ASIDE);
     if !verify_real_dir_chain(root, &base, false)? {
         return Ok(Vec::new());
@@ -565,11 +557,19 @@ fn tidy_set_aside(root: &Path, from: &Path) {
 /// Scenes or folders moved or were renamed: the copies to decide about later go with them. Each
 /// takes a folder of its own first, still under its old path, so a swap can't mix two copies and
 /// nothing can land on another. One that gets no further is still offered.
-pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
-    follow(root, renames, &UnderWay::new());
+///
+/// `folders` are those that were there before anything moved. What another window has set aside since
+/// is for the scenes as they are now.
+pub(crate) fn follow_from(root: &Path, renames: &[(PathBuf, PathBuf)], folders: &[PathBuf]) {
+    follow(root, renames, &UnderWay::new(), folders);
 }
 
-fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay) {
+#[cfg(test)]
+fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
+    follow_from(root, renames, &set_aside_folders(root).unwrap_or_default());
+}
+
+fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay, folders: &[PathBuf]) {
     let mut moves: Vec<_> = renames
         .iter()
         .filter_map(|(from, to)| Some((from.strip_prefix(root).ok()?, to.strip_prefix(root).ok()?)))
@@ -577,8 +577,7 @@ fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay) {
     // A scene before the folder it is in, or it would leave with the folder.
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
     let mut staged = Vec::new();
-    let folders = set_aside_folders(root).unwrap_or_default();
-    for folder in &folders {
+    for folder in folders {
         for (from, to) in &moves {
             for waiting in [folder.join(from), folder.join(under_way.place(from))] {
                 // Not under its old path, where another scene can be by now.
@@ -590,7 +589,7 @@ fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay) {
         }
     }
     // What still waits where something is arriving belongs to a scene that went without WrOS.
-    for folder in &folders {
+    for folder in folders {
         for (_, to) in &moves {
             release_from(root, folder, to);
         }
@@ -667,9 +666,13 @@ pub(crate) fn while_moving<T>(
     let at = |rel: &Path| which(&root.join(rel));
     let were: Vec<_> = moves.iter().map(|(from, _)| at(from)).collect();
     let under_way = UnderWay::new();
-    let moved = make_way(&root, &moves, &under_way).and_then(|()| files());
+    let mut folders = Vec::new();
+    let moved = make_way(&root, &moves, &under_way).and_then(|()| {
+        folders = set_aside_folders(&root)?;
+        files()
+    });
     if moved.is_ok() {
-        follow(&root, renames, &under_way);
+        follow(&root, renames, &under_way, &folders);
         return moved;
     }
     // Everything that is back where it was gets its words back. A move that couldn't be undone
@@ -955,7 +958,7 @@ pub fn pending(p: &Project) -> Vec<Pending> {
         else {
             // One that belongs to no scene is offered whatever is at the path it was given.
             if scene.starts_with(p.root.join(NO_SCENE))
-                || matches!(scene.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                || matches!(scene.symlink_metadata(), Err(e) if absent(&e))
             {
                 out.push(Pending {
                     set_aside,
@@ -1548,6 +1551,40 @@ mod tests {
         assert!(pending(&p).is_empty());
         #[cfg(unix)]
         assert!(!dir(&d).join(".set-aside").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn words_another_window_sets_aside_during_a_move_stay_with_their_scene() {
+        let d = book("later-meanwhile");
+        let (one, two) = (
+            d.join("manuscript/01-Act-One/01-Gravel.md"),
+            d.join("manuscript/01-Act-One/02-Dust.md"),
+        );
+        fs::write(&two, "---\ntitle: Dust\n---\n\nDry.\n").unwrap();
+        while_moving(
+            &[(one.clone(), two.clone()), (two.clone(), one.clone())],
+            || {
+                let tmp = d.join("manuscript/tmp.md");
+                fs::rename(&one, &tmp)?;
+                fs::rename(&two, &one)?;
+                fs::rename(&tmp, &two)?;
+                // Dust is at `one` by now, and the other window knows that.
+                keep(&d, &one, "Dust's.")?;
+                decide_later(&d, &pending(&Project::load(&d)?)[0])
+            },
+        )
+        .unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!(
+            (found.len(), &found[0].scene, found[0].text.as_str()),
+            (1, &one, "Dust's.")
+        );
+
+        // A file where the scene's folder was means the scene is gone, and its words are offered.
+        fs::remove_dir_all(one.parent().unwrap()).unwrap();
+        fs::write(one.parent().unwrap(), "a file").unwrap();
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 1);
         let _ = fs::remove_dir_all(&d);
     }
 

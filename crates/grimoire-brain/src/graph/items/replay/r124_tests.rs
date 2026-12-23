@@ -2561,36 +2561,45 @@ fn restoring_a_note_whose_parent_never_arrived_does_not_hide_it() {
     let note = NodeId::Note(edits.append_v1(
         DEV_A,
         Change::CreateWithText {
-            place: Place {
-                parent: Some(missing),
-                after: None,
-            },
+            place: Place::default(),
             text: "note".into(),
             tag: None,
         },
     ));
-    let before = ItemGraph::replay(&edits.history()).unwrap();
-    assert!(before.children(Parent::Item(missing)).is_empty());
-    let mut graph = before.clone();
+    let mut graph = ItemGraph::replay(&edits.history()).unwrap();
+    let first = graph.children(Parent::Root)[0].clone();
     let op = |clock| {
         OperationId::Graph(GraphOpId {
             clock,
             device: DEV_A,
         })
     };
-    graph
-        .apply_placement(op(3), &PlacementCommand::DeleteItem(note))
-        .unwrap();
-    graph
-        .apply_placement(
-            op(4),
-            &PlacementCommand::RestoreItem {
+    // Its only place left is under an item that isn't here.
+    let mut lost = first.clone();
+    lost.id = PlacementId::Created(Creation {
+        operation: GraphOpId {
+            clock: 3,
+            device: DEV_A,
+        },
+        slot: 0,
+    });
+    lost.position.parent = Parent::Item(missing);
+    for (clock, command) in [
+        (3, PlacementCommand::Place(lost)),
+        (4, PlacementCommand::Remove(first.id)),
+        (5, PlacementCommand::DeleteItem(note)),
+        (
+            6,
+            PlacementCommand::RestoreItem {
                 id: note,
-                deletion: op(3),
+                deletion: op(5),
             },
-        )
-        .unwrap();
+        ),
+    ] {
+        graph.apply_placement(op(clock), &command).unwrap();
+    }
     assert!(graph.children(Parent::Item(missing)).is_empty());
+    assert_eq!(graph.unfiled_roots(), [note]);
 }
 
 #[test]
