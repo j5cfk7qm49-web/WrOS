@@ -478,11 +478,33 @@ def drive_project(root):
     return None
 
 
+def record_origins(target, origins):
+    if not origins:
+        return
+    fd = scene_directory(target, Path('.grimoire/trash'))
+    try:
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open('.origins', flags, 0o600, dir_fd=fd), 'a+b') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unsafe Trash origin record.')
+            stream.seek(0)
+            existing = stream.read()
+            if existing and not existing.endswith(b'\n'):
+                stream.write(b'\n')  # a record cut short must not swallow the next one
+            known = set(existing.splitlines(keepends=True))
+            stream.writelines(line for line in origins if line not in known)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def merge_saved_scenes(stage, target, snapshot, actual):
     current = inventory(target)
     stamp = restic_time(snapshot['time']).astimezone().strftime('%Y-%m-%d_%H%M%S')
     versions = deleted = 0
-    origins = []
+    changed, origins = [], []
     for relative, entry in actual['files'].items():
         scene = Path(relative)
         if (scene.suffix.lower() != '.md' or any(part.startswith('.') for part in scene.parts)
@@ -494,9 +516,15 @@ def merge_saved_scenes(stage, target, snapshot, actual):
         if missing:
             folder = Path('.grimoire/trash')
             name = f'{stamp}-{scene.stem[:38]}-from-backup-{key}.md'
+            origins.append(f'{name}\t{relative}\n'.encode())
         else:
             folder = Path('.grimoire/history') / unicodedata.normalize('NFC', str(scene.with_suffix('')))
             name = f'{stamp}-from-backup-{key}.md'
+        changed.append((relative, entry, missing, folder, name))
+    # Before the copies: a Trash copy must always know which scene it was, even if this stops and
+    # the writer has made that scene again by the next try.
+    record_origins(target, origins)
+    for relative, entry, missing, folder, name in changed:
         fd = scene_directory(target, folder)
         try:
             try:
@@ -508,25 +536,9 @@ def merge_saved_scenes(stage, target, snapshot, actual):
                             and hashlib.file_digest(saved, 'sha256').hexdigest() == entry['sha256'],
                             'An existing recovery copy differs.')
             if missing:
-                origins.append(f'{name}\t{relative}\n'.encode())
                 deleted += 1
             else:
                 versions += 1
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    if origins:
-        fd = scene_directory(target, Path('.grimoire/trash'))
-        try:
-            flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open('.origins', flags, 0o600, dir_fd=fd), 'a+b') as stream:
-                info = os.fstat(stream.fileno())
-                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unsafe Trash origin record.')
-                stream.seek(0)
-                existing = set(stream)
-                stream.writelines(line for line in origins if line not in existing)
-                stream.flush()
-                os.fsync(stream.fileno())
             os.fsync(fd)
         finally:
             os.close(fd)

@@ -480,10 +480,12 @@ class Sync(unittest.TestCase):
             result = self.sync()
             self.assertEqual((result['uploaded'], result['pending']), (1, []))
         self.assertNotIn(scene, json.loads(restored.read_text()))
-        # Power goes during an upload, after either record. The phone then brings the kept
-        # version back, and that must not be undone.
+        # Power goes during an upload, after any of its records. The phone then brings the kept
+        # version back before the next sync or after it, and that must not be undone.
         real = module.write_private
-        for stop in ('restored.json', 'base.json'):
+        for stop, writes, repaired in (('restored.json', 1, False), ('base.json', 1, False),
+                                       ('restored.json', 2, False), ('restored.json', 1, True)):
+            left = [writes]
             (self.remote / scene).write_bytes(newer)
             record.write_text(json.dumps(others | {scene: module.digests(self.remote / scene)[0]}))
             restored.write_text(kept)
@@ -491,12 +493,14 @@ class Sync(unittest.TestCase):
 
             def cut(path, data):
                 real(path, data)
-                if path.name == stop:
+                left[0] -= path.name == stop
+                if not left[0]:
                     raise KeyboardInterrupt
 
             with mock.patch.object(module, 'write_private', cut), self.assertRaises(KeyboardInterrupt):
                 self.sync()
-            self.sync()
+            if repaired:
+                self.sync()
             (self.remote / scene).write_bytes(newer)
             self.assertEqual(self.sync()['downloaded'], 1)
             self.assertEqual((self.remote / scene).read_bytes(), newer)
@@ -505,6 +509,59 @@ class Sync(unittest.TestCase):
         self.assertEqual(len({f.read_bytes() for f in kept_files}), len(kept_files))
         (self.remote / scene).write_text('intentional new revision')
         self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
+
+    def test_an_edit_after_an_interrupted_reconnect_still_reaches_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        newer = (self.remote / scene).read_bytes()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / scene).write_text('older copy')
+        self.service.enable(str(self.book))
+        real = self.service.save_drive_history
+
+        def cut(*args):
+            real(*args)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(self.service, 'save_drive_history', cut), self.assertRaises(KeyboardInterrupt):
+            self.sync()
+        (self.book / scene).write_text('edited after the power cut')
+        synced = []
+        with mock.patch.object(module, 'sync_directory', synced.append):
+            result = self.sync()
+        folder = next((self.book / '.grimoire/history').rglob('*-from-drive-*.md')).parent
+        self.assertIn(folder, synced)  # the copy is reused, once it is sure to stay
+        self.assertEqual((result['uploaded'], result['skipped']), (0, [scene]))
+        self.assertEqual((self.remote / scene).read_bytes(), newer)
+        self.assertEqual(self.sync()['uploaded'], 1)
+        self.assertEqual((self.remote / scene).read_text(), 'edited after the power cut')
+        self.assertEqual([f.read_bytes() for f in folder.glob('*from-drive*')], [newer])
+
+    def test_the_conflict_list_allows_for_the_longest_name_a_copy_can_get(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.book / 'notes/ideas.md').write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real, exists, tries, sizes = module.state_bytes, module.Path.exists, [0], []
+
+        def taken(path, **kwargs):
+            if 'from Drive' not in path.name:
+                return exists(path, **kwargs)
+            tries[0] += 1
+            return tries[0] <= 1000
+
+        def measured(name, value):
+            data = real(name, value)
+            if name == 'pending.json' and value:
+                sizes.append(len(data))
+            return data
+
+        with mock.patch.object(module.Path, 'exists', taken), mock.patch.object(module, 'state_bytes', measured):
+            parked = self.sync()['parked']
+        self.assertTrue(parked[0].endswith(' 1001.md'), parked)
+        self.assertGreaterEqual(sizes[0], max(sizes[1:]))
 
     def test_a_full_conflict_list_stops_before_parking_anything(self):
         self.service.enable(str(self.book))
