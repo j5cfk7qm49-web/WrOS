@@ -109,6 +109,16 @@ class KeyboardSafety(unittest.TestCase):
                 self.assertFalse(self.manager.sync_boot(module.INITIAL))
             with patch.object(module.os, "chmod", side_effect=PermissionError()):
                 self.assertTrue(self.manager.sync_boot(module.INITIAL))
+            # Right when read back isn't enough if it may not be on the disk.
+            fsync = module.os.fsync
+
+            def folder_fails(fd):
+                if module.stat.S_ISDIR(module.os.fstat(fd).st_mode):
+                    raise OSError(5, "Input/output error")
+                fsync(fd)
+
+            with patch.object(module.os, "fsync", folder_fails):
+                self.assertFalse(self.manager.sync_boot(module.INITIAL))
             target = boot / "keyboard.json"
             target.unlink()
             target.symlink_to(self.manager.config)

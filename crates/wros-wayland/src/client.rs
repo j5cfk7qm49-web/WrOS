@@ -500,6 +500,7 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
+    seat_name: Option<u32>,
     output_proxies: HashMap<u32, wl_output::WlOutput>,
     output_table: OutputTable,
     layer_shell: Option<(ZwlrLayerShellV1, u32)>,
@@ -554,6 +555,7 @@ impl Default for ClientState {
             shm: None,
             wm_base: None,
             seat: None,
+            seat_name: None,
             output_proxies: HashMap::new(),
             output_table: OutputTable::default(),
             layer_shell: None,
@@ -1138,6 +1140,16 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 if state.output_proxies.contains_key(&name) {
                     state.remove_output(name);
                 }
+                if state.seat_name == Some(name)
+                    && let Some(seat) = state.seat.clone()
+                {
+                    state.set_devices(&seat, wl_seat::Capability::empty(), qh);
+                    state.seat = None;
+                    state.seat_name = None;
+                    if seat.version() >= 5 {
+                        seat.release();
+                    }
+                }
                 return;
             }
             _ => return,
@@ -1153,7 +1165,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 state.wm_base = Some(registry.bind(name, version.min(5), qh, ()));
             }
             "wl_seat" => {
-                state.seat = Some(registry.bind(name, version.min(7), qh, ()));
+                // One writer, one seat. Taking another would leave the devices of the first.
+                if state.seat.is_none() {
+                    state.seat = Some(registry.bind(name, version.min(7), qh, ()));
+                    state.seat_name = Some(name);
+                }
             }
             "wl_output" => {
                 state.output_table.add(OutputId(name));
@@ -1340,6 +1356,18 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
         if state.seat.as_ref() != Some(seat) {
             return;
         }
+        state.set_devices(seat, caps, qh);
+    }
+}
+
+impl ClientState {
+    fn set_devices(
+        &mut self,
+        seat: &wl_seat::WlSeat,
+        caps: wl_seat::Capability,
+        qh: &QueueHandle<Self>,
+    ) {
+        let state = self;
         let keys = caps.contains(wl_seat::Capability::Keyboard);
         let pointer = caps.contains(wl_seat::Capability::Pointer);
         if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
@@ -1769,6 +1797,31 @@ mod tests {
         caps(&mut p.state, k | m);
         assert_ne!(p.state.pointer.as_ref(), Some(&pointer));
         assert_eq!(p.state.keyboard.as_ref(), Some(&new));
+
+        // A second seat changes nothing. Once the first has gone, the next one is taken.
+        p.state.seat_name = Some(5);
+        let registry_event = |state: &mut ClientState, event| {
+            <ClientState as Dispatch<wl_registry::WlRegistry, ()>>::event(
+                state,
+                &registry,
+                event,
+                &(),
+                &p.connection,
+                &qh,
+            );
+        };
+        let second = || wl_registry::Event::Global {
+            name: 6,
+            interface: "wl_seat".into(),
+            version: 7,
+        };
+        registry_event(&mut p.state, second());
+        assert_eq!(p.state.seat.as_ref(), Some(&seat));
+        registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 5 });
+        assert!(p.state.seat.is_none() && p.state.keyboard.is_none());
+        assert!(p.state.pointer.is_none());
+        registry_event(&mut p.state, second());
+        assert!(p.state.seat.is_some() && p.state.seat.as_ref() != Some(&seat));
         Ok(())
     }
 
