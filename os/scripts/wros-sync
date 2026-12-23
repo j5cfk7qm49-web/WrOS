@@ -642,7 +642,7 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
-            if self.rescue_aside(root, local, remote, base):
+            if self.rescue_aside(root, folder, local, remote, base):
                 local = scan_local(root)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
@@ -831,9 +831,15 @@ class Service:
     # ------------------------------------------------------------- actions
 
     def history(self, folder, relative, side, stamp):
+        """A free name in Drive's history. The clock can go back, and nothing there is replaced."""
         path = Path(relative)
-        name = f'{path.stem} ({stamp:%H-%M-%S} from {side}){path.suffix}'
-        return REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
+        for n in range(1, 1000):
+            count = '' if n == 1 else f' {n}'
+            name = f'{path.stem} ({stamp:%H-%M-%S} from {side}{count}){path.suffix}'
+            kept = REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
+            if self.remote_digest(kept) is None:
+                return kept
+        raise ValueError(f'Too many versions of {path.name} from one moment are in WrOS-History on Drive.')
 
     @contextmanager
     def private_copy(self, home, local, link=False):
@@ -984,11 +990,11 @@ class Service:
         except FileNotFoundError:
             pass
 
-    def rescue_aside(self, root, local, remote, base):
+    def rescue_aside(self, root, folder, local, remote, base):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
         or on Drive is kept there. What it held when they last agreed is the version that run was
-        replacing, but only if the replacement is in place. The files here are looked at again, as
-        they can have been saved since they were listed. Another
+        replacing, but only if the replacement is in place. Both sides are looked at again, as they
+        can have been saved since they were listed. Another
         file that once held the same words proves nothing: they may be gone from it. Anything else
         is a save. It gets its own name back if that is free and was synced. True if any came back."""
         rescued = False
@@ -1020,6 +1026,9 @@ class Service:
                         known.add(local.get(path))
                         if local.get(path) == remote.get(path):
                             known.add(base.get(path))
+                    if (digest == remote.get(path) and digest != local.get(path)
+                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') != digest):
+                        known.discard(digest)
                 if digest not in known:
                     if path in base:
                         self.return_name(temp, original)

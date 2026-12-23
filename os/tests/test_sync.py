@@ -1477,6 +1477,40 @@ class Sync(unittest.TestCase):
                 self.assertFalse(hidden.exists())
                 self.assertIn(text, [p.read_text() for p in note.parent.glob('*.md')])
 
+    def test_hidden_words_come_back_if_drive_changed_during_the_scan(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note, phone = self.book / 'notes/ideas.md', self.remote / 'notes/ideas.md'
+        phone.write_text('Listed on Drive.')
+        hidden = note.with_name(module.ASIDE + 'b' * 16 + '-ideas.md')
+        hidden.write_text('Listed on Drive.')
+        real = self.service.scan_remote
+
+        def scan_remote(folder, **kwargs):
+            found = real(folder, **kwargs)
+            phone.write_text('And changed since.')
+            return found
+
+        with mock.patch.object(self.service, 'scan_remote', scan_remote):
+            self.sync()
+        self.assertFalse(hidden.exists())
+        self.assertIn('Listed on Drive.', [p.read_text() for p in note.parent.glob('*.md')])
+
+    def test_history_from_one_moment_is_never_replaced(self):
+        self.service.enable(str(self.book))
+        note = self.book / 'notes/ideas.md'
+        frozen = module.datetime(2026, 10, 25, 2, 30, 15)
+        clock = mock.Mock(wraps=module.datetime)
+        clock.now = lambda tz=None: frozen.replace(tzinfo=tz) if tz else frozen.astimezone()
+        for text in ('First.', 'Second.'):
+            note.write_text(text)
+            self.sync()
+            (self.remote / 'notes/ideas.md').write_text('From the phone.' + text)
+            with mock.patch.object(module, 'datetime', clock):
+                self.assertEqual(self.sync(timeline=False)['downloaded'], 1)
+        saved = {p.read_text() for p in (self.drive / 'WrOS-History').rglob('*from WrOS*')}
+        self.assertEqual(saved, {'First.', 'Second.'})
+
     def test_a_pipe_that_takes_a_file_s_name_is_an_error_and_not_a_wait(self):
         pipe = self.book / 'notes/pipe.md'
         os.mkfifo(pipe)

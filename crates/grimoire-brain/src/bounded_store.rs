@@ -1044,13 +1044,13 @@ impl PagedBrain {
 
     /// The checkpoint WrOS takes by itself while nobody is writing notes.
     pub fn idle_checkpoint(&mut self) -> Result<()> {
-        self.checkpoint()?;
-        self.checkpoint_held = self.journal.edits_to_replay();
-        Ok(())
+        self.checkpoint()
     }
 
     pub fn checkpoint(&mut self) -> Result<()> {
         self.journal.checkpoint()?;
+        // What it had to leave, whichever checkpoint this was.
+        self.checkpoint_held = self.journal.edits_to_replay();
         if self.readable.is_some() {
             self.wake_readable();
             Ok(())
