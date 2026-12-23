@@ -70,13 +70,14 @@ def atomic_json(path, data, fat=False):
     with os.fdopen(fd, "w") as out:
         json.dump(data, out)
         out.flush()
+        # Before it takes the name, so a failure leaves the old file as it was.
+        try:
+            os.chmod(temp, 0o644 if path.name == "keyboard.json" else 0o600)
+        except OSError:
+            if not fat:  # FAT has no permissions to change
+                raise
         os.fsync(out.fileno())
     os.replace(temp, path)
-    try:
-        os.chmod(path, 0o644 if path.name == "keyboard.json" else 0o600)
-    except OSError:
-        if not fat:  # FAT has no permissions to change
-            raise
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)

@@ -1,5 +1,6 @@
 """Unit tests for the NixOS generation-based update engine (nixos/scripts/wros-update-engine.py)."""
 import base64
+import contextlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -1696,8 +1697,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
                 prev.write_bytes(original)
                 self.engine.stage_rollback(**args, now=when)
-                with mock.patch.object(self.engine, 'restore_original', side_effect=OSError):
+                atomic_write, said = self.engine.atomic_write, io.StringIO()
+
+                def full(path, *rest, **kwargs):
+                    if path == store.installed / 'manifest.json':
+                        raise OSError(28, 'No space left on device')
+                    return atomic_write(path, *rest, **kwargs)
+
+                with mock.patch.object(self.engine, 'atomic_write', full), contextlib.redirect_stderr(said):
                     result = self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
+                self.assertIn(self.engine.ORIGINAL_MANIFEST, said.getvalue())
                 self.assertEqual(result['toplevel'], top1)
                 self.assertEqual(store.last_applied(), floor)
                 # Stopped before its own manifest was back: the next start sees to that.

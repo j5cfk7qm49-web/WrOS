@@ -906,8 +906,8 @@ class Sync(unittest.TestCase):
                     raise OSError('interrupted')
                 original(destination, data)
 
-            with mock.patch.object(module, 'write_private', side_effect=fail), self.assertRaises(OSError):
-                self.sync()
+            with mock.patch.object(module, 'write_private', side_effect=fail):
+                self.assertEqual(self.sync()['status'], 'refused')
             retry = self.sync()
             self.assertEqual(retry['uploaded'], 0)
             self.assertEqual((self.remote / path).read_text(), 'theirs')
@@ -1304,6 +1304,29 @@ class Sync(unittest.TestCase):
             with mock.patch.object(self.service, 'rclone', return_value=failed), \
                     self.assertRaisesRegex(kind, words):
                 self.service.remote_digest('My Book/notes/ideas.md')
+
+    def test_a_run_that_stops_halfway_names_what_it_changed(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        for name in ('a-new.md', 'b-new.md'):
+            (self.remote / 'notes' / name).write_text('New on the phone.')
+        real = self.service.download_to
+        for error, words in ((ValueError('Reauthorize.'), 'Reauthorize.'), (OSError(28, 'full'), 'free space')):
+            with self.subTest(error=error):
+                def second_fails(folder, relative, directory):
+                    if relative.endswith('b-new.md'):
+                        raise error
+                    return real(folder, relative, directory)
+
+                with mock.patch.object(self.service, 'download_to', second_fails):
+                    result = self.sync()
+                self.assertEqual((result['status'], result['changed']), ('refused', ['notes/a-new.md']))
+                self.assertIn(words, result['message'])
+                # With nothing changed, it is an error like any other.
+                with mock.patch.object(self.service, 'download_to', second_fails), \
+                        self.assertRaises(type(error)):
+                    self.sync()
+                (self.remote / 'notes/a-new.md').write_text(f'Again, before {words}')
 
     def test_a_drive_folder_owned_by_another_book_is_refused(self):
         (self.remote).mkdir(parents=True)

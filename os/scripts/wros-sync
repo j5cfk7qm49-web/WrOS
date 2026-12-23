@@ -274,6 +274,12 @@ class Offline(Exception):
     pass
 
 
+def explain(error):
+    if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError):
+        return str(error)
+    return 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
+
+
 class Service:
     def __init__(self, state, backup_state):
         self.state = Path(state)
@@ -765,6 +771,13 @@ class Service:
                     record('restored.json', protected)
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc) + self.busy_note()}
+        except InterruptedError:
+            raise
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            if not (summary['changed'] or summary['parked'] or self.busy):
+                raise
+            # The app has to hear of the files that did change, or it would go on showing the old ones.
+            return summary | {'status': 'refused', 'message': explain(exc) + self.busy_note()}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():
@@ -1178,7 +1191,5 @@ if __name__ == '__main__':
         print(json.dumps({'ok': False, 'error': 'A sync is already running.'}), flush=True)
         sys.exit(1)
     except Exception as error:
-        message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) \
-            else 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
-        print(json.dumps({'ok': False, 'error': message}), flush=True)
+        print(json.dumps({'ok': False, 'error': explain(error)}), flush=True)
         sys.exit(1)

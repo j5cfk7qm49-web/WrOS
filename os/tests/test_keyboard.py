@@ -97,6 +97,14 @@ class KeyboardSafety(unittest.TestCase):
             self.assertTrue(self.manager.sync_boot(self.manager.saved()))
             self.assertEqual(json.loads(target.read_text()), self.manager.saved())
 
+    def test_a_confirmation_that_fails_leaves_the_saved_layout(self):
+        from unittest.mock import patch
+        token = self.preview("colemak")
+        with patch.object(module.os, "chmod", side_effect=PermissionError()):
+            with self.assertRaises(OSError):
+                self.manager.command("confirm", token)
+        self.assertEqual(self.manager.saved()["layout"], "qwerty")
+
     def test_boot_sync_verifies_the_file_on_the_mounted_volume(self):
         from unittest.mock import patch
         self.assertTrue(self.manager.sync_boot(module.INITIAL))
