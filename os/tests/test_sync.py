@@ -1071,27 +1071,40 @@ class Sync(unittest.TestCase):
         self.service.enable(str(self.book))
         self.sync()
         note = self.book / 'notes/ideas.md'
-        (self.remote / 'notes/ideas.md').write_text('From the phone.')
-        real, saves = module.rename_with, []
+        real, rclone = module.rename_with, self.service.rclone
 
-        def swap(source, target, flags):
-            if Path(target) == note:
-                saves.append(f'Save {len(saves)}.')
-                (note.parent / '.editor').write_text(saves[-1])
-                os.replace(note.parent / '.editor', note)
-            return real(source, target, flags)
+        def dropped(*args, **kwargs):
+            if args[0] == 'copyto' and any('z-later.md' in part for part in args):
+                raise module.Offline('No connection.')
+            return rclone(*args, **kwargs)
 
-        with mock.patch.object(module, 'rename_with', swap):
-            message = self.sync()['message']
-        self.assertIn('keeps saving', message)
-        newest = [p for p in note.parent.iterdir() if p.read_text() == saves[-1]]
-        self.assertEqual(len(newest), 1)
-        self.assertIn(newest[0].name, message)
-        # And when the connection goes before the run is over.
-        self.service.busy = ['Scene (from WrOS).md']
-        with mock.patch.object(self.service, 'scan_remote', side_effect=module.Offline('No connection.')), \
-                mock.patch.object(self.service, 'busy_note', return_value=self.service.busy_note()):
-            self.assertIn('Scene (from WrOS).md', self.sync()['message'])
+        # The second time, the connection goes before the run is over.
+        for status in ('synced', 'offline'):
+            with self.subTest(status=status):
+                (self.remote / 'notes/ideas.md').write_text(f'From the phone, {status}.')
+                (self.remote / 'notes/z-later.md').write_text(f'Later, {status}.')
+                saves = []
+
+                def swap(source, target, flags):
+                    if Path(target) == note:
+                        saves.append(f'Save {len(saves)}, {status}.')
+                        (note.parent / '.editor').write_text(saves[-1])
+                        os.replace(note.parent / '.editor', note)
+                    return real(source, target, flags)
+
+                with mock.patch.object(module, 'rename_with', swap), \
+                        mock.patch.object(self.service, 'rclone', dropped if status == 'offline' else rclone):
+                    result = self.sync()
+                self.assertEqual(result['status'], status)
+                self.assertIn('keeps saving', result['message'])
+                newest = [p for p in note.parent.iterdir() if p.read_text() == saves[-1]]
+                self.assertEqual(len(newest), 1)
+                self.assertIn(newest[0].name, result['message'])
+                # Settled, for the next round.
+                for copy in note.parent.glob('ideas (from*'):
+                    copy.unlink()
+                note.write_text((self.remote / 'notes/ideas.md').read_text())
+                self.sync()
 
     def test_a_download_is_on_disk_before_it_takes_the_scenes_name(self):
         real, order = os.fsync, []
