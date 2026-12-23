@@ -203,6 +203,20 @@ pub enum Finished {
     DriveList,
 }
 
+/// The name a backup of this folder is given, as in `project_label` of `wros-backup`.
+fn backup_label(folder: &str) -> String {
+    let label: String = folder
+        .chars()
+        .filter(|c| !c.is_control() && (*c == ' ' || !c.is_whitespace()))
+        .take(80)
+        .collect();
+    if label.is_empty() {
+        "Book".into()
+    } else {
+        label
+    }
+}
+
 /// When an automatic backup of the open book is due. Times are passed in, so the rules are
 /// testable without a clock: after saved changes not yet in a verified backup, once the
 /// writer has paused for `AUTO_PAUSE`, at most once per `AUTO_EVERY`, never with unsaved
@@ -729,11 +743,9 @@ impl App {
                     s.id == snapshot
                         && (from == self.project.root
                             || (!from.join("manuscript").is_dir()
-                                && self
-                                    .project
-                                    .root
-                                    .file_name()
-                                    .is_some_and(|name| name.to_string_lossy() == s.project)))
+                                && self.project.root.file_name().is_some_and(|name| {
+                                    backup_label(&name.to_string_lossy()) == s.project
+                                })))
                 }) =>
             {
                 self.project.root.to_string_lossy().into_owned()
@@ -1408,7 +1420,7 @@ mod sync_timing_tests {
 
 #[cfg(test)]
 mod auto_backup_tests {
-    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup};
+    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup, backup_label};
     use std::time::{Duration, Instant, SystemTime};
 
     const MIN: Duration = Duration::from_secs(60);
@@ -1419,6 +1431,15 @@ mod auto_backup_tests {
         auto.observe(t0, true);
         auto.observe(t0, false);
         auto
+    }
+
+    #[test]
+    fn a_backup_label_is_the_one_the_helper_writes() {
+        // `test_project_labels` in test_backup.py has the same ones.
+        assert_eq!(backup_label("My Novel"), "My Novel");
+        assert_eq!(backup_label("My\u{a0}No\tvel"), "MyNovel");
+        assert_eq!(backup_label(&"é".repeat(90)), "é".repeat(80));
+        assert_eq!(backup_label("\u{7}"), "Book");
     }
 
     #[test]

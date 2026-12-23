@@ -21,10 +21,12 @@ To recover the full snapshot, including other files, choose a new folder.
 The restored copy starts with sync off. When you reconnect it to Drive,
 different Drive scenes go into History. Editing a restored scene lets it
 sync again. If Drive sync wasn't on yet when the backup was made, the copy
-doesn't know its Drive folder. WrOS then looks for one with the project's name. If
-that folder was never synced by WrOS, WrOS uses it and compares what's in it, so look
-there before you turn sync on. If it belongs to a WrOS project, even one that no
-longer syncs, the copy gets a new folder and isn't compared with the old one.
+doesn't know its Drive folder. WrOS then takes the project's name, or that name with
+a number, like *Project (2)*: the first one that no WrOS project has used, even one
+that no longer syncs. If Drive already has an ordinary folder with that name, WrOS
+uses it and compares what's in it, so look there before you turn sync on. Scenes that
+differ are kept side by side, like any other conflict. The copy isn't compared with
+the project's old folder.
 Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
