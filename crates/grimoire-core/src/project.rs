@@ -2553,13 +2553,22 @@ impl std::fmt::Display for TrashedTo {
 }
 
 /// Held while the Trash's origin record is changed: a restore from backup adds to the same record
-/// from its own process. `None` where the folder can't be locked.
+/// from its own process. `None` where the folder can't be locked. The writer is waiting, so a
+/// restore stuck on a slow drive holds this up for two seconds at most.
 struct TrashLock(#[allow(dead_code)] Option<fs::File>);
 
 impl TrashLock {
     fn take(trash: &Path) -> Self {
         let folder = fs::File::open(trash).ok();
-        TrashLock(folder.filter(|folder| folder.lock().is_ok()))
+        TrashLock(folder.filter(|folder| {
+            (0..40).any(|_| match folder.try_lock() {
+                Ok(()) => true,
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    false
+                }
+            })
+        }))
     }
 }
 

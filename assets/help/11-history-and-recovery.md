@@ -27,7 +27,7 @@ If a save fails or WrOS catches an application crash, it tries to keep unsaved w
 
 - **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history.
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
-- **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move or rename it. If you delete it and a new scene takes its place, they go to the Trash.
+- **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move, rename or delete it, and come back with it if you restore it from the Trash.
 
 If the scene some of those words belonged to has gone since (deleted, or renamed on another computer), they're still offered. Restoring keeps them in the Trash as a file marked *recovered*, to read, copy from, or bring back with `u`.
 

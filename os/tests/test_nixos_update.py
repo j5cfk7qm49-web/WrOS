@@ -3,6 +3,7 @@ import base64
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+import fcntl
 import hashlib
 import http.server
 import io
@@ -1892,10 +1893,19 @@ class NixosUpdateEngineTests(unittest.TestCase):
             # Neither the earlier download nor this one is taken from under staging.
             waiting()
             with self.engine.bundle_in_use(replaced), self.engine.bundle_in_use(got['path']):
-                again = self.engine.fetch_online(cache=cache, **online, **paths)
+                with self.assertRaisesRegex(ValueError, 'being installed'):
+                    self.engine.fetch_online(cache=cache, **online, **paths)
                 self.assertTrue(replaced.exists())
-                self.assertEqual(again['path'], got['path'])
                 self.assertTrue(Path(got['path'], 'closure-manifest.json').is_file())
+                self.assertTrue((cache / ('.partial-' + Path(got['path']).name)).is_dir())
+            # And staging doesn't wait for ever on one that something else holds.
+            other = os.open(got['path'], os.O_RDONLY)
+            self.addCleanup(os.close, other)
+            fcntl.flock(other, fcntl.LOCK_EX)
+            with mock.patch.object(self.engine, 'BUNDLE_WAIT', 1), \
+                    self.assertRaisesRegex(ValueError, 'something else'), self.engine.bundle_in_use(got['path']):
+                pass
+            fcntl.flock(other, fcntl.LOCK_UN)
             self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertFalse(replaced.exists())
 

@@ -2656,6 +2656,9 @@ def finished_downloads(cache):
                 yield entry
 
 
+BUNDLE_WAIT = 10  # seconds; clearing a download takes far less
+
+
 @contextmanager
 def bundle_in_use(bundle):
     """Staging reads its bundle for minutes. While it does, a finished download leaves it alone."""
@@ -2665,8 +2668,16 @@ def bundle_in_use(bundle):
         yield  # staging's own checks say what is wrong with it
         return
     try:
-        with suppress(OSError):  # a stick may have no locks, and nothing clears one
-            fcntl.flock(folder, fcntl.LOCK_SH)
+        for attempt in range(BUNDLE_WAIT * 10):
+            try:
+                fcntl.flock(folder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+            except OSError:
+                break  # a stick may have no locks, and nothing clears one
+        else:
+            fail('something else is using this update download; try again in a moment')
         yield
     finally:
         os.close(folder)
@@ -2814,10 +2825,10 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                       version_file=version_file, current_system=current_system,
                       store_dir=store_dir, package_keyring=package_keyring,
                       allow_skipped_present=True)
+        # The one there may lack files this one has. What was fetched stays for the next try.
         if target.exists() and not remove_download(target):
-            shutil.rmtree(partial)  # the same release, verified before and being staged now
-        else:
-            os.replace(partial, target)
+            fail('this update is being installed right now; try again when that has finished')
+        os.replace(partial, target)
         remove_replaced()
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:

@@ -8137,7 +8137,9 @@ fn ctrl_b_and_ctrl_i_mark_the_word_at_the_cursor() {
 fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     let root = book("restore", true);
     let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Words to decide about later.").unwrap();
     let mut d = Desk::open(root.clone(), 150, 40);
+    d.key(KeyCode::Esc);
     // Delete Scene One (the tree starts on it after Project Format).
     for _ in 0..30 {
         if d.app
@@ -8166,6 +8168,11 @@ fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     d.key(KeyCode::Char('u'));
     assert!(scene.exists(), "back where it was: {}", d.status());
     assert!(d.status().contains("restored"), "{}", d.status());
+    // The words left for later went with it and came back with it.
+    let waiting = recovery::pending(&Project::load(&root).unwrap());
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].scene, scene);
+    assert_eq!(waiting[0].text, "Words to decide about later.");
 }
 
 #[test]

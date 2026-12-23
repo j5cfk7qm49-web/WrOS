@@ -245,15 +245,7 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
         // aside, which still say which scene they belong to, in case this stops here.
         let base = dir(root);
         let under = file.strip_prefix(&base).map_err(io::Error::other)?;
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
-        let aside = base.join(SET_ASIDE).join(format!(
-            "{}-{}-{}",
-            now.as_secs(),
-            std::process::id(),
-            now.subsec_nanos()
-        ));
+        let aside = fresh_set_aside(root);
         let taken = aside.join(set_aside_scene(under).as_deref().unwrap_or(under));
         let parent = taken.parent().unwrap_or(&aside);
         verify_real_dir_chain(root, parent, true).map_err(io::Error::other)?;
@@ -262,15 +254,9 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
             fs::File::open(folder)?.sync_all()?;
         }
         // Empty once this is settled. A folder that still holds a copy isn't removed.
-        let kept_in = base.join(SET_ASIDE);
         let tidy = || {
-            for start in [Some(parent), file.parent()].into_iter().flatten() {
-                for folder in start.ancestors().take_while(|f| f.starts_with(&kept_in)) {
-                    if fs::remove_dir(folder).is_err() {
-                        break;
-                    }
-                }
-            }
+            tidy_set_aside(root, parent);
+            tidy_set_aside(root, file.parent().unwrap_or(parent));
         };
         let names: Vec<_> = parent
             .strip_prefix(root)
@@ -468,44 +454,67 @@ fn set_aside_folders(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Scenes or folders moved or were renamed: the copies to decide about later go with them. Several
-/// at once (a swap) go through temporary names. A copy that can't move is still offered.
+/// A folder among those set aside that nothing else has used or will.
+fn fresh_set_aside(root: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    dir(root).join(SET_ASIDE).join(format!(
+        "{}-{}-{}-{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Remove `from` and the set-aside folders above it, as far as they are empty.
+fn tidy_set_aside(root: &Path, from: &Path) {
+    let base = dir(root).join(SET_ASIDE);
+    for folder in from.ancestors().take_while(|f| f.starts_with(&base)) {
+        if fs::remove_dir(folder).is_err() {
+            break;
+        }
+    }
+}
+
+/// Scenes or folders moved or were renamed: the copies to decide about later go with them. Each
+/// takes a folder of its own first, still under its old path, so a swap can't mix two copies and
+/// nothing can land on another. One that gets no further is still offered.
 pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
-    for folder in set_aside_folders(root) {
-        let real = |at: &Path| {
-            at.parent()
-                .is_some_and(|p| matches!(verify_real_dir_chain(root, p, false), Ok(true)))
+    let mut moves: Vec<_> = renames
+        .iter()
+        .filter_map(|(from, to)| Some((from.strip_prefix(root).ok()?, to.strip_prefix(root).ok()?)))
+        .collect();
+    // A scene before the folder it is in, or it would leave with the folder.
+    moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let carry = |old: &Path, new: &Path| -> bool {
+        let (Some(from), Some(to)) = (old.parent(), new.parent()) else {
+            return false;
         };
-        let staged: Vec<_> = renames
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (from, to))| {
-                let old = folder.join(from.strip_prefix(root).ok()?);
-                let new = to.strip_prefix(root).ok()?;
-                if !real(&old) {
-                    return None;
-                }
-                let tmp = folder.join(format!(".moving-{i}.md"));
-                fs::rename(&old, &tmp).ok()?;
-                Some((i, tmp, new))
-            })
-            .collect();
-        for (i, tmp, rel) in staged {
-            // Something set aside at the same moment can have that place.
-            let mut into = folder.clone();
-            if into.join(rel).symlink_metadata().is_ok() {
-                let mut name = folder.file_name().unwrap_or_default().to_os_string();
-                name.push(format!("-{}-{i}", std::process::id()));
-                into.set_file_name(name);
-            }
-            let new = into.join(rel);
-            let made = new
-                .parent()
-                .is_some_and(|p| matches!(verify_real_dir_chain(root, p, true), Ok(true)));
-            if made {
-                let _ = fs::rename(&tmp, &new);
+        if old.symlink_metadata().is_err()
+            || !matches!(verify_real_dir_chain(root, from, false), Ok(true))
+            || !matches!(verify_real_dir_chain(root, to, true), Ok(true))
+        {
+            return false;
+        }
+        let moved = fs::rename(old, new).is_ok();
+        tidy_set_aside(root, if moved { from } else { to });
+        moved
+    };
+    let mut staged = Vec::new();
+    for folder in set_aside_folders(root) {
+        for (from, to) in &moves {
+            let own = fresh_set_aside(root);
+            if carry(&folder.join(from), &own.join(from)) {
+                staged.push((own, from, to));
             }
         }
+    }
+    for (own, from, to) in staged {
+        carry(&own.join(from), &own.join(to));
     }
 }
 
@@ -834,6 +843,51 @@ mod tests {
             ]
         );
 
+        // A folder and the scenes in it move at once. Then another copy is set aside for a path
+        // that has one, and both move on together.
+        let back = d.join("manuscript/01-Act-One");
+        fs::rename(&to, &back).unwrap();
+        let cross = |from: &str, into: &str| (to.join(from), back.join(into));
+        let (gravel, dust) = ("01-Gravel.md", "02-Dust.md");
+        fs::rename(back.join(gravel), &tmp).unwrap();
+        fs::rename(back.join(dust), back.join(gravel)).unwrap();
+        fs::rename(&tmp, back.join(dust)).unwrap();
+        crate::history::follow_all(
+            &d,
+            &[
+                (to.clone(), back.clone()),
+                cross(gravel, dust),
+                cross(dust, gravel),
+            ],
+        );
+        let (gravel, dust) = (back.join(gravel), back.join(dust));
+        assert_eq!(
+            offered(),
+            [
+                (gravel.clone(), "Gravel's.".into()),
+                (dust.clone(), "Dust's.".to_string())
+            ]
+        );
+        keep(&d, &dust, "Dust's too.").unwrap();
+        for item in pending(&Project::load(&d).unwrap()) {
+            decide_later(&d, &item).unwrap();
+        }
+        for (from, into) in [(&dust, &tmp), (&tmp, &dust)] {
+            fs::rename(from, into).unwrap();
+            crate::history::follow_all(&d, &[(from.clone(), into.clone())]);
+        }
+        assert_eq!(offered().len(), 3);
+        crate::history::follow_all(&d, &[(dust.clone(), gravel.clone()), (gravel, dust)]);
+        let folders = fs::read_dir(dir(&d).join(SET_ASIDE)).unwrap().count();
+        assert_eq!((offered().len(), folders), (3, 3));
+        fs::rename(&back, &to).unwrap();
+        crate::history::follow_all(&d, &[(back, to.clone())]);
+        for item in pending(&Project::load(&d).unwrap()) {
+            if item.text == "Dust's too." {
+                settle(&d, &item).unwrap();
+            }
+        }
+
         // The first is deleted, and a new scene takes its path.
         let again = to.join("01-Gravel.md");
         fs::remove_file(&again).unwrap();
@@ -859,9 +913,11 @@ mod tests {
         fs::create_dir_all(scene.parent().unwrap()).unwrap();
         fs::write(&scene, "Its own.").unwrap();
         keep(&d, &scene, "Its unsaved words.").unwrap();
+        fs::remove_file(&scene).unwrap();
         let found = pending(&Project::load(&d).unwrap());
-        assert!(found.iter().all(|i| i.scene == scene && !i.set_aside));
-        assert!(file_for(&d, &scene).unwrap().exists());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "Its unsaved words.");
+        assert!(found[0].scene == scene && !found[0].set_aside);
         let _ = fs::remove_dir_all(&d);
     }
 
