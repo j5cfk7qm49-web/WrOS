@@ -249,10 +249,7 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
         let taken = aside.join(set_aside_scene(under).as_deref().unwrap_or(under));
         let parent = taken.parent().unwrap_or(&aside);
         verify_real_dir_chain(root, parent, true).map_err(io::Error::other)?;
-        // On disk before the copy moves in, or a power cut could take the copy with them.
-        for folder in parent.ancestors().take_while(|f| f.starts_with(&base)) {
-            fs::File::open(folder)?.sync_all()?;
-        }
+        sync_folders(root, parent)?;
         // Empty once this is settled. A folder that still holds a copy isn't removed.
         let tidy = || {
             tidy_set_aside(root, parent);
@@ -294,8 +291,12 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
         // Back under its own name, unless newer words have that by now or this drive has no links.
         // Then it stays set aside, and is offered for its scene all the same.
         if libc::linkat(taken, leaf, dir, leaf, 0) == 0 {
-            libc::unlinkat(taken, leaf, 0);
-            tidy();
+            if sync_folders(root, file.parent().unwrap_or(&base)).is_ok() {
+                libc::unlinkat(taken, leaf, 0);
+                tidy();
+            }
+        } else {
+            let _ = sync_folders(root, parent);
         }
         held.map(|_| ())
     }
@@ -470,6 +471,58 @@ fn fresh_set_aside(root: &Path) -> PathBuf {
     ))
 }
 
+/// Put the names in `folder`, and in each folder above it, on disk: a power cut can otherwise take
+/// a copy with the new folder it was moved into.
+#[cfg(unix)]
+fn sync_folders(root: &Path, folder: &Path) -> io::Result<()> {
+    let base = dir(root);
+    for folder in folder.ancestors().take_while(|f| f.starts_with(&base)) {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Move a copy between two folders below `root`, each opened one real directory at a time, so a
+/// folder swapped for a link meanwhile can't send a live scene along instead.
+#[cfg(unix)]
+fn move_copy(root: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+
+    let open = |at: &Path| -> io::Result<_> {
+        let rel = at.strip_prefix(root).map_err(io::Error::other)?;
+        let names: Vec<_> = rel.iter().collect();
+        let (leaf, dirs) = names
+            .split_last()
+            .ok_or_else(|| io::Error::other("no file name"))?;
+        let leaf = CString::new(leaf.as_bytes()).map_err(io::Error::other)?;
+        Ok((open_real_dirs(root, dirs)?, leaf))
+    };
+    let (from, to) = (open(old)?, open(new)?);
+    let (old_folder, new_folder) = (old.parent().unwrap_or(root), new.parent().unwrap_or(root));
+    sync_folders(root, new_folder)?;
+    // SAFETY: both descriptors are open directories and both names are NUL-terminated.
+    let moved = unsafe {
+        libc::renameat(
+            from.0.as_raw_fd(),
+            from.1.as_ptr(),
+            to.0.as_raw_fd(),
+            to.1.as_ptr(),
+        )
+    };
+    if moved != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sync_folders(root, new_folder)?;
+    sync_folders(root, old_folder)
+}
+
+#[cfg(not(unix))]
+fn move_copy(_root: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    fs::rename(old, new)
+}
+
 /// Remove `from` and the set-aside folders above it, as far as they are empty.
 fn tidy_set_aside(root: &Path, from: &Path) {
     let base = dir(root).join(SET_ASIDE);
@@ -500,7 +553,7 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         {
             return false;
         }
-        let moved = fs::rename(old, new).is_ok();
+        let moved = move_copy(root, old, new).is_ok() || new.symlink_metadata().is_ok();
         tidy_set_aside(root, if moved { from } else { to });
         moved
     };

@@ -14,7 +14,7 @@
 
 - If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
 
-- Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 scenes, so a file built to be enormous can't use up the laptop's memory.
+- Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 chapters or scenes, so a file built to be enormous can't use up the laptop's memory.
 
 - Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone can't be held up by another device on the same Wi-Fi.
 

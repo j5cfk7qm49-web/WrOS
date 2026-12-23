@@ -335,6 +335,15 @@ impl<S: Replica> Journal<S> {
         if let Err(error) = publish_checkpoint(&self.root, active, previous, &checkpoint, S::ENGINE)
         {
             self.failed = true;
+            // Give back the space it took, unless it did become the current one. The saves it was
+            // made from are all still there.
+            if read_manifest(&self.root)
+                .is_ok_and(|now| now.is_none_or(|now| now.active.generation != generation))
+            {
+                for kind in ["pending", "snapshot", "new"] {
+                    let _ = fs::remove_file(checkpoint_file(&self.root, generation, kind));
+                }
+            }
             return Err(error);
         }
         self.generation = generation;

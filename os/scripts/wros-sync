@@ -119,6 +119,11 @@ def aside(directory, name):
     return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
 
 
+def fitted(stem, ending):
+    """`stem` with `ending`, cut short where a file name could not hold both."""
+    return os.fsencode(stem)[:255 - len(os.fsencode(ending))].decode('utf-8', 'ignore') + ending
+
+
 def state_bytes(name, value, held=0):
     """The record as it is saved. One that was already larger than the limit may stay or shrink, or
     settling its conflicts and moving files out could never bring it back under."""
@@ -673,6 +678,7 @@ class Service:
                             record('base.json', base)
                         raise
                     done = 'skipped'
+                    unverifiable.append(path)  # syncing again won't help: one of them needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
                 elif isinstance(done, dict):
@@ -767,13 +773,22 @@ class Service:
         on what came out. Its newer words go straight back. False means nothing was replaced."""
         if not self.unchanged(local, expected):
             return False
+        # Its contents have to be on disk before its name is, or a power cut could leave the scene
+        # cut short, and the next sync would take that for the writer's edit.
+        with temp.open('rb') as stream:
+            os.fsync(stream.fileno())
         fresh = digests(temp)[0]  # taken now: after the swap either name may hold a newer save
         try:
             if expected is None:
                 if not rename_with(temp, local, RENAME_NOREPLACE):
+                    if not self.unchanged(local, expected):
+                        return False
                     os.replace(temp, local)
                 return True
             if not rename_with(temp, local, RENAME_EXCHANGE):
+                # This drive can't swap. Look once more, as late as possible.
+                if not self.unchanged(local, expected):
+                    return False
                 os.replace(temp, local)
                 return True
         except (FileExistsError, FileNotFoundError):
@@ -865,7 +880,8 @@ class Service:
         stamp = datetime.now()
         for n in range(1, 1000):
             count = '' if n == 1 else f' {n}'
-            kept = local.with_name(f'{local.stem} (from WrOS, {stamp:%Y-%m-%d %H-%M}){count}{local.suffix}')
+            kept = local.with_name(fitted(
+                local.stem, f' (from WrOS, {stamp:%Y-%m-%d %H-%M}){count}{local.suffix}'))
             try:
                 # A USB stick has no hard links, but it can rename without replacing.
                 if not rename_with(temp, kept, RENAME_NOREPLACE):
@@ -999,19 +1015,22 @@ class Service:
             self.remember(home, base, relative, remote_md5, local)
             return 'downloaded'
         if action == 'park':
-            temp = self.download_to(folder, relative, local.parent)
             path = Path(relative)
-            parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){path.suffix}')
+            when = f' (from Drive, {stamp:%Y-%m-%d %H-%M})'
+            parked = path.with_name(fitted(path.stem, when + path.suffix))
             n = 2
             while (root / parked).exists():
-                parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')
+                parked = path.with_name(fitted(path.stem, f'{when} {n}{path.suffix}'))
                 n += 1
-            if digests(temp)[0] != remote_md5:
-                temp.unlink()
-                return 'skipped'
-            with temp.open('rb') as stream:
-                os.fsync(stream.fileno())
-            os.replace(temp, root / parked)
+            temp = self.download_to(folder, relative, local.parent)
+            try:
+                if digests(temp)[0] != remote_md5:
+                    return 'skipped'
+                with temp.open('rb') as stream:
+                    os.fsync(stream.fileno())
+                os.replace(temp, root / parked)
+            finally:
+                temp.unlink(missing_ok=True)  # Drive still has it
             sync_directory(local.parent)
             entry = {'path': relative, 'parked': parked.as_posix(), 'merge_base': None}
             previous = home / 'base' / relative

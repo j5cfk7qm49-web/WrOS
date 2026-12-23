@@ -26,13 +26,20 @@ impl App {
                 for it in &items {
                     // One whose scene isn't in the project is kept in the Trash below. A scene
                     // whose file went while this was open is still in it, and is saved again.
-                    let known = self.project.nodes.iter().any(|n| n.path == it.scene);
-                    if seen.insert(it.scene.clone()) || !known {
+                    // One that can't be changed keeps all its copies, and is counted below.
+                    let changes = self
+                        .project
+                        .nodes
+                        .iter()
+                        .any(|n| n.path == it.scene && !n.read_only && !n.never_read());
+                    if seen.insert(it.scene.clone()) || !changes {
                         continue;
                     }
                     if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {
                         settled.push(it);
-                    } else if grimoire_core::recovery::decide_later(&root, it).is_err() {
+                    } else if grimoire_core::recovery::decide_later(&root, it).is_ok() {
+                        left += 1;
+                    } else {
                         held.insert(it.scene.clone());
                     }
                 }

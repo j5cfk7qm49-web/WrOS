@@ -128,6 +128,7 @@ const MAX_DRAFT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SCENES: usize = 10_000;
 const MAX_WORD_NODES: u32 = 4_000_000;
 const MAX_WORD_DEPTH: usize = 128;
+const MAX_WORD_ATTRIBUTES: usize = 1_000;
 
 /// All of `from`, or an error once it passes the limit, however long it claimed to be.
 fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
@@ -207,9 +208,10 @@ pub fn read(path: &Path) -> Result<Draft> {
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
     }
+    let chapters: usize = draft.shape.parts.iter().map(|p| p.chapters.len()).sum();
     ensure!(
-        draft.scenes() <= MAX_SCENES,
-        "{} splits into more than 10,000 scenes, too many for one project",
+        draft.scenes() <= MAX_SCENES && chapters <= MAX_SCENES,
+        "{} splits into more than 10,000 chapters or scenes, too many for one project",
         path.display()
     );
     Ok(draft)
@@ -817,10 +819,11 @@ fn docx_part(path: &Path, name: &str) -> Result<Option<String>> {
     Ok(Some(xml))
 }
 
-/// How deep the tags in `xml` go. The parser works its way down with the program's own stack, so
-/// this has to be known before it starts.
-fn xml_depth(xml: &str) -> usize {
-    let (mut rest, mut depth, mut deepest) = (xml, 0usize, 0);
+/// How deep the tags in `xml` go, and the most attributes on one. The parser works its way down with
+/// the program's own stack, and compares each attribute with the others on its tag, so both have to
+/// be known before it starts.
+fn xml_shape(xml: &str) -> (usize, usize) {
+    let (mut rest, mut depth, mut deepest, mut most) = (xml, 0usize, 0, 0);
     while let Some(at) = rest.find('<') {
         rest = &rest[at..];
         let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
@@ -834,11 +837,12 @@ fn xml_depth(xml: &str) -> usize {
             continue;
         }
         // A `>` inside quotes (0x27 is the single one) doesn't end the tag.
-        let mut quote = None;
+        let (mut quote, mut values) = (None, 0);
         let end = rest.bytes().position(|c| match quote {
             Some(open) => {
                 if c == open {
                     quote = None;
+                    values += 1;
                 }
                 false
             }
@@ -849,6 +853,7 @@ fn xml_depth(xml: &str) -> usize {
                 c == b'>'
             }
         });
+        most = most.max(values);
         let Some(end) = end else { break };
         let tag = &rest[..end];
         if tag.starts_with("</") {
@@ -859,14 +864,16 @@ fn xml_depth(xml: &str) -> usize {
         }
         rest = &rest[end + 1..];
     }
-    deepest
+    (deepest, most)
 }
 
 /// Parse one part of a Word file, refusing one built to be slow or huge.
 fn parse_word<'a>(xml: &'a str, what: &'static str) -> Result<roxmltree::Document<'a>> {
+    let (depth, attributes) = xml_shape(xml);
+    ensure!(depth <= MAX_WORD_DEPTH, "{what}: it is nested too deeply");
     ensure!(
-        xml_depth(xml) <= MAX_WORD_DEPTH,
-        "{what}: it is nested too deeply"
+        attributes <= MAX_WORD_ATTRIBUTES,
+        "{what}: a tag in it has too many attributes"
     );
     let options = roxmltree::ParsingOptions {
         nodes_limit: MAX_WORD_NODES,
@@ -1335,11 +1342,17 @@ mod tests {
             ("<a><b", 1),
             ("</a></a><a>", 1),
         ] {
-            assert_eq!(xml_depth(xml), depth, "{xml}");
+            assert_eq!(xml_shape(xml).0, depth, "{xml}");
         }
         let nested = |n| "<a>".repeat(n) + &"</a>".repeat(n);
         assert!(parse_word(&nested(MAX_WORD_DEPTH), "test").is_ok());
         assert!(parse_word(&nested(MAX_WORD_DEPTH + 1), "test").is_err());
+        let wide = |n: usize| {
+            let all: String = (0..n).map(|i| format!(" a{i}='>'")).collect();
+            format!("<a{all}/>")
+        };
+        assert!(parse_word(&wide(MAX_WORD_ATTRIBUTES), "test").is_ok());
+        assert!(parse_word(&wide(MAX_WORD_ATTRIBUTES + 1), "test").is_err());
     }
 
     #[test]
@@ -1413,7 +1426,11 @@ mod tests {
         // Thousands of tiny scenes, each one a file.
         let text = dir.join("scenes.txt");
         std::fs::write(&text, "x\n\n***\n\n".repeat(MAX_SCENES + 1)).unwrap();
-        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 scenes"));
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 chapters or scenes"));
+        // Thousands of chapters with nothing in them, each one a folder.
+        let text = dir.join("chapters.md");
+        std::fs::write(&text, "## A\n\n".repeat(MAX_SCENES + 1) + "One word.").unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 chapters or scenes"));
 
         // A text file longer than any draft.
         std::fs::File::create(&text)

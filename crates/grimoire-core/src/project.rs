@@ -2559,7 +2559,7 @@ enum TrashLock {
     /// This folder can't be locked, here or by the restore.
     Unsupported,
     /// Still held after two seconds, by a restore on a slow drive. The writer is waiting, so this
-    /// goes no further, but the record may only be added to and never rewritten.
+    /// goes no further, and the record is left alone until the lock is free.
     Busy,
 }
 
@@ -2590,27 +2590,30 @@ impl TrashLock {
 pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     if let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) {
         let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
-        let lock = TrashLock::take(&trash_dir(root));
-        let origins = trash_dir(root).join(ORIGINS);
-        let mut text = fs::read_to_string(&origins).unwrap_or_default();
+        let trash = trash_dir(root);
+        let lock = TrashLock::take(&trash);
         if lock.may_rewrite() {
-            text.push_str(&line);
-            let _ = crate::atomic::write_text(&origins, &text);
+            add_trash_origin(&trash, &line);
         } else {
-            use std::io::Write;
-            // The restore adds to the end of this same file, so neither can undo the other.
-            let cut_short = !text.is_empty() && !text.ends_with('\n');
-            let line = format!("{}{line}", if cut_short { "\n" } else { "" });
-            let _ = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&origins)
-                .and_then(|mut file| {
-                    file.write_all(line.as_bytes())?;
-                    file.sync_all()
-                });
+            // The writer goes on. This waits its turn, and until then Restore puts the item in the
+            // manuscript.
+            std::thread::spawn(move || {
+                if let Ok(folder) = fs::File::open(&trash)
+                    && folder.lock().is_ok()
+                {
+                    add_trash_origin(&trash, &line);
+                }
+            });
         }
     }
+}
+
+/// Add to the record. The caller holds its lock.
+fn add_trash_origin(trash: &Path, line: &str) {
+    let origins = trash.join(ORIGINS);
+    let mut text = fs::read_to_string(&origins).unwrap_or_default();
+    text.push_str(line);
+    let _ = crate::atomic::write_text(&origins, &text);
 }
 
 /// The Trash's record of where each thing in it came from.
@@ -3955,19 +3958,24 @@ mod tests {
             "restored.md\tmanuscript/restored.md\ngone.md\tmanuscript/gone.md\n"
         );
 
-        // Held for longer than a writer should wait, the record is still only added to, and the
-        // Trash isn't taken for empty.
+        // Held for longer than a writer should wait, the record is left alone, and the Trash isn't
+        // taken for empty. The note is made once the restore is done, whatever that wrote.
         let held = fs::File::open(&trash).unwrap();
         held.lock().unwrap();
-        let same = fs::File::open(trash.join(ORIGINS)).unwrap();
         note_trash_origin(&root, &trash.join("late.md"), &root.join("notes/late.md"));
         assert!(!finish_emptying_trash(&trash).unwrap());
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut &same, &mut text).unwrap();
-        assert!(
-            text.ends_with("gone.md\nlate.md\tnotes/late.md\n"),
-            "{text}"
-        );
+        fs::write(
+            trash.join(ORIGINS),
+            "rewritten.md\tmanuscript/rewritten.md\n",
+        )
+        .unwrap();
+        drop(held);
+        let wanted = "rewritten.md\tmanuscript/rewritten.md\nlate.md\tnotes/late.md\n";
+        let noted = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            fs::read_to_string(trash.join(ORIGINS)).is_ok_and(|text| text == wanted)
+        });
+        assert!(noted);
         fs::remove_dir_all(&root).unwrap();
     }
 

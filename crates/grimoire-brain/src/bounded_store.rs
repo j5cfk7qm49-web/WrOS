@@ -82,6 +82,8 @@ pub struct PagedBrain {
     // The edits still uncovered after the last idle checkpoint, which updates waiting for a
     // missing dependency can hold back. Wait for as many again before the next try.
     checkpoint_held: usize,
+    // When a note was last saved before this library was opened.
+    saved_before: Option<std::time::SystemTime>,
     store_root: PathBuf,
     library_root: Option<PathBuf>,
     view: Connection,
@@ -219,6 +221,7 @@ impl PagedBrain {
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
+        let saved_before = last_saved(root);
         let journal = Journal::open(root, device)?;
         let view = open_database(view_file)?;
         // The checked Loro journal already makes the edit durable. A power
@@ -229,6 +232,7 @@ impl PagedBrain {
         Ok(Self {
             journal,
             checkpoint_held: 0,
+            saved_before,
             store_root: root.to_owned(),
             library_root: None,
             view,
@@ -1040,6 +1044,16 @@ impl PagedBrain {
     pub(crate) fn wal_path(&self) -> PathBuf {
         self.view_file.with_file_name("live.sqlite-wal")
     }
+}
+
+/// When a note was last saved in this library, from the dates of its saves.
+fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
+    fs::read_dir(root.join("journal"))
+        .ok()?
+        .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
+        .max()
+        // Checkpoints can leave no separate saves. The last one is as close as we know.
+        .or_else(|| fs::metadata(root.join("CURRENT")).ok()?.modified().ok())
 }
 
 fn library_device(library: &Path) -> Result<u64> {

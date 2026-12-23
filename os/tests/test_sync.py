@@ -1028,6 +1028,8 @@ class Sync(unittest.TestCase):
             result = self.sync()
         self.assertEqual((result['status'], result['downloaded']), ('synced', 2))
         self.assertEqual(len(result['skipped']), 2)
+        self.assertIn('Skipped 2 without', result['message'])
+        self.assertNotIn('Sync again', result['message'])
         # rclone lists a line break as a look-alike, and that is the name it has here.
         odd = [p for p in (self.book / 'notes').iterdir() if p.name.startswith('two')]
         self.assertEqual([p.read_text() for p in odd], ['x'])
@@ -1037,6 +1039,53 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.sync()['uploaded'], 1)
         self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'Ideas.\n')
         self.assertEqual((self.book / 'notes/new.md').read_text(), 'New on the phone.\n')
+
+    def test_a_conflict_on_a_very_long_name_is_parked_once(self):
+        self.service.enable(str(self.book))
+        name = 'notes/' + '長' * 78 + '.md'  # 237 bytes
+        (self.book / name).write_text('One.')
+        self.sync()
+        (self.book / name).write_text('Mine.')
+        (self.remote / name).write_text('Theirs.')
+        parked = self.sync()['parked']
+        self.assertEqual((self.book / parked[0]).read_text(), 'Theirs.')
+        self.assertLessEqual(len(os.fsencode(Path(parked[0]).name)), 255)
+        self.assertEqual(self.sync()['parked'], [])
+        self.assertEqual(len(list((self.book / 'notes').glob('長*'))), 2)
+
+    def test_a_download_is_on_disk_before_it_takes_the_scenes_name(self):
+        real, order = os.fsync, []
+        rename = module.rename_with
+
+        def fsync(fd):
+            order.append(os.readlink(f'/proc/self/fd/{fd}'))
+            real(fd)
+
+        def swap(source, target, flags):
+            if Path(target) == self.book / 'notes/ideas.md':
+                self.assertIn(str(source), order)
+            return rename(source, target, flags)
+
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+        with mock.patch.object(module.os, 'fsync', fsync), mock.patch.object(module, 'rename_with', swap):
+            self.assertEqual(self.sync()['downloaded'], 1)
+
+    def test_a_save_just_before_the_plain_replacement_is_kept(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+
+        def no_swap(source, target, flags):
+            if Path(target) == note:
+                note.write_text('Typed just now.')
+            return False
+
+        with mock.patch.object(module, 'rename_with', no_swap):
+            self.assertEqual(self.sync()['downloaded'], 0)
+        self.assertEqual(note.read_text(), 'Typed just now.')
 
     def test_files_on_drive_cannot_fill_the_laptop(self):
         self.service.enable(str(self.book))

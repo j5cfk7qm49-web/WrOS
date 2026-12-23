@@ -61,6 +61,38 @@ fn amend(device: u64) -> Edit {
 }
 
 #[test]
+fn a_checkpoint_that_fails_gives_back_its_space() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut disk = DurableStore::open(root, 1).unwrap();
+    disk.append(create(1)).unwrap();
+    disk.append(insert(1)).unwrap();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("checkpoint-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    // The checkpoint is written, and then can't become the current one.
+    fs::create_dir(root.join("CURRENT.new")).unwrap();
+    assert!(disk.checkpoint().is_err());
+    assert_eq!(names(), before);
+    drop(disk);
+    fs::remove_dir(root.join("CURRENT.new")).unwrap();
+    let mut disk = DurableStore::open(root, 1).unwrap();
+    assert!(disk.recovery().quarantined.is_empty());
+    assert_eq!(
+        disk.project().unwrap().body(page(1)).as_deref(),
+        Some("Words")
+    );
+    disk.checkpoint().unwrap();
+}
+
+#[test]
 fn interrupted_checkpoint_keeps_pending_update() {
     checkpoint_keeps_pending_update::<LoroStore>();
 }

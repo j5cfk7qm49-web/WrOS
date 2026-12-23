@@ -46,11 +46,18 @@ remain unavailable.
 
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
+Sync again to compare the versions.
 If the files on Drive wouldn't fit on this laptop, sync stops before copying any.
 Drive can hold two files with the same name, or a name this laptop can't use, like
 one that's too long. Sync skips those files, says how many, and carries on with the
 rest. Rename them on Drive and sync again.
-Sync again to compare the versions. Each sync record for the project (the file
+
+If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS
+can find words it can't safely put back. It keeps them beside the scene as
+*Scene (from WrOS, date)*, or *Recovered from an interrupted sync (from WrOS, date)* if it
+can't tell which scene they're from. Read that copy before you delete it.
+
+Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
 If an older WrOS already made one larger than that, sync carries on as long as it

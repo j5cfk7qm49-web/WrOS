@@ -64,7 +64,7 @@ impl PagedBrain {
     }
 
     /// When a card was last graded here or on another device, in UTC seconds, and `true`. Before
-    /// the first grade, when a note was last saved on this one, and `false`. `None` when neither
+    /// the first grade, when a note was last saved on this one before it was opened, and `false`. `None` when neither
     /// is known.
     pub fn last_studied(&mut self) -> Result<Option<(i64, bool)>> {
         self.journal.require_healthy()?;
@@ -78,14 +78,11 @@ impl PagedBrain {
         if let Some(graded) = graded {
             return Ok(Some((graded, true)));
         }
-        let saved = std::fs::read_dir(self.store_root.join("journal"))?
-            .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
-            .max()
-            // Checkpoints can leave no separate saves. The last one is as close as we know.
-            .or_else(|| {
-                let current = std::fs::metadata(self.store_root.join("CURRENT")).ok()?;
-                current.modified().ok()
-            });
+        // From before this library was opened if there is one: opening the Outline can save today's
+        // note, with the very date that is in question.
+        let saved = self
+            .saved_before
+            .or_else(|| super::last_saved(&self.store_root));
         Ok(saved.map(|time| (DateTime::<chrono::Utc>::from(time).timestamp(), false)))
     }
 

@@ -1909,6 +1909,22 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'something else'), self.engine.bundle_in_use(got['path']):
                 pass
             fcntl.flock(other, fcntl.LOCK_UN)
+            # The lock has to be on the folder that is there, not one just replaced.
+            real, swaps = fcntl.flock, []
+
+            def replaced_first(fd, how):
+                if not swaps:
+                    swaps.append(fd)
+                    Path(got['path']).rename(cache / 'gone')
+                    shutil.copytree(cache / 'gone', got['path'])
+                return real(fd, how)
+
+            with mock.patch.object(self.engine.fcntl, 'flock', replaced_first), \
+                    self.engine.bundle_in_use(got['path']), self.assertRaises(BlockingIOError):
+                now = os.open(got['path'], os.O_RDONLY)
+                self.addCleanup(os.close, now)
+                real(now, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(cache / 'gone')
             self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertFalse(replaced.exists())
 

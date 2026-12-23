@@ -2662,25 +2662,33 @@ BUNDLE_WAIT = 10  # seconds; clearing a download takes far less
 @contextmanager
 def bundle_in_use(bundle):
     """Staging reads its bundle for minutes. While it does, a finished download leaves it alone."""
-    try:
-        folder = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        yield  # staging's own checks say what is wrong with it
-        return
+    folder = None
     try:
         for attempt in range(BUNDLE_WAIT * 10):
             try:
+                folder = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError:
+                break  # staging's own checks say what is wrong with it
+            try:
                 fcntl.flock(folder, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
             except BlockingIOError:
-                time.sleep(0.1)
+                pass
             except OSError:
                 break  # a stick may have no locks, and nothing clears one
+            else:
+                # The lock is on the folder that was opened. A fetch can have put another there.
+                with suppress(OSError):
+                    if os.path.samestat(os.fstat(folder), os.lstat(bundle)):
+                        break
+            os.close(folder)
+            folder = None
+            time.sleep(0.1)
         else:
             fail('something else is using this update download; try again in a moment')
         yield
     finally:
-        os.close(folder)
+        if folder is not None:
+            os.close(folder)
 
 
 def remove_download(entry):

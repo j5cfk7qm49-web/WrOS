@@ -60,7 +60,7 @@ Here's how it's split up:
 - *Italics* and **bold** come across.
 - Anything before the first chapter, like a title page, is kept in **Notes**, so it doesn't turn into a chapter.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
-- A draft with more than 64 MB of text or 10,000 scenes is left alone. So is a text file over 64 MB, or a Word file whose text part is over 64 MB unpacked. So is a Word file with a huge number of parts, or with parts nested inside each other more than 128 deep. WrOS says so and makes nothing. If it's a real draft, copy its text into a new document and bring that in.
+- A draft with more than 64 MB of text, or more than 10,000 chapters or scenes, is left alone. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.
 
 The draft itself is never changed. When you import from the shelf, the new project goes in *~/Documents*, named after the draft file, and opens straight away. If that folder name is taken, WrOS adds a number. It tells you how many chapters, scenes and words came across, and every word lands somewhere.
 
