@@ -1916,6 +1916,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
             with mock.patch.object(self.engine, 'require_free_space', tight):
                 self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertEqual(room, [True, False])
+            waiting()
+            (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+            room.clear()
+            with mock.patch.object(self.engine, 'require_free_space', tight):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(room, [True, True, False])
 
             # Neither the earlier download nor this one is taken from under staging.
             waiting()

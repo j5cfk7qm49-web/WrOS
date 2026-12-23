@@ -657,11 +657,21 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
 /// history, or to the Trash if the scene is gone, and only then is the hidden file removed.
 /// Returns how many held something the scene doesn't.
 pub fn adopt_interrupted_saves(p: &Project) -> usize {
+    // Only where it can be told which processes are running.
+    if !cfg!(target_os = "linux") || !Path::new("/proc/self").exists() {
+        return 0;
+    }
+    // Folders with no scene left in them too: the save can have been of the last one.
     let folders: std::collections::BTreeSet<_> = p
         .nodes
         .iter()
-        .filter(|n| n.kind == Kind::Scene)
-        .filter_map(|n| n.path.parent())
+        .filter_map(|n| {
+            if n.path.is_dir() {
+                Some(n.path.as_path())
+            } else {
+                n.path.parent()
+            }
+        })
         .collect();
     let mut adopted = 0;
     for folder in folders {
@@ -1224,6 +1234,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn what_a_crash_leaves_of_a_save_goes_into_the_history() {
         let d = book("interrupted-save");
@@ -1236,6 +1247,13 @@ mod tests {
         fs::write(left("01-Gravel.md.4999992", 3), "And a later save's.").unwrap();
         fs::write(left("01-Gravel.md", 4_999_993), &saved).unwrap();
         fs::write(left("09-Gone.md", 4_999_994), "Its scene has gone.").unwrap();
+        let empty = d.join("manuscript/02-Act-Two");
+        fs::create_dir(&empty).unwrap();
+        fs::write(
+            empty.join(".~lock.01-Only.md.4999996.tmp"),
+            "The only one in its folder.",
+        )
+        .unwrap();
         // Ones that are being written, or aren't a scene's, are left alone.
         let own = left("01-Gravel.md", std::process::id().into());
         let other = folder.join(".~lock.notes.txt.4999995.tmp");
@@ -1243,7 +1261,8 @@ mod tests {
         fs::write(&other, "Not a scene.").unwrap();
 
         let p = Project::load(&d).unwrap();
-        assert_eq!(adopt_interrupted_saves(&p), 3);
+        assert_eq!(adopt_interrupted_saves(&p), 4);
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(&scene).unwrap(), saved);
         let mut texts: Vec<_> = crate::history::versions(&d, &scene)
             .into_iter()

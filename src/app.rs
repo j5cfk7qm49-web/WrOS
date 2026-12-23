@@ -1311,13 +1311,6 @@ impl App {
                 }
             }
             let adopted = recovery::adopt_interrupted_saves(&app.project);
-            if adopted > 0 {
-                app.msg = format!(
-                    "a save was cut off · {adopted} version{} from it {} in the scene's history",
-                    if adopted == 1 { "" } else { "s" },
-                    if adopted == 1 { "is" } else { "are" }
-                );
-            }
             let items = recovery::pending(&app.project);
             if !items.is_empty() {
                 app.overlay = Overlay::Recover { items, sel: 0 };
@@ -1336,6 +1329,14 @@ impl App {
             }
             app.resume_where_left();
             app.note_where_it_syncs(setup.background);
+            if adopted > 0 {
+                let after = std::mem::take(&mut app.msg);
+                app.msg = format!(
+                    "a save was cut off · {adopted} version{} kept in the scene's history, or the Trash if it's gone{}{after}",
+                    if adopted == 1 { "" } else { "s" },
+                    if after.is_empty() { "" } else { " · " },
+                );
+            }
             if let Err(e) = app.ensure_document_claims() {
                 app.msg = format!("document identity warning: {e}; no unsafe save will be attempted");
             }

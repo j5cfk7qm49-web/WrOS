@@ -3566,6 +3566,33 @@ fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
     assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_that_was_cut_off_is_mentioned_when_the_project_opens_where_it_was_left() {
+    let root = book("cut-off-save", true);
+    let scene = first_scene(&root);
+    let record = grimoire_core::resume::Resume {
+        scene: grimoire_core::resume::relative(&root, &scene),
+        line: 0,
+        column: 0,
+        machine: "elsewhere".into(),
+        when: chrono::Local::now(),
+    };
+    grimoire_core::resume::write(&root, &record, "Scene One", "").unwrap();
+    let name = scene.file_name().unwrap().to_str().unwrap();
+    let left = scene.with_file_name(format!(".~lock.{name}.4999991.tmp"));
+    fs::write(&left, "What the crash left.").unwrap();
+    let d = Desk::open(root.clone(), 120, 35);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("resuming"), "{}", d.app.msg);
+    assert!(!left.exists());
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text == "What the crash left.")
+    );
+}
+
 #[test]
 fn words_that_can_neither_come_back_nor_be_set_aside_come_with_a_warning() {
     let root = book("recover-stuck", true);

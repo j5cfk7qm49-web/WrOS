@@ -2827,7 +2827,14 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
             require_free_space(cache, total - done)
         except ValueError:
             remove_replaced()
-            require_free_space(cache, total - done)
+            try:
+                require_free_space(cache, total - done)
+            except ValueError:
+                # Not even a newer one can stay then. The channel no longer offers it.
+                for other in finished_downloads(cache):
+                    if other != target:
+                        remove_download(other)
+                require_free_space(cache, total - done)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
