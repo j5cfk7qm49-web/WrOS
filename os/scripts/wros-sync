@@ -50,6 +50,7 @@ LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+OLD_JSON = 64 * 1024**2  # an older WrOS had no limit when it wrote one
 DELETE_LIMIT = 5
 TEXT_SUFFIXES = ('.md', '.markdown', '.txt', '.toml', '.yaml', '.yml')
 TEXT_LIMIT = 8 * 1024**2
@@ -118,19 +119,21 @@ def aside(directory, name):
     return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
 
 
-def state_bytes(name, value):
+def state_bytes(name, value, held=0):
+    """The record as it is saved. One that was already larger than the limit may stay or shrink, or
+    settling its conflicts and moving files out could never bring it back under."""
     data = json.dumps(value, sort_keys=name == 'base.json').encode()
-    require(len(data) <= MAX_JSON, f'Sync stopped: {name} would exceed the 2 MiB sync limit.')
+    require(len(data) <= max(MAX_JSON, held), f'Sync stopped: {name} would exceed the 2 MiB sync limit.')
     return data
 
 
-def read_json(path, default):
+def read_json(path, default, limit=MAX_JSON):
     try:
         info = path.lstat()
     except FileNotFoundError:
         return default
-    require(stat.S_ISREG(info.st_mode) and info.st_size <= MAX_JSON,
-            f'Sync stopped: {path.name} is not a regular file within the 2 MiB limit.')
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= limit,
+            f'Sync stopped: {path.name} is not a regular file within the {limit // 1024**2} MiB limit.')
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
     except ValueError:
@@ -506,13 +509,27 @@ class Service:
                     'Invalid restore identity.')
         home = self.state / (f'{project_id}-{restore_id}' if restore_id else project_id)
         home.mkdir(exist_ok=True, mode=0o700)
+        held = {}
+
+        def saved(name, default):
+            value = read_json(home / name, default, OLD_JSON)
+            held[name] = (home / name).stat().st_size if (home / name).exists() else 0
+            return value
+
+        def check(name, value):
+            return state_bytes(name, value, held[name])
+
+        def record(name, value):
+            write_private(home / name, check(name, value))
+
         # path -> [restored draft held back, Drive version kept in History]. No kept version: it is
         # still being saved. No draft: the writer has moved on, and the version is the new base.
-        protected = read_json(home / 'restored.json', {}) if restore_id else {}
+        protected = saved('restored.json', {}) if restore_id else {}
+        held.setdefault('restored.json', 0)
         require(all(safe_relative(path) and isinstance(pair, list) and len(pair) == 2
                     and all(v is None or isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
                     for path, pair in protected.items()), 'Invalid restored scene record.')
-        base = read_json(home / 'base.json', {})
+        base = saved('base.json', {})
         require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
                     for k, v in base.items()), 'Sync stopped: invalid base.json.')
         # Finish what a stopped run had already decided, before comparing anything with it.
@@ -524,10 +541,10 @@ class Service:
             else:
                 base[path] = version
         if decided:
-            write_private(home / 'base.json', state_bytes('base.json', base))
-            write_private(home / 'restored.json', state_bytes('restored.json', protected))
+            record('base.json', base)
+            record('restored.json', protected)
         pending = []
-        for entry in read_json(home / 'pending.json', []):
+        for entry in saved('pending.json', []):
             require(isinstance(entry, dict) and safe_relative(entry.get('path'))
                     and safe_relative(entry.get('parked')), 'Sync stopped: invalid pending.json.')
             try:
@@ -552,6 +569,20 @@ class Service:
             for path, (_, kept) in protected.items():
                 if kept is not None:
                     base[path] = kept
+            # A run can also stop between listing a conflict and noting the Drive version it kept.
+            # Without the note, the writer's decision would bring that version back as a new one.
+            noted = [entry['path'] for entry in pending if remote.get(entry['path'])
+                     and base.get(entry['path']) != remote[entry['path']]
+                     and self.unchanged(root / entry['parked'], remote[entry['path']])]
+            for entry in pending:
+                path = entry['path']
+                if path in noted:
+                    self.remember(home, base, path, remote[path], root / entry['parked'])
+                    protected.pop(path, None)
+            if noted:
+                record('base.json', base)
+                if restore_id:
+                    record('restored.json', protected)
             paused = {p['path'] for p in pending}
             # A restored scene and a newer Drive scene can intentionally differ.
             # Keep both until the writer actually edits the recovered draft.
@@ -584,15 +615,17 @@ class Service:
                     projected[path] = local[path]
                 elif action in ('download', 'park', 'history'):
                     projected[path] = remote[path]
-            state_bytes('base.json', projected)
+                elif action == 'forget':
+                    projected.pop(path, None)
+            check('base.json', projected)
             arriving = sum(self.sizes.get(path, 0) for path, action in work
                            if action in ('download', 'park', 'history'))
             require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
                     'Not enough free space for the files on Google Drive; nothing changed.')
             # Before any version is copied into History, so a record that can't grow leaves nothing.
-            state_bytes('restored.json', protected | {
+            check('restored.json', protected | {
                 path: [local[path], remote[path]] for path, action in work if action == 'history'})
-            state_bytes('pending.json', pending + [
+            check('pending.json', pending + [
                 {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 999999999999',
                  'merge_base': str(home / 'merge-base' / path)} for path, action in work if action == 'park'])
             # Which drafts were restored has to be known before anything stops this run. An edit
@@ -601,7 +634,7 @@ class Service:
             protected |= {path: [local[path], None] for path, action in work
                           if action == 'history' and path not in protected}
             if len(protected) > before:
-                write_private(home / 'restored.json', state_bytes('restored.json', protected))
+                record('restored.json', protected)
             if owner is None:
                 self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
@@ -612,9 +645,9 @@ class Service:
                         summary['skipped'].append(path)
                         continue
                     protected[path] = [protected[path][0], remote[path]]
-                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
+                    record('restored.json', protected)
                     base[path] = remote[path]
-                    write_private(home / 'base.json', state_bytes('base.json', base))
+                    record('base.json', base)
                     if local[path] != protected[path][0]:
                         summary['skipped'].append(path)  # edited since: the next sync sends it
                     continue
@@ -637,21 +670,25 @@ class Service:
                     if action in ('download', 'delete_local'):
                         summary['changed'].append(path)
                 decided = path in protected and done != 'skipped'
-                if not decided and action in ('adopt', 'forget') and index + 1 < len(work):
+                # These need no network, so a run of them is noted together. The next action can fail,
+                # and what is settled has to be noted before it.
+                settles = ('adopt', 'forget')
+                if (not decided and action in settles and index + 1 < len(work)
+                        and work[index + 1][1] in settles):
                     continue
                 # A crash may leave an older base, but never an unprotected conflict.
-                write_private(home / 'pending.json', state_bytes('pending.json', pending))
+                record('pending.json', pending)
                 if isinstance(done, dict):
                     self.remember(home, base, path, remote[path], root / done['parked'])
                 if decided:
                     # One write lets go of the draft and says what the base becomes, so stopping
                     # anywhere here can't send this version over a newer one on Drive.
                     protected[path] = [None, base.get(path)]
-                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
-                write_private(home / 'base.json', state_bytes('base.json', base))
+                    record('restored.json', protected)
+                record('base.json', base)
                 if decided:
                     del protected[path]
-                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
+                    record('restored.json', protected)
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc)}
         # Merge bases of settled files are no longer needed.
@@ -843,6 +880,7 @@ class Service:
             directory /= name
             directory.mkdir(mode=0o700, exist_ok=True)
             require(stat.S_ISDIR(directory.lstat().st_mode), 'Unsafe scene history folder.')
+            sync_directory(directory.parent)  # a stopped run may have made it and not got this far
         temp = self.download_to(folder, relative, directory)
         try:
             digest, sha = digests(temp)

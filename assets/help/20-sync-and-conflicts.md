@@ -20,7 +20,9 @@ the backup is from this one.
 To recover the full snapshot, including other files, choose a new folder.
 The restored copy starts with sync off. When you reconnect it to Drive,
 different Drive scenes go into History. Editing a restored scene lets it
-sync again. Commonplace always needs a separate folder.
+sync again. If Drive sync wasn't on yet when the backup was made, the copy
+doesn't know its Drive folder. It gets a new one, and the scenes in the old
+folder aren't compared. Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
@@ -49,6 +51,8 @@ rest. Rename them on Drive and sync again.
 Sync again to compare the versions. Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
+If an older WrOS already made one larger than that, sync carries on as long as it
+doesn't grow. Settling copies and deleting files you don't need makes it smaller.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
 
 A queued backup that passes its restore check on retry is kept as the latest

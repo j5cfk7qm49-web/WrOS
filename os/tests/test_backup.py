@@ -1,5 +1,6 @@
 """Real Restic encrypted repositories and verified restore, with zero network."""
 import errno
+import fcntl
 import importlib.machinery
 import hashlib
 import json
@@ -547,6 +548,11 @@ class EncryptedBackup(unittest.TestCase):
         real = module.place_copy
 
         def cut(source, name, fd):
+            # Until the copy is in place, the app can't drop its record.
+            other = os.open(trash, os.O_RDONLY)
+            self.addCleanup(os.close, other)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
             real(source, name, fd)
             raise KeyboardInterrupt
 

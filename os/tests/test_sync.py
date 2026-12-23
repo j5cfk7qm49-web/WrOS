@@ -554,8 +554,8 @@ class Sync(unittest.TestCase):
             tries[0] += 1
             return tries[0] <= 1000
 
-        def measured(name, value):
-            data = real(name, value)
+        def measured(name, value, held=0):
+            data = real(name, value, held)
             if name == 'pending.json' and value:
                 sizes.append(len(data))
             return data
@@ -565,6 +565,60 @@ class Sync(unittest.TestCase):
         self.assertTrue(parked[0].endswith(' 1001.md'), parked)
         self.assertGreaterEqual(sizes[0], max(sizes[1:]))
 
+    def test_what_is_settled_is_noted_before_anything_can_fail(self):
+        self.service.enable(str(self.book))
+        gone, other = self.book / 'notes/a-gone.md', self.book / 'notes/other.md'
+        gone.write_text('Both sides delete this.')
+        other.write_text('One.')
+        self.sync()
+        gone.unlink()
+        (self.remote / 'notes/a-gone.md').unlink()
+        other.write_text('Two.')
+        with mock.patch.object(self.service, 'remote_unchanged', side_effect=module.Offline('Offline.')):
+            self.assertEqual(self.sync()['status'], 'offline')
+        gone.write_text('Both sides delete this.')
+        self.assertEqual(self.sync()['deleted'], 0)
+        self.assertEqual((self.remote / 'notes/a-gone.md').read_text(), 'Both sides delete this.')
+        self.assertTrue(gone.exists())
+
+    def test_a_conflict_listed_just_before_a_power_cut_is_settled_once(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        note.write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real = module.write_private
+
+        def cut(path, data):
+            real(path, data)
+            if path.name == 'pending.json':
+                raise KeyboardInterrupt
+
+        with mock.patch.object(module, 'write_private', cut), self.assertRaises(KeyboardInterrupt):
+            self.sync()
+        result = self.sync()
+        self.assertEqual(len(result['pending']), 1)
+        (self.book / result['pending'][0]['parked']).unlink()  # the writer keeps the scene
+        result = self.sync()
+        self.assertEqual((result['uploaded'], result['parked']), (1, []))
+        self.assertEqual((self.remote / 'notes/ideas.md').read_text(), 'Mine.\n')
+
+    def test_a_record_an_older_wros_let_grow_can_shrink_but_not_grow(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        state = next(self.service.state.glob('*/base.json'))
+        size = state.stat().st_size
+        with mock.patch.object(module, 'MAX_JSON', size - 1):
+            (self.book / 'notes/ideas.md').write_text('Edited.\n')
+            self.assertEqual(self.sync()['uploaded'], 1)
+            (self.book / 'notes/new.md').write_text('One more.')
+            with self.assertRaisesRegex(ValueError, 'would exceed'):
+                self.sync()
+            (self.book / 'notes/new.md').unlink()
+            (self.book / 'notes/ideas.md').unlink()
+            self.assertEqual(self.sync()['deleted'], 1)
+        self.assertLess(state.stat().st_size, size)
+
     def test_a_full_conflict_list_stops_before_parking_anything(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -572,9 +626,9 @@ class Sync(unittest.TestCase):
         (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
         real = module.state_bytes
 
-        def full(name, value):
+        def full(name, value, held=0):
             module.require(name != 'pending.json' or not value, 'Sync stopped: pending.json is full.')
-            return real(name, value)
+            return real(name, value, held)
 
         with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'pending.json'):
             self.sync()
@@ -589,9 +643,9 @@ class Sync(unittest.TestCase):
         self.service.enable(str(self.book))
         real = module.state_bytes
 
-        def full(name, value):
+        def full(name, value, held=0):
             module.require(name != 'restored.json' or not value, 'Sync stopped: restored.json is full.')
-            return real(name, value)
+            return real(name, value, held)
 
         with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'restored.json'):
             self.sync()
