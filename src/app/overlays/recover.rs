@@ -17,6 +17,8 @@ impl App {
                 let (mut restored, mut orphans) = (0, 0);
                 let root = self.project.root.clone();
                 let mut left = 0;
+                // Copies left where the next save of their scene would clear them.
+                let mut stuck = 0;
                 // Copies whose words are safe once this save goes through.
                 let mut settled = Vec::new();
                 let mut seen = std::collections::BTreeSet::new();
@@ -40,6 +42,7 @@ impl App {
                     } else if grimoire_core::recovery::decide_later(&root, it).is_ok() {
                         left += 1;
                     } else {
+                        stuck += 1;
                         held.insert(it.scene.clone());
                     }
                 }
@@ -68,11 +71,11 @@ impl App {
                         Ok(saved) => history::snapshot(&root, &it.scene, &saved, None).is_ok(),
                         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
                     };
-                    if !replaceable {
-                        let _ = grimoire_core::recovery::decide_later(&root, it);
-                    }
                     if !replaceable || held.contains(&it.scene) {
                         left += 1;
+                        if grimoire_core::recovery::decide_later(&root, it).is_err() {
+                            stuck += 1;
+                        }
                         continue;
                     }
                     if it.set_aside {
@@ -95,6 +98,7 @@ impl App {
                         let _ = self.reload_tree();
                     }
                     self.msg = match (restored, orphans) {
+                        (0, 0) => "nothing was restored".into(),
                         (0, n) if n > 0 => format!(
                             "kept the words of {n} scene{} that {} gone · they're in the Trash",
                             if n == 1 { "" } else { "s" },
@@ -120,6 +124,11 @@ impl App {
                         self.msg.push_str(&format!(
                             " · {left} draft(s) left in recovery: the scene can't be read, or its history can't be written"
                         ));
+                    }
+                    if stuck > 0 {
+                        self.msg.push_str(
+                            " · open this project again to decide, before you edit there",
+                        );
                     }
                 }
             }

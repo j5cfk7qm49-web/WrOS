@@ -3566,6 +3566,27 @@ fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
     assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
 }
 
+#[test]
+fn words_that_can_neither_come_back_nor_be_set_aside_come_with_a_warning() {
+    let root = book("recover-stuck", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Unsaved.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // Plain files where the history goes, and where words wait to be decided about.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    fs::write(root.join(".grimoire/recovery/.set-aside"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
+    assert_eq!(
+        recovery::pending(&Project::load(&root).unwrap())[0].text,
+        "Unsaved.\n"
+    );
+    assert!(d.app.msg.contains("nothing was restored"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("before you edit"), "{}", d.app.msg);
+}
+
 // ---- lists ------------------------------------------------------------------
 
 #[test]
