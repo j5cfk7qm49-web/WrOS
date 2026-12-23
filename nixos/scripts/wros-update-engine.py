@@ -1935,6 +1935,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
             current_system=current_system, gcroots_dir=gcroots_dir, automatic=automatic, probation_id=probation_id)
     if not store.previous.is_dir() or store.previous.is_symlink():
         fail('there is no previous version to go back to')
+    restore_original(store.previous)
     try:
         current = json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144).decode('utf-8'))
         installed_target = current['wros_version']
@@ -1965,8 +1966,9 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
             'rollback_from': [f'wros {installed_target}'],
             'live_apply': False,
         }
-        atomic_write(partial / ORIGINAL_MANIFEST, read_regular_bytes(store.previous / 'manifest.json', 262144),
-                     0o600, 0o700)
+        if not os.path.lexists(partial / ORIGINAL_MANIFEST):  # one that couldn't be put back is the original
+            atomic_write(partial / ORIGINAL_MANIFEST, read_regular_bytes(store.previous / 'manifest.json', 262144),
+                         0o600, 0o700)
         json_write(partial / 'manifest.json', manifest)
         if os.path.lexists(store.staged):
             remove_staged(store)
