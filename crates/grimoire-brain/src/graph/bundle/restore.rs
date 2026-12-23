@@ -1008,7 +1008,7 @@ mod tests {
         let huge = bundle(dir.path());
         let mut manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(huge.join(MANIFEST_FILE)).unwrap()).unwrap();
-        manifest["authority"]["snapshot"]["bytes"] = (4096 * GIB).into();
+        manifest["authority"]["snapshot"]["bytes"] = available_memory().unwrap().into();
         let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
         fs::write(huge.join(MANIFEST_FILE), &manifest).unwrap();
         fs::write(

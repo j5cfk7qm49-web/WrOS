@@ -147,26 +147,43 @@ fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
 }
 
 #[test]
-fn an_open_prompt_still_answers_when_commonplace_was_closed_under_it() {
+fn boxes_and_drafts_still_answer_when_commonplace_was_closed_under_them() {
     let mut h = harness("prompt-closed");
     h.d.key(KeyCode::Char('/'));
-    assert!(h.d.app.commonplace.has_prompt_for_test());
-    // It opens again by itself for the next key.
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some(""));
+    // It opens again by itself, and the key goes where it was meant to.
     h.d.app.commonplace.close_store_for_test();
     h.d.key(KeyCode::Char('a'));
-    assert!(h.d.app.commonplace.has_prompt_for_test());
-    assert!(h.d.app.commonplace.backup_observed.is_none() || h.d.app.msg.is_empty());
-    // If it can't, Esc still closes the prompt.
-    h.d.app.commonplace.close_store_for_test();
+    assert!(h.d.app.commonplace.is_open_for_test());
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some("a"));
+
+    // If it can't open, Esc still closes the prompt.
     let library = h.d.app.commonplace.commonplace_path();
     let away = library.with_file_name("Away");
-    std::fs::rename(&library, &away).unwrap();
-    std::fs::write(&library, "in the way").unwrap();
+    let lose = |h: &mut StudyHarness| {
+        h.d.app.commonplace.close_store_for_test();
+        std::fs::rename(&library, &away).unwrap();
+        std::fs::write(&library, "in the way").unwrap();
+    };
+    lose(&mut h);
     h.d.key(KeyCode::Char('b'));
-    assert!(h.d.app.commonplace.has_prompt_for_test());
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some("a"));
     assert!(h.d.app.msg.contains("Could not open"), "{}", h.d.app.msg);
     h.d.key(KeyCode::Esc);
-    assert!(!h.d.app.commonplace.has_prompt_for_test());
+    assert_eq!(h.d.app.commonplace.prompt_for_test(), None);
+    std::fs::remove_file(&library).unwrap();
+    std::fs::rename(&away, &library).unwrap();
+
+    // A note being written takes every key, and can be left.
+    h.d.key(KeyCode::Char('n'));
+    h.d.key(KeyCode::Char('a'));
+    assert_eq!(h.d.app.commonplace.draft_for_test().as_deref(), Some("a"));
+    lose(&mut h);
+    h.d.key(KeyCode::Char('b'));
+    assert_eq!(h.d.app.commonplace.draft_for_test().as_deref(), Some("ab"));
+    h.d.key(KeyCode::Esc);
+    h.d.key(KeyCode::Esc);
+    assert_eq!(h.d.app.commonplace.draft_for_test(), None);
 }
 
 #[test]

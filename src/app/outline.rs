@@ -343,6 +343,12 @@ impl CommonplaceDesk {
         self.bundle_export_job.is_some() || self.is_markdown_export_running()
     }
 
+    fn box_open(&self) -> bool {
+        self.outline.as_ref().is_some_and(|outline| {
+            outline.prompt.is_some() || outline.panel.is_some() || outline.confirm.is_some()
+        })
+    }
+
     /// Close what is only being asked. A note or card being written stays.
     fn close_boxes(&mut self) {
         if let Some(outline) = &mut self.outline {
@@ -353,10 +359,20 @@ impl CommonplaceDesk {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_prompt_for_test(&self) -> bool {
-        self.outline
-            .as_ref()
-            .is_some_and(|outline| outline.prompt.is_some())
+    pub(crate) fn prompt_for_test(&self) -> Option<String> {
+        let prompt = self.outline.as_ref()?.prompt.as_ref()?;
+        Some(prompt.editor.text())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_for_test(&self) -> Option<String> {
+        let draft = self.outline.as_ref()?.draft.as_ref()?;
+        Some(draft.editor.text())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_open_for_test(&self) -> bool {
+        self.store.is_some()
     }
 
     /// Open the library again after a failed checkpoint that couldn't.
@@ -1812,17 +1828,21 @@ impl App {
                 _ => {}
             }
         }
-        // A tidy that failed can leave the library closed with a box open over the list.
-        if self.commonplace.outline.is_some()
+        // A tidy that failed can leave the library closed with a box open over the list, and those
+        // do nothing without it. Drafts and forms don't need it to be typed in or left, and the
+        // list opens it again itself.
+        let studying = self.desk_view == DeskView::Study;
+        let boxed = !studying && self.desk_view != DeskView::Read && self.commonplace.box_open();
+        if (boxed || studying)
+            && self.commonplace.outline.is_some()
             && self.commonplace.store.is_none()
             && let Err(error) = self.commonplace.reopen_store()
         {
-            let leaving = key.code == KeyCode::Esc;
-            if !(leaving && matches!(self.desk_view, DeskView::Read | DeskView::Study)) {
-                if leaving {
+            self.msg = format!("Could not open Commonplace · {error}");
+            if boxed {
+                if key.code == KeyCode::Esc {
                     self.commonplace.close_boxes();
                 }
-                self.msg = format!("Could not open Commonplace · {error}");
                 return;
             }
         }

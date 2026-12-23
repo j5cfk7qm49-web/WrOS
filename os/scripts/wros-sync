@@ -702,15 +702,19 @@ class Service:
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
                                       remote.get(path), stamp, timeline)
                 except BaseException as exc:
+                    # Moved or deleted since the laptop's files were listed: the next sync sees that.
+                    moved = (isinstance(exc, FileNotFoundError) and path in local
+                             and not os.path.lexists(root / path))
                     # Drive allows a file and a folder with one name. That one can't be kept here,
                     # and mustn't stop the rest.
-                    if not (isinstance(exc, OSError) and exc.errno in (
+                    if not moved and not (isinstance(exc, OSError) and exc.errno in (
                             errno.ENAMETOOLONG, errno.ENOTDIR, errno.EISDIR, errno.EEXIST)):
                         if unnoted:
                             record('base.json', base)
                         raise
                     done = 'skipped'
-                    unverifiable.append(path)  # syncing again won't help: one of them needs a new name
+                    if not moved:
+                        unverifiable.append(path)  # syncing again won't help: one needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
                 elif isinstance(done, dict):

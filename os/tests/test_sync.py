@@ -1099,6 +1099,37 @@ class Sync(unittest.TestCase):
         self.assertEqual((result['status'], result['deleted'], result['skipped']), ('synced', 1, ['notes/ideas.md']))
         self.assertTrue(moved.exists())
 
+    def test_a_scene_moved_before_it_is_copied_does_not_stop_the_rest(self):
+        self.service.enable(str(self.book))
+        for change in ('phone', 'deleted', 'here'):
+            with self.subTest(change=change):
+                names = (f'{change}.md', f'z-{change}.md')
+                note, other = (self.book / 'notes' / name for name in names)
+                moved = note.with_name(f'moved-{change}.md')
+                for file in (note, other):
+                    file.write_text(f'Before {change}.')
+                self.sync()
+                for name in names:
+                    if change == 'phone':
+                        (self.remote / 'notes' / name).write_text('Phone.')
+                    elif change == 'deleted':
+                        (self.remote / 'notes' / name).unlink()
+                    else:
+                        (self.book / 'notes' / name).write_text('Here.')
+                real = self.service.private_copy
+
+                def copy(home, local):
+                    if local == note and note.exists():
+                        note.rename(moved)
+                    return real(home, local)
+
+                with mock.patch.object(self.service, 'private_copy', copy):
+                    result = self.sync(timeline=False)
+                self.assertEqual((result['status'], result['skipped']), ('synced', [f'notes/{change}.md']))
+                self.assertEqual(result['downloaded'] + result['deleted'] + result['uploaded'], 1)
+                self.assertIn('Sync again', result['message'])
+                self.assertTrue(moved.exists())
+
     def test_a_program_that_never_stops_saving_is_reported(self):
         self.service.enable(str(self.book))
         self.sync()
