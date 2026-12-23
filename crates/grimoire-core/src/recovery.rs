@@ -599,13 +599,13 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) -> bool {
             continue;
         };
         let scene = root.join(rel);
-        let trashed = read_safe_recovery_file(root, &file).is_some_and(|(text, when)| {
-            keep_orphan(root, &orphan(scene, file.clone(), text, when)).is_ok()
-        });
-        if trashed || file.symlink_metadata().is_err() {
+        if let Some((text, when)) = read_safe_recovery_file(root, &file) {
+            let _ = keep_orphan(root, &orphan(scene, file.clone(), text, when));
+        }
+        if matches!(file.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             continue;
         }
-        // The Trash can't take it. It waits as if its scene were in a place where none can be, and
+        // The Trash can't take it, or something put other words there meanwhile. It waits as if its scene were in a place where none can be, and
         // is offered as words whose scene is gone, never as this one's.
         let Some(name) = rel.file_name() else {
             continue;
@@ -650,6 +650,55 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Take in what saves cut off by a crash left hidden beside their scenes: the new text, or the
+/// version it had just replaced, which can be another program's. Each goes into its scene's
+/// history, or to the Trash if the scene is gone, and only then is the hidden file removed.
+/// Returns how many held something the scene doesn't.
+pub fn adopt_interrupted_saves(p: &Project) -> usize {
+    let folders: std::collections::BTreeSet<_> = p
+        .nodes
+        .iter()
+        .filter(|n| n.kind == Kind::Scene)
+        .filter_map(|n| n.path.parent())
+        .collect();
+    let mut adopted = 0;
+    for folder in folders {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let file = entry.path();
+            let Some((scene, pid)) = crate::atomic::staged_scene(&file) else {
+                continue;
+            };
+            // Another window can be in the middle of one.
+            if pid == std::process::id()
+                || Path::new("/proc").join(pid.to_string()).exists()
+                || !entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let kept = match fs::read_to_string(&scene) {
+                _ if text.trim().is_empty() => Ok(false),
+                Ok(saved) if saved == text => Ok(false),
+                Ok(_) => crate::history::snapshot(&p.root, &scene, &text, None).map(|_| true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    crate::sync::park_in_trash(&p.root, &scene, &text).map(|to| {
+                        project::note_trash_origin(&p.root, &to, &scene);
+                        true
+                    })
+                }
+                Err(e) => Err(e.into()),
+            };
+            if let Ok(kept) = kept {
+                let _ = fs::remove_file(&file);
+                adopted += usize::from(kept);
+            }
+        }
+    }
+    adopted
 }
 
 /// A recovered copy that differs from what's saved.
@@ -1172,6 +1221,54 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].title, "Other (kept from “Dust”)");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_a_crash_leaves_of_a_save_goes_into_the_history() {
+        let d = book("interrupted-save");
+        let folder = d.join("manuscript/01-Act-One");
+        let scene = folder.join("01-Gravel.md");
+        let saved = fs::read_to_string(&scene).unwrap();
+        // No process has these numbers: Linux stops at 4,194,304.
+        let left = |name: &str, pid: u64| folder.join(format!(".~lock.{name}.{pid}.tmp"));
+        fs::write(left("01-Gravel.md", 4_999_991), "Another program's words.").unwrap();
+        fs::write(left("01-Gravel.md.4999992", 3), "And a later save's.").unwrap();
+        fs::write(left("01-Gravel.md", 4_999_993), &saved).unwrap();
+        fs::write(left("09-Gone.md", 4_999_994), "Its scene has gone.").unwrap();
+        // Ones that are being written, or aren't a scene's, are left alone.
+        let own = left("01-Gravel.md", std::process::id().into());
+        let other = folder.join(".~lock.notes.txt.4999995.tmp");
+        fs::write(&own, "Half a sa").unwrap();
+        fs::write(&other, "Not a scene.").unwrap();
+
+        let p = Project::load(&d).unwrap();
+        assert_eq!(adopt_interrupted_saves(&p), 3);
+        assert_eq!(fs::read_to_string(&scene).unwrap(), saved);
+        let mut texts: Vec<_> = crate::history::versions(&d, &scene)
+            .into_iter()
+            .map(|v| v.text)
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["And a later save's.", "Another program's words."]);
+        let trash = project::trash_dir(&d);
+        let gone = fs::read_dir(&trash)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| fs::read_to_string(p).unwrap() == "Its scene has gone.")
+            .unwrap();
+        assert_eq!(
+            project::trashed_from(&d, &gone),
+            Some(folder.join("09-Gone.md"))
+        );
+        let hidden: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| crate::atomic::is_temp(p))
+            .collect();
+        assert_eq!(hidden.len(), 2);
+        assert!(hidden.contains(&own) && hidden.contains(&other));
+        assert_eq!(adopt_interrupted_saves(&Project::load(&d).unwrap()), 0);
         let _ = fs::remove_dir_all(&d);
     }
 

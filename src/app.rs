@@ -1310,6 +1310,14 @@ impl App {
                     app.sessions_on = sessions::is_enabled(&app.project.root);
                 }
             }
+            let adopted = recovery::adopt_interrupted_saves(&app.project);
+            if adopted > 0 {
+                app.msg = format!(
+                    "a save was cut off · {adopted} version{} from it {} in the scene's history",
+                    if adopted == 1 { "" } else { "s" },
+                    if adopted == 1 { "is" } else { "are" }
+                );
+            }
             let items = recovery::pending(&app.project);
             if !items.is_empty() {
                 app.overlay = Overlay::Recover { items, sel: 0 };

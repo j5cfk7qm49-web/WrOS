@@ -2633,6 +2633,19 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
 /// The record, with the lines still waiting to join it at the end, the files those are in, and
 /// whether the record itself could be read. One that couldn't must not be replaced.
 fn read_origins(trash: &Path) -> (String, Vec<PathBuf>, bool) {
+    // Without the lock, a waiting line can join the record between reading the two. Then it is
+    // gone from where it was listed, and the record has to be read again.
+    for _ in 0..4 {
+        if let Some(read) = read_origins_once(trash, &|| {}) {
+            return read;
+        }
+    }
+    read_origins_once(trash, &|| {}).unwrap_or_default()
+}
+
+/// `None` if a waiting line went away meanwhile. `listed` runs once they are listed and the record
+/// is read; tests use it to be the other program.
+fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<(String, Vec<PathBuf>, bool)> {
     let mut waiting: Vec<_> = fs::read_dir(trash)
         .into_iter()
         .flatten()
@@ -2660,9 +2673,20 @@ fn read_origins(trash: &Path) -> (String, Vec<PathBuf>, bool) {
         }
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
+    listed();
     // One that can't be read stays, and may be readable next time.
-    waiting.retain(|file| fs::read_to_string(file).map(|lines| add(&lines)).is_ok());
-    (text, waiting, whole)
+    let mut gone = false;
+    waiting.retain(|file| match fs::read_to_string(file) {
+        Ok(lines) => {
+            add(&lines);
+            true
+        }
+        Err(e) => {
+            gone |= e.kind() == std::io::ErrorKind::NotFound;
+            false
+        }
+    });
+    (!gone).then_some((text, waiting, whole))
 }
 
 /// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
@@ -4046,6 +4070,18 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&trash).unwrap().count(), 1);
         assert_eq!(trashed_from(&root, &late), Some(home));
+        // One that joins the record while it is being read is still found.
+        fs::write(trash.join(".origins-1"), "joining.md\tnotes/joining.md\n").unwrap();
+        let merged = read_origins_once(&trash, &|| {
+            let (text, waiting, _) = read_origins(&trash);
+            write_origins(&trash, &text, &waiting);
+        });
+        assert!(merged.is_none());
+        assert!(
+            read_origins(&trash)
+                .0
+                .contains("joining.md\tnotes/joining.md\n")
+        );
         // A record or a waiting line that can't be read is never replaced or cleared.
         let damaged = b"damaged \xff.md\tnotes/damaged.md\n";
         for name in [ORIGINS, ".origins-0"] {

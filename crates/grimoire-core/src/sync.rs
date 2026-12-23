@@ -171,13 +171,25 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     }
 }
 
+/// The folder whose lock stands for `folder`. The project's own folder is locked for as long as a
+/// window owns a sprint, so for the files in it `.grimoire` is locked instead.
+#[cfg(target_os = "linux")]
+fn swap_folder(folder: &Path) -> PathBuf {
+    let inner = folder.join(".grimoire");
+    if inner.is_dir() {
+        inner
+    } else {
+        folder.to_path_buf()
+    }
+}
+
 /// Held while a scene in this folder is swapped, and swapped back if it has to be. Drive sync and
 /// other windows take the same lock (`swap_turn` in wros-sync), so that one can't be undoing a
 /// swap in the middle of another's. It takes moments. After a second this goes on without it:
 /// nothing is lost then either, but a version reported as set beside the scene can end up as it.
 #[cfg(target_os = "linux")]
 fn swap_turn(path: &Path) -> Option<fs::File> {
-    let folder = fs::File::open(path.parent()?).ok()?;
+    let folder = fs::File::open(swap_folder(path.parent()?)).ok()?;
     for _ in 0..20 {
         match folder.try_lock() {
             Ok(()) => return Some(folder),
@@ -293,6 +305,10 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
         Probe::Bytes(b) => Some(b),
         _ => None,
     };
+    // It gets its name before anything else, and whatever comes out of the scene takes that name
+    // in turn. If this stops anywhere, each version is where the writer can see it.
+    let hidden = tmp;
+    let tmp = &preserve_exchanged_inode(hidden, path);
     let mut placed = Some(ours.to_vec());
     let mut settled = false;
     // Each round but the first is another save landing within an instant of the last.
@@ -314,16 +330,16 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
         }
         placed = putting;
     }
-    let kept = preserve_exchanged_inode(tmp, path);
+    crate::atomic::sync_parent(path);
     anyhow::ensure!(
-        kept != tmp,
+        tmp != hidden,
         "another version of this scene couldn't be given a name · it's in {}",
-        kept.display()
+        tmp.display()
     );
     anyhow::ensure!(
         settled,
         "another program keeps saving this scene · its newest version is in {}",
-        kept.display()
+        tmp.display()
     );
     Ok(())
 }
@@ -1179,6 +1195,62 @@ mod tests {
             assert_eq!(texts, beside, "case {n}");
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_stopped_while_another_goes_back_leaves_every_version_in_sight() {
+        if !can_swap() {
+            return;
+        }
+        for stop in 0..2 {
+            let d = scratch(&format!("race-stopped-{stop}"));
+            let f = d.join("scene.md");
+            fs::write(&f, "morning\n").unwrap();
+            let seen = Fingerprint::read(&f);
+            let round = std::cell::Cell::new(0);
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                publish_guarded(
+                    &f,
+                    "evening version\n",
+                    seen,
+                    &|| fs::write(&f, "theirs\n").unwrap(),
+                    &|| {
+                        if round.get() == stop {
+                            panic!("the power goes");
+                        }
+                        round.set(round.get() + 1);
+                        fs::write(f.with_extension("new"), "newer\n").unwrap();
+                        fs::rename(f.with_extension("new"), &f).unwrap();
+                    },
+                )
+            }));
+            assert!(stopped.is_err());
+            let visible: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| !p.file_name().unwrap().to_str().unwrap().starts_with('.'))
+                .map(|p| fs::read_to_string(p).unwrap())
+                .collect();
+            assert!(visible.contains(&"theirs\n".to_string()), "{visible:?}");
+            assert_eq!(visible.contains(&"newer\n".to_string()), stop == 1);
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_that_owns_a_sprint_does_not_hold_up_saves_at_the_top() {
+        let d = scratch("race-root-lock");
+        fs::create_dir(d.join(".grimoire")).unwrap();
+        let f = d.join("project.toml");
+        fs::write(&f, "a = 1\n").unwrap();
+        let sprint = fs::File::open(&d).unwrap();
+        sprint.lock().unwrap();
+        let start = std::time::Instant::now();
+        let turn = swap_turn(&f);
+        assert!(turn.is_some() && start.elapsed().as_millis() < 500);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]

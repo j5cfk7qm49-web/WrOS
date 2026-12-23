@@ -1882,10 +1882,18 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertFalse(replaced.exists())
             self.assertTrue(unrelated.exists())
 
+            # One newer than what the channel offers now isn't replaced by it.
+            newer = cache / ('1' * 16)
+            newer.mkdir()
+            (newer / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+            self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertTrue(newer.exists())
+            shutil.rmtree(newer)
+
             # An earlier update that isn't installed stays until this one is ready.
             def waiting():
                 replaced.mkdir()
-                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc13'}))
 
             waiting()
             with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \

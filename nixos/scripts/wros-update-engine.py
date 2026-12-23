@@ -2732,8 +2732,11 @@ def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSIO
         os.close(lock)
 
 
-def remove_installed_downloads(cache, installed):
+def remove_installed_downloads(cache, installed, keep=None):
+    """Remove the finished downloads that are no newer than this version, other than `keep`."""
     for entry in finished_downloads(cache):
+        if entry == keep:
+            continue
         try:
             manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
             newer = compare_versions(manifest['version'], 'gt', installed)
@@ -2778,9 +2781,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         def remove_replaced():
             # Staging copies what it needs, so an update already waiting for its restart does not
             # read from here.
-            for old in finished_downloads(cache):
-                if old != target:
-                    remove_download(old)
+            remove_installed_downloads(cache, closure['version'], keep=target)
 
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']

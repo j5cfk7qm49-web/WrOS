@@ -35,6 +35,8 @@ Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keys
 
 If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there.
 
+If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history, or into the Trash if the scene is gone.
+
 ## The Trash
 
-Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first.
+Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first. If the item changes while it's asking, say because a backup is being restored, WrOS keeps it and says so. Look at it again, then delete it if you still want to.

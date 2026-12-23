@@ -107,7 +107,10 @@ def rename_with(source, target, flags):
 @contextmanager
 def swap_turn(directory):
     """Held while a scene in this folder is swapped, and swapped back if it has to be. The editor
-    takes the same lock (`swap_turn` in sync.rs). After a second this goes on without it."""
+    takes the same lock (`swap_turn` in sync.rs). After a second this goes on without it. The app
+    locks the project's own folder for a sprint, so for files in that, `.grimoire` is locked."""
+    inner = Path(directory) / '.grimoire'
+    directory = inner if inner.is_dir() else directory
     try:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:

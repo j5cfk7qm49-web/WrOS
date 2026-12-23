@@ -1157,6 +1157,18 @@ class Sync(unittest.TestCase):
         self.assertIn('From the phone.\nAnd one line more.\n', texts)
         self.assertEqual([p.name for p in note.parent.iterdir() if p.name.startswith('.')], [])
 
+    def test_a_sprint_does_not_hold_up_files_at_the_top_of_the_project(self):
+        self.service.enable(str(self.book))
+        held = os.open(self.book, os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        module.fcntl.flock(held, module.fcntl.LOCK_EX)
+        with module.swap_turn(self.book):
+            # It has the lock the editor asks for.
+            editor = os.open(self.book / '.grimoire', os.O_RDONLY)
+            self.addCleanup(os.close, editor)
+            with self.assertRaises(BlockingIOError):
+                module.fcntl.flock(editor, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
+
     def test_a_folder_that_moves_during_a_download_does_not_stop_the_rest(self):
         self.service.enable(str(self.book))
         self.sync()

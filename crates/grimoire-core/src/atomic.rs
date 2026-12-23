@@ -49,6 +49,20 @@ pub fn is_temp(path: &Path) -> bool {
         || (name.starts_with('.') && name.ends_with(".saving"))
 }
 
+/// The scene a temporary sibling was for, and the process that was saving it. `None` for any other
+/// file.
+pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix(".~lock.")?.strip_suffix(".tmp")?;
+    let at = rest.rfind(".md.")?;
+    let (scene, tail) = (&rest[..at + 3], &rest[at + 4..]);
+    let pid = tail.split('.').next()?.parse().ok()?;
+    let numbers = tail
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    (numbers && scene != ".md").then(|| (path.with_file_name(scene), pid))
+}
+
 /// Replace `path` with `bytes`, all at once. See the module notes.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     write_with(path, bytes, &|from, to| fs::rename(from, to), &|ms| {
