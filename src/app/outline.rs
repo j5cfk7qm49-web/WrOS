@@ -336,6 +336,16 @@ impl CommonplaceDesk {
         Ok(true)
     }
 
+    /// Open the library again after a failed checkpoint that couldn't.
+    pub(super) fn reopen_store(&mut self) -> anyhow::Result<()> {
+        self.open_store().map(|_| ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_store_for_test(&mut self) {
+        self.store = None;
+    }
+
     pub(super) fn next_copy_error(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::readable_error)
     }

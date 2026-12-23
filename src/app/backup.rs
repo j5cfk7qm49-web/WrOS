@@ -1175,10 +1175,23 @@ impl App {
         if let Some(error) = self.commonplace.next_copy_error() {
             self.msg = format!("Could not refresh readable Commonplace copies · {error}");
         }
+        let now = std::time::Instant::now();
+        // A checkpoint failed and the library didn't open again after it. Without this, backups
+        // would stop until someone opened Commonplace.
+        if self.commonplace.backed_up_version().is_none()
+            && self
+                .commonplace
+                .checkpoint_failed
+                .is_some_and(|failed| now.duration_since(failed) >= AUTO_PAUSE)
+        {
+            self.commonplace.checkpoint_failed = Some(now);
+            if let Err(error) = self.commonplace.reopen_store() {
+                self.msg = format!("Could not open Commonplace · {error}");
+            }
+        }
         let Some(revision) = self.commonplace.backed_up_version() else {
             return;
         };
-        let now = std::time::Instant::now();
         let library = self.commonplace_backup_path();
         let observed = self
             .commonplace

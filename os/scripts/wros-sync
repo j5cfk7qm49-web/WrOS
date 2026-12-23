@@ -783,20 +783,30 @@ class Service:
 
     def put_back(self, temp, local, fresh):
         """Return a newer save that came out of `local`. The caller discards `temp`, so unless it
-        then holds Drive's file, whose checksum is `fresh`, what it holds is kept first."""
-        try:
-            swapped = rename_with(temp, local, RENAME_EXCHANGE)
-        except OSError:
-            swapped = False
-        if not swapped:
-            # It could not go back over Drive's file, so it takes the free name or one beside it.
-            self.return_name(temp, local)
-            return
-        try:
-            discard = digests(temp)[0] == fresh
-        except OSError:
-            discard = False
-        if not discard:
+        then holds Drive's file, whose checksum is `fresh`, what it holds is kept first. The editor
+        can save again meanwhile. Its newest save stays the scene, and the one before is kept."""
+        def holds():
+            try:
+                return digests(temp)[0]
+            except OSError:
+                return None
+
+        placed = fresh
+        for _ in range(8):  # each round but the first is one more save within an instant
+            putting = holds()
+            try:
+                swapped = rename_with(temp, local, RENAME_EXCHANGE)
+            except OSError:
+                swapped = False
+            if not swapped:
+                # It could not go back over the scene, so it takes the free name or one beside it.
+                self.return_name(temp, local)
+                return
+            out = holds()
+            if out is not None and out == placed:
+                break
+            placed = putting
+        if holds() != fresh:
             self.keep_beside(temp, local)
 
     def discard(self, temp, known):
@@ -810,7 +820,8 @@ class Service:
 
     def rescue_aside(self, root, local, remote, base):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
-        or on Drive, or held when they last agreed, is the version that run was replacing. Another
+        or on Drive is kept there. What it held when they last agreed is the version that run was
+        replacing, but only if the replacement is in place. Another
         file that once held the same words proves nothing: they may be gone from it. Anything else
         is a save. It gets its own name back if that is free and was synced. True if any came back."""
         rescued = False
@@ -830,7 +841,9 @@ class Service:
                 own = name[len(ASIDE) + 17:]
                 original = temp.with_name(own or 'Recovered from an interrupted sync.md')
                 path = original.relative_to(root).as_posix()
-                known = {side.get(path) for side in (local, remote, base)} if own else settled
+                known = {local.get(path), remote.get(path)} if own else settled
+                if own and local.get(path) == remote.get(path):
+                    known.add(base.get(path))
                 if digests(temp)[0] not in known:
                     if path in base:
                         self.return_name(temp, original)
@@ -961,7 +974,7 @@ class Service:
             return 'deleted'
         if action == 'download':
             temp = self.download_to(folder, relative, local.parent)
-            known = {local_md5}
+            known = set()
             try:
                 known.add(digests(temp)[0])
                 if remote_md5 and remote_md5 not in known:
@@ -972,6 +985,7 @@ class Service:
                     self.before_replace(local)
                 if not self.replace_local(temp, local, local_md5):
                     return 'skipped'
+                known.add(local_md5)  # what came out is the version Drive's has replaced
                 sync_directory(local.parent)
             finally:
                 self.discard(temp, known)

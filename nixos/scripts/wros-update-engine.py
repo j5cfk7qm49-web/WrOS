@@ -1874,15 +1874,16 @@ def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VER
                 Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
                 current_system=current_system, trigger_path=trigger_path, run=runner,
                 retry_only=res['status'] == 'none')
-        except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
+        except (OSError, ValueError, subprocess.SubprocessError, StateBusy) as error:
             # A failed firmware prune must not change the healthy boot result.
-            pass
+            print(f'Could not remove old versions; the next start tries again: {error}', file=sys.stderr)
         if res['status'] == 'ready':
             try:
                 clear_installed_downloads(cache=download_cache, version_file=version_file,
                                           current_system=current_system)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass  # neither may a download that could not be cleared
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # Neither may a download that could not be cleared.
+                print(f'Could not clear the finished update download: {error}', file=sys.stderr)
     return res
 
 
@@ -2650,7 +2651,7 @@ def finished_downloads(cache):
     for entry in sorted(cache.iterdir()):
         if re.fullmatch('[0-9a-f]{16}', entry.name):
             info = entry.lstat()
-            if stat.S_ISDIR(info.st_mode) and info.st_uid == TRUSTED_UID:
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == TRUSTED_UID and not info.st_mode & 0o022:
                 yield entry
 
 

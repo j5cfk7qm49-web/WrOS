@@ -1825,6 +1825,8 @@ class NixosUpdateEngineTests(unittest.TestCase):
             (outside / 'file').write_text('safe')
             link = cache / ('f' * 16)
             link.symlink_to(outside)
+            shared = download('9' * 16, '0.1.0~rc1')
+            shared.chmod(0o777)  # anyone could have put anything in it
 
             def ready(what='ready'):
                 with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
@@ -1844,7 +1846,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(ready()['status'], 'ready')
             for gone in (older, running, damaged):
                 self.assertFalse(gone.exists(), gone)
-            for kept in (waiting, partial, other, link, outside / 'file'):
+            for kept in (waiting, partial, other, link, shared, outside / 'file'):
                 self.assertTrue(kept.exists(), kept)
 
     def test_a_new_fetch_clears_the_downloads_it_replaces(self):

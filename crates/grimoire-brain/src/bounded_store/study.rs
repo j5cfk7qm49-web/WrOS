@@ -80,7 +80,12 @@ impl PagedBrain {
         }
         let saved = std::fs::read_dir(self.store_root.join("journal"))?
             .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
-            .max();
+            .max()
+            // Checkpoints can leave no separate saves. The last one is as close as we know.
+            .or_else(|| {
+                let current = std::fs::metadata(self.store_root.join("CURRENT")).ok()?;
+                current.modified().ok()
+            });
         Ok(saved.map(|time| (DateTime::<chrono::Utc>::from(time).timestamp(), false)))
     }
 

@@ -653,7 +653,11 @@ impl StudyDesk {
                     Ok(Some("The date has changed · check it again".into()))
                 }
                 KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
-                    self.date_question = None;
+                    // The card can have changed in the desk's other half. That drops the question.
+                    self.refresh(store)?;
+                    if self.date_question.take().is_none() {
+                        return Ok(Some("That card has changed · check it again".into()));
+                    }
                     self.save_grade(store, grade, now)
                 }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {

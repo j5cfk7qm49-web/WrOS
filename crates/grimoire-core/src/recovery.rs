@@ -257,6 +257,10 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
         let taken = aside.join(set_aside_scene(under).as_deref().unwrap_or(under));
         let parent = taken.parent().unwrap_or(&aside);
         verify_real_dir_chain(root, parent, true).map_err(io::Error::other)?;
+        // On disk before the copy moves in, or a power cut could take the copy with them.
+        for folder in parent.ancestors().take_while(|f| f.starts_with(&base)) {
+            fs::File::open(folder)?.sync_all()?;
+        }
         // Empty once this is settled. A folder that still holds a copy isn't removed.
         let kept_in = base.join(SET_ASIDE);
         let tidy = || {

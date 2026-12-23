@@ -1102,6 +1102,7 @@ class Sync(unittest.TestCase):
         self.assertEqual(result['downloaded'], 0)
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
+        self.assertEqual(note.read_text(), 'Second.\n')  # the newest stays the scene
 
     def test_a_second_save_right_after_the_swap_is_kept_too(self):
         # The second save lands before the first is put back, not during it.
@@ -1117,6 +1118,7 @@ class Sync(unittest.TestCase):
         self.assertEqual(result['downloaded'], 0)
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
+        self.assertEqual(note.read_text(), 'Second.\n')  # the newest stays the scene
 
     def test_a_save_left_hidden_by_a_stopped_sync_comes_back(self):
         # The process ends right after a move, in a download and in a delete, and once because
@@ -1178,6 +1180,8 @@ class Sync(unittest.TestCase):
         other.write_text('Rewritten here.')
         (self.remote / 'notes/other.md').write_text('Rewritten on the phone.')
         (notes / '.wros-sync-0123456789abcdef-ideas.md').write_text('Typed twice.')
+        # Its own older words prove nothing either while neither side has settled.
+        (notes / '.wros-sync-fedcba9876543210-other.md').write_text('Typed twice.')
         # A name of the writer's own that ends like a half download, and a real half download.
         odd = module.aside(notes, 'draft.0a1b2c3d.partial')
         odd.write_text('A whole draft.')
@@ -1185,7 +1189,7 @@ class Sync(unittest.TestCase):
         long.write_text('Half a downl')
         self.sync()
         texts = [p.read_text() for p in notes.iterdir()]
-        self.assertIn('Typed twice.', texts)
+        self.assertEqual(texts.count('Typed twice.'), 2)
         self.assertIn('A whole draft.', texts)
         self.assertNotIn('Half a downl', texts)
         self.assertEqual(list(notes.glob('.wros-sync-*')), [])

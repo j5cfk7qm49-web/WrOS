@@ -1073,6 +1073,13 @@ mod tests {
             // Taken away: theirs is what the folder should hold.
             (&[None], "theirs\n", &[]),
         ];
+        let d = scratch("race-back-probe");
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        if exchange(&a, &b).is_err_and(|e| unsupported(&e)) {
+            return; // nothing is ever put back on such a drive
+        }
         for (n, (steps, scene, beside)) in cases.into_iter().enumerate() {
             let d = scratch(&format!("race-back-{n}"));
             let f = d.join("scene.md");

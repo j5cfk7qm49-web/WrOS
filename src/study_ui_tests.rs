@@ -127,6 +127,16 @@ fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
     app.commonplace.checkpoint_failed = ago(61);
     rest(app);
     assert!(app.msg.contains("tidy"), "{}", app.msg);
+
+    // If the library couldn't be opened again either, that is tried again too.
+    app.deck.shell.backup.job = None;
+    app.commonplace.close_store_for_test();
+    app.commonplace.backup_observed = None;
+    app.tick_commonplace_backup();
+    assert!(app.commonplace.backup_observed.is_none());
+    app.commonplace.checkpoint_failed = ago(11);
+    app.tick_commonplace_backup();
+    assert!(app.commonplace.backup_observed.is_some());
 }
 
 #[test]
