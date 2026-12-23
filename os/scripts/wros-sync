@@ -554,7 +554,9 @@ class Service:
                                   'message': f'Stopped: this sync would delete {deletes} files.'}
             unverifiable = [p for p, a in actions if a == 'unverifiable']
             summary['skipped'].extend(unverifiable)
-            work = [(p, a) for p, a in actions if a not in ('none', 'unverifiable')]
+            # Files gone from both sides come first: that makes room in a full record for new ones.
+            work = sorted(((p, a) for p, a in actions if a not in ('none', 'unverifiable')),
+                          key=lambda item: item[1] != 'forget')
             # Allow for every addition even if a planned deletion has to be skipped.
             projected = base.copy()
             for path, action in work:
@@ -581,6 +583,7 @@ class Service:
             if owner is None:
                 self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
+            unnoted = False
             for index, (path, action) in enumerate(work):
                 progress('Syncing with Google Drive', index / max(len(work), 1))
                 if action == 'history':
@@ -594,8 +597,13 @@ class Service:
                     if local[path] != protected[path][0]:
                         summary['skipped'].append(path)  # edited since: the next sync sends it
                     continue
-                done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
-                                  stamp, timeline)
+                try:
+                    done = self.apply(root, folder, home, base, path, action, local.get(path),
+                                      remote.get(path), stamp, timeline)
+                except BaseException:
+                    if unnoted:
+                        record('base.json', base)
+                    raise
                 if done == 'skipped':
                     summary['skipped'].append(path)
                 elif isinstance(done, dict):
@@ -611,7 +619,9 @@ class Service:
                 settles = ('adopt', 'forget')
                 if (not decided and action in settles and index + 1 < len(work)
                         and work[index + 1][1] in settles):
+                    unnoted = True
                     continue
+                unnoted = False
                 # A crash may leave an older base, but never an unprotected conflict.
                 record('pending.json', pending)
                 if isinstance(done, dict):
