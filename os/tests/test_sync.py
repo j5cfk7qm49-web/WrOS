@@ -1443,6 +1443,44 @@ class Sync(unittest.TestCase):
                         self.assertEqual(big.read_bytes(), kept)
         self.assertEqual([p for p in home.rglob('.upload-*')], [])
 
+    def test_hidden_words_come_back_if_their_scene_was_saved_during_the_scan(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        for own in ('-ideas.md', ''):
+            with self.subTest(own=own):
+                for old in note.parent.glob('*interrupted*'):
+                    old.unlink()
+                text = f'Only here{own}.'
+                note.write_text(text)
+                if not own:
+                    self.sync()  # the same on Drive, so the hidden one would be let go
+                hidden = note.with_name(module.ASIDE + 'a' * 16 + own)
+                hidden.write_text(text)
+                real = self.service.scan_remote
+
+                def scan_remote(folder, **kwargs):
+                    found = real(folder, **kwargs)
+                    if kwargs.get('recursive', True):
+                        note.write_text('Saved during the scan.')
+                    return found
+
+                with mock.patch.object(self.service, 'scan_remote', scan_remote):
+                    self.sync()
+                self.assertFalse(hidden.exists())
+                self.assertIn(text, [p.read_text() for p in note.parent.glob('*.md')])
+
+    def test_a_pipe_that_takes_a_file_s_name_is_an_error_and_not_a_wait(self):
+        pipe = self.book / 'notes/pipe.md'
+        os.mkfifo(pipe)
+        for read in (module.digests, module.held):
+            with self.assertRaisesRegex(OSError, 'ordinary'):
+                read(pipe)
+        pipe.unlink()
+        pipe.symlink_to(self.book / 'notes/ideas.md')
+        with self.assertRaises(OSError):
+            module.digests(pipe)
+
     def test_a_file_written_into_while_history_is_sent_is_not_deleted(self):
         self.service.enable(str(self.book))
         note = self.book / 'notes/ideas.md'

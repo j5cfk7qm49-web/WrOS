@@ -2027,6 +2027,14 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 # Clearing up after a healthy start stops there, and nothing else does.
                 self.engine.clear_installed_downloads(
                     cache=cache, version_file=version, current_system=system)
+            newer = cache / ('0' * 16)
+            newer.mkdir(mode=0o755)
+            (newer / 'closure-manifest.json').write_text('{"version": "99.0.0"}')
+            version.write_text('bad:1\n')
+            self.engine.clear_installed_downloads(
+                cache=cache, version_file=version, current_system=system)
+            self.assertTrue(newer.exists())
+            version.write_bytes(b'')
             (system / 'etc/wros').mkdir(parents=True)
             (system / 'etc/wros/version').write_text('0.1.0~rc36\n')
             self.assertEqual(read(), '0.1.0~rc36')

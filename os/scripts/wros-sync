@@ -170,9 +170,19 @@ def read_json(path, default, limit=MAX_JSON):
     return value
 
 
+@contextmanager
+def open_regular(path):
+    """Open an ordinary file. Something else can take its name after any check made before, and a
+    link would lead elsewhere, or a pipe wait for ever."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(errno.EINVAL, 'Not an ordinary file', str(path))
+        yield stream
+
+
 def digests(path):
     md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
-    with open(path, 'rb') as stream:
+    with open_regular(path) as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             md5.update(chunk)
             sha.update(chunk)
@@ -182,7 +192,7 @@ def digests(path):
 def held(path):
     """Which file is at a path, and its checksum. Another program can save the very same words as a
     file of its own, and that is still the newer save."""
-    with open(path, 'rb') as stream:
+    with open_regular(path) as stream:
         info = os.fstat(stream.fileno())
         md5 = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
     return info.st_dev, info.st_ino, md5
@@ -859,7 +869,7 @@ class Service:
         if source is not None and is_text(relative, source.stat().st_size):
             # A live local file can change after the scan or a download. Only
             # keep text that actually matches the agreed version's hash.
-            with source.open('rb') as stream:
+            with open_regular(source) as stream:
                 data = stream.read(TEXT_LIMIT + 1)
             if is_text(relative, len(data)) and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
                 write_private(copy, data)
@@ -965,11 +975,15 @@ class Service:
     def rescue_aside(self, root, local, remote, base):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
         or on Drive is kept there. What it held when they last agreed is the version that run was
-        replacing, but only if the replacement is in place. Another
+        replacing, but only if the replacement is in place. The files here are looked at again, as
+        they can have been saved since they were listed. Another
         file that once held the same words proves nothing: they may be gone from it. Anything else
         is a save. It gets its own name back if that is free and was synced. True if any came back."""
         rescued = False
-        settled = {md5 for path, md5 in local.items() if remote.get(path) == md5}
+        settled = {}
+        for path, md5 in local.items():
+            if remote.get(path) == md5:
+                settled.setdefault(md5, []).append(path)
         for directory, folders, names in os.walk(root):
             folders[:] = [f for f in folders if not f.startswith('.')]
             for name in names:
@@ -985,10 +999,16 @@ class Service:
                 own = name[len(ASIDE) + 17:]
                 original = temp.with_name(own) if own else None
                 path = original.relative_to(root).as_posix() if own else None
-                known = {local.get(path), remote.get(path)} if own else settled
-                if own and local.get(path) == remote.get(path):
-                    known.add(base.get(path))
-                if digests(temp)[0] not in known:
+                digest = digests(temp)[0]
+                if not own:
+                    known = {digest} if any(self.unchanged(root / p, digest) for p in settled.get(digest, ())) else ()
+                else:
+                    known = {remote.get(path)}
+                    if self.unchanged(original, local.get(path)):
+                        known.add(local.get(path))
+                        if local.get(path) == remote.get(path):
+                            known.add(base.get(path))
+                if digest not in known:
                     if path in base:
                         self.return_name(temp, original)
                     else:

@@ -2733,6 +2733,8 @@ def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSIO
         return
     try:
         installed = current_installed_version(version_file=version_file, current_system=current_system)
+        if installed is not None:
+            compare_versions(installed, 'eq', installed)  # one that makes no sense is newer than nothing
     except ValueError as error:
         print(f'Could not clear old update downloads: {error}', file=sys.stderr)
         return
