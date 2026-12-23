@@ -275,10 +275,7 @@ fn stage_media_stream(
     if !lock.metadata()?.is_file() {
         return Err("The Commonplace media staging lock is unavailable".into());
     }
-    lock.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => io::Error::other("A file is already being added"),
-        fs::TryLockError::Error(error) => error,
-    })?;
+    super::take_staging_lock(&lock, "A file is already being added")?;
 
     // O_TMPFILE leaves a linkable inode without a directory entry after an
     // interruption. Only the guarded publication can give it a durable name.
