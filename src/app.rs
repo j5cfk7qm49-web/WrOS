@@ -5352,7 +5352,8 @@ impl App {
         let root = self.project.root.clone();
         let asked = std::mem::take(&mut self.asked_about);
         // A restore from backup can put a scene back under the very name it had in the Trash.
-        // Another window can save a scene inside a folder there, too.
+        // Another window can save a scene inside a folder there, too. `identity` covers everything
+        // in a folder: which file each is and when it last changed, however deep.
         let same = |p: &Path| {
             asked
                 .get(p)

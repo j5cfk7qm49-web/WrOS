@@ -858,6 +858,27 @@ fn still_saving(_pid: u32, _file: &Path) -> bool {
     true
 }
 
+/// Put the names in `folder` on disk, and those of the folders it is in, up to the project. Syncing a
+/// file saves its words but not its name. A folder that isn't there has none to save.
+pub fn make_sure(root: &Path, folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    for folder in folder.ancestors().take_while(|f| f.starts_with(root)) {
+        match fs::File::open(folder).and_then(|f| f.sync_all()) {
+            Err(e) if absent(&e) => {}
+            // Some drives have no such thing, and nothing more can be done there.
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
+                ) => {}
+            done => done?,
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, folder);
+    Ok(())
+}
+
 /// Take in what saves cut off by a crash left hidden beside their scenes: the new text, or the
 /// version it had just replaced, which can be another program's. Each goes into its scene's
 /// history, or to the Trash if the scene is gone, and only then is the hidden file removed.
@@ -904,7 +925,13 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
                 }
                 Err(e) => Err(e.into()),
             };
-            if let Ok(kept) = kept {
+            // The copy has to be on disk, name and all, before this one goes. If that can't be made
+            // sure of, the next start tries again.
+            if let Ok(kept) = kept
+                && (!kept
+                    || (make_sure(&p.root, &crate::history::dir_for(&p.root, &scene)).is_ok()
+                        && make_sure(&p.root, &project::trash_dir(&p.root)).is_ok()))
+            {
                 let _ = fs::remove_file(&file);
                 adopted += usize::from(kept);
             }
@@ -1065,12 +1092,7 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
     // The name has to be on disk too before the recovery copy goes, and so does a new Trash's.
-    #[cfg(unix)]
-    for folder in [trash.as_path(), &root.join(".grimoire"), root] {
-        fs::File::open(folder)
-            .and_then(|folder| folder.sync_all())
-            .with_context(|| format!("making sure of {}", target.display()))?;
-    }
+    make_sure(root, &trash).with_context(|| format!("making sure of {}", target.display()))?;
     // Its scene can have been in the Trash itself, or nowhere, and nothing goes back to there.
     if !item.scene.starts_with(root.join(".grimoire")) {
         project::note_trash_origin(root, &target, &item.scene);

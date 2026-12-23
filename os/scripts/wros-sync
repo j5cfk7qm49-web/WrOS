@@ -966,15 +966,18 @@ class Service:
                     return True
             except (FileExistsError, FileNotFoundError):
                 return False
+            self.replaced = True  # until it is put back, whatever stops this
             known.clear()
             try:
                 replaced = self.unchanged(temp, expected)
             except OSError:
                 self.put_back(temp, local, fresh)
+                self.replaced = False
                 raise
             if replaced:
                 return True
             self.put_back(temp, local, fresh)
+            self.replaced = False
             return False
 
     def put_back(self, temp, local, fresh):

@@ -37,7 +37,13 @@ impl App {
                     if seen.insert(it.scene.clone()) || !changes {
                         continue;
                     }
-                    if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {
+                    if history::snapshot(&root, &it.scene, &it.text, None).is_ok()
+                        && grimoire_core::recovery::make_sure(
+                            &root,
+                            &history::dir_for(&root, &it.scene),
+                        )
+                        .is_ok()
+                    {
                         settled.push(it);
                     } else if grimoire_core::recovery::decide_later(&root, it).is_ok() {
                         left += 1;

@@ -1512,6 +1512,32 @@ class Sync(unittest.TestCase):
         self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'From the phone.')
         self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
 
+    def test_a_scene_left_with_drives_version_is_reported_even_if_nothing_else_works(self):
+        real, swaps = module.rename_with, []
+
+        def rename_with(source, target, flags):
+            if flags == module.RENAME_EXCHANGE:
+                swaps.append(target)
+                if len(swaps) == 2:
+                    raise OSError(5, 'Input/output error')
+            return real(source, target, flags)
+
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+        unchanged = self.service.unchanged
+
+        def saved_meanwhile(path, expected):
+            return unchanged(path, expected) if len(swaps) != 1 else False
+
+        with mock.patch.object(module, 'rename_with', rename_with), \
+                mock.patch.object(self.service, 'unchanged', saved_meanwhile), \
+                mock.patch.object(self.service, 'keep_beside', side_effect=OSError(28, 'No space left')):
+            result = self.sync()
+        self.assertEqual(note.read_text(), 'From the phone.')
+        self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
+
     def test_a_hidden_file_a_program_has_open_is_not_removed_under_it(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -1732,8 +1758,10 @@ class Sync(unittest.TestCase):
                 no_room = mock.patch.object(self.service, 'keep_beside', side_effect=OSError(28, 'No space left'))
                 with mock.patch.object(module, 'rename_with', swap), mock.patch.object(module.os, 'rename', move), \
                         no_room if stop == 'full' else contextlib.nullcontext(), \
-                        self.assertRaises((KeyboardInterrupt, OSError)):
-                    self.sync()
+                        contextlib.nullcontext() if stop == 'full' else self.assertRaises(KeyboardInterrupt):
+                    result = self.sync()
+                if stop == 'full':
+                    self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
                 half = note.with_name('.wros-sync-0123456789abcdef-ideas.md.0a1b2c3d.partial')
                 half.write_text('Half a downl')
                 self.sync()

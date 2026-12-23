@@ -2857,8 +2857,12 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         reject_linked_ancestors(root, source_parent, "trash")?;
     }
     // From here to the end: a restore from backup can put the same item back meanwhile, and its
-    // record must not go with this one's.
+    // record must not go with this one's. Two at once could also choose the same free name.
     let lock = TrashLock::take(&trash_dir(root));
+    anyhow::ensure!(
+        lock.may_rewrite(),
+        "something else is using the Trash · try again in a moment"
+    );
     let mut wanted = trashed_from_checked(root, trashed)?
         .unwrap_or_else(|| root.join("manuscript").join(&original_name));
     let wanted_parent = wanted.parent().context("nowhere to put it back")?;

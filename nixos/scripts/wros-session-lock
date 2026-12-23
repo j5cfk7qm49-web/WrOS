@@ -454,6 +454,7 @@ def run_lock(suspend_wait=None, until_unlock=False):
                 return 1
             if unlock is None:
                 return 0
+            # The desk (src/console_lock.rs) reads this while we wait, and asks for sleep then.
             os.write(1, COVERED)
             unlock.settimeout(None)
             return 0 if unlock.recv(1) == b'U' else 1

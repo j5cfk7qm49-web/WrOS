@@ -1071,7 +1071,13 @@ fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
     fs::read_dir(root.join("journal"))
         .into_iter()
         .flatten()
-        .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
+        // What a save that was cut off left isn't one.
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let saved = entry.path().extension()? == "update";
+            let info = entry.metadata().ok()?;
+            (saved && info.is_file()).then(|| info.modified().ok())?
+        })
         .max()
         // Checkpoints can leave no separate saves. The last one is as close as we know.
         .or_else(|| fs::metadata(root.join("CURRENT")).ok()?.modified().ok())
@@ -1221,7 +1227,15 @@ mod rc36_capture {
         let store = dir.path().join("Commonplace/store");
         let aside = store.join("journal-aside");
         std::fs::rename(&root, &aside).unwrap();
-        assert!(super::last_saved(&store).is_some());
+        let last = super::last_saved(&store);
+        assert!(last.is_some());
+        // And not from what a save that was cut off left.
+        std::fs::create_dir(&root).unwrap();
+        let torn = std::fs::File::create(root.join("00000000000000099999.new")).unwrap();
+        torn.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9999))
+            .unwrap();
+        assert_eq!(super::last_saved(&store), last);
+        std::fs::remove_dir_all(&root).unwrap();
         std::fs::rename(&aside, &root).unwrap();
         let mut brain =
             PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))

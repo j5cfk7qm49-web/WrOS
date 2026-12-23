@@ -285,9 +285,11 @@ impl ItemGraph {
     /// A placement is only shown while what it places, and the item it is under, are there.
     fn has_live_ends(&self, placement: &Placement) -> bool {
         let live = |node| {
-            self.items
-                .get(&node)
-                .is_some_and(|item| item.lifecycle == Lifecycle::Live)
+            !self.active_item_deletions.contains_key(&node)
+                && self
+                    .items
+                    .get(&node)
+                    .is_some_and(|item| item.lifecycle == Lifecycle::Live)
         };
         live(placement.child)
             && match placement.position.parent {
