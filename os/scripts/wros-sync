@@ -102,13 +102,19 @@ def rename_with(source, target, flags):
     raise OSError(error, os.strerror(error), str(target))
 
 
+# The ending rclone gives a file while it downloads it.
+PARTIAL = re.compile('[.][0-9a-z]{8}[.]partial$')
+
+
 def aside(directory, name):
     """A hidden name that still says which file it stands in for, if there is room for that and
     for the ending rclone adds while it downloads. rclone reads some look-alike characters in a
-    path as the ones they stand for, so a name with one of those is left out."""
+    path as the ones they stand for, so a name with one of those is left out. So is one that ends
+    like a half download, so that only half downloads ever do."""
     hidden = ASIDE + secrets.token_hex(8)
     long = f'{hidden}-{name}'
     plain = not any(0x2400 <= ord(c) <= 0x2426 or ord(c) in (0x201b, 0xff0e, 0xff0f) for c in name)
+    plain = plain and not PARTIAL.search(name)
     return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
 
 
@@ -263,24 +269,26 @@ class Service:
             self.rclone('lsjson', REMOTE + LIVE)  # raises Offline or an authorization error
             raise Offline('Google Drive could not be listed; nothing changed.')
         rows = json.loads(result.stdout or b'[]')
-        remote = {}
-        # The same limits as on the laptop, so nothing put on Drive can fill it.
-        sizes = [row.get('Size') for row in rows]
-        require(len(rows) <= MAX_FILES
-                and sum(size for size in sizes if isinstance(size, int) and size > 0) <= MAX_BYTES,
-                'The Drive folder is larger than the supported 5 GiB / 100,000 files; nothing changed.')
-        if recursive:
-            self.sizes = {row.get('Path', ''): size for row, size in zip(rows, sizes)
-                          if isinstance(size, int) and size > 0}
+        remote, sizes, count, total = {}, {}, 0, 0
         for row in rows:
             path = row.get('Path', '')
             require(safe_relative(path), 'Google Drive returned an unsafe file path; sync stopped.')
             if synced_name(path):
+                # The same limits as on the laptop, for the same files, so nothing put on Drive
+                # can fill it.
+                size = row.get('Size')
+                size = size if isinstance(size, int) and size > 0 else 0
+                count, total = count + 1, total + size
+                require(count <= MAX_FILES and total <= MAX_BYTES,
+                        'The Drive folder is larger than the supported 5 GiB / 100,000 files; nothing changed.')
+                sizes[path] = size
                 # Drive permits multiple files with the same name. rclone's
                 # path cannot identify which one a later copy would use.
                 # A name this laptop can't keep is there, and is skipped like one without a checksum.
                 remote[path] = (None if path in remote or not usable_name(path) else
                                 (row.get('Hashes') or {}).get('md5') or (row.get('Hashes') or {}).get('MD5'))
+        if recursive:
+            self.sizes = sizes
         return remote
 
     def remote_unchanged(self, folder, relative, expected, *, fresh=False):
@@ -537,7 +545,7 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
-            if self.rescue_aside(root, {*local.values(), *remote.values(), *base.values()}, base):
+            if self.rescue_aside(root, local, remote, base):
                 local = scan_local(root)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
@@ -659,7 +667,7 @@ class Service:
         if kept:
             summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
-            summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name this laptop can't use."
+            summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name that's used twice or this laptop can't use."
         changed = len(summary['skipped']) - len(unverifiable)
         if changed:
             summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
@@ -755,24 +763,31 @@ class Service:
         except FileNotFoundError:
             pass
 
-    def rescue_aside(self, root, known, agreed):
-        """Give back what an interrupted run left under a hidden name. A version that is on Drive,
-        in the project or in the last agreement isn't needed. Anything else is a save. It gets its
-        own name back if that is free and one of the `agreed` files. True if any came back."""
+    def rescue_aside(self, root, local, remote, base):
+        """Give back what an interrupted run left under a hidden name. What the same file holds here
+        or on Drive, or held when they last agreed, is the version that run was replacing. Another
+        file that once held the same words proves nothing: they may be gone from it. Anything else
+        is a save. It gets its own name back if that is free and was synced. True if any came back."""
         rescued = False
+        settled = {md5 for path, md5 in local.items() if remote.get(path) == md5}
         for directory, folders, names in os.walk(root):
             folders[:] = [f for f in folders if not f.startswith('.')]
             for name in names:
-                if not re.match(re.escape(ASIDE) + '[0-9a-f]{16}(-|$)', name):
+                if not re.match(re.escape(ASIDE) + '[0-9a-f]{16}(-|$|[.][0-9a-z]{8}[.]partial$)', name):
                     continue
                 temp = Path(directory) / name
                 if not stat.S_ISREG(temp.lstat().st_mode):
                     continue
                 # rclone's own half of a download is never a save.
-                partial = re.search(r'[.][0-9a-z]{8}[.]partial$', name)
-                if not partial and digests(temp)[0] not in known:
-                    original = temp.with_name(name[len(ASIDE) + 17:] or 'Recovered from an interrupted sync.md')
-                    if original.relative_to(root).as_posix() in agreed:
+                if PARTIAL.search(name):
+                    temp.unlink(missing_ok=True)
+                    continue
+                own = name[len(ASIDE) + 17:]
+                original = temp.with_name(own or 'Recovered from an interrupted sync.md')
+                path = original.relative_to(root).as_posix()
+                known = {side.get(path) for side in (local, remote, base)} if own else settled
+                if digests(temp)[0] not in known:
+                    if path in base:
                         self.return_name(temp, original)
                     else:
                         self.keep_beside(temp, original)

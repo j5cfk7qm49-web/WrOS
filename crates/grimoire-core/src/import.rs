@@ -125,12 +125,19 @@ fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
     from.take(MAX_DRAFT_BYTES + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
+    within_limit(&mut 0, bytes.len(), path)?;
+    Ok(bytes)
+}
+
+/// Add to a running total of the draft's text, or an error once there is too much.
+fn within_limit(total: &mut u64, bytes: usize, path: &Path) -> Result<()> {
+    *total += bytes as u64;
     ensure!(
-        bytes.len() as u64 <= MAX_DRAFT_BYTES,
+        *total <= MAX_DRAFT_BYTES,
         "{} has more than 64 MB of text, too much to bring in as one draft",
         path.display()
     );
-    Ok(bytes)
+    Ok(())
 }
 
 /// Read the draft at `path`.
@@ -979,18 +986,8 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
     };
     let doc = parse_word(&xml, "reading the Word file")?;
     let mut out = Vec::new();
-    // A text box is read with the paragraph around it, and a footnote with each scene that has
-    // it, so the draft can grow past the file it came from.
-    let mut total = 0;
-    let mut grow = |bytes: usize| {
-        total += bytes as u64;
-        ensure!(
-            total <= MAX_DRAFT_BYTES,
-            "{} has more than 64 MB of text, too much to bring in as one draft",
-            path.display()
-        );
-        Ok(())
-    };
+    // A text box is read with the paragraph around it, so the text can grow past the file.
+    let mut stored = 0;
     for p in doc.descendants().filter(|n| n.has_tag_name((W, "p"))) {
         let style = p
             .children()
@@ -1005,7 +1002,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
-        grow(text.len())?;
+        within_limit(&mut stored, text.len(), path)?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
@@ -1048,7 +1045,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
             let mut paragraphs = Vec::new();
             for p in note.descendants().filter(|n| n.has_tag_name((W, "p"))) {
                 let (text, nested) = docx_paragraph(p, &styles, false)?;
-                grow(text.len())?;
+                within_limit(&mut stored, text.len(), path)?;
                 ensure!(
                     nested.is_empty(),
                     "a Word footnote contains another footnote reference"
@@ -1062,14 +1059,22 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                 "duplicate Word footnote {id}"
             );
         }
+        // A scene gets each of its footnotes once, so one long note can be written many times.
+        let (mut written, mut in_scene) = (0, BTreeSet::new());
         for block in &out {
-            if let Block::Footnoted(_, ids) = block {
-                for id in ids {
-                    let note = footnotes
-                        .get(id)
-                        .with_context(|| format!("Word footnote {id} is missing"))?;
-                    grow(note.len())?;
+            match block {
+                Block::Break | Block::Heading(..) => in_scene.clear(),
+                Block::Footnoted(_, ids) => {
+                    for id in ids {
+                        let note = footnotes
+                            .get(id)
+                            .with_context(|| format!("Word footnote {id} is missing"))?;
+                        if in_scene.insert(id) {
+                            within_limit(&mut written, note.len(), path)?;
+                        }
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -1339,12 +1344,14 @@ mod tests {
         let deep = "<w:p>".repeat(50_000) + &"</w:p>".repeat(50_000);
         assert!(word(&deep, "").unwrap_err().contains("nested"));
 
-        // One long footnote, used in every scene.
+        // One long footnote is written once for a scene, however often the scene has it, and
+        // again for every other scene.
         let note = "word ".repeat(20_000);
-        let uses =
-            r#"<w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#.repeat(1_000);
+        let used = r#"<w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let uses = (used.to_owned() + &para("***")).repeat(1_000);
         let notes = format!(r#"<w:footnote w:id="7">{}</w:footnote>"#, para(&note));
         assert!(word(&uses, &notes).unwrap_err().contains("64 MB"));
+        assert_eq!(word(&used.repeat(1_000), &notes), Ok(()));
 
         // Thousands of tiny scenes, each one a file.
         let text = dir.join("scenes.txt");

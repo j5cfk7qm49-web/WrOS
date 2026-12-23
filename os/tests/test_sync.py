@@ -931,6 +931,11 @@ class Sync(unittest.TestCase):
         with mock.patch.object(self.service, 'rclone', return_value=mock.Mock(returncode=0, stdout=rows)), \
                 self.assertRaisesRegex(ValueError, '5 GiB'):
             self.service.scan_remote('My Book')
+        # What sync leaves on Drive for itself doesn't count, just as it doesn't on the laptop.
+        rows = json.dumps([{'Path': 'huge.bin', 'Size': module.MAX_BYTES, 'Hashes': {'md5': 'a' * 32}},
+                           {'Path': '.wros-sync.json', 'Size': 80, 'Hashes': {'md5': 'b' * 32}}])
+        with mock.patch.object(self.service, 'rclone', return_value=mock.Mock(returncode=0, stdout=rows)):
+            self.assertEqual(list(self.service.scan_remote('My Book')), ['huge.bin'])
         full = mock.Mock(free=module.FREE_AFTER)
         with mock.patch.object(module.shutil, 'disk_usage', return_value=full), \
                 self.assertRaisesRegex(ValueError, 'free space'):
@@ -1086,6 +1091,27 @@ class Sync(unittest.TestCase):
                 self.assertEqual(list(note.parent.glob('.wros-sync-*')), [])
                 for extra in note.parent.glob('ideas (from*'):
                     extra.unlink()
+
+    def test_only_what_is_sure_to_be_kept_is_cleared_after_a_stopped_sync(self):
+        self.service.enable(str(self.book))
+        notes, other = self.book / 'notes', self.book / 'notes/other.md'
+        other.write_text('Typed twice.')
+        self.sync()
+        # Those words are gone from the other note now, here and on Drive, but not from its record.
+        other.write_text('Rewritten here.')
+        (self.remote / 'notes/other.md').write_text('Rewritten on the phone.')
+        (notes / '.wros-sync-0123456789abcdef-ideas.md').write_text('Typed twice.')
+        # A name of the writer's own that ends like a half download, and a real half download.
+        odd = module.aside(notes, 'draft.0a1b2c3d.partial')
+        odd.write_text('A whole draft.')
+        long = notes / '.wros-sync-0123456789abcdef.0a1b2c3d.partial'
+        long.write_text('Half a downl')
+        self.sync()
+        texts = [p.read_text() for p in notes.iterdir()]
+        self.assertIn('Typed twice.', texts)
+        self.assertIn('A whole draft.', texts)
+        self.assertNotIn('Half a downl', texts)
+        self.assertEqual(list(notes.glob('.wros-sync-*')), [])
 
     def test_a_save_is_kept_beside_on_a_drive_without_hard_links(self):
         self.service.enable(str(self.book))
