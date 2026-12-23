@@ -681,7 +681,10 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .iter()
             .find(|n| n.kind == Kind::Scene && n.path == scene)
         else {
-            if matches!(scene.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            // One that belongs to no scene is offered whatever is at the path it was given.
+            if scene.starts_with(p.root.join(NO_SCENE))
+                || matches!(scene.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
                 out.push(Pending {
                     set_aside,
                     ..orphan(scene, file, text, when)
@@ -1087,6 +1090,10 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].text, "Dust's.");
         assert_eq!(found[0].title, "Dust");
+        // Even in a project that came with a file there.
+        fs::create_dir_all(d.join(NO_SCENE)).unwrap();
+        fs::write(d.join(NO_SCENE).join("02-Dust.md"), "Planted.").unwrap();
+        assert_eq!(pending(&Project::load(&d).unwrap()), found);
         assert_eq!(found[0].scene, d.join(NO_SCENE).join("02-Dust.md"));
         // Once the Trash can take them, they go there, and come back from it to the manuscript.
         fs::remove_file(project::trash_dir(&d)).unwrap();
