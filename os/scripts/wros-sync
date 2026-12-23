@@ -280,17 +280,21 @@ def plan(base, local, remote, first):
     return actions
 
 
-def mergeable(entry, base):
+def mergeable(root, entry, base):
     """The app settles the conflicts it is given, so one waits until the base knows the Drive version
     that was kept. Settled before that, it would come back. Until then the base still has what both
     sides last agreed on, or nothing."""
     known = base.get(entry['path'])
-    if not entry.get('merge_base'):
-        return known is not None
     try:
-        return digests(entry['merge_base'])[0] != known
+        if entry.get('merge_base'):
+            return digests(entry['merge_base'])[0] != known
     except OSError:
-        return known is not None
+        pass
+    # Nothing to tell that by, and nothing to merge with either, so it only has to be the version kept.
+    try:
+        return digests(root / entry['parked'])[0] == known
+    except OSError:
+        return False
 
 
 class Offline(Exception):
@@ -634,7 +638,7 @@ class Service:
                 continue
             pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
-                   'deletes': 0, 'pending': [e for e in pending if mergeable(e, base)], 'changed': [], 'message': ''}
+                   'deletes': 0, 'pending': [e for e in pending if mergeable(root, e, base)], 'changed': [], 'message': ''}
         try:
             progress('Comparing with Google Drive')
             owner = self.marker(folder)
@@ -667,7 +671,7 @@ class Service:
                     protected |= {path: [None, remote[path]] for path in held_back}
                     record('restored.json', protected)
                 record('base.json', base)
-                summary['pending'] = [e for e in pending if mergeable(e, base)]
+                summary['pending'] = [e for e in pending if mergeable(root, e, base)]
                 if held_back:
                     for path in held_back:
                         protected.pop(path, None)
@@ -686,7 +690,9 @@ class Service:
                             continue
                         if local[path] != remote[path]:
                             action = 'history'
-                    elif path not in base and action == 'park':
+                    elif action == 'park' and path not in base and (not base or path in protected):
+                        # From before the first sync ended. Made on both sides since then, it is a
+                        # conflict like any other.
                         action = 'history'
                 if action == 'park' and not room_for_copy(path):
                     # Shortened, the copy's name would seem to be some other scene's.
@@ -1033,14 +1039,14 @@ class Service:
                 if not own:
                     known = {digest} if any(self.unchanged(root / p, digest) for p in settled.get(digest, ())) else ()
                 else:
-                    known = {remote.get(path)}
+                    known = set()
                     if self.unchanged(original, local.get(path)):
                         known.add(local.get(path))
                         if local.get(path) == remote.get(path):
                             known.add(base.get(path))
-                    if (digest == remote.get(path) and digest != local.get(path)
-                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') != digest):
-                        known.discard(digest)
+                    if (digest not in known and digest == remote.get(path)
+                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest):
+                        known.add(digest)
                 if digest not in known:
                     if path in base:
                         self.return_name(temp, original)

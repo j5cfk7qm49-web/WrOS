@@ -882,6 +882,28 @@ mod tests {
     }
 
     #[test]
+    fn versions_from_drive_and_from_a_backup_are_listed() {
+        // As wros-sync and wros-backup name them.
+        let d = root("helpers");
+        let scene = d.join("manuscript/01-sc\u{e8}ne.md");
+        let kept = d.join(".grimoire/history/manuscript/01-sc\u{e8}ne");
+        fs::create_dir_all(&kept).unwrap();
+        let sha = "a".repeat(64);
+        for (name, text) in [
+            (format!("2026-10-01_080000-from-drive-{sha}.md"), "Drive's"),
+            (
+                format!("2026-10-02_080000-from-backup-{sha}.md"),
+                "The backup's",
+            ),
+        ] {
+            fs::write(kept.join(name), text).unwrap();
+        }
+        let texts: Vec<_> = versions(&d, &scene).into_iter().map(|v| v.text).collect();
+        assert_eq!(texts, ["The backup's", "Drive's"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn history_follows_a_renamed_scene() {
         let d = root("follow");
         let from = d.join("manuscript/01-Gravel.md");

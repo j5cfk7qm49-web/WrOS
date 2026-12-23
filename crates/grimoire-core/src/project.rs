@@ -2792,7 +2792,7 @@ fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> 
         .find_map(|l| l.split_once('\t').filter(|(went, _)| *went == name))
     else {
         anyhow::ensure!(
-            origins.complete,
+            origins.complete && origins.whole,
             "the Trash can't be read just now, so where {name} came from isn't known"
         );
         return Ok(None);

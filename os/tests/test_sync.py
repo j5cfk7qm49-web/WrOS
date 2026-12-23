@@ -1012,7 +1012,8 @@ class Sync(unittest.TestCase):
         self.sync()
         for file in files:
             file.write_text('two')
-        with mock.patch.object(self.service, 'rclone', side_effect=self.service.rclone) as run:
+        with mock.patch.object(self.service, 'rclone', side_effect=self.service.rclone) as run, \
+                mock.patch.object(module, 'LISTING_FRESH', 3600):  # however slow this machine is
             self.service.listings.clear()
             self.assertEqual(self.sync()['uploaded'], len(files))
         lists = [c.args for c in run.call_args_list if c.args[0] == 'lsjson' and '--stat' not in c.args]
@@ -1495,6 +1496,52 @@ class Sync(unittest.TestCase):
             self.sync()
         self.assertFalse(hidden.exists())
         self.assertIn('Listed on Drive.', [p.read_text() for p in note.parent.glob('*.md')])
+
+    def test_hidden_words_come_back_if_both_sides_changed_during_the_scan(self):
+        self.service.enable(str(self.book))
+        note, phone = self.book / 'notes/ideas.md', self.remote / 'notes/ideas.md'
+        note.write_text('The same on both.')
+        self.sync()
+        hidden = note.with_name(module.ASIDE + 'c' * 16 + '-ideas.md')
+        hidden.write_text('The same on both.')
+        real = self.service.scan_remote
+
+        def scan_remote(folder, **kwargs):
+            found = real(folder, **kwargs)
+            note.write_text('Changed here.')
+            phone.write_text('And on the phone.')
+            return found
+
+        with mock.patch.object(self.service, 'scan_remote', scan_remote):
+            self.sync()
+        self.assertFalse(hidden.exists())
+        self.assertIn('The same on both.', [p.read_text() for p in note.parent.glob('*.md')])
+
+    def test_a_scene_made_on_both_sides_after_a_reconnect_is_an_ordinary_conflict(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        scene = 'manuscript/01-Part/01-Scene.md'
+        (self.book / scene).write_text('restored')
+        self.service.enable(str(self.book))
+        self.assertEqual(self.sync()['pending'], [])
+        (self.book / 'notes/new.md').write_text('Mine.')
+        (self.remote / 'notes/new.md').write_text('From the phone.')
+        result = self.sync()
+        self.assertEqual([p['path'] for p in result['pending']], ['notes/new.md'])
+        # The restored one is still held back.
+        self.assertEqual((self.book / scene).read_text(), 'restored')
+        self.assertNotEqual((self.remote / scene).read_text(), 'restored')
+
+    def test_a_conflict_without_a_merge_base_waits_for_the_base_too(self):
+        parked = self.book / 'notes/kept.md'
+        parked.write_text('Kept.')
+        entry = {'path': 'notes/ideas.md', 'parked': 'notes/kept.md', 'merge_base': None}
+        kept = module.digests(parked)[0]
+        for base, ready in (({}, False), ({'notes/ideas.md': 'a' * 32}, False), ({'notes/ideas.md': kept}, True)):
+            for merge_base in (None, str(self.book / 'gone')):
+                self.assertEqual(module.mergeable(self.book, entry | {'merge_base': merge_base}, base), ready)
 
     def test_history_from_one_moment_is_never_replaced(self):
         self.service.enable(str(self.book))

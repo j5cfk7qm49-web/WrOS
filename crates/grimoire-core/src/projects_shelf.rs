@@ -4,7 +4,7 @@
 use chrono::NaiveDateTime;
 use std::collections::VecDeque;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct ShelfBook {
@@ -32,6 +32,12 @@ pub fn check_project_destination(root: &Path) -> anyhow::Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         };
+        // Making the missing folders would follow this out of them again, to a place not checked.
+        let missing = absolute.strip_prefix(candidate)?;
+        anyhow::ensure!(
+            !missing.components().any(|c| c == Component::ParentDir),
+            "Choose a folder without “..” in its path"
+        );
         for parent in existing
             .ancestors()
             .skip(usize::from(candidate == absolute))
@@ -268,6 +274,22 @@ mod tests {
             assert!(shape.scaffold(&root.join("inner"), None).is_err());
             assert!(!root.join("inner").exists(), "nothing is left behind");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_way_out_of_a_missing_folder_does_not_hide_a_project() {
+        let top = scratch("way-out");
+        let existing = book(&top, "Existing");
+        assert!(check_project_destination(&existing.join("Child")).is_err());
+        assert!(check_project_destination(&top.join("missing/../Existing/Child")).is_err());
+        assert!(check_project_destination(&top.join("missing/New")).is_ok());
+        // Out of a folder that is there is fine, and so is one that only looks like it.
+        fs::create_dir(top.join("there")).unwrap();
+        assert!(check_project_destination(&top.join("there/../New")).is_ok());
+        assert!(check_project_destination(&top.join("there/../Existing/Child")).is_err());
+        assert!(check_project_destination(&top.join("missing/..New")).is_ok());
+        fs::remove_dir_all(top).unwrap();
     }
 
     #[test]

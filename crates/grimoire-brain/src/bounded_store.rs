@@ -1067,8 +1067,10 @@ impl PagedBrain {
 
 /// When a note was last saved in this library, from the dates of its saves.
 fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
+    // Without its folder there are no separate saves either.
     fs::read_dir(root.join("journal"))
-        .ok()?
+        .into_iter()
+        .flatten()
         .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
         .max()
         // Checkpoints can leave no separate saves. The last one is as close as we know.
@@ -1213,7 +1215,14 @@ mod rc36_capture {
         // One edit can save more than one record, so allow a cycle's overshoot.
         assert!(most <= 4 * EVERY, "{most} journal files");
         assert!(files() < 60);
+        brain.checkpoint().unwrap();
         drop(brain);
+        // The last save is known from the checkpoint alone too.
+        let store = dir.path().join("Commonplace/store");
+        let aside = store.join("journal-aside");
+        std::fs::rename(&root, &aside).unwrap();
+        assert!(super::last_saved(&store).is_some());
+        std::fs::rename(&aside, &root).unwrap();
         let mut brain =
             PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
                 .unwrap();

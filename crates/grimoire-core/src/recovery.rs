@@ -1061,6 +1061,13 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         let _ = fs::remove_file(&target);
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
+    // The name has to be on disk too before the recovery copy goes, and so does a new Trash's.
+    #[cfg(unix)]
+    for folder in [trash.as_path(), &root.join(".grimoire"), root] {
+        fs::File::open(folder)
+            .and_then(|folder| folder.sync_all())
+            .with_context(|| format!("making sure of {}", target.display()))?;
+    }
     // Its scene can have been in the Trash itself, or nowhere, and nothing goes back to there.
     if !item.scene.starts_with(root.join(".grimoire")) {
         project::note_trash_origin(root, &target, &item.scene);

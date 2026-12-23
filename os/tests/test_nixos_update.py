@@ -2109,6 +2109,40 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.assertEqual(pending.exists(), left)
             self.assertEqual(len(calls), 3)
 
+    def test_a_full_disk_does_not_stop_the_cleanup_that_makes_room(self):
+        for lasting in (False, True):
+            with self.subTest(lasting=lasting), tempfile.TemporaryDirectory() as tmp:
+                args, store, tops = self._rc36_generations(Path(tmp))
+                pending, calls, write = store.dir / 'firmware-prune.json', [], self.engine.json_write
+
+                def run(cmd):
+                    calls.append(cmd[0].rsplit('/', 1)[-1])
+                    return subprocess.CompletedProcess(cmd, int('prune' in cmd), '', '')
+
+                def full(path, value, *rest):
+                    if path == pending and (lasting or 'nix-collect-garbage' not in calls):
+                        raise OSError(28, 'No space left on device')
+                    return write(path, value, *rest)
+
+                def ready():
+                    return self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'], runner=run)
+
+                with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]), \
+                        mock.patch.object(self.engine, 'json_write', full), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(ready()['status'], 'ready')
+                self.assertIn('nix-collect-garbage', calls)
+                self.assertEqual(pending.exists(), not lasting)
+
+                # A public status left from before is put right when the app asks again.
+                status = json.loads(store.status_path.read_text())
+                self.assertFalse(status['probation'])
+                store.status_path.write_text(json.dumps(status | {'probation': True}))
+                self.assertEqual(ready()['status'], 'none')
+                self.assertFalse(json.loads(store.status_path.read_text())['probation'])
+
     def test_interrupted_boot_switch_keeps_probation(self):
         for stop in ('keep_installed', 'start_probation', 'old', 'mismatch', 'ready'):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
@@ -3094,6 +3128,12 @@ class StickFirmwareMountlessTests(unittest.TestCase):
             stale = cache / 'wros-stick-abcdefgh'
             stale.mkdir()
             (stale / 'nix-store.squashfs').write_bytes(b'partial')
+            package = stale / 'package/lib'
+            package.mkdir(parents=True)
+            (package / 'example.bin').write_bytes(b'firmware')
+            (package / 'elsewhere').symlink_to(REPO)
+            for folder in (package, package.parent, stale):
+                folder.chmod(0o555)
             link = cache / 'wros-stick-ijklmnop'
             link.symlink_to(stale)
             seen = []

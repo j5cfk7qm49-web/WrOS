@@ -1886,12 +1886,23 @@ def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=
         if deleted.returncode == 0:
             generations, number = system_generations(profile)
             top = current_toplevel(current_system)
-            if top and generations.get(number) == top:
-                json_write(pending, {'generation': number, 'toplevel': top})
+            record = {'generation': number, 'toplevel': top}
+            noted = not top or generations.get(number) != top
+            if not noted:
+                # A full disk must not stop the cleanup that makes room on it.
+                with suppress(OSError):
+                    json_write(pending, record)
+                    noted = True
             if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
-                pending.unlink(missing_ok=True)
-                fsync_dir(store.dir)
-        run(['nix-collect-garbage'])
+                noted = True
+                with suppress(OSError):
+                    pending.unlink(missing_ok=True)
+                    fsync_dir(store.dir)
+            run(['nix-collect-garbage'])
+            if not noted:
+                json_write(pending, record)
+        else:
+            run(['nix-collect-garbage'])
 
 
 def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
@@ -1908,6 +1919,12 @@ def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VER
         except (OSError, ValueError, subprocess.SubprocessError, StateBusy) as error:
             # A failed firmware prune must not change the healthy boot result.
             print(f'Could not remove old versions; the next start tries again: {error}', file=sys.stderr)
+        if res['status'] == 'none':
+            # The app only asks while the public status says a version is still proving itself. That
+            # can be left from a time when the status couldn't be written.
+            store = Store(state_dir)
+            with suppress(OSError, StateBusy), store.exclusive():
+                store.publish(Path(trigger_path))
         if res['status'] == 'ready':
             clear_or_report(cache=download_cache, version_file=version_file, current_system=current_system)
     return res

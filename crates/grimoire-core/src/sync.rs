@@ -44,7 +44,7 @@ impl Fingerprint {
     /// which is itself meaningful: a scene that has never been written. Bytes,
     /// not text, so a file that isn't UTF-8 still has a fingerprint.
     pub fn read(path: &Path) -> Option<Fingerprint> {
-        fs::read(path).ok().map(|b| Fingerprint::of_bytes(&b))
+        read_ordinary(path).ok().map(|b| Fingerprint::of_bytes(&b))
     }
 }
 
@@ -1320,6 +1320,7 @@ mod tests {
         );
         assert!(f.symlink_metadata().unwrap().file_type().is_fifo());
         assert!(matches!(probe(&f), Probe::Unreadable(_)));
+        assert_eq!(Fingerprint::read(&f), None);
         let kept = fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().path())
