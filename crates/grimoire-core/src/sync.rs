@@ -1004,14 +1004,31 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Whether the drive the tests run on can swap two files.
+    /// Whether the drive the tests run on can swap two files. Asked of the system directly, so a
+    /// fault in `exchange` fails the tests that need it and doesn't skip them.
     #[cfg(target_os = "linux")]
     fn can_swap() -> bool {
         let d = tempfile::tempdir().unwrap();
         let (a, b) = (d.path().join("a"), d.path().join("b"));
         fs::write(&a, "a").unwrap();
         fs::write(&b, "b").unwrap();
-        exchange(&a, &b).is_ok()
+        let name = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        let (a, b) = (name(&a), name(&b));
+        // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            assert!(unsupported(&e), "{e}");
+        }
+        rc == 0
     }
 
     /// What `scene.md` and its folder hold after another program acts between check and save.
