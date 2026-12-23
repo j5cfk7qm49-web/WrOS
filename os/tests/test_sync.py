@@ -976,11 +976,25 @@ class Sync(unittest.TestCase):
                 self.assertEqual(list(note.parent.glob('*partial*')), [])
                 texts = [p.read_text() for p in note.parent.glob('*.md')]
                 self.assertIn(typed, texts)
+                if stop == 'delete':
+                    self.assertEqual(note.read_text(), typed)  # back under its own name
+                    self.assertEqual(phone.read_text(), typed)
                 if stop == 'full':
                     self.assertIn('Typed again.\n', texts)
                 self.assertEqual(list(note.parent.glob('.wros-sync-*')), [])
                 for extra in note.parent.glob('ideas (from*'):
                     extra.unlink()
+
+    def test_a_save_is_kept_beside_on_a_drive_without_hard_links(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        left = self.book / 'notes/.wros-sync-0123456789abcdef-ideas.md'
+        left.write_text('Typed before the power went.')
+        with mock.patch.object(module.os, 'link', side_effect=PermissionError(1, 'Operation not permitted')):
+            self.assertEqual(self.sync()['status'], 'synced')
+        kept = [p.read_text() for p in left.parent.glob('ideas (from WrOS*')]
+        self.assertEqual(kept, ['Typed before the power went.'])
+        self.assertFalse(left.exists())
 
     def test_a_newer_save_is_kept_when_it_cannot_be_swapped_back(self):
         for missing in (False, True):

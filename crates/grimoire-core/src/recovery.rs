@@ -338,7 +338,7 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
         })();
         match kept {
             Ok(()) => {
-                return try_remove_safe_recovery_file(root, &item.file)
+                return settle(root, item)
                     .with_context(|| format!("setting aside {}", item.file.display()));
             }
             Err(e) => {
@@ -354,7 +354,11 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
 }
 
 /// These words are safe somewhere else now, so the recovery copy can go.
+/// A copy kept since then under the same name holds other words, and stays to be offered itself.
 pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
+    if read_safe_recovery_file(root, &item.file).is_some_and(|(text, _)| text != item.text) {
+        return Ok(());
+    }
     match try_remove_safe_recovery_file(root, &item.file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -592,6 +596,22 @@ mod tests {
             settle(&d, item).unwrap();
         }
         assert!(pending(&p).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn words_kept_after_the_list_was_made_are_not_cleared_with_it() {
+        let d = book("later-newer");
+        let p = Project::load(&d).unwrap();
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        keep(&d, &scene, "Listed.").unwrap();
+        let listed = pending(&p);
+        keep(&d, &scene, "Kept since.").unwrap();
+        settle(&d, &listed[0]).unwrap();
+        decide_later(&d, &listed[0]).unwrap();
+        let mut texts: Vec<_> = pending(&p).into_iter().map(|i| i.text).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, ["Kept since.", "Listed."]);
         let _ = fs::remove_dir_all(&d);
     }
 

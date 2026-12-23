@@ -505,7 +505,8 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
-            self.rescue_aside(root, {*local.values(), *remote.values(), *base.values()})
+            if self.rescue_aside(root, {*local.values(), *remote.values(), *base.values()}, base):
+                local = scan_local(root)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
             # A path leaves this record before its base moves on, so the kept version is its base.
@@ -684,7 +685,6 @@ class Service:
             discard = False
         if not discard:
             self.keep_beside(temp, local)
-            temp.unlink()  # it has a name of its own now
 
     def discard(self, temp, known):
         """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
@@ -695,9 +695,11 @@ class Service:
         except FileNotFoundError:
             pass
 
-    def rescue_aside(self, root, known):
+    def rescue_aside(self, root, known, agreed):
         """Give back what an interrupted run left under a hidden name. A version that is on Drive,
-        in the project or in the last agreement isn't needed. Anything else is a save."""
+        in the project or in the last agreement isn't needed. Anything else is a save. It gets its
+        own name back if that is free and one of the `agreed` files. True if any came back."""
+        rescued = False
         for directory, folders, names in os.walk(root):
             folders[:] = [f for f in folders if not f.startswith('.')]
             for name in names:
@@ -709,17 +711,26 @@ class Service:
                 # rclone's own half of a download is never a save.
                 partial = re.search(r'[.][0-9a-z]{8}[.]partial$', name)
                 if not partial and digests(temp)[0] not in known:
-                    original = name[len(ASIDE) + 17:] or 'Recovered from an interrupted sync.md'
-                    self.keep_beside(temp, temp.with_name(original))
-                temp.unlink()
+                    original = temp.with_name(name[len(ASIDE) + 17:] or 'Recovered from an interrupted sync.md')
+                    if original.relative_to(root).as_posix() in agreed:
+                        self.return_name(temp, original)
+                    else:
+                        self.keep_beside(temp, original)
+                    rescued = True
+                temp.unlink(missing_ok=True)
+        return rescued
 
     def keep_beside(self, temp, local):
+        """Move `temp` to a new visible name next to `local`."""
         stamp = datetime.now()
         for n in range(1, 1000):
             count = '' if n == 1 else f' {n}'
             kept = local.with_name(f'{local.stem} (from WrOS, {stamp:%Y-%m-%d %H-%M}){count}{local.suffix}')
             try:
-                os.link(temp, kept)
+                # A USB stick has no hard links, but it can rename without replacing.
+                if not rename_with(temp, kept, RENAME_NOREPLACE):
+                    os.link(temp, kept)
+                    temp.unlink()
                 return
             except FileExistsError:
                 continue
