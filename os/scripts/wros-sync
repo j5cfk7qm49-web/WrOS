@@ -456,10 +456,6 @@ class Service:
                     and all(isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
                     for path, pair in protected.items()), 'Invalid restored scene record.')
         base = read_json(home / 'base.json', {})
-        # Power can go between saving a kept Drive version and noting it in the base. Without the
-        # note, the writer's next edit would look like a second conflict and never upload.
-        for path, pair in protected.items():
-            base.setdefault(path, pair[1])
         require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
                     for k, v in base.items()), 'Sync stopped: invalid base.json.')
         pending = []
@@ -481,6 +477,12 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
+            # Power can go between saving a kept Drive version and noting it in the base. Without
+            # the note, the writer's next edit would look like a second conflict and never upload.
+            # A base that is newer still matches Drive, so it is left alone.
+            for path, (_, kept) in protected.items():
+                if path not in base or remote.get(path) == kept:
+                    base[path] = kept
             paused = {p['path'] for p in pending}
             # A restored scene and a newer Drive scene can intentionally differ.
             # Keep both until the writer actually edits the recovered draft.
@@ -514,6 +516,9 @@ class Service:
                 elif action in ('download', 'park', 'history'):
                     projected[path] = remote[path]
             state_bytes('base.json', projected)
+            # Before any version is copied into History, so a record that can't grow leaves nothing.
+            state_bytes('restored.json', protected | {
+                path: [local[path], remote[path]] for path, action in work if action == 'history'})
             if owner is None:
                 self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()

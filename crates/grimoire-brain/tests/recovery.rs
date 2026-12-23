@@ -261,24 +261,35 @@ fn a_stopped_first_checkpoint_replays<S: Replica>() {
             drop(disk);
             assert!(Journal::<S>::open(folder.path(), 2).is_ok());
 
-            // An edit the checkpoint holds and the journal has lost is never passed over.
             let folder = first_checkpoint_stopped::<S>(waiting, stop);
-            let parked = folder
-                .path()
-                .join("checkpoint-00000000000000000001.pending");
-            if waiting && !parked.is_file() {
-                // Automerge, which only the benchmarks use, drops a waiting edit from its
-                // checkpoint, so there is nothing to compare the journal with.
-                continue;
+            let root = folder.path();
+            let parked = root.join("checkpoint-00000000000000000001.pending");
+            fs::remove_file(root.join("journal/00000000000000000002.update")).unwrap();
+            if !waiting {
+                // An edit the checkpoint holds and the journal has lost is never passed over.
+                assert!(Journal::<S>::open(root, 2).is_err());
+                assert!(
+                    root.join("checkpoint-00000000000000000001.snapshot")
+                        .is_file()
+                );
+            } else if parked.is_file() {
+                // A waiting one goes back into the journal, and stays there. A try at that which
+                // was cut short doesn't get in the way.
+                fs::write(root.join("journal/00000000000000000002.new"), b"half").unwrap();
+                for _ in 0..2 {
+                    let disk = Journal::<S>::open(root, 2).unwrap();
+                    assert!(disk.has_pending().unwrap());
+                }
             }
-            fs::remove_file(folder.path().join("journal/00000000000000000002.update")).unwrap();
-            assert!(Journal::<S>::open(folder.path(), 2).is_err());
-            assert!(
-                folder
-                    .path()
-                    .join("checkpoint-00000000000000000001.snapshot")
-                    .is_file()
-            );
+
+            // Power can also go between the checkpoint's own two files.
+            if waiting {
+                let folder = first_checkpoint_stopped::<S>(waiting, &missing);
+                let root = folder.path();
+                let _ = fs::remove_file(root.join("checkpoint-00000000000000000001.pending"));
+                let disk = Journal::<S>::open(root, 2).unwrap();
+                assert!(disk.has_pending().unwrap());
+            }
         }
     }
 }

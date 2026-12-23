@@ -195,10 +195,30 @@ impl<S: Replica> Journal<S> {
         // If it does, a saved edit has gone missing and the files stay as they are.
         if let Some(checkpoint) = first.and_then(|first| first.compare) {
             let known = store.known_edits();
-            let waiting = S::restore(device, &checkpoint)?.has_pending()?;
+            let waiting = store.checkpoint()?.pending;
             store.import(&checkpoint.snapshot)?;
-            if store.known_edits() != known || store.has_pending()? != waiting {
+            if let Some(pending) = &checkpoint.pending {
+                store.import(pending)?;
+            }
+            if store.known_edits() != known {
                 return Err(StorageError::InvalidManifest);
+            }
+            // Edits still waiting for another one can't be compared like that. If the checkpoint
+            // may hold one the journal lacks, save them to the journal before it is set aside.
+            // Replaying an edit twice changes nothing.
+            if let Some(pending) = checkpoint.pending
+                && store.checkpoint()?.pending != waiting
+            {
+                let number = next_number(journal_tail)?;
+                let update = journal.join(format!("{number:020}.update"));
+                // Power may have gone during an earlier try at this.
+                let partial = update.with_extension("new");
+                if partial.is_file() {
+                    quarantine(root, &partial, &mut recovery)?;
+                }
+                write_checked(&update, &pending)?;
+                journal_tail = number;
+                replay_count += 1;
             }
         }
         quarantine_partial_files(root, &journal, generation, &mut recovery)?;

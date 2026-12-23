@@ -197,10 +197,12 @@ pkgs.testers.runNixOSTest {
         marker = "CRASHRECOVERYMARKER"
         probe = dirty_probe(marker, scene, recovery)
         start = time.monotonic()
-        wayland.send_chars(marker[:-1])
+        wayland.send_chars(marker)
         final = time.monotonic()
-        wayland.send_chars(marker[-1])
-        time.sleep(0.25)
+        # Keys arrive in order. One more after the marker, and time to handle it, means the
+        # marker itself is in the editor. Autosave waits two seconds after the last key.
+        wayland.send_chars("x")
+        time.sleep(1)
         wayland.succeed(probe + "pkill -KILL -u writer -x sway")
         end = time.monotonic()
         assert end - final < 2 and end - start < 20, "Cannot prove signal preceded autosave"

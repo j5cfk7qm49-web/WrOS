@@ -464,12 +464,37 @@ class Sync(unittest.TestCase):
         history = list((self.book / '.grimoire/history').rglob('*.md'))
         self.assertEqual([file.read_bytes() for file in history], [newer])
         self.assertIn('from-drive', history[0].name)
-        # Power went after the kept version was saved and before the base noted it.
+        # Power went after the kept version was saved and before the base noted it, whether
+        # this was the first one kept or a newer one.
         record = next(self.service.state.glob('*/restored.json')).with_name('base.json')
-        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != scene}))
-        (self.book / scene).write_text('intentional new revision')
-        self.assertEqual(self.sync()['uploaded'], 1)
+        before, others = record.read_text(), json.loads(record.read_text())
+        del others[scene]
+        kept = record.with_name('restored.json').read_text()
+        for interrupted in (others, others | {scene: 'e' * 32}):
+            (self.remote / scene).write_bytes(newer)
+            record.write_text(json.dumps(interrupted))
+            record.with_name('restored.json').write_text(kept)
+            (self.book / scene).write_text('intentional new revision')
+            result = self.sync()
+            self.assertEqual((result['uploaded'], result['pending']), (1, []))
         self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
+
+    def test_a_full_restore_record_stops_before_copying_anything(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / 'manuscript/01-Part/01-Scene.md').write_text('older copy')
+        self.service.enable(str(self.book))
+        real = module.state_bytes
+
+        def full(name, value):
+            module.require(name != 'restored.json' or not value, 'Sync stopped: restored.json is full.')
+            return real(name, value)
+
+        with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'restored.json'):
+            self.sync()
+        self.assertFalse((self.book / '.grimoire/history').exists())
 
     def test_edits_on_both_sides_park_drives_version_and_pause_that_file(self):
         self.service.enable(str(self.book))
