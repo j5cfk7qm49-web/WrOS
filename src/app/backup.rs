@@ -984,7 +984,11 @@ impl App {
                     sync.next = Some(std::time::Instant::now() + SYNC_EVERY);
                     if let Ok(reply) = &result {
                         sync.pending = reply.pending.clone();
-                        if reply.downloaded + reply.deleted > 0 || !reply.pending.is_empty() {
+                        // One that stopped early can have kept a copy that isn't ready to merge.
+                        if reply.downloaded + reply.deleted > 0
+                            || !reply.pending.is_empty()
+                            || reply.status == "refused"
+                        {
                             self.tree_stale = true;
                         }
                         if let Some(timeline) = &self.timeline {
