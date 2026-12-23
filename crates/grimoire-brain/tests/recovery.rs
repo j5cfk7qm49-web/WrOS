@@ -282,13 +282,15 @@ fn a_stopped_first_checkpoint_replays<S: Replica>() {
                 }
             }
 
-            // Power can also go between the checkpoint's own two files.
-            if waiting {
+            // Power can also go between the checkpoint's own two files, or between setting them
+            // aside.
+            for gone in ["pending", "snapshot"] {
                 let folder = first_checkpoint_stopped::<S>(waiting, &missing);
                 let root = folder.path();
-                let _ = fs::remove_file(root.join("checkpoint-00000000000000000001.pending"));
+                let _ = fs::remove_file(root.join(format!("checkpoint-{:020}.{gone}", 1)));
                 let disk = Journal::<S>::open(root, 2).unwrap();
-                assert!(disk.has_pending().unwrap());
+                assert_eq!(disk.has_pending().unwrap(), waiting);
+                assert_eq!(disk.project().unwrap().body(page(1)), Some(words.into()));
             }
         }
     }

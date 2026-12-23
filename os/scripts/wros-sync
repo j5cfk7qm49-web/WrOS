@@ -291,7 +291,9 @@ class Service:
         value = read_json(root / '.grimoire' / name, None)
         if value is None:
             return None
-        valid = isinstance(value, dict) and value.get('version') == 1
+        # Version 2 is a restored copy with its own sync state. An older WrOS would take its
+        # draft for a new edit and upload it, so it has to find a link it doesn't accept.
+        valid = isinstance(value, dict) and value.get('version') == (2 if 'restore_id' in value else 1)
         project_id = value.get('project_id') if valid else None
         folder = value.get('drive_folder') if valid else None
         try:
@@ -354,6 +356,8 @@ class Service:
             identity['restore_id'] = secrets.token_hex(16)
         elif existing and 'restore_id' in existing:
             identity['restore_id'] = existing['restore_id']
+        if 'restore_id' in identity:
+            identity['version'] = 2
         target = root / '.grimoire/sync.json'
         target.parent.mkdir(exist_ok=True)
         temp = target.with_name('.sync.json-' + secrets.token_hex(6))
@@ -494,10 +498,9 @@ class Service:
             remote = self.scan_remote(folder)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
-            # A base that is newer still matches Drive, so it is left alone.
+            # A path leaves this record before its base moves on, so the kept version is its base.
             for path, (_, kept) in protected.items():
-                if path not in base or remote.get(path) == kept:
-                    base[path] = kept
+                base[path] = kept
             paused = {p['path'] for p in pending}
             # A restored scene and a newer Drive scene can intentionally differ.
             # Keep both until the writer actually edits the recovered draft.
@@ -534,6 +537,9 @@ class Service:
             # Before any version is copied into History, so a record that can't grow leaves nothing.
             state_bytes('restored.json', protected | {
                 path: [local[path], remote[path]] for path, action in work if action == 'history'})
+            state_bytes('pending.json', pending + [
+                {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 100',
+                 'merge_base': str(home / 'merge-base' / path)} for path, action in work if action == 'park'])
             if owner is None:
                 self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
@@ -559,16 +565,17 @@ class Service:
                     summary[done] += 1
                     if action in ('download', 'delete_local'):
                         summary['changed'].append(path)
-                if action in ('adopt', 'forget') and index + 1 < len(work):
+                if path in protected and done != 'skipped':
+                    # Before the base: a kept version still on record is taken as the base.
+                    del protected[path]
+                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
+                elif action in ('adopt', 'forget') and index + 1 < len(work):
                     continue
                 # A crash may leave an older base, but never an unprotected conflict.
                 write_private(home / 'pending.json', state_bytes('pending.json', pending))
                 if isinstance(done, dict):
                     self.remember(home, base, path, remote[path], root / done['parked'])
                 write_private(home / 'base.json', state_bytes('base.json', base))
-                if path in protected and done != 'skipped':
-                    del protected[path]
-                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc)}
         # Merge bases of settled files are no longer needed.
@@ -718,6 +725,10 @@ class Service:
             if digest != expected:
                 return False
             target = directory / f'{stamp:%Y-%m-%d_%H%M%S}-from-drive-{sha}.md'
+            # An interrupted run may have saved this very version and not recorded it.
+            for saved in directory.glob(f'*-from-drive-{sha}.md'):
+                if stat.S_ISREG(saved.lstat().st_mode) and digests(saved)[1] == sha:
+                    return True
             with temp.open('rb') as stream:
                 os.fsync(stream.fileno())
             try:
