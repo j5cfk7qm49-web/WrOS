@@ -1120,6 +1120,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
     }
 
     if let Event::Paste(text) = &ev {
+        app.note_input();
         if app.overlay == Overlay::Deck(app::wros::Page::Settings)
             && app.deck.shell.nav.current() == app::shell::Route::BackupForm
         {

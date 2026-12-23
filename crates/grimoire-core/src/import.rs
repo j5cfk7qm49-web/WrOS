@@ -91,11 +91,17 @@ impl DraftText {
         self.notes.extend(notes);
     }
 
-    fn take(&mut self, footnotes: &WordFootnotes) -> String {
+    /// This scene's text and its footnotes. A note is written again in every scene that has it, so
+    /// one long note could fill the laptop: `written` counts everything written so far.
+    fn take(&mut self, footnotes: &WordFootnotes, written: &mut u64) -> Result<String> {
         let mut text = self.paragraphs.join("\n\n");
         self.paragraphs.clear();
+        within_limit(written, text.len())?;
         for id in std::mem::take(&mut self.notes) {
-            let mut lines = footnotes[&id].lines();
+            let note = &footnotes[&id];
+            // Each line can gain a break and four spaces.
+            within_limit(written, note.len() + 5 * note.lines().count())?;
+            let mut lines = note.lines();
             text.push_str(&format!(
                 "\n\n[^docx-{id}]: {}",
                 lines.next().unwrap_or_default()
@@ -108,7 +114,7 @@ impl DraftText {
                 }
             }
         }
-        text
+        Ok(text)
     }
 }
 
@@ -125,17 +131,16 @@ fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
     from.take(MAX_DRAFT_BYTES + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
-    within_limit(&mut 0, bytes.len(), path)?;
+    within_limit(&mut 0, bytes.len())?;
     Ok(bytes)
 }
 
 /// Add to a running total of the draft's text, or an error once there is too much.
-fn within_limit(total: &mut u64, bytes: usize, path: &Path) -> Result<()> {
+fn within_limit(total: &mut u64, bytes: usize) -> Result<()> {
     *total += bytes as u64;
     ensure!(
         *total <= MAX_DRAFT_BYTES,
-        "{} has more than 64 MB of text, too much to bring in as one draft",
-        path.display()
+        "this draft has more than 64 MB of text, too much to bring in as one project"
     );
     Ok(())
 }
@@ -194,7 +199,7 @@ pub fn read(path: &Path) -> Result<Draft> {
             }
         })
         .unwrap_or_else(|| "Untitled".into());
-    let draft = build(blocks, front_title, fallback, &footnotes);
+    let draft = build(blocks, front_title, fallback, &footnotes)?;
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
     }
@@ -527,7 +532,7 @@ fn build(
     front_title: Option<String>,
     fallback: String,
     footnotes: &WordFootnotes,
-) -> Draft {
+) -> Result<Draft> {
     let marked = blocks.iter().any(|b| matches!(b, Block::Heading(..)));
     // With no headings marked, lines that read as headings count as them.
     if !marked {
@@ -612,17 +617,19 @@ fn build(
     let mut chapter: Option<ShapeChapter> = None;
     let mut scene_title: Option<String> = None;
     let mut body = DraftText::default();
+    let mut written = 0;
 
     fn close_scene(
         chapter: &mut Option<ShapeChapter>,
         title: &mut Option<String>,
         body: &mut DraftText,
         footnotes: &WordFootnotes,
-    ) {
-        let text = body.take(footnotes);
+        written: &mut u64,
+    ) -> Result<()> {
+        let text = body.take(footnotes, written)?;
         let titled = title.take();
         if text.trim().is_empty() && titled.is_none() {
-            return;
+            return Ok(());
         }
         let ch = chapter.get_or_insert_with(|| ShapeChapter {
             title: "Opening".into(),
@@ -635,6 +642,7 @@ fn build(
             target: None,
             body: text,
         });
+        Ok(())
     }
     fn close_chapter(chapters: &mut Vec<ShapeChapter>, chapter: &mut Option<ShapeChapter>) {
         if let Some(c) = chapter.take() {
@@ -664,7 +672,13 @@ fn build(
             Block::Title(t) if Some(&t) == title.as_ref() => {}
             Block::Title(t) => body.paragraphs.push(t),
             Block::Heading(_, t) if is_part(&t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 close_chapter(&mut chapters, &mut chapter);
                 let earlier = std::mem::take(&mut chapters);
                 match part.take() {
@@ -686,7 +700,13 @@ fn build(
                 });
             }
             Block::Heading(l, t) if heads_chapter(l, &t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 close_chapter(&mut chapters, &mut chapter);
                 // "1" alone isn't a name anyone could find in the outline.
                 let title = if t.chars().all(|c| c.is_ascii_digit() || c == '.') && !t.is_empty() {
@@ -700,10 +720,22 @@ fn build(
                 });
             }
             Block::Heading(_, t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 scene_title = Some(t);
             }
-            Block::Break => close_scene(&mut chapter, &mut scene_title, &mut body, footnotes),
+            Block::Break => close_scene(
+                &mut chapter,
+                &mut scene_title,
+                &mut body,
+                footnotes,
+                &mut written,
+            )?,
             Block::Para(t) => body.paragraphs.push(t),
             Block::Footnoted(t, notes) => body.footnoted(t, notes),
         }
@@ -718,7 +750,13 @@ fn build(
     }) {
         body.paragraphs.pop();
     }
-    close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+    close_scene(
+        &mut chapter,
+        &mut scene_title,
+        &mut body,
+        footnotes,
+        &mut written,
+    )?;
     close_chapter(&mut chapters, &mut chapter);
     match part.take() {
         Some(mut p) => {
@@ -739,7 +777,7 @@ fn build(
         }
     }
     parts.retain(|p| !p.chapters.is_empty());
-    Draft {
+    Ok(Draft {
         title: title.unwrap_or(fallback),
         shape: Shape {
             // A draft already past 80,000 aims for the next ten thousand.
@@ -755,8 +793,8 @@ fn build(
             daily_target: 1_000,
             parts,
         },
-        before: before.take(footnotes),
-    }
+        before: before.take(footnotes, &mut written)?,
+    })
 }
 
 // ---- Word ----------------------------------------------------------------
@@ -1002,7 +1040,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
-        within_limit(&mut stored, text.len(), path)?;
+        within_limit(&mut stored, text.len())?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
@@ -1045,7 +1083,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
             let mut paragraphs = Vec::new();
             for p in note.descendants().filter(|n| n.has_tag_name((W, "p"))) {
                 let (text, nested) = docx_paragraph(p, &styles, false)?;
-                within_limit(&mut stored, text.len(), path)?;
+                within_limit(&mut stored, text.len())?;
                 ensure!(
                     nested.is_empty(),
                     "a Word footnote contains another footnote reference"
@@ -1059,22 +1097,11 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                 "duplicate Word footnote {id}"
             );
         }
-        // A scene gets each of its footnotes once, so one long note can be written many times.
-        let (mut written, mut in_scene) = (0, BTreeSet::new());
         for block in &out {
-            match block {
-                Block::Break | Block::Heading(..) => in_scene.clear(),
-                Block::Footnoted(_, ids) => {
-                    for id in ids {
-                        let note = footnotes
-                            .get(id)
-                            .with_context(|| format!("Word footnote {id} is missing"))?;
-                        if in_scene.insert(id) {
-                            within_limit(&mut written, note.len(), path)?;
-                        }
-                    }
+            if let Block::Footnoted(_, ids) = block {
+                for id in ids {
+                    ensure!(footnotes.contains_key(id), "Word footnote {id} is missing");
                 }
-                _ => {}
             }
         }
     }
@@ -1093,6 +1120,15 @@ fn builtin_heading(id: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(
+        blocks: Vec<Block>,
+        title: Option<String>,
+        fallback: String,
+        footnotes: &WordFootnotes,
+    ) -> Draft {
+        super::build(blocks, title, fallback, footnotes).unwrap()
+    }
 
     fn words(s: &str) -> usize {
         s.split_whitespace().count()
@@ -1352,6 +1388,16 @@ mod tests {
         let notes = format!(r#"<w:footnote w:id="7">{}</w:footnote>"#, para(&note));
         assert!(word(&uses, &notes).unwrap_err().contains("64 MB"));
         assert_eq!(word(&used.repeat(1_000), &notes), Ok(()));
+        // The same with chapters that only their wording gives away.
+        let chapters: String = (1..=1_000)
+            .map(|n| para(&format!("Chapter {n}")) + used)
+            .collect();
+        assert!(word(&chapters, &notes).unwrap_err().contains("64 MB"));
+        // The text and the notes count together.
+        let long = para(&"word ".repeat(8 * 1024 * 1024));
+        let some = (used.to_owned() + &para("***")).repeat(400);
+        assert_eq!(word(&some, &notes), Ok(()));
+        assert!(word(&(long + &some), &notes).unwrap_err().contains("64 MB"));
 
         // Thousands of tiny scenes, each one a file.
         let text = dir.join("scenes.txt");

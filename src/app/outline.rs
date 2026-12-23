@@ -1655,6 +1655,7 @@ impl App {
     }
 
     pub fn paste_desk(&mut self, text: &str) {
+        self.note_input();
         if self
             .commonplace
             .markdown_export

@@ -145,25 +145,16 @@ fn remove_safe_recovery_file(root: &Path, file: &Path) {
     let _ = try_remove_safe_recovery_file(root, file, None);
 }
 
+/// The folder `dirs` below `root`, opened one real directory at a time.
 #[cfg(unix)]
-fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Result<()> {
+fn open_real_dirs(
+    root: &Path,
+    dirs: &[&std::ffi::OsStr],
+) -> io::Result<std::os::unix::io::OwnedFd> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::{FromRawFd, OwnedFd};
 
-    let rel = file
-        .strip_prefix(root)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "outside project"))?;
-    let parts: Vec<&std::ffi::OsStr> = rel
-        .components()
-        .map(|c| match c {
-            Component::Normal(p) => Ok(p),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe path")),
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let Some((leaf, dirs)) = parts.split_last() else {
-        return Ok(());
-    };
     let root_c = CString::new(root.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
     #[cfg(target_os = "linux")]
@@ -199,6 +190,29 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
         };
         dir_fd = next;
     }
+    Ok(dir_fd)
+}
+
+#[cfg(unix)]
+fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{FromRawFd, OwnedFd};
+
+    let rel = file
+        .strip_prefix(root)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "outside project"))?;
+    let parts: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(p) => Ok(p),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe path")),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let Some((leaf, dirs)) = parts.split_last() else {
+        return Ok(());
+    };
+    let dir_fd = open_real_dirs(root, dirs)?;
     let leaf_c = CString::new(leaf.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
     use std::os::unix::io::AsRawFd;
@@ -227,25 +241,50 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
             };
         };
         // Another window can keep new words under this name at any moment. Take the file out from
-        // under it first, so the words checked are the ones removed. A crash here leaves a copy
-        // that is still offered.
-        let taken_c = CString::new(format!(
-            "settling-{}-{}.md",
+        // under it first, so the words checked are the ones removed. It waits among the copies set
+        // aside, which still say which scene they belong to, in case this stops here.
+        let base = dir(root);
+        let under = file.strip_prefix(&base).map_err(io::Error::other)?;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let aside = base.join(SET_ASIDE).join(format!(
+            "{}-{}-{}",
+            now.as_secs(),
             std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ))
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-        let (dir, leaf, taken) = (dir_fd.as_raw_fd(), leaf_c.as_ptr(), taken_c.as_ptr());
-        if libc::renameat(dir, leaf, dir, taken) != 0 {
-            return Err(io::Error::last_os_error());
+            now.subsec_nanos()
+        ));
+        let taken = aside.join(set_aside_scene(under).as_deref().unwrap_or(under));
+        let parent = taken.parent().unwrap_or(&aside);
+        verify_real_dir_chain(root, parent, true).map_err(io::Error::other)?;
+        // Empty once this is settled. A folder that still holds a copy isn't removed.
+        let kept_in = base.join(SET_ASIDE);
+        let tidy = || {
+            for start in [Some(parent), file.parent()].into_iter().flatten() {
+                for folder in start.ancestors().take_while(|f| f.starts_with(&kept_in)) {
+                    if fs::remove_dir(folder).is_err() {
+                        break;
+                    }
+                }
+            }
+        };
+        let names: Vec<_> = parent
+            .strip_prefix(root)
+            .map_err(io::Error::other)?
+            .iter()
+            .collect();
+        let taken_fd = open_real_dirs(root, &names)?;
+        let (dir, taken, leaf) = (dir_fd.as_raw_fd(), taken_fd.as_raw_fd(), leaf_c.as_ptr());
+        if libc::renameat(dir, leaf, taken, leaf) != 0 {
+            let error = io::Error::last_os_error();
+            tidy();
+            return Err(error);
         }
         let held = (|| {
             use std::io::Read;
             let fd = libc::openat(
-                dir,
                 taken,
+                leaf,
                 libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
             );
             if fd < 0 {
@@ -256,14 +295,17 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
             Ok(text)
         })();
         if held.as_ref().is_ok_and(|text| text == expected) {
-            return match libc::unlinkat(dir, taken, 0) {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            };
+            if libc::unlinkat(taken, leaf, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            tidy();
+            return Ok(());
         }
-        // Back under its own name, unless newer words have that by now. Then both are offered.
-        if libc::linkat(dir, taken, dir, leaf, 0) == 0 {
-            libc::unlinkat(dir, taken, 0);
+        // Back under its own name, unless newer words have that by now or this drive has no links.
+        // Then it stays set aside, and is offered for its scene all the same.
+        if libc::linkat(taken, leaf, dir, leaf, 0) == 0 {
+            libc::unlinkat(taken, leaf, 0);
+            tidy();
         }
         held.map(|_| ())
     }
@@ -663,6 +705,27 @@ mod tests {
         let mut texts: Vec<_> = pending(&p).into_iter().map(|i| i.text).collect();
         texts.sort_unstable();
         assert_eq!(texts, ["Kept since.", "Listed."]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_taken_to_be_checked_still_belongs_to_its_scene() {
+        // As it is left if WrOS stops while checking it, or can't put it back.
+        let d = book("later-stopped");
+        let p = Project::load(&d).unwrap();
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        keep(&d, &scene, "Kept.").unwrap();
+        let listed = pending(&p);
+        let left = dir(&d).join("set-aside/1766460000-4242-000000007/manuscript/01-Act-One");
+        fs::create_dir_all(&left).unwrap();
+        fs::rename(&listed[0].file, left.join("01-Gravel.md")).unwrap();
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert_eq!((&found[0].scene, found[0].text.as_str()), (&scene, "Kept."));
+        // Settled, it leaves nothing behind.
+        settle(&d, &found[0]).unwrap();
+        assert!(pending(&p).is_empty());
+        assert!(!dir(&d).join("set-aside").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
