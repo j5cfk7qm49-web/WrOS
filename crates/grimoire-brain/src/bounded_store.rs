@@ -843,10 +843,14 @@ impl PagedBrain {
             if added_links.is_empty() {
                 return Ok(false);
             }
-            if added_links.len() == 1
-                && let Some(&link) = added_links.first()
-            {
-                self.set_link(node, link, true)?;
+            // Links need no change to the text, so they go in one by one while that is in conflict.
+            if added_links.len() == 1 || matches!(target, TextTarget::Multiple) {
+                for link in &added_links {
+                    self.require_visible(*link)?;
+                }
+                for link in added_links {
+                    self.set_link(node, link, true)?;
+                }
                 return Ok(true);
             }
         }

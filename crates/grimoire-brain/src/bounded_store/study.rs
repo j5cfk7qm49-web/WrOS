@@ -458,6 +458,16 @@ mod tests {
             here.set_linked_note(node, "Something else", BTreeSet::new(), false)
                 .is_err()
         );
+        // Works can still be linked, however many at once.
+        let works = [(); 2].map(|()| here.create_note(Place::default()).unwrap());
+        assert!(
+            here.set_linked_note(node, &shown, BTreeSet::from(works), false)
+                .unwrap()
+        );
+        for work in works {
+            assert_eq!(here.backlink_count(work).unwrap(), 1);
+        }
+        assert_eq!(here.note(node).unwrap().unwrap(), shown);
     }
 
     #[test]
