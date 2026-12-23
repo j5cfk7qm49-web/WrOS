@@ -147,6 +147,47 @@ fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
 }
 
 #[test]
+fn the_date_question_remembers_the_last_session_when_commonplace_reopens() {
+    let mut h = harness("date-reopen");
+    let note = |h: &mut StudyHarness, text: &str| {
+        h.d.app
+            .commonplace
+            .store_for_test()
+            .create_note_with_text(Place::default(), text)
+            .unwrap();
+    };
+    note(&mut h, "Last session");
+    h.d.app.commonplace.new_session_for_test();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+    let mut folders = vec![h.d.app.commonplace.commonplace_path()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(past).unwrap();
+            }
+        }
+    }
+    let last = |h: &mut StudyHarness| {
+        h.d.app
+            .commonplace
+            .store_for_test()
+            .last_studied()
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let before = last(&mut h);
+    assert!(before < (chrono::Local::now() - chrono::Duration::days(89)).timestamp());
+    note(&mut h, "This session");
+    h.d.app.commonplace.close_store_for_test();
+    assert_eq!(last(&mut h), before);
+}
+
+#[test]
 fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
     let mut h = harness("date-jump");
     store(&mut h.d)

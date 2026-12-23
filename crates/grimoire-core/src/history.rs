@@ -360,9 +360,12 @@ pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
 /// A new scene is starting at `scene`: any history left there by one that
 /// used the same path before is set aside (kept, never deleted), so the new
 /// scene's list starts empty.
-pub fn set_aside(root: &Path, scene: &Path) {
+/// The same goes for words kept for the older one. An error means those are still there, and
+/// a new scene would be offered them.
+pub fn set_aside(root: &Path, scene: &Path) -> Result<()> {
+    crate::recovery::release(root, scene)?;
     set_aside_dir(&dir_for(root, scene));
-    crate::recovery::release(root, scene);
+    Ok(())
 }
 
 fn set_aside_dir(dir: &Path) {
@@ -922,7 +925,7 @@ mod tests {
         let d = root("set-aside");
         let scene = d.join("manuscript/03-Untitled.md");
         snapshot(&d, &scene, "the deleted one's words", None).unwrap();
-        set_aside(&d, &scene);
+        set_aside(&d, &scene).unwrap();
         assert!(versions(&d, &scene).is_empty());
         let kept = d.join(".grimoire/history/manuscript/03-Untitled.orphaned-1");
         assert!(kept.is_dir(), "set aside, not deleted");

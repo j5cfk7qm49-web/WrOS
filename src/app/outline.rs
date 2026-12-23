@@ -90,6 +90,8 @@ pub struct CommonplaceDesk {
     pub(crate) backup_attempted: Option<std::time::Instant>,
     pub(crate) checkpoint_failed: Option<std::time::Instant>,
     pub(crate) last_input: Option<std::time::Instant>,
+    /// The library, and when a note was last saved in it before this session.
+    first_saved: Option<(PathBuf, std::time::SystemTime)>,
     #[cfg(test)]
     pub(crate) fail_checkpoint: bool,
     paths: Option<(PathBuf, PathBuf)>,
@@ -346,6 +348,12 @@ impl CommonplaceDesk {
         self.store = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_session_for_test(&mut self) {
+        self.store = None;
+        self.first_saved = None;
+    }
+
     pub(super) fn next_copy_error(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::readable_error)
     }
@@ -426,7 +434,12 @@ impl CommonplaceDesk {
                 });
             migrate_commonplace(&path)?;
             move_legacy_folder(&cache.with_file_name("brain"), &cache)?;
-            self.store = Some(PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?);
+            let mut store = PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?;
+            match &self.first_saved {
+                Some((library, first)) if *library == path => store.keep_saved_before(*first),
+                _ => self.first_saved = store.saved_before().map(|first| (path, first)),
+            }
+            self.store = Some(store);
         }
         self.store.as_mut().context("Commonplace store unavailable")
     }

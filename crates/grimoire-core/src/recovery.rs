@@ -582,8 +582,10 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
     }
 }
 
-/// Send the copies one folder holds for `rel`, a scene or a folder of them, to the Trash.
-fn release_from(root: &Path, folder: &Path, rel: &Path) {
+/// Send the copies one folder holds for `rel`, a scene or a folder of them, to the Trash. False if
+/// one is still there.
+fn release_from(root: &Path, folder: &Path, rel: &Path) -> bool {
+    let mut released = true;
     let at = folder.join(rel);
     let mut files = Vec::new();
     if matches!(verify_real_dir_chain(root, &at, false), Ok(true)) {
@@ -614,19 +616,27 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) {
             && move_copy(root, &file, &into).is_ok()
         {
             tidy_set_aside(root, file.parent().unwrap_or(folder));
+        } else {
+            released = false;
         }
     }
+    released
 }
 
 /// A new scene is starting at `scene`. Copies still waiting there belong to one that had this path
 /// before, so they go to the Trash, where their words can be read and taken from.
-pub(crate) fn release(root: &Path, scene: &Path) {
+pub(crate) fn release(root: &Path, scene: &Path) -> Result<()> {
     let Ok(rel) = scene.strip_prefix(root) else {
-        return;
+        return Ok(());
     };
     for folder in set_aside_folders(root) {
-        release_from(root, &folder, rel);
+        anyhow::ensure!(
+            release_from(root, &folder, rel),
+            "words kept for an earlier {} can't be moved out of its way",
+            rel.display()
+        );
     }
+    Ok(())
 }
 
 /// These words are safe somewhere else now, so the recovery copy can go.
@@ -696,10 +706,19 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             let _ = try_remove_safe_recovery_file(&p.root, &file, Some(&text));
             continue;
         }
-        let (_, body) = project::split_frontmatter(&text);
+        let (front, body) = project::split_frontmatter(&text);
+        // The scene can have been renamed since, or be another one that moved here when the copy
+        // couldn't be moved away. The prompt shows both names.
+        let kept_from = front
+            .as_deref()
+            .and_then(|f| project::front_scalar(f, "title"))
+            .filter(|t| set_aside && !t.trim().is_empty() && *t != node.title);
         out.push(Pending {
             scene,
-            title: node.title.clone(),
+            title: match kept_from {
+                Some(from) => format!("{} (kept from “{from}”)", node.title),
+                None => node.title.clone(),
+            },
             when,
             file,
             saved_words: node.words(),
@@ -1052,7 +1071,7 @@ mod tests {
         let again = to.join("01-Gravel.md");
         fs::remove_file(&again).unwrap();
         fs::write(&again, "Another scene.").unwrap();
-        crate::history::set_aside(&d, &again);
+        crate::history::set_aside(&d, &again).unwrap();
         assert_eq!(
             offered(),
             [(to.join("02-Dust.md"), "Gravel's.".to_string())]
@@ -1080,8 +1099,9 @@ mod tests {
         let retired = std::cell::Cell::new(false);
         let made = project::create_with(&folder, "Dust", false, &|path| {
             assert!(!path.exists(), "before there is a scene to mistake it for");
-            crate::history::set_aside(&d, path);
+            crate::history::set_aside(&d, path)?;
             retired.set(true);
+            Ok(())
         })
         .unwrap();
         assert!(retired.get());
@@ -1100,6 +1120,34 @@ mod tests {
         let kept = keep_orphan(&d, &found[0]).unwrap();
         assert_eq!(project::trashed_from(&d, &kept), None);
         assert!(pending(&Project::load(&d).unwrap()).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_is_not_made_where_older_words_cannot_be_moved_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = book("later-stuck");
+        let folder = d.join("manuscript/01-Act-One");
+        let (dust, other) = (folder.join("02-Dust.md"), folder.join("03-Other.md"));
+        fs::write(&dust, "---\ntitle: Dust\n---\n\nSaved.\n").unwrap();
+        fs::write(&other, "---\ntitle: Other\n---\n\nSaved.\n").unwrap();
+        keep(&d, &dust, "---\ntitle: Dust\n---\n\nDust's.\n").unwrap();
+        decide_later(&d, &pending(&Project::load(&d).unwrap())[0]).unwrap();
+        fs::remove_file(&dust).unwrap();
+        let locked = dir(&d).join(SET_ASIDE);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::remove_file(&other).unwrap();
+        let retire = |path: &Path| crate::history::set_aside(&d, path);
+        assert!(project::create_with(&folder, "Dust", false, &retire).is_err());
+        assert!(!dust.exists());
+        // One that moved here can't be stopped, so the prompt says whose words they are.
+        fs::write(&dust, "---\ntitle: Other\n---\n\nSaved.\n").unwrap();
+        crate::history::follow_all(&d, &[(other, dust)]);
+        let found = pending(&Project::load(&d).unwrap());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Other (kept from “Dust”)");
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -143,11 +143,6 @@ def aside(directory, name):
     return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
 
 
-def fitted(stem, ending):
-    """`stem` with `ending`, cut short where a file name could not hold both."""
-    return os.fsencode(stem)[:255 - len(os.fsencode(ending))].decode('utf-8', 'ignore') + ending
-
-
 def state_bytes(name, value, held=0):
     """The record as it is saved. One that was already larger than the limit may stay or shrink, or
     settling its conflicts and moving files out could never bring it back under."""
@@ -270,6 +265,7 @@ class Service:
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
         self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
         self.sizes = {}  # path -> bytes on Drive, from the last full listing
+        self.busy = []  # copies holding the newest save of a scene that something keeps saving
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -528,7 +524,7 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
-        self.listings = {}
+        self.listings, self.busy = {}, []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
@@ -750,6 +746,8 @@ class Service:
             summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
             summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name that's used twice or this laptop can't use."
+        for name in self.busy:
+            summary['message'] += f' Another program keeps saving a scene. Its newest version is in {name}.'
         changed = len(summary['skipped']) - len(unverifiable)
         if changed:
             summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
@@ -841,7 +839,7 @@ class Service:
             except OSError:
                 return None
 
-        placed = fresh
+        placed, settled = fresh, False
         for _ in range(8):  # each round but the first is one more save within an instant
             putting = holds()
             try:
@@ -854,9 +852,12 @@ class Service:
                 return
             out = holds()
             if out is not None and out == placed:
+                settled = True
                 break
             placed = putting
-        self.keep_beside(temp, local)
+        kept = self.keep_beside(temp, local)
+        if not settled:
+            self.busy.append(kept.name)
 
     def discard(self, temp, known):
         """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
@@ -888,8 +889,8 @@ class Service:
                     temp.unlink(missing_ok=True)
                     continue
                 own = name[len(ASIDE) + 17:]
-                original = temp.with_name(own or 'Recovered from an interrupted sync.md')
-                path = original.relative_to(root).as_posix()
+                original = temp.with_name(own) if own else None
+                path = original.relative_to(root).as_posix() if own else None
                 known = {local.get(path), remote.get(path)} if own else settled
                 if own and local.get(path) == remote.get(path):
                     known.add(base.get(path))
@@ -902,19 +903,23 @@ class Service:
                 temp.unlink(missing_ok=True)
         return rescued
 
-    def keep_beside(self, temp, local):
-        """Move `temp` to a new visible name next to `local`."""
-        stamp = datetime.now()
+    def keep_beside(self, temp, local=None):
+        """Move `temp` to a new visible name next to `local`, and return it. Without a scene, or
+        with one whose name has no room for more, it gets a name of its own: a shortened one could
+        be taken for a copy of some other scene."""
+        when = f'{datetime.now():%Y-%m-%d %H-%M}'
         for n in range(1, 1000):
             count = '' if n == 1 else f' {n}'
-            kept = local.with_name(fitted(
-                local.stem, f' (from WrOS, {stamp:%Y-%m-%d %H-%M}){count}{local.suffix}'))
+            name = local and f'{local.stem} (from WrOS, {when}){count}{local.suffix}'
+            if not name or len(os.fsencode(name)) > 255:
+                name = f'Recovered from an interrupted sync {when}{count}{(local or temp).suffix or ".md"}'
+            kept = temp.with_name(name)
             try:
                 # A USB stick has no hard links, but it can rename without replacing.
                 if not rename_with(temp, kept, RENAME_NOREPLACE):
                     os.link(temp, kept)
                     temp.unlink()
-                return
+                return kept
             except FileExistsError:
                 continue
         raise ValueError('Too many copies of this scene are waiting to be merged.')
@@ -1044,11 +1049,14 @@ class Service:
             return 'downloaded'
         if action == 'park':
             path = Path(relative)
-            when = f' (from Drive, {stamp:%Y-%m-%d %H-%M})'
-            parked = path.with_name(fitted(path.stem, when + path.suffix))
+            parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){path.suffix}')
+            # With no room in the name for that, there is no copy the writer could settle it with.
+            # Shortened, it would seem to be some other scene's. The file is skipped and reported.
+            if len(os.fsencode(parked.name)) > 250:
+                raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), parked.name)
             n = 2
             while (root / parked).exists():
-                parked = path.with_name(fitted(path.stem, f'{when} {n}{path.suffix}'))
+                parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')
                 n += 1
             temp = self.download_to(folder, relative, local.parent)
             try:

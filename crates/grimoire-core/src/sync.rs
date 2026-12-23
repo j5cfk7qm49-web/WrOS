@@ -294,6 +294,7 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
         _ => None,
     };
     let mut placed = Some(ours.to_vec());
+    let mut settled = false;
     // Each round but the first is another save landing within an instant of the last.
     for _ in 0..8 {
         swapped();
@@ -303,10 +304,12 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
             if publish_no_clobber(tmp, path).is_ok() {
                 return Ok(());
             }
+            settled = true;
             break;
         }
         let out = holds(tmp);
         if out.is_some() && out == placed {
+            settled = true;
             break;
         }
         placed = putting;
@@ -315,6 +318,11 @@ fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<
     anyhow::ensure!(
         kept != tmp,
         "another version of this scene couldn't be given a name · it's in {}",
+        kept.display()
+    );
+    anyhow::ensure!(
+        settled,
+        "another program keeps saving this scene · its newest version is in {}",
         kept.display()
     );
     Ok(())
@@ -1171,6 +1179,36 @@ mod tests {
             assert_eq!(texts, beside, "case {n}");
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_never_stops_saving_is_reported() {
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-endless");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let saves = std::cell::Cell::new(0);
+        let save = || {
+            saves.set(saves.get() + 1);
+            let new = f.with_extension("new");
+            fs::write(&new, format!("save {}\n", saves.get())).unwrap();
+            fs::rename(new, &f).unwrap();
+        };
+        let error = publish_guarded(&f, "evening version\n", seen, &save, &save).unwrap_err();
+        assert!(format!("{error:#}").contains("keeps saving"), "{error:#}");
+        // Its newest words are in the file the message names.
+        let newest = format!("save {}\n", saves.get());
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| fs::read_to_string(p).unwrap() == newest)
+            .unwrap();
+        assert!(format!("{error:#}").contains(kept.to_str().unwrap()));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]

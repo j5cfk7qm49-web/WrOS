@@ -1040,18 +1040,47 @@ class Sync(unittest.TestCase):
         self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'Ideas.\n')
         self.assertEqual((self.book / 'notes/new.md').read_text(), 'New on the phone.\n')
 
-    def test_a_conflict_on_a_very_long_name_is_parked_once(self):
+    def test_a_conflict_on_a_very_long_name_is_never_given_another_scenes(self):
         self.service.enable(str(self.book))
         name = 'notes/' + '長' * 78 + '.md'  # 237 bytes
         (self.book / name).write_text('One.')
         self.sync()
         (self.book / name).write_text('Mine.')
         (self.remote / name).write_text('Theirs.')
-        parked = self.sync()['parked']
-        self.assertEqual((self.book / parked[0]).read_text(), 'Theirs.')
-        self.assertLessEqual(len(os.fsencode(Path(parked[0]).name)), 255)
-        self.assertEqual(self.sync()['parked'], [])
-        self.assertEqual(len(list((self.book / 'notes').glob('長*'))), 2)
+        for _ in range(2):
+            result = self.sync()
+            self.assertEqual((result['parked'], result['skipped']), ([], [name]))
+            self.assertIn("a name that's used twice", result['message'])
+        self.assertEqual((self.book / name).read_text(), 'Mine.')
+        self.assertEqual((self.remote / name).read_text(), 'Theirs.')
+        self.assertEqual(len(list((self.book / 'notes').glob('*長*'))), 1)
+        self.assertEqual([p.name for p in (self.book / 'notes').iterdir() if p.name.startswith('.')], [])
+        # A save that has to be kept beside it gets a name of its own.
+        left = self.book / 'notes/.wros-sync-0123456789abcdef'
+        left.write_text('A save.')
+        self.assertEqual(self.service.keep_beside(left, self.book / name).name[:34],
+                         'Recovered from an interrupted sync')
+
+    def test_a_program_that_never_stops_saving_is_reported(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+        real, saves = module.rename_with, []
+
+        def swap(source, target, flags):
+            if Path(target) == note:
+                saves.append(f'Save {len(saves)}.')
+                (note.parent / '.editor').write_text(saves[-1])
+                os.replace(note.parent / '.editor', note)
+            return real(source, target, flags)
+
+        with mock.patch.object(module, 'rename_with', swap):
+            message = self.sync()['message']
+        self.assertIn('keeps saving', message)
+        newest = [p for p in note.parent.iterdir() if p.read_text() == saves[-1]]
+        self.assertEqual(len(newest), 1)
+        self.assertIn(newest[0].name, message)
 
     def test_a_download_is_on_disk_before_it_takes_the_scenes_name(self):
         real, order = os.fsync, []

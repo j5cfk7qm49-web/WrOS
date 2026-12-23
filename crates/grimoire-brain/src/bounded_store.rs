@@ -248,6 +248,16 @@ impl PagedBrain {
         })
     }
 
+    /// When a note was last saved before this library was first opened. Opening it again in the
+    /// same session has to keep the first answer: the session's own saves have the date in question.
+    pub fn saved_before(&self) -> Option<std::time::SystemTime> {
+        self.saved_before
+    }
+
+    pub fn keep_saved_before(&mut self, first: std::time::SystemTime) {
+        self.saved_before = Some(first);
+    }
+
     pub fn project(&self) -> Result<Snapshot> {
         Ok(self.journal.project()?)
     }

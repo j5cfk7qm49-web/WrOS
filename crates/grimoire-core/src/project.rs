@@ -2364,16 +2364,16 @@ fn write_new(path: &Path, body: &str) -> Result<()> {
 /// whatever is already there. Nothing existing is renamed, so links from
 /// Obsidian or anywhere else keep working. Returns the new path.
 pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf> {
-    create_with(dir, name, folder, &|_| {})
+    create_with(dir, name, folder, &|_| Ok(()))
 }
 
 /// [`create`], with `before` told the new path just before anything is there: the time to let go
-/// of what an older thing at that path left behind.
+/// of what an older thing at that path left behind. If that fails, nothing is made.
 pub fn create_with(
     dir: &Path,
     name: &str,
     folder: bool,
-    before: &dyn Fn(&Path),
+    before: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
     let name = name.trim();
     let name = if name.is_empty() { "Untitled" } else { name };
@@ -2387,7 +2387,7 @@ pub fn create_with(
     let path = dir.join(&file);
     if folder {
         if !path.exists() {
-            before(&path);
+            before(&path)?;
         }
         fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
         return Ok(path);
@@ -2395,7 +2395,7 @@ pub fn create_with(
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
-    before(&path);
+    before(&path)?;
     // The title is kept exactly as typed; only the filename is tidied.
     let title = name.replace('"', "'");
     write_atomic(
@@ -2574,7 +2574,7 @@ enum TrashLock {
     /// This folder can't be locked, here or by the restore.
     Unsupported,
     /// Still held after two seconds, by a restore on a slow drive. The writer is waiting, so this
-    /// goes no further, and the record is left alone until the lock is free.
+    /// goes no further, and the record itself is left alone.
     Busy,
 }
 
@@ -2608,27 +2608,61 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
         let trash = trash_dir(root);
         let lock = TrashLock::take(&trash);
         if lock.may_rewrite() {
-            add_trash_origin(&trash, &line);
+            let (mut text, waiting) = read_origins(&trash);
+            text.push_str(&line);
+            write_origins(&trash, &text, &waiting);
         } else {
-            // The writer goes on. This waits its turn, and until then Restore puts the item in the
-            // manuscript.
-            std::thread::spawn(move || {
-                if let Ok(folder) = fs::File::open(&trash)
-                    && folder.lock().is_ok()
-                {
-                    add_trash_origin(&trash, &line);
-                }
-            });
+            // The writer goes on. This one waits in a file of its own, which counts from now on
+            // and joins the record when something next has the lock.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let waiting = trash.join(format!(
+                "{ORIGINS}-{:020}-{}-{}",
+                now.as_nanos(),
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = crate::atomic::write_text(&waiting, &line);
         }
     }
 }
 
-/// Add to the record. The caller holds its lock.
-fn add_trash_origin(trash: &Path, line: &str) {
-    let origins = trash.join(ORIGINS);
-    let mut text = fs::read_to_string(&origins).unwrap_or_default();
-    text.push_str(line);
-    let _ = crate::atomic::write_text(&origins, &text);
+/// The whole record, and the files of lines still waiting to join it, which come after.
+fn read_origins(trash: &Path) -> (String, Vec<PathBuf>) {
+    let mut waiting: Vec<_> = fs::read_dir(trash)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".origins-"))
+                && e.file_type().is_ok_and(|t| t.is_file())
+        })
+        .map(|e| e.path())
+        .collect();
+    waiting.sort();
+    let mut text = String::new();
+    for file in std::iter::once(&trash.join(ORIGINS)).chain(&waiting) {
+        text.push_str(&fs::read_to_string(file).unwrap_or_default());
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    (text, waiting)
+}
+
+/// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
+/// lock.
+fn write_origins(trash: &Path, text: &str, waiting: &[PathBuf]) {
+    if crate::atomic::write_text(&trash.join(ORIGINS), text).is_ok() {
+        for file in waiting {
+            let _ = fs::remove_file(file);
+        }
+    }
 }
 
 /// The Trash's record of where each thing in it came from.
@@ -2692,9 +2726,7 @@ fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> 
     if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
         anyhow::bail!("that trash path isn't inside the project");
     }
-    let Ok(text) = fs::read_to_string(trash_dir(root).join(ORIGINS)) else {
-        return Ok(None);
-    };
+    let (text, _) = read_origins(&trash_dir(root));
     let Some((_, from)) = text
         .lines()
         .rev()
@@ -2802,20 +2834,19 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
     // The record belongs to what was deleted; a scene out of a deleted
     // chapter leaves the chapter's record for the rest of it.
-    let origins = trash_dir(root).join(ORIGINS);
     if !top {
         return Ok((target, note));
     }
     // A record left behind is for a name that is gone, and does no harm.
-    if lock.may_rewrite()
-        && let Ok(text) = fs::read_to_string(&origins)
-    {
+    let trash = trash_dir(root);
+    let (text, waiting) = read_origins(&trash);
+    if lock.may_rewrite() && !text.is_empty() {
         let kept: String = text
             .lines()
             .filter(|l| l.split_once('\t').is_none_or(|(went, _)| went != name))
             .map(|l| format!("{l}\n"))
             .collect();
-        let _ = crate::atomic::write_text(&origins, &kept);
+        write_origins(&trash, &kept, &waiting);
     }
     Ok((target, note))
 }
@@ -2826,10 +2857,15 @@ pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
     if !lock.may_rewrite() {
         return Ok(false); // a restore is putting scenes in it right now
     }
+    let (_, waiting) = read_origins(trash);
     for entry in fs::read_dir(trash)? {
-        if entry?.file_name() != ORIGINS {
+        let entry = entry?;
+        if entry.file_name() != ORIGINS && !waiting.contains(&entry.path()) {
             return Ok(false);
         }
+    }
+    for file in waiting {
+        fs::remove_file(file)?;
     }
     match fs::remove_file(trash.join(ORIGINS)) {
         Ok(()) => {}
@@ -3974,23 +4010,34 @@ mod tests {
         );
 
         // Held for longer than a writer should wait, the record is left alone, and the Trash isn't
-        // taken for empty. The note is made once the restore is done, whatever that wrote.
+        // taken for empty. The note counts at once, whatever the restore writes meanwhile, and
+        // even if WrOS closes here.
         let held = fs::File::open(&trash).unwrap();
         held.lock().unwrap();
-        note_trash_origin(&root, &trash.join("late.md"), &root.join("notes/late.md"));
+        let (late, home) = (trash.join("late.md"), root.join("notes/late.md"));
+        note_trash_origin(&root, &late, &home);
         assert!(!finish_emptying_trash(&trash).unwrap());
         fs::write(
             trash.join(ORIGINS),
             "rewritten.md\tmanuscript/rewritten.md\n",
         )
         .unwrap();
+        assert_eq!(trashed_from(&root, &late), Some(home.clone()));
         drop(held);
-        let wanted = "rewritten.md\tmanuscript/rewritten.md\nlate.md\tnotes/late.md\n";
-        let noted = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            fs::read_to_string(trash.join(ORIGINS)).is_ok_and(|text| text == wanted)
-        });
-        assert!(noted);
+        // The next change with the lock takes it into the record.
+        note_trash_origin(&root, &trash.join("last.md"), &root.join("notes/last.md"));
+        assert_eq!(
+            fs::read_to_string(trash.join(ORIGINS)).unwrap(),
+            "rewritten.md\tmanuscript/rewritten.md\nlate.md\tnotes/late.md\nlast.md\tnotes/last.md\n"
+        );
+        assert_eq!(fs::read_dir(&trash).unwrap().count(), 1);
+        assert_eq!(trashed_from(&root, &late), Some(home));
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        note_trash_origin(&root, &late, &root.join("notes/late.md"));
+        drop(held);
+        assert!(finish_emptying_trash(&trash).unwrap());
+        assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
         fs::remove_dir_all(&root).unwrap();
     }
 

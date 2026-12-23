@@ -50,12 +50,14 @@ Sync again to compare the versions.
 If the files on Drive wouldn't fit on this laptop, sync stops before copying any.
 Drive can hold two files with the same name, or a name this laptop can't use, like
 one that's too long. Sync skips those files, says how many, and carries on with the
-rest. Rename them on Drive and sync again.
+rest. Rename them on Drive and sync again. If a scene with a very long name changed on
+both sides, sync skips it too, because there's no room in the name to mark a copy. Give it
+a shorter name here and sync again.
 
 If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS
 can find words it can't safely put back. It keeps them beside the scene as
-*Scene (from WrOS, date)*, or *Recovered from an interrupted sync (from WrOS, date)* if it
-can't tell which scene they're from. Read that copy before you delete it.
+*Scene (from WrOS, date)*, or *Recovered from an interrupted sync, date* if it
+can't tell which scene they're from or that scene's name is very long. Read that copy before you delete it.
 If another program saves a scene in the same instant as WrOS, you can find an extra copy
 of your own words beside it. WrOS keeps it in case that program is still writing to it.
 Once you've checked it, you can delete it.
