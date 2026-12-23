@@ -2013,13 +2013,20 @@ class NixosUpdateEngineTests(unittest.TestCase):
             fcntl.flock(old, fcntl.LOCK_EX)
             self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['status'], 'fetched')
 
-    def test_an_empty_version_file_counts_as_missing(self):
+    def test_a_version_file_that_says_nothing_never_lets_an_older_update_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             version, system = Path(tmp) / 'version', Path(tmp) / 'system'
             read = lambda: self.engine.current_installed_version(version_file=version, current_system=system)
+            self.assertIsNone(read())
+            cache = Path(tmp) / 'cache'
+            cache.mkdir()
             for empty in (b'', b'\n', b'\xff'):
                 version.write_bytes(empty)
-                self.assertIsNone(read())
+                with self.assertRaisesRegex(ValueError, 'can not be read'):
+                    read()
+                # Clearing up after a healthy start stops there, and nothing else does.
+                self.engine.clear_installed_downloads(
+                    cache=cache, version_file=version, current_system=system)
             (system / 'etc/wros').mkdir(parents=True)
             (system / 'etc/wros/version').write_text('0.1.0~rc36\n')
             self.assertEqual(read(), '0.1.0~rc36')

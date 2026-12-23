@@ -340,14 +340,22 @@ def compare_versions(left, relation, right):
 
 
 def current_installed_version(version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM):
+    """None if nothing says, as on a system that isn't WrOS. A record that is there and says nothing
+    stops what needs it: without a version, an older update would pass for a newer one."""
+    unreadable = None
     for candidate in (Path(version_file), Path(current_system) / 'etc/wros/version'):
         try:
             if candidate.exists():
                 text = candidate.read_text(encoding='utf-8').partition('\n')[0].strip()
                 if text:
                     return text
-        except (OSError, UnicodeDecodeError):
+                unreadable = candidate
+        except UnicodeDecodeError:
+            unreadable = candidate
+        except OSError:
             pass
+    if unreadable is not None:
+        fail(f'the installed WrOS version can not be read from {unreadable}')
     return None
 
 
@@ -2723,7 +2731,11 @@ def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSIO
     cache = Path(cache)
     if not cache.is_dir() or cache.is_symlink():
         return
-    installed = current_installed_version(version_file=version_file, current_system=current_system)
+    try:
+        installed = current_installed_version(version_file=version_file, current_system=current_system)
+    except ValueError as error:
+        print(f'Could not clear old update downloads: {error}', file=sys.stderr)
+        return
     if installed is None:
         return
     _make_fetch_dir(cache)

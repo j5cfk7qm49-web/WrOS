@@ -358,12 +358,12 @@ class Service:
             self.listings[parent] = (time.monotonic(), listing)
         if path.name in listing and listing[path.name] is None:
             return False
-        return self.remote_digest(f'{folder}/{relative}') == expected
+        return self.remote_digest(REMOTE + f'{LIVE}/{folder}/{relative}') == expected
 
     def remote_digest(self, path):
         """This one file's checksum on Drive now, or None if it isn't there."""
         result = self.rclone('lsjson', '--stat', '--hash', '--files-only', '--no-mimetype',
-                             REMOTE + f'{LIVE}/{path}', check=False)
+                             path, check=False)
         if result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
             if result.returncode in (3, 4) and any(reason in text for reason in
@@ -847,8 +847,11 @@ class Service:
         with self.private_copy(home, local, link=True) as snapshot:
             if digests(snapshot)[0] != expected:
                 return False
-            self.rclone('copyto', str(snapshot), self.history(folder, relative, 'WrOS', stamp))
-            return digests(snapshot)[0] == expected
+            kept = self.history(folder, relative, 'WrOS', stamp)
+            self.rclone('copyto', str(snapshot), kept)
+            # What arrived is what counts: a program can have written into the file meanwhile, and
+            # even put it back.
+            return self.remote_digest(kept) == expected
 
     def remember(self, home, base, relative, md5, source=None):
         base[relative] = md5

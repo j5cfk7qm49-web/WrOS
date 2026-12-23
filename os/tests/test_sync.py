@@ -1306,7 +1306,7 @@ class Sync(unittest.TestCase):
             failed = mock.Mock(returncode=1, stdout=b'', stderr=stderr)
             with mock.patch.object(self.service, 'rclone', return_value=failed), \
                     self.assertRaisesRegex(kind, words):
-                self.service.remote_digest('My Book/notes/ideas.md')
+                self.service.remote_digest(module.REMOTE + module.LIVE + '/My Book/notes/ideas.md')
 
     def test_a_run_that_stops_halfway_names_what_it_changed(self):
         self.service.enable(str(self.book))
@@ -1442,6 +1442,28 @@ class Sync(unittest.TestCase):
                             self.sync(timeline=False)
                         self.assertEqual(big.read_bytes(), kept)
         self.assertEqual([p for p in home.rglob('.upload-*')], [])
+
+    def test_a_file_written_into_while_history_is_sent_is_not_deleted(self):
+        self.service.enable(str(self.book))
+        note = self.book / 'notes/ideas.md'
+        self.sync()
+        saved = note.read_bytes()
+        (self.remote / 'notes/ideas.md').unlink()
+        real = self.service.rclone
+
+        def rclone(*arguments, **kwargs):
+            if arguments[0] == 'copyto' and Path(arguments[1]).name == 'upload':
+                note.write_bytes(b'Something else.')  # into the same file
+                result = real(*arguments, **kwargs)
+                note.write_bytes(saved)
+                return result
+            return real(*arguments, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', rclone):
+            result = self.sync(timeline=False)
+        self.assertEqual((result['deleted'], result['skipped']), (0, ['notes/ideas.md']))
+        self.assertEqual(note.read_bytes(), saved)
+        self.assertEqual(self.sync(timeline=False)['deleted'], 1)
 
     def test_a_recovered_file_with_a_very_long_suffix_gets_a_name(self):
         local = self.book / 'notes' / ('a.' + 'x' * 250)
