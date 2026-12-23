@@ -1889,6 +1889,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertEqual(room, [True, False])
 
+            # Neither the earlier download nor this one is taken from under staging.
+            waiting()
+            with self.engine.bundle_in_use(replaced), self.engine.bundle_in_use(got['path']):
+                again = self.engine.fetch_online(cache=cache, **online, **paths)
+                self.assertTrue(replaced.exists())
+                self.assertEqual(again['path'], got['path'])
+                self.assertTrue(Path(got['path'], 'closure-manifest.json').is_file())
+            self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertFalse(replaced.exists())
+
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

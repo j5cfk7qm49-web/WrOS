@@ -977,7 +977,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
     when = clock(now)
     run = runner or _base.default_runner
     firmware_missing = []
-    with store.exclusive(), UpdateProgress(store.public_dir / 'stage-progress.json') as progress:
+    with (bundle_in_use(bundle_dir), store.exclusive(),
+          UpdateProgress(store.public_dir / 'stage-progress.json') as progress):
         if os.path.lexists(trigger_path):
             fail('another offline update is already pending; original preserved')
         clear_partials(store)
@@ -2655,6 +2656,35 @@ def finished_downloads(cache):
                 yield entry
 
 
+@contextmanager
+def bundle_in_use(bundle):
+    """Staging reads its bundle for minutes. While it does, a finished download leaves it alone."""
+    try:
+        folder = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        yield  # staging's own checks say what is wrong with it
+        return
+    try:
+        with suppress(OSError):  # a stick may have no locks, and nothing clears one
+            fcntl.flock(folder, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(folder)
+
+
+def remove_download(entry):
+    """Remove a finished download, unless staging is reading it. The next cleanup takes it then."""
+    folder = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        shutil.rmtree(entry)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(folder)
+
+
 def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
                               current_system=DEFAULT_CURRENT_SYSTEM):
     """The running version has proved itself: its own download, and any older one, is finished
@@ -2684,7 +2714,7 @@ def remove_installed_downloads(cache, installed):
         except (OSError, ValueError, KeyError, TypeError):
             newer = False  # nothing can be installed from it
         if not newer:
-            shutil.rmtree(entry)
+            remove_download(entry)
 
 
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
@@ -2724,7 +2754,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
             # read from here.
             for old in finished_downloads(cache):
                 if old != target:
-                    shutil.rmtree(old)
+                    remove_download(old)
 
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
@@ -2784,9 +2814,10 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                       version_file=version_file, current_system=current_system,
                       store_dir=store_dir, package_keyring=package_keyring,
                       allow_skipped_present=True)
-        if target.exists():
-            shutil.rmtree(target)
-        os.replace(partial, target)
+        if target.exists() and not remove_download(target):
+            shutil.rmtree(partial)  # the same release, verified before and being staged now
+        else:
+            os.replace(partial, target)
         remove_replaced()
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
