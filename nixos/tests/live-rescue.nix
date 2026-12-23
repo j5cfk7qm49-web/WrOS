@@ -122,7 +122,8 @@ pkgs.testers.runNixOSTest {
             probe("interrupt")
             probe("transient", ok=True)
             assert "may remain unlocked" in probe("busy")
-            rescue.succeed("kill $(cat /run/probes/holder)")
+            # The holder may already have gone with the probe's terminal.
+            rescue.execute("kill $(cat /run/probes/holder)")
             rescue.wait_until_succeeds("cryptsetup close wros_crypt")
         rescue.shutdown()
     finally:

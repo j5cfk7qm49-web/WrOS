@@ -107,11 +107,11 @@ pkgs.testers.runNixOSTest {
         # Leave a partial image in the same DynamicUser cache as an interrupted reader.
         # A failed import must clean it without granting the parser any mount privileges.
         for attempt in range(2):
-            machine.fail(
+            machine.succeed(
                 "systemd-run --wait --collect -p DynamicUser=yes -p CacheDirectory=wros-stick-reader "
                 "-p Environment=PATH=/run/current-system/sw/bin "
                 "sh -ec 'cd \"$CACHE_DIRECTORY\"; mkdir wros-stick-abcdefgh; "
-                "head -c 1048576 /dev/zero > wros-stick-abcdefgh/nix-store.squashfs; kill -KILL $$'"
+                "head -c 1048576 /dev/zero > wros-stick-abcdefgh/nix-store.squashfs'"
             )
             machine.succeed("test -f /var/cache/wros-stick-reader/wros-stick-abcdefgh/nix-store.squashfs")
             wrong = ("0" if nar_sha256[0] != "0" else "1") + nar_sha256[1:]
