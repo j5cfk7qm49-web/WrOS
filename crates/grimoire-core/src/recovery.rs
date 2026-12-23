@@ -365,6 +365,10 @@ pub fn clear(root: &Path, scene: &Path) {
 /// keeps them.
 const SET_ASIDE: &str = ".set-aside";
 
+/// Where a scene that must match nothing is said to be. WrOS never makes this folder, and no scene
+/// is ever loaded from a hidden one.
+const NO_SCENE: &str = ".grimoire/no-scene";
+
 /// The scene a set-aside copy belongs to, from its place in the recovery folder, or `None` for an
 /// ordinary recovery copy.
 fn set_aside_scene(rel: &Path) -> Option<PathBuf> {
@@ -598,20 +602,12 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) {
         if trashed || file.symlink_metadata().is_err() {
             continue;
         }
-        // The Trash can't take it. It waits under a name no scene has, and is offered as words
-        // whose scene is gone, never as this one's.
-        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
-        let stem: String = stem.chars().take(60).collect();
-        let own = fresh_set_aside(root);
-        let free = (1..1000)
-            .map(|n| match n {
-                1 => rel.with_file_name(format!("{stem} (earlier).md")),
-                n => rel.with_file_name(format!("{stem} (earlier {n}).md")),
-            })
-            .find(|rel| root.join(rel).symlink_metadata().is_err());
-        let Some(into) = free.map(|rel| own.join(rel)) else {
+        // The Trash can't take it. It waits as if its scene were in a place where none can be, and
+        // is offered as words whose scene is gone, never as this one's.
+        let Some(name) = rel.file_name() else {
             continue;
         };
+        let into = fresh_set_aside(root).join(NO_SCENE).join(name);
         if into
             .parent()
             .is_some_and(|p| matches!(verify_real_dir_chain(root, p, true), Ok(true)))
@@ -781,8 +777,8 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         let _ = fs::remove_file(&target);
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
-    // Its scene can have been in the Trash itself, and nothing goes back to there.
-    if !item.scene.starts_with(&trash) {
+    // Its scene can have been in the Trash itself, or nowhere, and nothing goes back to there.
+    if !item.scene.starts_with(root.join(".grimoire")) {
         project::note_trash_origin(root, &target, &item.scene);
     }
     try_remove_safe_recovery_file(root, &item.file, Some(&item.text)).with_context(|| {
@@ -1081,8 +1077,6 @@ mod tests {
         let retired = std::cell::Cell::new(false);
         let made = project::create_with(&folder, "Dust", false, &|path| {
             assert!(!path.exists(), "before there is a scene to mistake it for");
-            // The first name the words would wait under is a scene's already.
-            fs::write(folder.join("02-Dust (earlier).md"), "Another scene.").unwrap();
             crate::history::set_aside(&d, path);
             retired.set(true);
         })
@@ -1092,7 +1086,13 @@ mod tests {
         let found = pending(&Project::load(&d).unwrap());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].text, "Dust's.");
-        assert_eq!(found[0].scene, folder.join("02-Dust (earlier 2).md"));
+        assert_eq!(found[0].title, "Dust");
+        assert_eq!(found[0].scene, d.join(NO_SCENE).join("02-Dust.md"));
+        // Once the Trash can take them, they go there, and come back from it to the manuscript.
+        fs::remove_file(project::trash_dir(&d)).unwrap();
+        let kept = keep_orphan(&d, &found[0]).unwrap();
+        assert_eq!(project::trashed_from(&d, &kept), None);
+        assert!(pending(&Project::load(&d).unwrap()).is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 
