@@ -64,8 +64,8 @@ impl PagedBrain {
     }
 
     /// When a card was last graded here or on another device, in UTC seconds, and `true`. Before
-    /// the first grade, when a note was last saved on this one before it was opened, and `false`. `None` when neither
-    /// is known.
+    /// the first grade, when a note was last saved on this one, and `false`: before the library was
+    /// opened, or since then in one that had none before. `None` when neither is known.
     pub fn last_studied(&mut self) -> Result<Option<(i64, bool)>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
@@ -79,7 +79,8 @@ impl PagedBrain {
             return Ok(Some((graded, true)));
         }
         // From before this library was opened if there is one: opening the Outline can save today's
-        // note, with the very date that is in question.
+        // note, with the very date that is in question. In a new library, what was saved since is
+        // all there is, and it still shows a clock that jumps ahead later.
         let saved = self
             .saved_before
             .or_else(|| super::last_saved(&self.store_root));

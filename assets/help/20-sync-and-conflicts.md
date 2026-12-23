@@ -62,8 +62,8 @@ can't tell which scene they're from or that scene's name is very long. Read that
 If another program saves a scene in the same instant as WrOS or sync, you can find an
 extra copy beside it. It can hold your own words, that program's, or the version from
 Drive. Its name says *from Drive*, *from WrOS* or *from* this computer's name, and the
-date. WrOS keeps it in case that program is still writing to it. Once you've checked it,
-you can delete it.
+date. WrOS keeps it in case that program is still writing to it. Once that program is
+done and you've read the copy, you can delete it.
 
 Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is

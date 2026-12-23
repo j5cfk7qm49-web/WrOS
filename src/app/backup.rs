@@ -1187,7 +1187,7 @@ impl App {
             && self
                 .commonplace
                 .checkpoint_failed
-                .is_some_and(|failed| now.duration_since(failed) >= AUTO_PAUSE)
+                .is_some_and(|failed| now.duration_since(failed) >= CHECKPOINT_RETRY)
             // Reading it again can take a moment.
             && self
                 .commonplace

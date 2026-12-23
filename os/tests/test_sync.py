@@ -1121,10 +1121,10 @@ class Sync(unittest.TestCase):
                         (self.book / 'notes' / name).write_text('Here.')
                 real = self.service.private_copy
 
-                def copy(home, local):
+                def copy(home, local, **kwargs):
                     if local == note and note.exists():
                         note.rename(moved)
-                    return real(home, local)
+                    return real(home, local, **kwargs)
 
                 with mock.patch.object(self.service, 'private_copy', copy):
                     result = self.sync(timeline=False)
@@ -1419,6 +1419,37 @@ class Sync(unittest.TestCase):
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
         self.assertEqual(note.read_text(), 'Second.\n')  # the newest stays the scene
+
+    def test_a_big_file_goes_into_history_without_room_for_a_copy(self):
+        self.service.enable(str(self.book))
+        big, kept = self.book / 'notes/big.bin', b'x' * 5000
+        home = self.service.state
+        full = mock.patch.object(module.shutil, 'disk_usage', return_value=mock.Mock(free=0))
+        with mock.patch.object(module, 'TEXT_LIMIT', 1000):
+            for links in (True, False):
+                big.write_bytes(kept)
+                self.sync(timeline=False)
+                (self.remote / 'notes/big.bin').unlink()
+                no_links = mock.patch.object(module.os, 'link', side_effect=OSError(18, 'Invalid cross-device link'))
+                with full, no_links if not links else mock.patch.object(module, 'TEXT_LIMIT', 1000):
+                    if links:
+                        self.assertEqual(self.sync(timeline=False)['deleted'], 1)
+                        self.assertFalse(big.exists())
+                        saved = [p for p in history_files(self.drive) if 'big (' in str(p)]
+                        self.assertEqual(len(saved), 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'free space'):
+                            self.sync(timeline=False)
+                        self.assertEqual(big.read_bytes(), kept)
+        self.assertEqual([p for p in home.rglob('.upload-*')], [])
+
+    def test_a_recovered_file_with_a_very_long_suffix_gets_a_name(self):
+        local = self.book / 'notes' / ('a.' + 'x' * 250)
+        temp = self.book / 'notes/.held'
+        temp.write_text('Words.')
+        kept = self.service.keep_beside(temp, local)
+        self.assertEqual((kept.read_text(), kept.suffix), ('Words.', ''))
+        self.assertTrue(kept.name.startswith('Recovered from an interrupted sync '))
 
     def test_a_later_save_of_the_same_words_as_drive_stays_the_scene(self):
         real, saved = self.service.put_back, []

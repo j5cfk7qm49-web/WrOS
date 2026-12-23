@@ -814,25 +814,41 @@ class Service:
         return REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
 
     @contextmanager
-    def private_copy(self, home, local):
-        """This file as it is now, under a name rclone can't misread."""
+    def private_copy(self, home, local, link=False):
+        """This file as it is now, under a name rclone can't misread. A link takes no room, but a
+        program that writes into the file changes it too."""
         with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
             snapshot = Path(staging) / 'upload'
+            if link:
+                try:
+                    os.link(local, snapshot, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise
+                except OSError:
+                    pass  # another drive, or one without links
+                else:
+                    require(stat.S_ISREG(snapshot.lstat().st_mode),
+                            f'Only ordinary files sync; refusing {local.name}.')
+                    yield snapshot
+                    return
             fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, 'rb') as source:
-                require(stat.S_ISREG(os.fstat(source.fileno()).st_mode),
-                        f'Only ordinary files sync; refusing {local.name}.')
+                info = os.fstat(source.fileno())
+                require(stat.S_ISREG(info.st_mode), f'Only ordinary files sync; refusing {local.name}.')
+                # A scene is small enough to send even from a full laptop.
+                require(info.st_size <= TEXT_LIMIT or shutil.disk_usage(home).free - info.st_size >= FREE_AFTER,
+                        f'Not enough free space to send {local.name} to Google Drive.')
                 with snapshot.open('xb') as destination:
                     shutil.copyfileobj(source, destination)
             yield snapshot
 
     def keep_in_history(self, home, local, expected, folder, relative, stamp):
         """Copy the laptop's version to Drive's history before it goes. False if it changed."""
-        with self.private_copy(home, local) as snapshot:
+        with self.private_copy(home, local, link=True) as snapshot:
             if digests(snapshot)[0] != expected:
                 return False
             self.rclone('copyto', str(snapshot), self.history(folder, relative, 'WrOS', stamp))
-            return True
+            return digests(snapshot)[0] == expected
 
     def remember(self, home, base, relative, md5, source=None):
         base[relative] = md5
@@ -987,7 +1003,10 @@ class Service:
             count = '' if n == 1 else f' {n}'
             name = local and f'{local.stem} (from {source}, {when}){count}{local.suffix}'
             if not name or len(os.fsencode(name)) > 255:
-                name = f'Recovered from an interrupted sync {when}{count}{(local or temp).suffix or ".md"}'
+                suffix = (local or temp).suffix or '.md'
+                if len(os.fsencode(suffix)) > 100:
+                    suffix = ''  # most of a long name can be after its last dot
+                name = f'Recovered from an interrupted sync {when}{count}{suffix}'
             kept = temp.with_name(name)
             try:
                 # A USB stick has no hard links, but it can rename without replacing.

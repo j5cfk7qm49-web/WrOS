@@ -2013,6 +2013,17 @@ class NixosUpdateEngineTests(unittest.TestCase):
             fcntl.flock(old, fcntl.LOCK_EX)
             self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['status'], 'fetched')
 
+    def test_an_empty_version_file_counts_as_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version, system = Path(tmp) / 'version', Path(tmp) / 'system'
+            read = lambda: self.engine.current_installed_version(version_file=version, current_system=system)
+            for empty in (b'', b'\n', b'\xff'):
+                version.write_bytes(empty)
+                self.assertIsNone(read())
+            (system / 'etc/wros').mkdir(parents=True)
+            (system / 'etc/wros/version').write_text('0.1.0~rc36\n')
+            self.assertEqual(read(), '0.1.0~rc36')
+
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

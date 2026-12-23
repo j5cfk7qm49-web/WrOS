@@ -343,10 +343,10 @@ def current_installed_version(version_file=DEFAULT_VERSION_FILE, current_system=
     for candidate in (Path(version_file), Path(current_system) / 'etc/wros/version'):
         try:
             if candidate.exists():
-                text = candidate.read_text(encoding='utf-8').splitlines()[0].strip()
+                text = candidate.read_text(encoding='utf-8').partition('\n')[0].strip()
                 if text:
                     return text
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             pass
     return None
 
