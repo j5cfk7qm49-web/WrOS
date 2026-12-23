@@ -98,7 +98,7 @@ fn page_within(
     for (file, when) in listed.into_iter().skip(start) {
         if out.len() >= count || read >= bytes {
             // Only another copy that can be read counts.
-            if fs::read_to_string(&file).is_ok() {
+            if is_text(&file) {
                 return (out, true);
             }
             continue;
@@ -109,6 +109,34 @@ fn page_within(
         }
     }
     (out, false)
+}
+
+/// Whether `read_to_string` would work on this file, without holding all of it.
+fn is_text(file: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(file) else {
+        return false;
+    };
+    let mut buffer = [0u8; 16 * 1024];
+    let mut held = 0;
+    loop {
+        match file.read(&mut buffer[held..]) {
+            Ok(0) => return held == 0,
+            Ok(read) => {
+                let full = held + read;
+                let good = match std::str::from_utf8(&buffer[..full]) {
+                    Ok(_) => full,
+                    // Cut off part way through a character: the rest comes with the next read.
+                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                    Err(_) => return false,
+                };
+                buffer.copy_within(good..full, 0);
+                held = full - good;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The newest kept version that can be read, reading no more than it must.
@@ -666,6 +694,27 @@ mod tests {
         assert_eq!(kept[11].text, "Draft 1");
         assert!(!snapshot_at(&root, &scene, "Draft 12", None, now).unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_is_told_from_other_files_without_reading_it_whole() {
+        let d = root("history-is-text");
+        fs::create_dir_all(&d).unwrap();
+        let file = d.join("copy.md");
+        let accents = "é".repeat(20_000);
+        for (bytes, text) in [
+            (Vec::new(), true),
+            (accents.clone().into_bytes(), true),
+            (format!("x{accents}").into_bytes(), true),
+            ([accents.as_bytes(), &[0xc3]].concat(), false),
+            (vec![0xff, 0xfe], false),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            assert_eq!(is_text(&file), text);
+            assert_eq!(fs::read_to_string(&file).is_ok(), text);
+        }
+        assert!(!is_text(&d));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -45,6 +45,7 @@ LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
 ASIDE = '.wros-sync-'
+FREE_AFTER = 256 * 1024**2  # what a sync leaves free for the writer's own saves
 LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
@@ -103,10 +104,12 @@ def rename_with(source, target, flags):
 
 def aside(directory, name):
     """A hidden name that still says which file it stands in for, if there is room for that and
-    for the ending rclone adds while it downloads."""
+    for the ending rclone adds while it downloads. rclone reads some look-alike characters in a
+    path as the ones they stand for, so a name with one of those is left out."""
     hidden = ASIDE + secrets.token_hex(8)
     long = f'{hidden}-{name}'
-    return directory / (long if len(os.fsencode(long)) <= 220 else hidden)
+    plain = not any(0x2400 <= ord(c) <= 0x2426 or ord(c) in (0x201b, 0xff0e, 0xff0f) for c in name)
+    return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
 
 
 def state_bytes(name, value):
@@ -147,6 +150,12 @@ def is_parked(name):
 def safe_relative(path):
     return (isinstance(path, str) and '\\' not in path and '\x00' not in path
             and all(part not in ('', '.', '..') for part in path.split('/')))
+
+
+def usable_name(relative):
+    """Can this laptop keep a file under this name, and list it on one line?"""
+    return (all(len(os.fsencode(part)) <= 255 for part in relative.split('/'))
+            and not any(ord(c) < 32 or ord(c) == 127 for c in relative))
 
 
 def synced_name(relative):
@@ -222,6 +231,7 @@ class Service:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('RCLONE_')}
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
         self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
+        self.sizes = {}  # path -> bytes on Drive, from the last full listing
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -254,23 +264,32 @@ class Service:
             raise Offline('Google Drive could not be listed; nothing changed.')
         rows = json.loads(result.stdout or b'[]')
         remote = {}
+        # The same limits as on the laptop, so nothing put on Drive can fill it.
+        sizes = [row.get('Size') for row in rows]
+        require(len(rows) <= MAX_FILES
+                and sum(size for size in sizes if isinstance(size, int) and size > 0) <= MAX_BYTES,
+                'The Drive folder is larger than the supported 5 GiB / 100,000 files; nothing changed.')
+        if recursive:
+            self.sizes = {row.get('Path', ''): size for row, size in zip(rows, sizes)
+                          if isinstance(size, int) and size > 0}
         for row in rows:
             path = row.get('Path', '')
             require(safe_relative(path), 'Google Drive returned an unsafe file path; sync stopped.')
             if synced_name(path):
                 # Drive permits multiple files with the same name. rclone's
                 # path cannot identify which one a later copy would use.
-                remote[path] = (None if path in remote else
+                # A name this laptop can't keep is there, and is skipped like one without a checksum.
+                remote[path] = (None if path in remote or not usable_name(path) else
                                 (row.get('Hashes') or {}).get('md5') or (row.get('Hashes') or {}).get('MD5'))
         return remote
 
-    def remote_unchanged(self, folder, relative, expected):
+    def remote_unchanged(self, folder, relative, expected, *, fresh=False):
         path = Path(relative)
         # Only a listing shows two Drive files sharing a name. One for each folder now and then is
         # enough for that, so a big sync doesn't list the folder again for every file in it.
         parent = (Path(folder) / path.parent).as_posix()
         listed, listing = self.listings.get(parent, (0, None))
-        if listing is None or time.monotonic() - listed > LISTING_FRESH:
+        if fresh or listing is None or time.monotonic() - listed > LISTING_FRESH:
             listing = self.scan_remote(parent, recursive=False)
             self.listings[parent] = (time.monotonic(), listing)
         if path.name in listing and listing[path.name] is None:
@@ -545,6 +564,10 @@ class Service:
                 elif action in ('download', 'park', 'history'):
                     projected[path] = remote[path]
             state_bytes('base.json', projected)
+            arriving = sum(self.sizes.get(path, 0) for path, action in work
+                           if action in ('download', 'park', 'history'))
+            require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
+                    'Not enough free space for the files on Google Drive; nothing changed.')
             # Before any version is copied into History, so a record that can't grow leaves nothing.
             state_bytes('restored.json', protected | {
                 path: [local[path], remote[path]] for path, action in work if action == 'history'})
@@ -565,8 +588,15 @@ class Service:
                     base[path] = remote[path]
                     write_private(home / 'base.json', state_bytes('base.json', base))
                     continue
-                done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
-                                  stamp, timeline)
+                try:
+                    done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
+                                      stamp, timeline)
+                except OSError as exc:
+                    # Drive allows a file and a folder with one name. That one can't be kept here,
+                    # and mustn't stop the rest.
+                    if exc.errno not in (errno.ENAMETOOLONG, errno.ENOTDIR, errno.EISDIR, errno.EEXIST):
+                        raise
+                    done = 'skipped'
                 if done == 'skipped':
                     summary['skipped'].append(path)
                 elif isinstance(done, dict):
@@ -601,7 +631,7 @@ class Service:
         if protected:
             summary['message'] += f' Drive versions kept in scene history: {len(protected)}.'
         if unverifiable:
-            summary['message'] += f' Skipped {len(unverifiable)} without a Google Drive checksum.'
+            summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name this laptop can't use."
         changed = len(summary['skipped']) - len(unverifiable)
         if changed:
             summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
@@ -631,7 +661,9 @@ class Service:
         """Drive's file into a hidden temporary sibling; returns its path."""
         directory.mkdir(parents=True, exist_ok=True)
         temp = aside(directory, Path(relative).name)
-        self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp))
+        # The file can have grown since it was listed.
+        self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp),
+                    '--max-transfer', f'{MAX_BYTES}b', '--cutoff-mode', 'hard')
         return temp
 
     def unchanged(self, path, expected):
@@ -804,7 +836,7 @@ class Service:
             # Upload and remember the same private snapshot. The writer can
             # save again while rclone runs without changing either version.
             with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
-                snapshot = Path(staging) / local.name
+                snapshot = Path(staging) / 'upload'  # a name rclone can't misread
                 fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, 'rb') as source:
                     require(stat.S_ISREG(os.fstat(source.fileno()).st_mode),
@@ -819,7 +851,8 @@ class Service:
                 self.remember(home, base, relative, local_md5, snapshot)
                 return 'uploaded'
         if action == 'delete_remote':
-            if not self.remote_unchanged(folder, relative, remote_md5):
+            # Deletes are few, and one must never land on another file with the same name.
+            if not self.remote_unchanged(folder, relative, remote_md5, fresh=True):
                 return 'skipped'
             if timeline:
                 self.rclone('deletefile', live, '--drive-use-trash=true')

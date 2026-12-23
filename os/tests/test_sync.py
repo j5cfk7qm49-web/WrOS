@@ -836,6 +836,51 @@ class Sync(unittest.TestCase):
         lists = [c.args for c in run.call_args_list if c.args[0] == 'lsjson' and '--stat' not in c.args]
         self.assertEqual(len(lists), 2)  # the whole project once, then this folder once
 
+    def test_awkward_names_on_drive_do_not_stop_the_rest(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/new.md').write_text('New on the phone.\n')
+        (self.remote / 'notes/two\nlines.md').write_text('x')
+        # Drive can hold a file where this laptop has a folder, and names no folder here can hold.
+        rows = [{'Path': 'notes/' + 'n' * 300 + '.md', 'Size': 1, 'Hashes': {'md5': 'a' * 32}},
+                {'Path': 'notes/ideas.md/inside.md', 'Size': 1, 'Hashes': {'md5': 'b' * 32}}]
+        real = self.service.rclone
+
+        def rclone(*args, **kwargs):
+            result = real(*args, **kwargs) if not any('inside.md' in a for a in args) else mock.Mock(returncode=0)
+            if args[:2] == ('lsjson', '-R'):
+                result = mock.Mock(returncode=0, stdout=json.dumps(json.loads(result.stdout) + rows))
+            return result
+
+        with mock.patch.object(self.service, 'rclone', rclone):
+            result = self.sync()
+        self.assertEqual((result['status'], result['downloaded']), ('synced', 2))
+        self.assertEqual(len(result['skipped']), 2)
+        # rclone lists a line break as a look-alike, and that is the name it has here.
+        odd = [p for p in (self.book / 'notes').iterdir() if p.name.startswith('two')]
+        self.assertEqual([p.read_text() for p in odd], ['x'])
+        self.assertTrue(module.usable_name(odd[0].name))
+        self.assertEqual(list((self.book / 'notes').glob('.wros-sync-*')), [])
+        odd[0].write_text('changed here')
+        self.assertEqual(self.sync()['uploaded'], 1)
+        self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'Ideas.\n')
+        self.assertEqual((self.book / 'notes/new.md').read_text(), 'New on the phone.\n')
+
+    def test_files_on_drive_cannot_fill_the_laptop(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / 'notes/new.md').write_text('New on the phone.\n')
+        rows = json.dumps([{'Path': 'huge.bin', 'Size': module.MAX_BYTES + 1, 'Hashes': {'md5': 'a' * 32}}])
+        with mock.patch.object(self.service, 'rclone', return_value=mock.Mock(returncode=0, stdout=rows)), \
+                self.assertRaisesRegex(ValueError, '5 GiB'):
+            self.service.scan_remote('My Book')
+        full = mock.Mock(free=module.FREE_AFTER)
+        with mock.patch.object(module.shutil, 'disk_usage', return_value=full), \
+                self.assertRaisesRegex(ValueError, 'free space'):
+            self.sync()
+        self.assertFalse((self.book / 'notes/new.md').exists())
+        self.assertEqual(self.sync()['downloaded'], 1)
+
     def test_two_drive_files_with_one_name_are_never_replaced(self):
         self.service.enable(str(self.book))
         self.sync()
