@@ -1795,16 +1795,19 @@ def restore_original(tree):
     verified under. With those of the one transaction, it could be gone back to only once. The
     copy lies beside the manifest from staging on, so a stop anywhere is made good later."""
     path = tree / ORIGINAL_MANIFEST
-    if os.path.lexists(path):
-        atomic_write(tree / 'manifest.json', read_regular_bytes(path, 262144), 0o600, 0o700)
-        path.unlink()
-        fsync_dir(tree)
+    try:
+        if os.path.lexists(path):
+            atomic_write(tree / 'manifest.json', read_regular_bytes(path, 262144), 0o600, 0o700)
+            path.unlink()
+            fsync_dir(tree)
+    except (OSError, ValueError) as error:
+        # The version itself is in place, so this stops nothing. The next start tries again.
+        print(f'Could not put back the record of the kept version from {path}: {error}', file=sys.stderr)
 
 
 def keep_gone_back(store):
     _base.keep_gone_back(store)
-    with suppress(OSError, ValueError):  # the version is in place; the next start tries again
-        restore_original(store.installed)
+    restore_original(store.installed)
 
 
 def staged_format(staged_dir):
@@ -2154,8 +2157,7 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
             records = store.records()
             finish_keeping(store, records, Path(trigger_path))
             for tree in (store.installed, store.previous):
-                with suppress(OSError, ValueError):
-                    restore_original(tree)
+                restore_original(tree)
             latest = records[-1] if records else None
             if latest is not None and latest['state'] == 'applying':
                 recover_boot_probation(store, latest, profile=profile, current_system=current_system,

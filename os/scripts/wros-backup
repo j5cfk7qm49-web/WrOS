@@ -756,11 +756,16 @@ class Service:
         verified = self.current['verified'] if self.current else {}
         if len(verified) > VERIFIED_LIMIT:
             # Years of checks would grow past what can be read back, and backups would stop. The
-            # oldest go, except each project's latest.
-            keep = set(sorted(verified, key=lambda i: str(verified[i]))[-VERIFIED_LIMIT:])
+            # first ones made go, whatever the clock said, except each project's latest.
+            keep = set(list(verified)[-VERIFIED_LIMIT:])
             keep |= {entry['id'] for entry in self.latest().values()}
             self.current['verified'] = {i: when for i, when in verified.items() if i in keep}
         atomic_private(self.config, (json.dumps(self.current) + '\n').encode())
+
+    def mark_verified(self, identifier):
+        self.current['verified'].pop(identifier, None)  # last in the list, even if checked before
+        self.current['verified'][identifier] = now()
+        self.save()
 
     def save_account(self):
         if self.google_meta is None:
@@ -1203,8 +1208,7 @@ class Service:
                         restored.mkdir(mode=0o700)
                         actual, _ = self.restore_into(candidate, restored)
                         if inventory_digest(actual) == digest:
-                            self.current['verified'][candidate['id']] = now()
-                            self.save()
+                            self.mark_verified(candidate['id'])
                             self.record_latest(root, candidate)
                             self.dequeue_project(root)
                             recovered = True
@@ -1301,8 +1305,7 @@ class Service:
                 require(self.restore_into(snapshot, restored)[0] == original, 'Restore check differs from the saved project.')
                 full_at = now()
             self.record_check(root, snapshot, original, full_at)
-            self.current['verified'][snapshot['id']] = now()
-            self.save()
+            self.mark_verified(snapshot['id'])
             self.record_latest(root, snapshot)
             self.dequeue_project(root)
         if changed is None:
@@ -1382,8 +1385,7 @@ class Service:
             require(snapshot is not None, 'Commonplace snapshot could not be found for verification.')
             progress('Reading back the Commonplace backup without a disk copy')
             self.verify_brain_stream(snapshot, original)
-            self.current['verified'][snapshot['id']] = now()
-            self.save()
+            self.mark_verified(snapshot['id'])
             self.record_latest(root, snapshot, kind=BRAIN_TAG, revision=revision)
         if automatic:
             self.prune(kind=BRAIN_TAG)
@@ -1524,8 +1526,7 @@ class Service:
                 # Preserve interrupted/failed restores under an explicit incomplete
                 # name. Nothing is opened as a verified restored book automatically.
                 raise ValueError('Restore incomplete; original book unchanged. Review ' + str(stage)) from None
-            self.current['verified'][identifier] = now()
-            self.save()
+            self.mark_verified(identifier)
             if settings:
                 message += self.apply_profile(profile) if profile else ' This backup has no settings saved with it.'
         finally:

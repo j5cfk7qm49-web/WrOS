@@ -939,8 +939,14 @@ class EncryptedBackup(unittest.TestCase):
             reloaded.current['verified'] = {latest: '2020-01-01'} | {
                 f'{n:064x}': f'2026-01-0{n}' for n in range(1, 6)}
             reloaded.save()
-        self.assertEqual(set(module.read_json(reloaded.config)['verified']),
-                         {latest} | {f'{n:064x}' for n in (3, 4, 5)})
+            self.assertEqual(set(module.read_json(reloaded.config)['verified']),
+                             {latest} | {f'{n:064x}' for n in (3, 4, 5)})
+            # The newest check counts as that even if the clock has gone back since the others.
+            with mock.patch.object(module, 'now', return_value='2019-01-01'):
+                reloaded.mark_verified('f' * 64)
+                reloaded.mark_verified(f'{3:064x}')
+            self.assertEqual(set(module.read_json(reloaded.config)['verified']),
+                             {latest, 'f' * 64} | {f'{n:064x}' for n in (3, 5)})
         reloaded.current['verified'] = kept
         reloaded.save()
 
