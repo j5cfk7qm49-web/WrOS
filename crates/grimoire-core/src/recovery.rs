@@ -602,7 +602,16 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) {
         // whose scene is gone, never as this one's.
         let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
         let stem: String = stem.chars().take(60).collect();
-        let into = fresh_set_aside(root).join(rel.with_file_name(format!("{stem} (earlier).md")));
+        let own = fresh_set_aside(root);
+        let free = (1..1000)
+            .map(|n| match n {
+                1 => rel.with_file_name(format!("{stem} (earlier).md")),
+                n => rel.with_file_name(format!("{stem} (earlier {n}).md")),
+            })
+            .find(|rel| root.join(rel).symlink_metadata().is_err());
+        let Some(into) = free.map(|rel| own.join(rel)) else {
+            continue;
+        };
         if into
             .parent()
             .is_some_and(|p| matches!(verify_real_dir_chain(root, p, true), Ok(true)))
@@ -1072,6 +1081,8 @@ mod tests {
         let retired = std::cell::Cell::new(false);
         let made = project::create_with(&folder, "Dust", false, &|path| {
             assert!(!path.exists(), "before there is a scene to mistake it for");
+            // The first name the words would wait under is a scene's already.
+            fs::write(folder.join("02-Dust (earlier).md"), "Another scene.").unwrap();
             crate::history::set_aside(&d, path);
             retired.set(true);
         })
@@ -1081,7 +1092,7 @@ mod tests {
         let found = pending(&Project::load(&d).unwrap());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].text, "Dust's.");
-        assert_eq!(found[0].scene, folder.join("02-Dust (earlier).md"));
+        assert_eq!(found[0].scene, folder.join("02-Dust (earlier 2).md"));
         let _ = fs::remove_dir_all(&d);
     }
 

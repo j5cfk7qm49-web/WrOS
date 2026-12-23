@@ -141,7 +141,7 @@ If checkpoint information is missing or a save needed for recovery cannot be ver
 
 Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and the separate `device-id` file stay out of the bundle. The manifest includes the exporting device ID as `exported_from_device` when available. A restored copy gets a fresh ID. Missing source files never stop the export; the summary lists how many are missing and their hashes.
 
-Before it reads a bundle, WrOS checks its size, since it may come from someone else. The list of what's in it can be up to 64 MiB, and WrOS won't export a bundle with a longer one. If a bundle needs more memory than the laptop has free, WrOS says how much. That can change, so close other programs and try again.
+Before it reads a bundle, WrOS checks its size, since it may come from someone else. The list of what's in it can be up to 64 MiB, and WrOS won't export a bundle with a longer one. If checking its notes looks likely to need more memory than the laptop has free, WrOS says about how much. That can change, so close other programs and try again.
 
 If WrOS reports that a restored library was activated but could not be verified or synced, keep the bundle and the new folder. Check the restored folder with `grimoire wros outline list NEW_DIR` before trying another restore.
 
