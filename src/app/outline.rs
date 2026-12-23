@@ -338,6 +338,11 @@ impl CommonplaceDesk {
         Ok(true)
     }
 
+    /// An export holds the library's files still for a while, and a checkpoint would wait for it.
+    pub(super) fn is_exporting(&self) -> bool {
+        self.bundle_export_job.is_some() || self.is_markdown_export_running()
+    }
+
     /// Open the library again after a failed checkpoint that couldn't.
     pub(super) fn reopen_store(&mut self) -> anyhow::Result<()> {
         self.open_store().map(|_| ())

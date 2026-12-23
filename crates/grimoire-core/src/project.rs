@@ -2607,7 +2607,12 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
         let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
         let trash = trash_dir(root);
         let lock = TrashLock::take(&trash);
-        let (mut text, waiting, whole) = read_origins(&trash);
+        let Origins {
+            mut text,
+            waiting,
+            whole,
+            ..
+        } = read_origins(&trash);
         if lock.may_rewrite() && whole {
             text.push_str(&line);
             write_origins(&trash, &text, &waiting);
@@ -2630,9 +2635,19 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     }
 }
 
-/// The record, with the lines still waiting to join it at the end, the files those are in, and
-/// whether the record itself could be read. One that couldn't must not be replaced.
-fn read_origins(trash: &Path) -> (String, Vec<PathBuf>, bool) {
+#[derive(Default)]
+struct Origins {
+    /// The record, with the lines still waiting to join it at the end.
+    text: String,
+    /// The files those lines are in.
+    waiting: Vec<PathBuf>,
+    /// Whether the record itself could be read. One that couldn't must not be replaced.
+    whole: bool,
+    /// Whether the waiting lines could be looked for. If not, one may be missing from `text`.
+    complete: bool,
+}
+
+fn read_origins(trash: &Path) -> Origins {
     // Without the lock, a waiting line can join the record between reading the two. Then it is
     // gone from where it was listed, and the record has to be read again.
     for _ in 0..4 {
@@ -2645,8 +2660,10 @@ fn read_origins(trash: &Path) -> (String, Vec<PathBuf>, bool) {
 
 /// `None` if a waiting line went away meanwhile. `listed` runs once they are listed and the record
 /// is read; tests use it to be the other program.
-fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<(String, Vec<PathBuf>, bool)> {
-    let mut waiting: Vec<_> = fs::read_dir(trash)
+fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
+    let listing = fs::read_dir(trash);
+    let complete = !matches!(&listing, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
+    let mut waiting: Vec<_> = listing
         .into_iter()
         .flatten()
         .flatten()
@@ -2686,7 +2703,12 @@ fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<(String, Vec<Pat
             false
         }
     });
-    (!gone).then_some((text, waiting, whole))
+    (!gone).then_some(Origins {
+        text,
+        waiting,
+        whole,
+        complete,
+    })
 }
 
 /// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
@@ -2760,12 +2782,17 @@ fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> 
     if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
         anyhow::bail!("that trash path isn't inside the project");
     }
-    let (text, ..) = read_origins(&trash_dir(root));
-    let Some((_, from)) = text
+    let origins = read_origins(&trash_dir(root));
+    let Some((_, from)) = origins
+        .text
         .lines()
         .rev()
         .find_map(|l| l.split_once('\t').filter(|(went, _)| *went == name))
     else {
+        anyhow::ensure!(
+            origins.complete,
+            "the Trash can't be read just now, so where {name} came from isn't known"
+        );
         return Ok(None);
     };
     let from_path = Path::new(from);
@@ -2873,7 +2900,12 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     }
     // A record left behind is for a name that is gone, and does no harm.
     let trash = trash_dir(root);
-    let (text, waiting, whole) = read_origins(&trash);
+    let Origins {
+        text,
+        waiting,
+        whole,
+        ..
+    } = read_origins(&trash);
     if lock.may_rewrite() && whole && !text.is_empty() {
         let kept: String = text
             .lines()
@@ -2913,8 +2945,28 @@ pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// What tells a file or folder from another one put at the same path later. `None` if it's gone.
-pub fn identity(path: &Path) -> Option<[i64; 4]> {
+/// What tells a file or folder, with everything in it, from what is at the same path later. `None`
+/// if it's gone, or if all of it can't be seen.
+pub fn identity(path: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut paths = vec![path.to_path_buf()];
+    while let Some(path) = paths.pop() {
+        (&path, own_identity(&path)?).hash(&mut hasher);
+        if path.symlink_metadata().ok()?.is_dir() {
+            let mut inside = fs::read_dir(&path)
+                .ok()?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()?;
+            inside.sort();
+            paths.append(&mut inside);
+        }
+    }
+    Some(hasher.finish())
+}
+
+fn own_identity(path: &Path) -> Option<[i64; 4]> {
     let info = fs::symlink_metadata(path).ok()?;
     #[cfg(unix)]
     {
@@ -4030,6 +4082,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
+        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("grimoire-trash-lock-{}", std::process::id()));
         let trash = trash_dir(&root);
         fs::create_dir_all(&trash).unwrap();
@@ -4073,15 +4126,24 @@ mod tests {
         // One that joins the record while it is being read is still found.
         fs::write(trash.join(".origins-1"), "joining.md\tnotes/joining.md\n").unwrap();
         let merged = read_origins_once(&trash, &|| {
-            let (text, waiting, _) = read_origins(&trash);
-            write_origins(&trash, &text, &waiting);
+            let origins = read_origins(&trash);
+            write_origins(&trash, &origins.text, &origins.waiting);
         });
         assert!(merged.is_none());
         assert!(
             read_origins(&trash)
-                .0
+                .text
                 .contains("joining.md\tnotes/joining.md\n")
         );
+        // Where the waiting lines can't be looked for, not finding one proves nothing.
+        let unlisted = fs::Permissions::from_mode(0o311);
+        let mode = fs::metadata(&trash).unwrap().permissions();
+        fs::set_permissions(&trash, unlisted).unwrap();
+        let known = trashed_from_checked(&root, &trash.join("joining.md"));
+        let unknown = trashed_from_checked(&root, &trash.join("other.md"));
+        fs::set_permissions(&trash, mode).unwrap();
+        assert_eq!(known.unwrap(), Some(root.join("notes/joining.md")));
+        assert!(unknown.is_err());
         // A record or a waiting line that can't be read is never replaced or cleared.
         let damaged = b"damaged \xff.md\tnotes/damaged.md\n";
         for name in [ORIGINS, ".origins-0"] {

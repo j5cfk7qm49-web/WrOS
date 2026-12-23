@@ -977,7 +977,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
     when = clock(now)
     run = runner or _base.default_runner
     firmware_missing = []
-    with (bundle_in_use(bundle_dir), store.exclusive(),
+    with (bundle_in_use(bundle_dir, download_cache), store.exclusive(),
           UpdateProgress(store.public_dir / 'stage-progress.json') as progress):
         if os.path.lexists(trigger_path):
             fail('another offline update is already pending; original preserved')
@@ -2644,7 +2644,13 @@ def _fetch_files(files, partial, base_url, mirror, opener, progress):
 
 
 def open_fetch_lock(cache):
-    lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    """Held while downloads are fetched, cleared or staged from. None if something else has it.
+    Anyone who can open the file could hold the lock, so nobody else can."""
+    path = cache / FETCH_LOCK_NAME
+    with suppress(FileNotFoundError):
+        if path.lstat().st_mode & 0o077:  # from an older WrOS
+            path.unlink()
+    lock = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -2663,52 +2669,28 @@ def finished_downloads(cache):
                 yield entry
 
 
-BUNDLE_WAIT = 10  # seconds; clearing a download takes far less
+BUNDLE_WAIT = 10  # seconds; clearing downloads takes far less
 
 
 @contextmanager
-def bundle_in_use(bundle):
-    """Staging reads its bundle for minutes. While it does, a finished download leaves it alone."""
-    folder = None
+def bundle_in_use(bundle, cache=ONLINE_CACHE):
+    """Staging reads its bundle for minutes. Nothing is fetched into the cache or cleared from it
+    meanwhile. A bundle from anywhere else needs no lock."""
+    cache = Path(cache)
+    if Path(bundle).parent != cache or not cache.is_dir() or cache.is_symlink():
+        yield
+        return
+    for attempt in range(BUNDLE_WAIT * 10):
+        lock = open_fetch_lock(cache)
+        if lock is not None:
+            break
+        time.sleep(0.1)
+    else:
+        fail('another WrOS update is being downloaded right now; try again when that has finished')
     try:
-        for attempt in range(BUNDLE_WAIT * 10):
-            try:
-                folder = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            except OSError:
-                break  # staging's own checks say what is wrong with it
-            try:
-                fcntl.flock(folder, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            except OSError:
-                break  # a stick may have no locks, and nothing clears one
-            else:
-                # The lock is on the folder that was opened. A fetch can have put another there.
-                with suppress(OSError):
-                    if os.path.samestat(os.fstat(folder), os.lstat(bundle)):
-                        break
-            os.close(folder)
-            folder = None
-            time.sleep(0.1)
-        else:
-            fail('something else is using this update download; try again in a moment')
         yield
     finally:
-        if folder is not None:
-            os.close(folder)
-
-
-def remove_download(entry):
-    """Remove a finished download, unless staging is reading it. The next cleanup takes it then."""
-    folder = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        shutil.rmtree(entry)
-        return True
-    except BlockingIOError:
-        return False
-    finally:
-        os.close(folder)
+        os.close(lock)
 
 
 def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
@@ -2743,7 +2725,7 @@ def remove_installed_downloads(cache, installed, keep=None):
         except (OSError, ValueError, KeyError, TypeError):
             newer = False  # nothing can be installed from it
         if not newer:
-            remove_download(entry)
+            shutil.rmtree(entry)
 
 
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
@@ -2762,7 +2744,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         _make_fetch_dir(cache, parents=True)
         lock = open_fetch_lock(cache)
         if lock is None:
-            fail('Another WrOS update download is already running.')
+            fail('Another WrOS update is already being downloaded or installed.')
         UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)  # a killed fetch may have left one
         inrelease, manifest_raw, closure = read_online_manifest(
             base_url, now, keyring, signers, package_keyring, opener)
@@ -2833,7 +2815,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 # Not even a newer one can stay then. The channel no longer offers it.
                 for other in finished_downloads(cache):
                     if other != target:
-                        remove_download(other)
+                        shutil.rmtree(other)
                 require_free_space(cache, total - done)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
@@ -2848,9 +2830,8 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                       version_file=version_file, current_system=current_system,
                       store_dir=store_dir, package_keyring=package_keyring,
                       allow_skipped_present=True)
-        # The one there may lack files this one has. What was fetched stays for the next try.
-        if target.exists() and not remove_download(target):
-            fail('this update is being installed right now; try again when that has finished')
+        if target.exists():
+            shutil.rmtree(target)
         os.replace(partial, target)
         remove_replaced()
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}

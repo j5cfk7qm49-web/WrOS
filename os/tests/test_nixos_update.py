@@ -1366,9 +1366,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
             cache = root / 'cache'
             cache.mkdir()
             (cache / 'progress.json').write_text('{"step": "download"}')
-            with open(cache / self.engine.FETCH_LOCK_NAME, 'w') as held:
+            with open(cache / self.engine.FETCH_LOCK_NAME, 'w',
+                      opener=lambda path, flags: os.open(path, flags, 0o600)) as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
-                with self.assertRaisesRegex(ValueError, 'already running'):
+                with self.assertRaisesRegex(ValueError, 'already being downloaded'):
                     self.engine.fetch_online(**{**paths, 'base_url': url + '/', 'cache': cache})
             self.assertEqual(asked, [], 'nothing was downloaded')
             self.assertTrue((cache / 'progress.json').exists(), "the running fetch's progress stays")
@@ -1923,43 +1924,34 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertEqual(room, [True, True, False])
 
-            # Neither the earlier download nor this one is taken from under staging.
+            # Nothing is taken from under staging, and no fetch starts.
             waiting()
-            with self.engine.bundle_in_use(replaced), self.engine.bundle_in_use(got['path']):
-                with self.assertRaisesRegex(ValueError, 'being installed'):
+            with self.engine.bundle_in_use(got['path'], cache):
+                with self.assertRaisesRegex(ValueError, 'being downloaded or installed'):
                     self.engine.fetch_online(cache=cache, **online, **paths)
+                self.engine.clear_installed_downloads(
+                    cache=cache, version_file=paths['version_file'], current_system=paths['current_system'])
                 self.assertTrue(replaced.exists())
                 self.assertTrue(Path(got['path'], 'closure-manifest.json').is_file())
-            with mock.patch.object(self.engine, '_fetch_files', wraps=self.engine._fetch_files) as fetched:
-                self.engine.fetch_online(cache=cache, **online, **paths)
-            self.assertEqual(fetched.call_args.args[0], [])  # nothing is downloaded again
-            waiting()
-            # And staging doesn't wait for ever on one that something else holds.
-            other = os.open(got['path'], os.O_RDONLY)
-            self.addCleanup(os.close, other)
-            fcntl.flock(other, fcntl.LOCK_EX)
-            with mock.patch.object(self.engine, 'BUNDLE_WAIT', 1), \
-                    self.assertRaisesRegex(ValueError, 'something else'), self.engine.bundle_in_use(got['path']):
-                pass
-            fcntl.flock(other, fcntl.LOCK_UN)
-            # The lock has to be on the folder that is there, not one just replaced.
-            real, swaps = fcntl.flock, []
-
-            def replaced_first(fd, how):
-                if not swaps:
-                    swaps.append(fd)
-                    Path(got['path']).rename(cache / 'gone')
-                    shutil.copytree(cache / 'gone', got['path'])
-                return real(fd, how)
-
-            with mock.patch.object(self.engine.fcntl, 'flock', replaced_first), \
-                    self.engine.bundle_in_use(got['path']), self.assertRaises(BlockingIOError):
-                now = os.open(got['path'], os.O_RDONLY)
-                self.addCleanup(os.close, now)
-                real(now, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            shutil.rmtree(cache / 'gone')
+                # Staging doesn't wait for ever either, and one from a stick needs no lock.
+                with mock.patch.object(self.engine, 'BUNDLE_WAIT', 1), \
+                        self.assertRaisesRegex(ValueError, 'being downloaded right now'), \
+                        self.engine.bundle_in_use(replaced, cache):
+                    pass
+                with self.engine.bundle_in_use(Path(tmp) / 'stick/update', cache):
+                    pass
             self.engine.fetch_online(cache=cache, **online, **paths)
             self.assertFalse(replaced.exists())
+
+            # Nobody else can hold the lock, even by a file an older WrOS made for everyone.
+            path = cache / self.engine.FETCH_LOCK_NAME
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.chmod(0o644)
+            other = os.open(path, os.O_RDONLY)
+            self.addCleanup(os.close, other)
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:

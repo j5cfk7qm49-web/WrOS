@@ -337,7 +337,7 @@ pub struct App {
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
     /// What was at each path when the writer was asked about deleting it for good.
-    asked_about: HashMap<PathBuf, Option<[i64; 4]>>,
+    asked_about: HashMap<PathBuf, Option<u64>>,
     /// What was done in the tree — deletes, renames, moves, new things — so
     /// Ctrl-Z outside the editor can take it back, and Ctrl-Y put it again.
     tree_undo: Vec<TreeStep>,
@@ -5265,6 +5265,13 @@ impl App {
             self.start_empty_trash();
             return;
         }
+        if self.selection_in_trash() {
+            // An edit saved after the question would make it a different file.
+            self.flush();
+            if !self.commit_saves() {
+                return;
+            }
+        }
         let Some(idx) = self.selected_file() else {
             return;
         };
@@ -5282,6 +5289,10 @@ impl App {
 
     /// Ask before emptying the Trash: the one delete that can't be undone.
     pub fn start_empty_trash(&mut self) {
+        self.flush();
+        if !self.commit_saves() {
+            return;
+        }
         let trash = project::trash_dir(&self.project.root);
         let Some(idx) = self.project.nodes.iter().position(|n| n.path == trash) else {
             self.msg = "the Trash is already empty".into();
@@ -5341,10 +5352,11 @@ impl App {
         let root = self.project.root.clone();
         let asked = std::mem::take(&mut self.asked_about);
         // A restore from backup can put a scene back under the very name it had in the Trash.
+        // Another window can save a scene inside a folder there, too.
         let same = |p: &Path| {
             asked
                 .get(p)
-                .is_none_or(|seen| *seen == project::identity(p))
+                .is_none_or(|seen| seen.is_some() && *seen == project::identity(p))
         };
         if permanent && trash_entries.is_none() && !same(&path) {
             self.msg = "it changed while you were being asked · nothing was deleted".into();

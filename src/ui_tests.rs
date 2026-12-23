@@ -14417,13 +14417,40 @@ fn the_trash_empties_after_asking_and_nothing_starts_in_it() {
     d.key(KeyCode::Char('y'));
     assert!(item.exists());
     assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
-    d.app.sel = d
-        .app
-        .visible
-        .iter()
-        .position(|&i| d.app.project.nodes[i].path == trash)
-        .unwrap();
+    // Another window saves a scene inside a folder that is there, however deep.
+    let deep = trash.join("1-act/chapter");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("01.md"), "Before.").unwrap();
+    let _ = d.app.reload_tree();
+    let onto_trash = |d: &mut Desk| {
+        d.app.sel = d
+            .app
+            .visible
+            .iter()
+            .position(|&i| d.app.project.nodes[i].path == trash)
+            .unwrap();
+        d.key(KeyCode::Char('d'));
+    };
+    onto_trash(&mut d);
+    fs::write(deep.join("new"), "Saved just now.").unwrap();
+    fs::rename(deep.join("new"), deep.join("01.md")).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(
+        fs::read_to_string(deep.join("01.md")).unwrap(),
+        "Saved just now."
+    );
+    // An edit here that wasn't saved yet doesn't count as a change.
+    let item = trash.join("2-edited.md");
+    fs::write(&item, "Saved.").unwrap();
+    let _ = d.app.reload_tree();
+    let i = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(i.unwrap());
+    d.app.project.nodes[i.unwrap()].body = "Typed.".into();
+    d.app.project.nodes[i.unwrap()].dirty = true;
     d.key(KeyCode::Char('d'));
+    d.key(KeyCode::Char('y'));
+    assert!(!item.exists(), "{}", d.app.msg);
+    onto_trash(&mut d);
     d.key(KeyCode::Char('y'));
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 0);
     assert!(trash.is_dir(), "the Trash itself stays");

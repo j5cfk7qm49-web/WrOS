@@ -1166,7 +1166,8 @@ impl App {
         let rested = |last: Option<std::time::Instant>, pause| {
             last.is_none_or(|last| now.duration_since(last) >= pause)
         };
-        rested(self.last_edit, CHECKPOINT_PAUSE)
+        !self.commonplace.is_exporting()
+            && rested(self.last_edit, CHECKPOINT_PAUSE)
             && rested(self.commonplace.last_input, CHECKPOINT_PAUSE)
             && rested(self.commonplace.checkpoint_failed, CHECKPOINT_RETRY)
     }
