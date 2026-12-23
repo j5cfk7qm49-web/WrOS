@@ -240,6 +240,16 @@ impl<S: Replica> Journal<S> {
         for path in damaged {
             quarantine(root, &path, &mut recovery)?;
         }
+        // What a clean-up that failed or was put off has left.
+        let unpruned = match manifest.and_then(|manifest| manifest.previous) {
+            Some(previous) => {
+                let updates = numbered_files(&journal, "", ".update")?;
+                let checkpoints = numbered_files(root, "checkpoint-", ".snapshot")?;
+                updates.iter().any(|(n, _)| *n <= previous.covered_through)
+                    || checkpoints.iter().any(|(n, _)| *n < previous.generation)
+            }
+            None => false,
+        };
         drop(guard);
         Ok(Self {
             root: root.to_owned(),
@@ -250,7 +260,7 @@ impl<S: Replica> Journal<S> {
             generation,
             journal_tail,
             replay_count,
-            unpruned: false,
+            unpruned,
             recovery,
             failed: false,
             #[cfg(feature = "runtime")]
@@ -362,8 +372,8 @@ impl<S: Replica> Journal<S> {
         let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
         #[cfg(not(feature = "runtime"))]
         let skip_prune = false;
+        self.unpruned = true;
         if !skip_prune {
-            self.unpruned = true;
             prune_before(&self.root, previous)?;
             self.unpruned = false;
         }
@@ -381,6 +391,17 @@ impl<S: Replica> Journal<S> {
     #[cfg(feature = "runtime")]
     pub(crate) fn unpruned(&self) -> bool {
         self.unpruned
+    }
+
+    /// Whether nothing else is reading or writing the library's files, in another process say. A
+    /// checkpoint waits for that, and one nobody asked for shouldn't hold anyone up.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn can_publish(&self) -> bool {
+        match self.published.try_lock() {
+            Ok(()) => self.published.unlock().is_ok(),
+            Err(TryLockError::WouldBlock) => false,
+            Err(TryLockError::Error(_)) => true, // the checkpoint says what is wrong
+        }
     }
 
     /// An export is reading the current files, so a checkpoint could not tidy them yet.

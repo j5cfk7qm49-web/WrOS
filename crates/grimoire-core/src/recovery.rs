@@ -1104,9 +1104,11 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .and_then(|f| project::front_scalar(f, "title"))
             .filter(|t| set_aside && !t.trim().is_empty() && *t != node.title);
         // Only if it is still what was read here: another window can have put another scene there.
-        let still = node.seen == crate::sync::Fingerprint::read(&scene);
+        // Looked at before and after reading it, so that this is the very file that was read.
+        let is = which(&scene);
+        let still = node.seen == crate::sync::Fingerprint::read(&scene) && is == which(&scene);
         out.push(Pending {
-            scene_is: still.then(|| which(&scene)).flatten(),
+            scene_is: is.filter(|_| still),
             scene,
             title: match kept_from {
                 Some(from) => format!("{} (kept from “{from}”)", node.title),

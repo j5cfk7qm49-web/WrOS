@@ -1041,6 +1041,7 @@ impl PagedBrain {
             && !self.journal.pinned()
             && (self.journal.unpruned()
                 || self.journal.edits_to_replay() >= self.checkpoint_held.saturating_add(edits))
+            && self.journal.can_publish()
     }
 
     /// The checkpoint WrOS takes by itself while nobody is writing notes.
@@ -1294,6 +1295,25 @@ mod rc36_capture {
         assert!(brain.saved_before().is_some());
         // The library itself is fine meanwhile.
         drop(brain.journal.pin_graph_history().unwrap());
+        // It is still due after the library was closed.
+        drop(brain);
+        let library = dir.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &dir.path().join("cache")).unwrap();
+        assert!(brain.checkpoint_due(EVERY));
+        // Not while another process is reading the files, a backup say.
+        let other = std::fs::File::open(library.join("store/publish.lock")).unwrap();
+        other.lock_shared().unwrap();
+        assert!(!brain.checkpoint_due(EVERY));
+        other.unlock().unwrap();
+        brain.idle_checkpoint().unwrap();
+        assert!(!brain.checkpoint_due(EVERY));
+        // An export puts the clean-up off, and then it is due as well.
+        write(&mut brain);
+        let pin = brain.journal.pin_graph_history().unwrap();
+        brain.checkpoint().unwrap();
+        assert!(!brain.checkpoint_due(EVERY));
+        drop(pin);
+        assert!(brain.checkpoint_due(EVERY));
         brain.idle_checkpoint().unwrap();
         assert!(!brain.checkpoint_due(EVERY));
     }

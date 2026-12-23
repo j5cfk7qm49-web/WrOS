@@ -444,17 +444,21 @@ const MOST: u64 = 4 * 1024 * 1024 * 1024;
 /// The most files and folders a copy may hold, the same as a backup or Drive sync.
 const MOST_ENTRIES: usize = 100_000;
 
-/// How many files and folders these are below `top`, with the folders that are only implied.
-fn count_with_folders<'a>(paths: impl Iterator<Item = &'a Path>, top: &Path) -> usize {
+/// Whether these are more than `most` files and folders below `top`, with the folders that are only
+/// implied. It stops there: a few long paths can imply far more folders than fit in memory.
+fn too_many<'a>(paths: impl Iterator<Item = &'a Path>, top: &Path, most: usize) -> bool {
     let mut all = std::collections::HashSet::new();
     for path in paths.filter_map(|path| path.strip_prefix(top).ok()) {
         for path in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
             if !all.insert(path) {
                 break; // and so are the ones it is in
             }
+            if all.len() > most {
+                return true;
+            }
         }
     }
-    all.len()
+    false
 }
 
 /// Open a copy: unpack the book in `copy` into `home` as a book of its own,
@@ -504,7 +508,9 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
     let top = copy_root(&entries).with_context(not_ours)?;
     // A copy made elsewhere can leave out the folders its files are in. They count all the same, or
     // the project could be opened and never saved as a copy again.
-    if count_with_folders(entries.iter().map(|(path, ..)| path.as_path()), &top) > MOST_ENTRIES {
+    let manuscript = top.join("manuscript"); // made below if it isn't there
+    let paths = entries.iter().map(|(path, ..)| path).chain([&manuscript]);
+    if too_many(paths.map(PathBuf::as_path), &top, MOST_ENTRIES) {
         bail!("{}: it holds far too many files", not_ours());
     }
     let name = match top.file_name() {
@@ -749,8 +755,19 @@ mod tests {
             "Elsewhere/file",
         ];
         let paths = || paths.iter().map(Path::new);
-        assert_eq!(count_with_folders(paths(), Path::new("Book")), 7);
-        assert_eq!(count_with_folders(paths(), Path::new("")), 10);
+        for (top, count) in [("Book", 7), ("", 10)] {
+            assert!(!too_many(paths(), Path::new(top), count));
+            assert!(too_many(paths(), Path::new(top), count - 1));
+        }
+        // It doesn't count on once there are too many.
+        let deep = PathBuf::from("a/".repeat(30_000));
+        let mut seen = 0;
+        let hostile = std::iter::repeat_with(|| {
+            seen += 1;
+            deep.as_path()
+        });
+        assert!(too_many(hostile, Path::new(""), 100));
+        assert_eq!(seen, 1);
     }
 
     #[test]

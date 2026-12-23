@@ -788,7 +788,7 @@ class Service:
                         unverifiable.append(path)  # syncing again won't help: one needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
-                    if len(self.landed) > landed:
+                    if self.replaced or len(self.landed) > landed:
                         summary['changed'].append(path)
                 elif isinstance(done, dict):
                     pending.append(done)
@@ -927,8 +927,10 @@ class Service:
         directory.mkdir(parents=True, exist_ok=True)
         temp = aside(directory, Path(relative).name)
         # The file can have grown since it was listed.
+        room = shutil.disk_usage(directory).free - FREE_AFTER
+        require(room > 0, 'Not enough free space for the files on Google Drive.')
         self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp),
-                    '--max-transfer', f'{MAX_BYTES}b', '--cutoff-mode', 'hard')
+                    '--max-transfer', f'{min(MAX_BYTES, room)}b', '--cutoff-mode', 'hard')
         return temp
 
     def unchanged(self, path, expected):
@@ -971,20 +973,19 @@ class Service:
             try:
                 replaced = self.unchanged(temp, expected)
             except OSError:
-                self.put_back(temp, local, fresh)
-                self.replaced = False
+                self.replaced = not self.put_back(temp, local, fresh)
                 raise
             if replaced:
                 return True
-            self.put_back(temp, local, fresh)
-            self.replaced = False
+            self.replaced = not self.put_back(temp, local, fresh)
             return False
 
     def put_back(self, temp, local, fresh):
         """Return a newer save that came out of `local`, where Drive's file, which was `fresh`,
         now is. The editor can save again meanwhile. Its newest save stays the scene, and
         what is left in `temp` is kept beside it. That goes for Drive's file too: it was the scene
-        for an instant, and a program that opened it then may still write to it."""
+        for an instant, and a program that opened it then may still write to it. Returns whether the
+        newest save is the scene."""
         def holds():
             try:
                 return held(temp)
@@ -1007,7 +1008,7 @@ class Service:
                     still = True  # as far as anyone can tell
                 if aside and still:
                     self.landed.append((local.name, aside.name))
-                return
+                return not aside
             out = holds()
             if out is not None and out == placed:
                 settled = True
@@ -1017,6 +1018,7 @@ class Service:
         kept = self.keep_beside(temp, local, 'Drive' if left and left[2] == fresh[2] else 'WrOS')
         if not settled:
             self.busy.append(kept.name)
+        return settled
 
     def discard(self, temp, known):
         """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
