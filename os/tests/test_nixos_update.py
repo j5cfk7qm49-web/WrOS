@@ -1810,7 +1810,11 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.assertFalse(self.engine.read_public_status(store.dir)['probation'])
                 self.assertTrue(self.engine.owned_trigger(trigger, store.staged))
                 self.assertIsNone(self.engine.read_probation(store))
-                self.engine.reconcile(**args)
+                with mock.patch.object(self.engine, 'clear_or_report') as clear:
+                    self.engine.reconcile(**args)
+                clear.assert_not_called()  # the version that failed can be tried again offline
+                self.assertTrue(self.engine.going_back_by_itself(store))
+                self.assertIsNotNone(self.engine.version_on_probation(store, '0.1.0~rc2'))
                 self.assertEqual(sum(r['state'] == 'staged' for r in store.records()), 1)
 
     def test_rc36_maj_d_002(self):

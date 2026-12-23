@@ -1103,8 +1103,10 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .as_deref()
             .and_then(|f| project::front_scalar(f, "title"))
             .filter(|t| set_aside && !t.trim().is_empty() && *t != node.title);
+        // Only if it is still what was read here: another window can have put another scene there.
+        let still = node.seen == crate::sync::Fingerprint::read(&scene);
         out.push(Pending {
-            scene_is: which(&scene),
+            scene_is: still.then(|| which(&scene)).flatten(),
             scene,
             title: match kept_from {
                 Some(from) => format!("{} (kept from “{from}”)", node.title),
@@ -1771,6 +1773,22 @@ mod tests {
         assert!(pending(&read).iter().any(|item| item.text == "Dust again."));
         assert_eq!(offered("Dust again.").scene, two);
 
+        // This window read the project before the other moved the scenes. It can't tell either.
+        keep(&d, &two, "Dust's, by an old list.").unwrap();
+        let read = Project::load(&d).unwrap();
+        while_moving(&swap, trade).unwrap();
+        for item in pending(&read) {
+            if item.text == "Dust's, by an old list." {
+                decide_later(&d, &item).unwrap();
+            }
+        }
+        while_moving(&swap, trade).unwrap();
+        assert!(
+            offered("Dust's, by an old list.")
+                .scene
+                .starts_with(&nowhere)
+        );
+
         // A scene that went to the Trash meanwhile has its words back when it comes back itself.
         // One made at its old path, with its very title, isn't it.
         let item = listed(&two, "Dust's, deleted.");
@@ -1793,7 +1811,7 @@ mod tests {
         // A file where the scene's folder was means the scene is gone, and its words are offered.
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
         fs::write(one.parent().unwrap(), "a file").unwrap();
-        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 7);
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 8);
         let _ = fs::remove_dir_all(&d);
     }
 

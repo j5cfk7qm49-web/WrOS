@@ -444,6 +444,19 @@ const MOST: u64 = 4 * 1024 * 1024 * 1024;
 /// The most files and folders a copy may hold, the same as a backup or Drive sync.
 const MOST_ENTRIES: usize = 100_000;
 
+/// How many files and folders these are below `top`, with the folders that are only implied.
+fn count_with_folders<'a>(paths: impl Iterator<Item = &'a Path>, top: &Path) -> usize {
+    let mut all = std::collections::HashSet::new();
+    for path in paths.filter_map(|path| path.strip_prefix(top).ok()) {
+        for path in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            if !all.insert(path) {
+                break; // and so are the ones it is in
+            }
+        }
+    }
+    all.len()
+}
+
 /// Open a copy: unpack the book in `copy` into `home` as a book of its own,
 /// under its own folder name (numbered if that's taken). Nothing already
 /// there is touched, and the copy stays as it was. Returns the new book.
@@ -489,6 +502,11 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         entries.push((path, e.is_dir(), e.name().to_string()));
     }
     let top = copy_root(&entries).with_context(not_ours)?;
+    // A copy made elsewhere can leave out the folders its files are in. They count all the same, or
+    // the project could be opened and never saved as a copy again.
+    if count_with_folders(entries.iter().map(|(path, ..)| path.as_path()), &top) > MOST_ENTRIES {
+        bail!("{}: it holds far too many files", not_ours());
+    }
     let name = match top.file_name() {
         Some(n) => n.to_string_lossy().to_string(),
         None => copy
@@ -719,6 +737,20 @@ mod tests {
 
     fn day() -> chrono::NaiveDate {
         chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap()
+    }
+
+    #[test]
+    fn folders_a_copy_only_implies_count_too() {
+        let paths = [
+            "Book/project.toml",
+            "Book/manuscript/ch-1/scene.md",
+            "Book/manuscript/ch-1/other.md",
+            "Book/manuscript/ch-2/scene.md",
+            "Elsewhere/file",
+        ];
+        let paths = || paths.iter().map(Path::new);
+        assert_eq!(count_with_folders(paths(), Path::new("Book")), 7);
+        assert_eq!(count_with_folders(paths(), Path::new("")), 10);
     }
 
     #[test]

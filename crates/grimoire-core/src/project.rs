@@ -4148,7 +4148,6 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     #[test]
     fn a_restore_leaves_the_record_of_what_took_its_name_in_the_trash() {
         let ours = "1-Dust.md\tmanuscript/Dust.md";
@@ -4159,6 +4158,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
         use std::os::unix::fs::PermissionsExt;

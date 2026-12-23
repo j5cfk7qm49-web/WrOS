@@ -2264,7 +2264,7 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
     except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
         pass  # it stays recorded for the next start
     # The same goes for its download, once the version has proved itself.
-    if probation is None:
+    if probation is None and not going_back_by_itself(store):
         clear_or_report(cache=download_cache or ONLINE_CACHE, version_file=version_file,
                         current_system=current_system)
     return {'status': 'idle', 'message': 'Update state is consistent.'}
@@ -2786,9 +2786,19 @@ def remove_download(entry):
         print(f'Could not remove an old update download: {error}', file=sys.stderr)
 
 
+def going_back_by_itself(store):
+    """Has the installed version failed to start, with the one before it waiting for a restart? Its
+    probation is over then, but it has not proved itself."""
+    try:
+        staged = json.loads(read_regular_bytes(store.staged / 'manifest.json', 262144))
+        return staged.get('automatic') is True and staged.get('rollback') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def version_on_probation(store, running):
-    """The version still proving itself, if any. The writer can have started the one before it."""
-    if not os.path.lexists(store.probation_path):
+    """The version that hasn't proved itself, if any. The writer can have started the one before it."""
+    if not os.path.lexists(store.probation_path) and not going_back_by_itself(store):
         return None
     try:
         return json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144))['wros_version']
