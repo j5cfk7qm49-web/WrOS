@@ -62,7 +62,7 @@ def installer_layout(path):
             'colemak_dh_iso': 'colemak-dh-iso'}.get(values['XKBVARIANT'])
 
 
-def atomic_json(path, data):
+def atomic_json(path, data, fat=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     temp = path.with_name(path.name + ".tmp")
     # All directories are root-owned. O_NOFOLLOW also rejects a stray symlink.
@@ -72,7 +72,11 @@ def atomic_json(path, data):
         out.flush()
         os.fsync(out.fileno())
     os.replace(temp, path)
-    os.chmod(path, 0o644 if path.name == "keyboard.json" else 0o600)
+    try:
+        os.chmod(path, 0o644 if path.name == "keyboard.json" else 0o600)
+    except OSError:
+        if not fat:  # FAT has no permissions to change
+            raise
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -135,12 +139,8 @@ class KeyboardManager:
             if (volume.is_symlink() or not volume.is_mount()
                     or self.boot_sync.is_symlink() or path.is_symlink()):
                 return False
-            try:
-                atomic_json(path, record)
-            except OSError:
-                # FAT can refuse chmod after a successful rename. Verify
-                # what the unlock prompt will actually read.
-                pass
+            atomic_json(path, record, fat=True)
+            # Verify what the unlock prompt will actually read.
             if (not volume.is_mount() or self.boot_sync.is_symlink()
                     or path.is_symlink() or not path.is_file()):
                 return False

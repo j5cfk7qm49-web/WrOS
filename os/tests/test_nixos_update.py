@@ -1697,6 +1697,30 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 result = self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
                 self.assertEqual(result['toplevel'], top1)
                 self.assertEqual(store.last_applied(), floor)
+                self.assertEqual((store.installed / 'manifest.json').read_bytes(), original)
+
+                # After another update it can be gone back to again.
+                ver_file.write_text('0.1.0~rc13\n', encoding='utf-8')
+                v3_root = root / 'v3'
+                v3_root.mkdir()
+                t3 = when + timedelta(days=1)
+                b3, kr3, sig3, _ = self._make_signed_bundle(
+                    v3_root, version='0.1.0~rc15', moment=t3,
+                    toplevel='/nix/store/2123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc15')
+                signed = args | dict(keyring=kr3, signers=sig3)
+                review = self.engine.review_bundle(b3, **{k: v for k, v in signed.items() if k in (
+                    'keyring', 'signers', 'state_dir', 'version_file', 'current_system', 'store_dir')},
+                    now=t3 + timedelta(minutes=1))
+                self.engine.stage_update(
+                    b3, review['review_id'], allowed_prefixes=(str(root),), now=t3 + timedelta(minutes=2),
+                    **{k: v for k, v in signed.items() if k != 'profile'})
+                self.engine.apply_staged_transaction(**signed, runner=fake_runner, now=t3 + timedelta(minutes=5))
+                ver_file.write_text('0.1.0~rc15\n', encoding='utf-8')
+                self.assertEqual((store.previous / 'manifest.json').read_bytes(), original)
+                self.engine.stage_rollback(**args, now=t3 + timedelta(minutes=6))
+                result = self.engine.apply_staged_transaction(
+                    **args, runner=fake_runner, now=t3 + timedelta(minutes=7))
+                self.assertEqual(result['toplevel'], top1)
                 return
 
             # Stage rollback to v1 (signed with kr/sig)

@@ -274,7 +274,9 @@ fn a_stopped_first_checkpoint_replays<S: Replica>() {
                 );
             } else if parked.is_file() {
                 // A waiting one goes back into the journal, and stays there. A try at that which
-                // was cut short doesn't get in the way.
+                // was cut short doesn't get in the way. Automerge, which only tests build, has no
+                // such file: its snapshot holds the edit, and a journal that lost it can't have it
+                // back. WrOS's own libraries always have one.
                 fs::write(root.join("journal/00000000000000000002.new"), b"half").unwrap();
                 for _ in 0..2 {
                     let disk = Journal::<S>::open(root, 2).unwrap();

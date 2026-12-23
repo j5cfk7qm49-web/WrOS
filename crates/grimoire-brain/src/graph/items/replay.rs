@@ -740,7 +740,6 @@ impl PlacementReplay for ItemGraph {
                             if let Some(p) = self.placements.get_mut(&placement_id) {
                                 p.lifecycle = Lifecycle::Live;
                             }
-                            self.rebuild_indices();
                         }
                     }
                 }

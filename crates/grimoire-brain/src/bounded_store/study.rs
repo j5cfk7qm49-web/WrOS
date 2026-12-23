@@ -445,6 +445,11 @@ mod tests {
                 .values()
                 .any(|command| command.legacy.iter().any(|member| member.id == id))
         );
+        // The cards it returned are the ones Study has.
+        let session = brain.study_session(i64::MAX, StudyFilter::All).unwrap();
+        assert_eq!(session.due_count(), 1);
+        let due = &session.due_cards()[0];
+        assert_eq!((due.key.node, due.key.id), (new, cards[0].id));
     }
 
     #[test]

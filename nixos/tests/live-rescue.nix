@@ -84,8 +84,14 @@ pkgs.testers.runNixOSTest {
               transient|busy)
                 seconds=1
                 if [ "$MODE" = busy ]; then seconds=60; fi
-                sleep "$seconds" </dev/mapper/wros_crypt >/dev/null 2>&1 &
+                rm -f /run/probes/holding
+                (touch /run/probes/holding; exec sleep "$seconds") </dev/mapper/wros_crypt >/dev/null 2>&1 &
                 echo $! >/run/probes/holder
+                # Until it has the disk open, the cleanup could win.
+                until [ -e /run/probes/holding ]; do
+                  kill -0 "$!" || exit 1
+                  sleep 0.05
+                done
                 ;;
             esac
         """)

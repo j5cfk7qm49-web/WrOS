@@ -32,6 +32,7 @@ MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
 SNAPSHOT_PAGE = 50
+VERIFIED_LIMIT = 10_000  # about half of what the configuration has room for
 EPUB_MAX_BYTES = 128 * 1024**2
 EPUB_FREE_BYTES = 512 * 1024**2
 PDF_MAX_BYTES = 256 * 1024**2
@@ -118,10 +119,30 @@ def private_file(path):
     return path
 
 
+@contextmanager
+def open_regular(path):
+    """An ordinary file and its details, both from the same open, so nothing can take its place in
+    between."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), f'Refusing {Path(path).name}: it is not an ordinary file.')
+        yield stream, info
+
+
+@contextmanager
+def open_private(path):
+    private_file(path)  # says plainly what is wrong with a link
+    with open_regular(path) as (stream, info):
+        require(info.st_uid == os.geteuid() and not info.st_mode & 0o077,
+                'Recovery/configuration file must be private and owned by you.')
+        yield stream
+
+
 def read_json(path):
-    private_file(path)
-    require(path.stat().st_size <= MAX_JSON, 'Configuration is too large; original preserved.')
-    return json.loads(path.read_text(encoding='utf-8'))
+    with open_private(path) as stream:
+        data = stream.read(MAX_JSON + 1)
+    require(len(data) <= MAX_JSON, 'Configuration is too large; original preserved.')
+    return json.loads(data.decode('utf-8'))
 
 
 def write_private(path, contents, exclusive=False):
@@ -470,9 +491,10 @@ def drive_project(root):
     for name in ('sync.json', 'restore-sync.json'):
         path = root / '.grimoire' / name
         try:
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_size <= 65536:
-                return str(uuid.UUID(json.loads(path.read_text(encoding='utf-8'))['project_id']))
+            with open_regular(path) as (stream, _):
+                data = stream.read(65537)
+            if len(data) <= 65536:
+                return str(uuid.UUID(json.loads(data.decode('utf-8'))['project_id']))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return None
@@ -731,6 +753,13 @@ class Service:
         self._load_drive_browser()
 
     def save(self):
+        verified = self.current['verified'] if self.current else {}
+        if len(verified) > VERIFIED_LIMIT:
+            # Years of checks would grow past what can be read back, and backups would stop. The
+            # oldest go, except each project's latest.
+            keep = set(sorted(verified, key=lambda i: str(verified[i]))[-VERIFIED_LIMIT:])
+            keep |= {entry['id'] for entry in self.latest().values()}
+            self.current['verified'] = {i: when for i, when in verified.items() if i in keep}
         atomic_private(self.config, (json.dumps(self.current) + '\n').encode())
 
     def save_account(self):
@@ -2137,7 +2166,7 @@ class Service:
         digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).digest()
         if offset:
             try:
-                with private_file(stamp).open('rb') as stream:
+                with open_private(stamp) as stream:
                     if stream.read(len(digest) + 1) != digest:
                         offset = 0
             except FileNotFoundError:

@@ -53,8 +53,8 @@ pub struct RunnerConfig {
     /// Core AST, row, candidate, and wall-time budgets from Session 8.
     pub limits: Limits,
     /// Accounted scratch bytes for intermediate tables and indexes. SQLite
-    /// may briefly spill a sort beyond this figure before the next check.
-    /// Candidate and wall-time limits still apply.
+    /// sorts in files of its own, which this doesn't count and which can go
+    /// beyond it. Only the candidate and wall-time limits hold those back.
     pub scratch_budget_bytes: usize,
     /// Per-connection SQLite page cache limit in KiB (passed as negative
     /// `PRAGMA cache_size`).

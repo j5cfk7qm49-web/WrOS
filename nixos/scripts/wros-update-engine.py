@@ -192,7 +192,6 @@ read_public_status = _base.read_public_status
 clear_partials = _base.clear_partials
 remove_staged = _base.remove_staged
 keep_installed = _base.keep_installed
-keep_gone_back = _base.keep_gone_back
 start_probation = _base.start_probation
 end_probation = _base.end_probation
 read_probation = _base.read_probation
@@ -1145,7 +1144,7 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
         original = revalidate_staged_nixos(previous, keyring=keyring, signers=signers,
                                             now=reference, mode='rollback', suites=suites,
                                             store_dir=store_dir)['manifest']
-        if (original.get('rollback') or original['transaction_id'] != manifest.get('rollback_source')
+        if (original['transaction_id'] != manifest.get('rollback_source')
                 or any(original.get(key) != manifest.get(key) for key in
                        ('metadata', 'review_id', 'toplevel', 'wros_version', 'signer_fingerprint'))):
             fail('staged rollback no longer matches the previous update')
@@ -1786,6 +1785,20 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
             'toplevel': manifest['toplevel'],
             'version': manifest['wros_version'],
         }
+
+
+def keep_gone_back(store):
+    """What was gone back to is the version that was previous, so it keeps the name and the date it
+    was verified under. With those of this one transaction, it could be gone back to only once."""
+    try:
+        original = read_regular_bytes(store.previous / 'manifest.json', 262144)
+        source = json.loads(original)['transaction_id']
+        same = json.loads(read_regular_bytes(store.staged / 'manifest.json', 262144)).get('rollback_source') == source
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        same = False  # to a system generation, which needs no signed copy
+    _base.keep_gone_back(store)
+    if same:
+        atomic_write(store.installed / 'manifest.json', original, 0o600, 0o700)
 
 
 def staged_format(staged_dir):

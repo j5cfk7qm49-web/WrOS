@@ -1016,6 +1016,13 @@ class Sync(unittest.TestCase):
         self.service.listings.clear()
         self.assertTrue(self.service.remote_unchanged('My Book', 'notes/ideas.md', digest))
         self.assertTrue(self.service.remote_unchanged('My Book', 'notes/none.md', None))
+        # Expired in the middle of a run: it says what to do, not that Drive is offline.
+        for stderr, kind, words in ((b'oauth2: "invalid_grant"', ValueError, 'Reauthorize'),
+                                    (b'no route to host', module.Offline, 'could not be checked')):
+            failed = mock.Mock(returncode=1, stdout=b'', stderr=stderr)
+            with mock.patch.object(self.service, 'rclone', return_value=failed), \
+                    self.assertRaisesRegex(kind, words):
+                self.service.remote_digest('My Book/notes/ideas.md')
 
     def test_a_drive_folder_owned_by_another_book_is_refused(self):
         (self.remote).mkdir(parents=True)

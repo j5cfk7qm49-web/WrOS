@@ -563,7 +563,8 @@ def hp_run(args):
 
 
 def check_report_path(output, sources):
-    if output.exists() and any(output.samefile(source) for source in sources):
+    # A source that isn't there can't be the report. Not every measurement needs them all.
+    if output.exists() and any(Path(source).exists() and output.samefile(source) for source in sources):
         raise SystemExit("Choose a report file separate from the benchmark inputs")
 
 

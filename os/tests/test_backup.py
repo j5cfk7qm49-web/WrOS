@@ -932,6 +932,18 @@ class EncryptedBackup(unittest.TestCase):
         self.assertEqual(completed['queued_backups'], [])
         self.assertIn(snap_id, reloaded.current['verified'])
 
+        # Years of checks never outgrow the configuration, and a project's latest stays.
+        latest = next(iter(reloaded.latest().values()))['id']
+        kept = reloaded.current['verified']
+        with mock.patch.object(module, 'VERIFIED_LIMIT', 3):
+            reloaded.current['verified'] = {latest: '2020-01-01'} | {
+                f'{n:064x}': f'2026-01-0{n}' for n in range(1, 6)}
+            reloaded.save()
+        self.assertEqual(set(module.read_json(reloaded.config)['verified']),
+                         {latest} | {f'{n:064x}' for n in (3, 4, 5)})
+        reloaded.current['verified'] = kept
+        reloaded.save()
+
         # Clear queue removes pending items without touching verified receipts.
         reloaded.queue_backup(str(self.project))
         self.assertEqual(len(reloaded.queue), 1)

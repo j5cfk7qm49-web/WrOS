@@ -212,14 +212,18 @@ class Service:
                                 capture_output=True, timeout=900)
         if check and result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
-            if any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')):
-                raise ValueError('Google Drive authorization expired or was revoked. Reauthorize Google Drive '
-                                 'in Settings › Accounts › Backups.')
+            self.require_authorized(text)
             if any(n in text for n in ('ratelimitexceeded', 'rate_limit_exceeded', 'rate limit exceeded', 'quota exceeded')):
                 raise Offline('Google is limiting requests right now; the sync tries again in a few minutes. '
                               'Nothing changed for the files not yet done.')
             raise Offline('Google Drive could not be reached; nothing changed for the files not yet done.')
         return result
+
+    @staticmethod
+    def require_authorized(text):
+        require(not any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')),
+                'Google Drive authorization expired or was revoked. Reauthorize Google Drive '
+                'in Settings › Accounts › Backups.')
 
     def scan_remote(self, folder, *, recursive=True):
         flags = ['-R'] if recursive else []
@@ -265,6 +269,7 @@ class Service:
             if result.returncode in (3, 4) and any(reason in text for reason in
                                                    ('directory not found', 'object not found')):
                 return None
+            self.require_authorized(text)
             raise Offline('Google Drive could not be checked; nothing changed for the files not yet done.')
         row = json.loads(result.stdout or b'null')
         if row is None:
@@ -349,7 +354,10 @@ class Service:
         target = root / '.grimoire/sync.json'
         target.parent.mkdir(exist_ok=True)
         temp = target.with_name('.sync.json-' + secrets.token_hex(6))
-        temp.write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+        with temp.open('w', encoding='utf-8') as stream:
+            stream.write(json.dumps(identity, indent=2) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())  # on disk before the hint below goes
         os.replace(temp, target)
         sync_directory(target.parent)
         # Also clears a hint left by a crash after the link above was saved.
