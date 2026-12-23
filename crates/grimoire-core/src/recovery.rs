@@ -566,6 +566,10 @@ fn tidy_set_aside(root: &Path, from: &Path) {
 /// takes a folder of its own first, still under its old path, so a swap can't mix two copies and
 /// nothing can land on another. One that gets no further is still offered.
 pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
+    follow(root, renames, &UnderWay::new());
+}
+
+fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay) {
     let mut moves: Vec<_> = renames
         .iter()
         .filter_map(|(from, to)| Some((from.strip_prefix(root).ok()?, to.strip_prefix(root).ok()?)))
@@ -576,9 +580,9 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
     let folders = set_aside_folders(root).unwrap_or_default();
     for folder in &folders {
         for (from, to) in &moves {
-            for waiting in [folder.join(from), folder.join(under_way(from))] {
+            for waiting in [folder.join(from), folder.join(under_way.place(from))] {
                 // Not under its old path, where another scene can be by now.
-                let own = fresh_set_aside(root).join(under_way(from));
+                let own = fresh_set_aside(root).join(under_way.place(from));
                 if carry(root, &waiting, &own) {
                     staged.push((own, to));
                 }
@@ -613,18 +617,29 @@ fn carry(root: &Path, old: &Path, new: &Path) -> bool {
     moved
 }
 
-/// Where the copies for `rel` wait while it moves and something else takes its path. It names no
-/// scene, so if this stops halfway they are offered as words whose scene is gone. It is this run's
-/// own, so a later move can't take them for its own either.
-fn under_way(rel: &Path) -> PathBuf {
-    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let run = RUN.get_or_init(|| {
+/// One move under way, told from every other, so none can take the copies another left waiting.
+struct UnderWay(String);
+
+impl UnderWay {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-        format!("moving-{}-{}", std::process::id(), now.as_nanos())
-    });
-    Path::new(NO_SCENE).join(run).join(rel)
+        Self(format!(
+            "moving-{}-{}-{}",
+            std::process::id(),
+            now.as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// Where the copies for `rel` wait while it moves and something else takes its path. It names
+    /// no scene, so if this stops halfway they are offered as words whose scene is gone.
+    fn place(&self, rel: &Path) -> PathBuf {
+        Path::new(NO_SCENE).join(&self.0).join(rel)
+    }
 }
 
 /// Move scenes or folders, with `files` doing the moving, and the words kept for them. At no point,
@@ -651,9 +666,10 @@ pub(crate) fn while_moving<T>(
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
     let at = |rel: &Path| which(&root.join(rel));
     let were: Vec<_> = moves.iter().map(|(from, _)| at(from)).collect();
-    let moved = make_way(&root, &moves).and_then(|()| files());
+    let under_way = UnderWay::new();
+    let moved = make_way(&root, &moves, &under_way).and_then(|()| files());
     if moved.is_ok() {
-        follow_all(&root, renames);
+        follow(&root, renames, &under_way);
         return moved;
     }
     // Everything that is back where it was gets its words back. A move that couldn't be undone
@@ -662,7 +678,11 @@ pub(crate) fn while_moving<T>(
     for ((from, _), was) in moves.iter().zip(were) {
         if was.is_some() && at(from) == was {
             for folder in &folders {
-                carry(&root, &folder.join(under_way(from)), &folder.join(from));
+                carry(
+                    &root,
+                    &folder.join(under_way.place(from)),
+                    &folder.join(from),
+                );
             }
         }
     }
@@ -682,12 +702,13 @@ fn which(path: &Path) -> Option<std::time::SystemTime> {
     path.symlink_metadata().ok()?.created().ok()
 }
 
-fn make_way(root: &Path, moves: &[(&Path, &Path)]) -> Result<()> {
+fn make_way(root: &Path, moves: &[(&Path, &Path)], under_way: &UnderWay) -> Result<()> {
     let folders = set_aside_folders(root).context("looking for words kept for these scenes")?;
     for folder in &folders {
         for (from, _) in moves {
             let waiting = folder.join(from);
-            if matches!(waiting.symlink_metadata(), Err(e) if absent(&e)) {
+            let gone = || matches!(waiting.symlink_metadata(), Err(e) if absent(&e));
+            if gone() {
                 continue;
             }
             // Some drives take names that differ only in capitals for one and the same.
@@ -696,8 +717,10 @@ fn make_way(root: &Path, moves: &[(&Path, &Path)]) -> Result<()> {
                     || from.starts_with(to)
                     || crate::names::same_file(&root.join(from), &root.join(to))
             });
+            let place = fresh_set_aside(root).join(under_way.place(from));
             anyhow::ensure!(
-                !taken || carry(root, &waiting, &fresh_set_aside(root).join(under_way(from))),
+                // Another window can have settled it meanwhile.
+                !taken || carry(root, &waiting, &place) || gone(),
                 "words kept for {} can't be moved with it",
                 from.display()
             );
@@ -1618,10 +1641,19 @@ Saved.
         });
         assert!(failed.is_err());
         assert!(nowhere(offered()));
+        // Nor does trying again, whether that works or not.
+        let again: Result<()> = while_moving(&swap, || anyhow::bail!("nor now"));
+        assert!(again.is_err());
+        assert!(nowhere(offered()));
+        while_moving(&swap, || {
+            trade();
+            Ok(())
+        })
+        .unwrap();
+        assert!(nowhere(offered()));
         for item in pending(&Project::load(&d).unwrap()) {
             settle(&d, &item).unwrap();
         }
-        trade();
         for (scene, words) in [(&one, "Gravel's."), (&two, "Dust's.")] {
             keep(&d, scene, words).unwrap();
         }

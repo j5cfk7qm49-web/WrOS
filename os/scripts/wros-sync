@@ -751,6 +751,9 @@ class Service:
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
                                       remote.get(path), stamp, timeline)
                 except BaseException as exc:
+                    if len(self.landed) > landed:
+                        summary['changed'].append(path)
+                        landed = len(self.landed)
                     # Moved or deleted since the laptop's files were listed: the next sync sees that.
                     moved = (isinstance(exc, FileNotFoundError) and path in local
                              and not os.path.lexists(root / path))

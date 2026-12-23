@@ -1584,6 +1584,21 @@ class Sync(unittest.TestCase):
         kept = next(p for p in note.parent.glob('ideas (from*.md') if 'First.' in p.read_text())
         self.assertIn(kept.name, result['message'])
 
+        # Also when what came out couldn't be looked at, which stops the run.
+        swaps.clear()
+        unchanged = self.service.unchanged
+
+        def unreadable(path, expected):
+            if len(swaps) == 1:
+                raise OSError(5, 'Input/output error')
+            return unchanged(path, expected)
+
+        with mock.patch.object(module, 'rename_with', rename_with), \
+                mock.patch.object(self.service, 'unchanged', unreadable):
+            note, result = self.race(lambda f: f.write_text('From the phone again.\n'), ['Second.\n'])
+        self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
+        self.assertIn('Second.\n', [p.read_text() for p in note.parent.glob('ideas (from*.md')])
+
     def test_a_save_left_hidden_by_a_stopped_sync_comes_back(self):
         # The process ends right after a move, in a download and in a delete, and once because
         # there was no room to give the newest save a name.
