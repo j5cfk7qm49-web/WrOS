@@ -1787,18 +1787,24 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
         }
 
 
+ORIGINAL_MANIFEST = 'original-manifest.json'
+
+
+def restore_original(tree):
+    """A version gone back to is the one that was kept, so it keeps the name and the date it was
+    verified under. With those of the one transaction, it could be gone back to only once. The
+    copy lies beside the manifest from staging on, so a stop anywhere is made good later."""
+    path = tree / ORIGINAL_MANIFEST
+    if os.path.lexists(path):
+        atomic_write(tree / 'manifest.json', read_regular_bytes(path, 262144), 0o600, 0o700)
+        path.unlink()
+        fsync_dir(tree)
+
+
 def keep_gone_back(store):
-    """What was gone back to is the version that was previous, so it keeps the name and the date it
-    was verified under. With those of this one transaction, it could be gone back to only once."""
-    try:
-        original = read_regular_bytes(store.previous / 'manifest.json', 262144)
-        source = json.loads(original)['transaction_id']
-        same = json.loads(read_regular_bytes(store.staged / 'manifest.json', 262144)).get('rollback_source') == source
-    except (ValueError, OSError, KeyError, TypeError, AttributeError):
-        same = False  # to a system generation, which needs no signed copy
     _base.keep_gone_back(store)
-    if same:
-        atomic_write(store.installed / 'manifest.json', original, 0o600, 0o700)
+    with suppress(OSError, ValueError):  # the version is in place; the next start tries again
+        restore_original(store.installed)
 
 
 def staged_format(staged_dir):
@@ -1956,6 +1962,8 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
             'rollback_from': [f'wros {installed_target}'],
             'live_apply': False,
         }
+        atomic_write(partial / ORIGINAL_MANIFEST, read_regular_bytes(store.previous / 'manifest.json', 262144),
+                     0o600, 0o700)
         json_write(partial / 'manifest.json', manifest)
         if os.path.lexists(store.staged):
             remove_staged(store)
@@ -2145,6 +2153,9 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
             clear_partials(store)
             records = store.records()
             finish_keeping(store, records, Path(trigger_path))
+            for tree in (store.installed, store.previous):
+                with suppress(OSError, ValueError):
+                    restore_original(tree)
             latest = records[-1] if records else None
             if latest is not None and latest['state'] == 'applying':
                 recover_boot_probation(store, latest, profile=profile, current_system=current_system,

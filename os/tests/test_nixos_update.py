@@ -1694,9 +1694,14 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
                 prev.write_bytes(original)
                 self.engine.stage_rollback(**args, now=when)
-                result = self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
+                with mock.patch.object(self.engine, 'restore_original', side_effect=OSError):
+                    result = self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
                 self.assertEqual(result['toplevel'], top1)
                 self.assertEqual(store.last_applied(), floor)
+                # Stopped before its own manifest was back: the next start sees to that.
+                self.assertNotEqual((store.installed / 'manifest.json').read_bytes(), original)
+                self.engine.reconcile(**args, runner=fake_runner, now=when)
+                self.assertFalse((store.installed / self.engine.ORIGINAL_MANIFEST).exists())
                 self.assertEqual((store.installed / 'manifest.json').read_bytes(), original)
 
                 # After another update it can be gone back to again.
