@@ -907,6 +907,10 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
             let Some((scene, pid)) = crate::atomic::staged_scene(&file) else {
                 continue;
             };
+            // In the middle of a save this name can hold the scene's old file, dates and all, for a
+            // moment. Not while the turn is ours.
+            #[cfg(target_os = "linux")]
+            let _turn = crate::sync::swap_turn(&file);
             if !entry.file_type().is_ok_and(|t| t.is_file()) || still_saving(pid, &file) {
                 continue;
             }
@@ -1573,6 +1577,29 @@ mod tests {
         assert!(pending(&p).is_empty());
         #[cfg(unix)]
         assert!(!dir(&d).join(".set-aside").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_chapter_called_manuscript_is_not_taken_for_the_project() {
+        let d = book("later-manuscript");
+        let act = d.join("manuscript/01-Act-One");
+        fs::create_dir(act.join("manuscript")).unwrap();
+        let settings = crate::project_files::path(&d, crate::project_files::FileKind::Settings);
+        fs::write(
+            &settings,
+            "title = \"Later\"
+",
+        )
+        .unwrap();
+        assert_eq!(project::book_root(&act), Some(d.clone()));
+        // Without a settings file, the folder WrOS keeps its own files in tells.
+        fs::remove_file(settings).unwrap();
+        fs::create_dir_all(d.join(".grimoire")).unwrap();
+        assert_eq!(project::book_root(&act), Some(d.clone()));
+        // Without either, the nearest one is as good a guess as any.
+        fs::remove_dir_all(d.join(".grimoire")).unwrap();
+        assert_eq!(project::book_root(&act), Some(act));
         let _ = fs::remove_dir_all(&d);
     }
 

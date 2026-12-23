@@ -2472,10 +2472,12 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf> {
 /// The book `dir` is in: the nearest folder above it (or it) with a
 /// settings file or a manuscript folder.
 pub(crate) fn book_root(dir: &Path) -> Option<PathBuf> {
+    // A chapter can be called "manuscript" too, so what only a project has decides, if there is any.
     dir.ancestors()
         .find(|a| {
-            project_files::path(a, FileKind::Settings).is_file() || a.join("manuscript").is_dir()
+            project_files::path(a, FileKind::Settings).is_file() || a.join(".grimoire").is_dir()
         })
+        .or_else(|| dir.ancestors().find(|a| a.join("manuscript").is_dir()))
         .map(Path::to_path_buf)
 }
 

@@ -1039,7 +1039,8 @@ impl PagedBrain {
     pub fn checkpoint_due(&self, edits: usize) -> bool {
         !self.needs_reopen()
             && !self.journal.pinned()
-            && self.journal.edits_to_replay() >= self.checkpoint_held.saturating_add(edits)
+            && (self.journal.unpruned()
+                || self.journal.edits_to_replay() >= self.checkpoint_held.saturating_add(edits))
     }
 
     /// The checkpoint WrOS takes by itself while nobody is writing notes.
@@ -1266,6 +1267,8 @@ mod rc36_capture {
         lock(0o755);
         assert!(failed.is_err());
         assert!(brain.checkpoint_due(EVERY));
+        // The library itself is fine meanwhile.
+        drop(brain.journal.pin_graph_history().unwrap());
         brain.idle_checkpoint().unwrap();
         assert!(!brain.checkpoint_due(EVERY));
     }

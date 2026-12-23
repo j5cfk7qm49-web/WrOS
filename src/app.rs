@@ -5357,7 +5357,7 @@ impl App {
         let same = |p: &Path| {
             asked
                 .get(p)
-                .is_none_or(|seen| seen.is_some() && *seen == project::identity(p))
+                .is_some_and(|seen| seen.is_some() && *seen == project::identity(p))
         };
         if permanent && trash_entries.is_none() && !same(&path) {
             self.msg = "it changed while you were being asked · nothing was deleted".into();

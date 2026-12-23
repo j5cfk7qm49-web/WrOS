@@ -79,6 +79,8 @@ pub struct Journal<S: Replica> {
     journal_tail: u64,
     // Successfully imported files above the selected checkpoint, excluding torn saves.
     replay_count: usize,
+    /// A checkpoint was saved but the files it covers couldn't all be cleared.
+    unpruned: bool,
     recovery: RecoveryReport,
     failed: bool,
     #[cfg(feature = "runtime")]
@@ -248,6 +250,7 @@ impl<S: Replica> Journal<S> {
             generation,
             journal_tail,
             replay_count,
+            unpruned: false,
             recovery,
             failed: false,
             #[cfg(feature = "runtime")]
@@ -352,17 +355,17 @@ impl<S: Replica> Journal<S> {
         }
         self.generation = generation;
         self.selected = Some(active);
+        if active.covered_through == self.journal_tail {
+            self.replay_count = 0;
+        }
         #[cfg(feature = "runtime")]
         let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
         #[cfg(not(feature = "runtime"))]
         let skip_prune = false;
         if !skip_prune {
-            // The count stays if this fails, so that the next try isn't put off until there are
-            // enough new edits again.
+            self.unpruned = true;
             prune_before(&self.root, previous)?;
-        }
-        if active.covered_through == self.journal_tail {
-            self.replay_count = 0;
+            self.unpruned = false;
         }
         Ok(())
     }
@@ -372,6 +375,12 @@ impl<S: Replica> Journal<S> {
     #[cfg(feature = "runtime")]
     pub(crate) fn edits_to_replay(&self) -> usize {
         self.replay_count
+    }
+
+    /// The last checkpoint couldn't clear up, so another is due however few edits there are.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn unpruned(&self) -> bool {
+        self.unpruned
     }
 
     /// An export is reading the current files, so a checkpoint could not tidy them yet.

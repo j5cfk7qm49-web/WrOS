@@ -2786,6 +2786,16 @@ def remove_download(entry):
         print(f'Could not remove an old update download: {error}', file=sys.stderr)
 
 
+def version_on_probation(store, running):
+    """The version still proving itself, if any. The writer can have started the one before it."""
+    if not os.path.lexists(store.probation_path):
+        return None
+    try:
+        return json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144))['wros_version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return running
+
+
 def download_version(entry):
     try:
         return json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))['version']
@@ -2859,7 +2869,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 remove_download(old)
         # Until the installed version has proved itself, its own download stays: after going back, it
         # can be tried again without a network.
-        proving = installed if os.path.lexists(Store(state_dir).probation_path) else None
+        proving = version_on_probation(Store(state_dir), installed)
         if installed is not None and not proving:
             remove_installed_downloads(cache, installed)
 

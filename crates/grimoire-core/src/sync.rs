@@ -215,7 +215,7 @@ fn swap_folder(folder: &Path) -> PathBuf {
 /// swap in the middle of another's. It takes moments. After a second this goes on without it:
 /// nothing is lost then either, but a version reported as set beside the scene can end up as it.
 #[cfg(target_os = "linux")]
-fn swap_turn(path: &Path) -> Option<fs::File> {
+pub(crate) fn swap_turn(path: &Path) -> Option<fs::File> {
     let folder = fs::File::open(swap_folder(path.parent()?)).ok()?;
     for _ in 0..20 {
         match folder.try_lock() {

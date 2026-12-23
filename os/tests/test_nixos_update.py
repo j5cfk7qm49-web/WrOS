@@ -1953,6 +1953,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.fetch_online(
                         cache=cache, **online, **{**paths, 'state_dir': state, 'version_file': running})
                 self.assertEqual(replaced.exists(), proving)
+            # That is the installed one, whichever the writer has started.
+            store = self.engine.Store(state)
+            (state / 'probation.json').write_text('{}')
+            self.assertEqual(self.engine.version_on_probation(store, '0.1.0~rc1'), '0.1.0~rc1')
+            store.installed.mkdir()
+            (store.installed / 'manifest.json').write_text(json.dumps({'wros_version': '0.1.0~rc2'}))
+            self.assertEqual(self.engine.version_on_probation(store, '0.1.0~rc1'), '0.1.0~rc2')
+            shutil.rmtree(store.installed)
+            (state / 'probation.json').unlink()
+            self.assertIsNone(self.engine.version_on_probation(store, '0.1.0~rc1'))
             # Not even to make room.
             (state / 'probation.json').write_text('{}')
             replaced.mkdir(exist_ok=True)
