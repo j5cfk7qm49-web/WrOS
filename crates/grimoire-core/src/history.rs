@@ -705,7 +705,11 @@ mod tests {
         let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
         assert_eq!((kept.len(), more), (3, false));
         fs::create_dir_all(dir_for(&d, &scene).join("2020-01-01_000000.md")).unwrap();
-        fs::write(dir_for(&d, &scene).join("2020-01-01_000001.md"), b"ÿþ").unwrap();
+        fs::write(
+            dir_for(&d, &scene).join("2020-01-01_000001.md"),
+            [0xff, 0xfe],
+        )
+        .unwrap();
         let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
         assert_eq!((kept.len(), more), (3, false));
 

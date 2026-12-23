@@ -344,7 +344,8 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
             Err(e) => {
                 let _ = fs::remove_file(&staged);
                 if e.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(e).with_context(|| format!("setting aside {}", item.file.display()));
+                    return Err(e)
+                        .with_context(|| format!("setting aside {}", item.file.display()));
                 }
             }
         }

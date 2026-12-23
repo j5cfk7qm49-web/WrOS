@@ -1,5 +1,6 @@
 """Two-way readable Google Drive sync (os/scripts/wros-sync) against a real rclone
 alias remote standing in for Drive. Google is never contacted."""
+import contextlib
 import importlib.machinery
 import io
 import json
@@ -932,6 +933,54 @@ class Sync(unittest.TestCase):
         self.assertEqual(result['downloaded'], 0)
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
+
+    def test_a_save_left_hidden_by_a_stopped_sync_comes_back(self):
+        # The process ends right after a move, in a download and in a delete, and once because
+        # there was no room to give the newest save a name.
+        note, phone = self.book / 'notes/ideas.md', self.remote / 'notes/ideas.md'
+        self.service.enable(str(self.book))
+        for stop in ('swap', 'delete', 'full'):
+            with self.subTest(stop=stop):
+                note.write_text(f'Before {stop}.\n')
+                self.sync()
+                phone.unlink() if stop == 'delete' else phone.write_text(f'Phone {stop}.\n')
+                typed, real, rename = f'Typed {stop}.\n', module.rename_with, os.rename
+                swaps = []
+
+                def swap(source, target, flags):
+                    if Path(target) == note and flags == module.RENAME_EXCHANGE and not swaps:
+                        swaps.append(target)
+                        note.write_text(typed)
+                        done = real(source, target, flags)
+                        if stop == 'swap':
+                            raise KeyboardInterrupt
+                        note.write_text('Typed again.\n')
+                        return done
+                    return real(source, target, flags)
+
+                def move(source, target, **kwargs):
+                    if Path(source) == note:
+                        note.write_text(typed)
+                        rename(source, target, **kwargs)
+                        raise KeyboardInterrupt
+                    return rename(source, target, **kwargs)
+
+                no_room = mock.patch.object(self.service, 'keep_beside', side_effect=OSError(28, 'No space left'))
+                with mock.patch.object(module, 'rename_with', swap), mock.patch.object(module.os, 'rename', move), \
+                        no_room if stop == 'full' else contextlib.nullcontext(), \
+                        self.assertRaises((KeyboardInterrupt, OSError)):
+                    self.sync()
+                half = note.with_name('.wros-sync-0123456789abcdef-ideas.md.0a1b2c3d.partial')
+                half.write_text('Half a downl')
+                self.sync()
+                self.assertEqual(list(note.parent.glob('*partial*')), [])
+                texts = [p.read_text() for p in note.parent.glob('*.md')]
+                self.assertIn(typed, texts)
+                if stop == 'full':
+                    self.assertIn('Typed again.\n', texts)
+                self.assertEqual(list(note.parent.glob('.wros-sync-*')), [])
+                for extra in note.parent.glob('ideas (from*'):
+                    extra.unlink()
 
     def test_a_newer_save_is_kept_when_it_cannot_be_swapped_back(self):
         for missing in (False, True):

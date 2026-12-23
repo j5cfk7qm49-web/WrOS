@@ -44,6 +44,7 @@ REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
+ASIDE = '.wros-sync-'
 LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
@@ -98,6 +99,14 @@ def rename_with(source, target, flags):
     if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
         return False
     raise OSError(error, os.strerror(error), str(target))
+
+
+def aside(directory, name):
+    """A hidden name that still says which file it stands in for, if there is room for that and
+    for the ending rclone adds while it downloads."""
+    hidden = ASIDE + secrets.token_hex(8)
+    long = f'{hidden}-{name}'
+    return directory / (long if len(os.fsencode(long)) <= 220 else hidden)
 
 
 def state_bytes(name, value):
@@ -496,6 +505,7 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
+            self.rescue_aside(root, {*local.values(), *remote.values(), *base.values()})
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
             # A path leaves this record before its base moves on, so the kept version is its base.
@@ -619,7 +629,7 @@ class Service:
     def download_to(self, folder, relative, directory):
         """Drive's file into a hidden temporary sibling; returns its path."""
         directory.mkdir(parents=True, exist_ok=True)
-        temp = directory / ('.wros-sync-' + secrets.token_hex(8))
+        temp = aside(directory, Path(relative).name)
         self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp))
         return temp
 
@@ -674,6 +684,34 @@ class Service:
             discard = False
         if not discard:
             self.keep_beside(temp, local)
+            temp.unlink()  # it has a name of its own now
+
+    def discard(self, temp, known):
+        """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
+        can hold the editor's newest save if that could not be given a name. The next run finds it."""
+        try:
+            if digests(temp)[0] in known:
+                temp.unlink()
+        except FileNotFoundError:
+            pass
+
+    def rescue_aside(self, root, known):
+        """Give back what an interrupted run left under a hidden name. A version that is on Drive,
+        in the project or in the last agreement isn't needed. Anything else is a save."""
+        for directory, folders, names in os.walk(root):
+            folders[:] = [f for f in folders if not f.startswith('.')]
+            for name in names:
+                if not re.match(re.escape(ASIDE) + '[0-9a-f]{16}(-|$)', name):
+                    continue
+                temp = Path(directory) / name
+                if not stat.S_ISREG(temp.lstat().st_mode):
+                    continue
+                # rclone's own half of a download is never a save.
+                partial = re.search(r'[.][0-9a-z]{8}[.]partial$', name)
+                if not partial and digests(temp)[0] not in known:
+                    original = name[len(ASIDE) + 17:] or 'Recovered from an interrupted sync.md'
+                    self.keep_beside(temp, temp.with_name(original))
+                temp.unlink()
 
     def keep_beside(self, temp, local):
         stamp = datetime.now()
@@ -691,7 +729,7 @@ class Service:
         """Remove the version this run read. A save that lands meanwhile stays."""
         if not self.unchanged(local, expected):
             return False
-        temp = local.with_name('.wros-sync-' + secrets.token_hex(8))
+        temp = aside(local.parent, local.name)
         os.rename(local, temp)
         try:
             if self.unchanged(temp, expected):
@@ -789,8 +827,10 @@ class Service:
             return 'deleted'
         if action == 'download':
             temp = self.download_to(folder, relative, local.parent)
+            known = {local_md5}
             try:
-                if digests(temp)[0] != remote_md5 and remote_md5:
+                known.add(digests(temp)[0])
+                if remote_md5 and remote_md5 not in known:
                     return 'skipped'
                 if local_md5 is not None and not timeline:
                     self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
@@ -800,8 +840,7 @@ class Service:
                     return 'skipped'
                 sync_directory(local.parent)
             finally:
-                if temp.exists():
-                    temp.unlink()
+                self.discard(temp, known)
             self.remember(home, base, relative, remote_md5, local)
             return 'downloaded'
         if action == 'park':
