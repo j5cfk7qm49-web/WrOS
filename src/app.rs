@@ -1329,14 +1329,6 @@ impl App {
             }
             app.resume_where_left();
             app.note_where_it_syncs(setup.background);
-            if adopted > 0 {
-                let after = std::mem::take(&mut app.msg);
-                app.msg = format!(
-                    "a save was cut off · {adopted} version{} kept in the scene's history, or the Trash if it's gone{}{after}",
-                    if adopted == 1 { "" } else { "s" },
-                    if after.is_empty() { "" } else { " · " },
-                );
-            }
             if let Err(e) = app.ensure_document_claims() {
                 app.msg = format!("document identity warning: {e}; no unsafe save will be attempted");
             }
@@ -1357,6 +1349,15 @@ impl App {
                 app.msg = format!(
                     "{unreadable} file{} can't be read right now (not downloaded, or offline?) · shown, kept, and never saved over",
                     if unreadable == 1 { "" } else { "s" }
+                );
+            }
+            // After the warnings above, so that none of them takes its place.
+            if adopted > 0 {
+                let after = std::mem::take(&mut app.msg);
+                app.msg = format!(
+                    "a save was cut off · {adopted} version{} kept in the scene's history, or the Trash if it's gone{}{after}",
+                    if adopted == 1 { "" } else { "s" },
+                    if after.is_empty() { "" } else { " · " },
                 );
             }
             app.apply_handoff_startup();
@@ -5372,8 +5373,10 @@ impl App {
                     std::fs::symlink_metadata(&path)?.is_dir(),
                     "the Trash folder changed"
                 );
+                let (all, mut changed) = (entries.len(), 0);
                 for entry in entries {
                     if !same(&entry) {
+                        changed += usize::from(entry.symlink_metadata().is_ok());
                         continue;
                     }
                     if let Err(err) = project::destroy(&entry)
@@ -5387,6 +5390,18 @@ impl App {
                 }
                 Ok(if project::finish_emptying_trash(&path)? {
                     "the Trash is empty".into()
+                } else if changed == all {
+                    "it changed while you were being asked · nothing was deleted".into()
+                } else if changed > 0 {
+                    format!(
+                        "deleted the rest · {changed} item{} changed while you were being asked, so {} in the Trash",
+                        if changed == 1 { "" } else { "s" },
+                        if changed == 1 {
+                            "it stays"
+                        } else {
+                            "they stay"
+                        },
+                    )
                 } else {
                     "deleted the items named in the prompt · other items remain in the Trash".into()
                 })

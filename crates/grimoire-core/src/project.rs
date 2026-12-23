@@ -2538,11 +2538,11 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
         target = dir.join(format!("{stamp}-{n}-{name}"));
         n += 1;
     }
+    // Words another window is setting aside for it right now have to go along.
+    let _turn = crate::recovery::take_turn(root)?;
+    let waiting = crate::recovery::set_aside_folders(root)?;
     let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
         .with_context(|| format!("moving {} to the trash", path.display()))?;
-    // Deleting doesn't wait long for another window that is setting words aside.
-    let _turn = crate::recovery::take_turn(root);
-    let waiting = crate::recovery::set_aside_folders(root).unwrap_or_default();
     fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
     crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);
     // Where it came from, so Restore can put it back there. A hidden file,

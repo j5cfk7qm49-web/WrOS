@@ -1068,7 +1068,16 @@ impl PagedBrain {
 
 /// When a note was last saved in this library, from the dates of its saves.
 fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
-    // Without its folder there are no separate saves either.
+    save_times(root).max().or_else(|| checkpoint_time(root))
+}
+
+/// When the first of the saves that are still separate was made.
+fn first_saved(root: &Path) -> Option<std::time::SystemTime> {
+    save_times(root).min().or_else(|| checkpoint_time(root))
+}
+
+fn save_times(root: &Path) -> impl Iterator<Item = std::time::SystemTime> {
+    // Without its folder there are no separate saves.
     fs::read_dir(root.join("journal"))
         .into_iter()
         .flatten()
@@ -1079,9 +1088,11 @@ fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
             let info = entry.metadata().ok()?;
             (saved && info.is_file()).then(|| info.modified().ok())?
         })
-        .max()
-        // Checkpoints can leave no separate saves. The last one is as close as we know.
-        .or_else(|| fs::metadata(root.join("CURRENT")).ok()?.modified().ok())
+}
+
+/// Checkpoints can leave no separate saves. This is as close as we know then.
+fn checkpoint_time(root: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(root.join("CURRENT")).ok()?.modified().ok()
 }
 
 fn library_device(library: &Path) -> Result<u64> {
@@ -1236,6 +1247,14 @@ mod rc36_capture {
         torn.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9999))
             .unwrap();
         assert_eq!(super::last_saved(&store), last);
+        let hour = std::time::Duration::from_secs(3600);
+        let now = std::time::SystemTime::now();
+        for (name, ago) in [("1.update", 9), ("2.update", 5), ("3.update", 2)] {
+            let save = std::fs::File::create(root.join(name)).unwrap();
+            save.set_modified(now - hour * ago).unwrap();
+        }
+        assert_eq!(super::first_saved(&store), Some(now - hour * 9));
+        assert_eq!(super::last_saved(&store), Some(now - hour * 2));
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::rename(&aside, &root).unwrap();
         let mut brain =

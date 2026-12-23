@@ -1082,7 +1082,8 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             }
             continue;
         };
-        if text == node.file_text() {
+        // Unless another window has saved the scene since it was read here.
+        if text == node.file_text() && node.seen == crate::sync::Fingerprint::read(&scene) {
             let _ = try_remove_safe_recovery_file(&p.root, &file, Some(&text));
             continue;
         }
@@ -1746,6 +1747,16 @@ mod tests {
         decide_later(&d, &item).unwrap();
         assert_eq!(offered("Dust's.").scene, two);
 
+        // One that says what the scene said when this window read it stays once that has changed.
+        let item = listed(&two, "Dust again.");
+        decide_later(&d, &item).unwrap();
+        let text = fs::read_to_string(&two).unwrap();
+        project::write_atomic(&two, "Dust again.").unwrap();
+        let read = Project::load(&d).unwrap();
+        project::write_atomic(&two, &text).unwrap();
+        assert!(pending(&read).iter().any(|item| item.text == "Dust again."));
+        assert_eq!(offered("Dust again.").scene, two);
+
         // Another one there that isn't it, with the scene itself gone, doesn't get them.
         let item = listed(&two, "Dust's last.");
         let new = "---\ntitle: Newcomer\n---\n\nNew.\n";
@@ -1756,7 +1767,7 @@ mod tests {
         // A file where the scene's folder was means the scene is gone, and its words are offered.
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
         fs::write(one.parent().unwrap(), "a file").unwrap();
-        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 4);
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 5);
         let _ = fs::remove_dir_all(&d);
     }
 

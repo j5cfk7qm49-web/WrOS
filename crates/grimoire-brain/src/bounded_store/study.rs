@@ -80,10 +80,10 @@ impl PagedBrain {
         }
         // From before this library was opened if there is one: opening the Outline can save today's
         // note, with the very date that is in question. In a new library, what was saved since is
-        // all there is, and it still shows a clock that jumps ahead later.
+        // all there is, and the first of it still shows a clock that jumps ahead later.
         let saved = self
             .saved_before
-            .or_else(|| super::last_saved(&self.store_root));
+            .or_else(|| super::first_saved(&self.store_root));
         Ok(saved.map(|time| (DateTime::<chrono::Utc>::from(time).timestamp(), false)))
     }
 

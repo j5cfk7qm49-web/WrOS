@@ -3606,6 +3606,24 @@ fn a_save_that_was_cut_off_is_mentioned_when_the_project_opens_where_it_was_left
             .iter()
             .any(|v| v.text == "What the crash left.")
     );
+
+    // A warning about another scene doesn't take its place.
+    fs::write(&left, "What the next crash left.").unwrap();
+    let locked = scene.with_file_name("09-Locked.md");
+    fs::write(&locked, "Not readable.").unwrap();
+    let lock = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o000);
+    let d = Desk::open(root.clone(), 120, 35);
+    lock(0o644);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(
+        d.app.msg.contains("can't be read right now"),
+        "{}",
+        d.app.msg
+    );
 }
 
 #[test]
@@ -14423,7 +14441,7 @@ fn the_trash_empties_after_asking_and_nothing_starts_in_it() {
     fs::rename(&restored, &item).unwrap();
     d.key(KeyCode::Char('y'));
     assert_eq!(fs::read_to_string(&item).unwrap(), "Restored just now.");
-    assert!(d.app.msg.contains("other items remain"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
     let on = d.app.project.nodes.iter().position(|n| n.path == item);
     d.app.reveal(on.unwrap());
     d.key(KeyCode::Char('d'));
@@ -14504,6 +14522,33 @@ fn empty_trash_deletes_only_what_the_prompt_named() {
         "Words parked by sync after the prompt."
     );
     assert!(d.app.msg.contains("other items remain in the Trash"));
+
+    // One of several that changes before the answer stays, and that is said.
+    let one = arrived_again(&trash_of(&root), "04-one.md", "One.");
+    let two = arrived_again(&trash_of(&root), "05-two.md", "Two.");
+    let mut d = Desk::open(root.clone(), 120, 44);
+    d.app.start_empty_trash();
+    arrived_again(&trash_of(&root), "05-two.md", "Two, once more.");
+    d.key(KeyCode::Char('y'));
+    assert!(!one.exists());
+    assert_eq!(fs::read_to_string(two).unwrap(), "Two, once more.");
+    assert!(
+        d.app.msg.contains("deleted the rest · 1 item changed"),
+        "{}",
+        d.app.msg
+    );
+}
+
+fn trash_of(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".grimoire/trash")
+}
+
+/// Another program puts a file there, as a new one.
+fn arrived_again(folder: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    let (new, file) = (folder.join(".arriving"), folder.join(name));
+    fs::write(&new, text).unwrap();
+    fs::rename(new, &file).unwrap();
+    file
 }
 
 /// The menu answers the mouse: a click on a row chooses it; and a
