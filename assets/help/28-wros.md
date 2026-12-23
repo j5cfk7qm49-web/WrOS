@@ -100,6 +100,10 @@ update bundle by path** for an offline NixOS update bundle. Settings shows how
 much has downloaded and when WrOS is checking the files. WrOS retries temporary
 connection problems during a download. If the download still stops partway,
 choose **Check for WrOS updates** again to carry on where it stopped.
+WrOS clears downloads by itself. Once a new version has started properly, its
+download goes. An older one you haven't installed goes when a newer one has finished
+downloading, or before that if there isn't room for both. An update that's already
+staged for a restart isn't affected.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is

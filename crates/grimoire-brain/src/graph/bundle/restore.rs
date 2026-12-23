@@ -16,7 +16,7 @@ use crate::graph::bundle::BundleError;
 use crate::graph::bundle::authority::{CausalFrontier, enumerate_required_blobs};
 use crate::graph::bundle::format::{
     AttachmentStatus, BUNDLE_FORMAT_VERSION, BundleManifest, BundleRecord, COMPLETE_MARKER,
-    FileDigest, MANIFEST_FILE, MANIFEST_HASH_FILE, ManifestHeader, MissingBlob,
+    FileDigest, MANIFEST_FILE, MANIFEST_HASH_FILE, MAX_MANIFEST_BYTES, ManifestHeader, MissingBlob,
     RECORD_STREAM_VERSION, StreamLine, UnknownRecordSummary, extract_records_by_id,
     generate_fresh_device_id, is_valid_sha256_hex, sha256_hex, staging_dir_for,
     verify_relative_bundle_path,
@@ -27,9 +27,6 @@ use crate::graph::{LibraryId, Lifecycle};
 use crate::loro_store::PagedLoroStore;
 use crate::replica::{Checkpoint, Engine, Replica, StoreError};
 use crate::storage::{Journal, sync_directory};
-
-/// The manifest lists files and checks. Far more than any library needs, far less than memory.
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Someone else may have made this bundle. Checking it holds these files and what they decode to
 /// in memory, so refuse one that would leave too little for the writing app.

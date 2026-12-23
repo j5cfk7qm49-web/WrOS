@@ -135,6 +135,13 @@ fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
     app.tick_commonplace_backup();
     assert!(app.commonplace.backup_observed.is_none());
     app.commonplace.checkpoint_failed = ago(11);
+    app.note_input();
+    app.tick_commonplace_backup();
+    assert!(
+        app.commonplace.backup_observed.is_none(),
+        "not while typing"
+    );
+    app.commonplace.last_input = ago(2);
     app.tick_commonplace_backup();
     assert!(app.commonplace.backup_observed.is_some());
 }

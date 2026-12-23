@@ -592,8 +592,23 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) {
             continue;
         };
         let scene = root.join(rel);
-        if let Some((text, when)) = read_safe_recovery_file(root, &file) {
-            let _ = keep_orphan(root, &orphan(scene, file, text, when));
+        let trashed = read_safe_recovery_file(root, &file).is_some_and(|(text, when)| {
+            keep_orphan(root, &orphan(scene, file.clone(), text, when)).is_ok()
+        });
+        if trashed || file.symlink_metadata().is_err() {
+            continue;
+        }
+        // The Trash can't take it. It waits under a name no scene has, and is offered as words
+        // whose scene is gone, never as this one's.
+        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+        let stem: String = stem.chars().take(60).collect();
+        let into = fresh_set_aside(root).join(rel.with_file_name(format!("{stem} (earlier).md")));
+        if into
+            .parent()
+            .is_some_and(|p| matches!(verify_real_dir_chain(root, p, true), Ok(true)))
+            && move_copy(root, &file, &into).is_ok()
+        {
+            tidy_set_aside(root, file.parent().unwrap_or(folder));
         }
     }
 }
@@ -1011,14 +1026,17 @@ mod tests {
         fs::write(&gone, "Saved.").unwrap();
         crate::history::follow_all(&d, &[(three.join("01.md"), gone.clone())]);
         fs::remove_file(&gone).unwrap();
+        let mut checked = 0;
         for item in pending(&Project::load(&d).unwrap()) {
             if item.text == "Four's." || item.text == "Other's." {
+                checked += 1;
                 let kept = keep_orphan(&d, &item).unwrap();
                 let from = project::trashed_from(&d, &kept);
                 let was = (item.text == "Other's.").then(|| lost.clone());
                 assert_eq!(from, was);
             }
         }
+        assert_eq!(checked, 2);
         fs::remove_file(&lost).unwrap();
         fs::remove_dir_all(&three).unwrap();
 
@@ -1037,6 +1055,33 @@ mod tests {
             .filter_map(|e| fs::read_to_string(e.unwrap().path()).ok())
             .collect();
         assert!(kept.iter().any(|text| text == "Dust's."), "{kept:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn words_never_pass_to_a_new_scene_even_when_the_trash_cannot_take_them() {
+        let d = book("later-no-trash");
+        let folder = d.join("manuscript/01-Act-One");
+        let scene = folder.join("02-Dust.md");
+        fs::write(&scene, "Saved.").unwrap();
+        keep(&d, &scene, "Dust's.").unwrap();
+        decide_later(&d, &pending(&Project::load(&d).unwrap())[0]).unwrap();
+        fs::remove_file(&scene).unwrap();
+        // A plain file where the Trash goes.
+        fs::write(project::trash_dir(&d), "in the way").unwrap();
+        let retired = std::cell::Cell::new(false);
+        let made = project::create_with(&folder, "Dust", false, &|path| {
+            assert!(!path.exists(), "before there is a scene to mistake it for");
+            crate::history::set_aside(&d, path);
+            retired.set(true);
+        })
+        .unwrap();
+        assert!(retired.get());
+        assert_eq!(made, scene);
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "Dust's.");
+        assert_eq!(found[0].scene, folder.join("02-Dust (earlier).md"));
         let _ = fs::remove_dir_all(&d);
     }
 

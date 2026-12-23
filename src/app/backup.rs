@@ -1183,6 +1183,11 @@ impl App {
                 .commonplace
                 .checkpoint_failed
                 .is_some_and(|failed| now.duration_since(failed) >= AUTO_PAUSE)
+            // Reading it again can take a moment.
+            && self
+                .commonplace
+                .last_input
+                .is_none_or(|input| now.duration_since(input) >= CHECKPOINT_PAUSE)
         {
             self.commonplace.checkpoint_failed = Some(now);
             if let Err(error) = self.commonplace.reopen_store() {

@@ -2364,6 +2364,17 @@ fn write_new(path: &Path, body: &str) -> Result<()> {
 /// whatever is already there. Nothing existing is renamed, so links from
 /// Obsidian or anywhere else keep working. Returns the new path.
 pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf> {
+    create_with(dir, name, folder, &|_| {})
+}
+
+/// [`create`], with `before` told the new path just before anything is there: the time to let go
+/// of what an older thing at that path left behind.
+pub fn create_with(
+    dir: &Path,
+    name: &str,
+    folder: bool,
+    before: &dyn Fn(&Path),
+) -> Result<PathBuf> {
     let name = name.trim();
     let name = if name.is_empty() { "Untitled" } else { name };
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -2375,12 +2386,16 @@ pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf> {
     }
     let path = dir.join(&file);
     if folder {
+        if !path.exists() {
+            before(&path);
+        }
         fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
         return Ok(path);
     }
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
+    before(&path);
     // The title is kept exactly as typed; only the filename is tidied.
     let title = name.replace('"', "'");
     write_atomic(

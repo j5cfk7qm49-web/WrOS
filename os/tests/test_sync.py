@@ -1104,6 +1104,25 @@ class Sync(unittest.TestCase):
         self.assertIn('From the phone.\nAnd one line more.\n', texts)
         self.assertEqual([p.name for p in note.parent.iterdir() if p.name.startswith('.')], [])
 
+    def test_a_folder_that_moves_during_a_download_does_not_stop_the_rest(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        (self.remote / scene).write_text('Phone.')
+        (self.remote / 'notes/ideas.md').write_text('Phone too.')
+        real = module.swap_turn
+
+        def turn(directory):
+            if directory == (self.book / scene).parent and directory.exists():
+                directory.rename(directory.with_name('02-Moved'))
+            return real(directory)
+
+        with mock.patch.object(module, 'swap_turn', turn):
+            result = self.sync()
+        self.assertEqual((result['status'], result['downloaded']), ('synced', 1))
+        self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'Phone too.')
+        self.assertTrue((self.book / 'manuscript/02-Moved/01-Scene.md').exists())
+
     def test_a_save_just_before_the_plain_replacement_is_kept(self):
         self.service.enable(str(self.book))
         self.sync()

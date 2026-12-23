@@ -5069,7 +5069,11 @@ impl App {
         if !self.commit_saves() {
             return;
         }
-        let path = match project::create(&plan.dir, &name, plan.folder) {
+        // Brand new: nothing parked or kept for an older thing at this path
+        // (deleted before its history followed it) is this one's.
+        let root = self.project.root.clone();
+        let retire = |path: &Path| history::set_aside(&root, path);
+        let path = match project::create_with(&plan.dir, &name, plan.folder, &retire) {
             Ok(p) => p,
             Err(e) => {
                 self.msg = format!("couldn't create it: {e}");
@@ -5081,10 +5085,7 @@ impl App {
         } else {
             name.trim().to_string()
         };
-        // Brand new: nothing parked or kept for an older thing at this path
-        // (deleted before its history followed it) is this one's.
         self.undo_stash.retain(|p, _| !p.starts_with(&path));
-        history::set_aside(&self.project.root, &path);
         self.record(TreeStep::Created {
             what,
             path: path.clone(),

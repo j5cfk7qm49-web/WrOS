@@ -108,7 +108,11 @@ def rename_with(source, target, flags):
 def swap_turn(directory):
     """Held while a scene in this folder is swapped, and swapped back if it has to be. The editor
     takes the same lock (`swap_turn` in sync.rs). After a second this goes on without it."""
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        yield  # the folder was moved, and the swap itself will find that out
+        return
     try:
         for _ in range(20):
             try:
