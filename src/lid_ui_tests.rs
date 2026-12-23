@@ -117,6 +117,14 @@ fn lock_only_lid_close_waits_for_the_current_system_request() {
     assert_eq!(desk.app.power_event(true, battery, now), Some(false));
     assert!(!desk.app.request_power_lock(false));
     assert!(!desk.app.deck.lock_requested);
+    // Not for long, if the request takes its time.
+    desk.app.deck.lock_since = now.checked_sub(std::time::Duration::from_secs(4));
+    assert!(desk.app.request_power_lock(false));
+    assert!(std::mem::take(&mut desk.app.deck.lock_requested));
+    assert!(
+        !desk.app.request_power_lock(false),
+        "the next one waits anew"
+    );
 
     desk.app.deck.busy = false;
     assert_eq!(desk.app.power_event(true, battery, now), Some(false));

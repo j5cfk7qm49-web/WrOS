@@ -450,13 +450,15 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
     }
     let nodes = Project::load(root)?.nodes;
     let mut scenes = nodes.iter().filter(|n| n.kind == Kind::Scene);
+    // A save makes the scene a new file, and so does deleting it and making another with the same
+    // name and title. The two can't be told apart, so neither counts as the scene.
     if item.scene_is.is_some() {
         // These include the ones in the Trash. The words go along there, and come back with it.
-        if let Some(moved) = scenes.clone().find(|n| which(&n.path) == item.scene_is) {
+        if let Some(moved) = scenes.find(|n| which(&n.path) == item.scene_is) {
             return Ok(moved.path.strip_prefix(root)?.to_path_buf());
         }
-        // Each save makes it a new file, but not one with another title.
-        if now.is_none() || scenes.any(|n| n.path == item.scene && n.title == item.title) {
+        // Nothing is there now, so nothing can be given them by mistake.
+        if now.is_none() {
             return Ok(rel);
         }
     }
@@ -478,8 +480,9 @@ impl Drop for Turn {
 }
 
 pub(crate) fn take_turn(root: &Path) -> Result<Turn> {
-    // Without the folder there are no words, and some drives have no locks.
-    let Ok(folder) = fs::File::open(dir(root)) else {
+    // Not the recovery folder: another window can be about to make that. Without this one there is
+    // nothing of WrOS's yet, and some drives have no locks.
+    let Ok(folder) = fs::File::open(root.join(".grimoire")) else {
         return Ok(Turn(None));
     };
     for _ in 0..40 {
@@ -787,7 +790,12 @@ fn make_way(root: &Path, moves: &[(&Path, &Path)], under_way: &UnderWay) -> Resu
             let place = fresh_set_aside(root).join(under_way.place(from));
             anyhow::ensure!(
                 // Another window can have settled it meanwhile.
-                !taken || carry(root, &waiting, &place) || gone(),
+                // And its new name has to be on disk before anything else moves.
+                !taken
+                    || (carry(root, &waiting, &place)
+                        && make_sure(root, place.parent().unwrap_or(root)).is_ok()
+                        && make_sure(root, waiting.parent().unwrap_or(root)).is_ok())
+                    || gone() && place.symlink_metadata().is_err(),
                 "words kept for {} can't be moved with it",
                 from.display()
             );
@@ -1741,12 +1749,17 @@ mod tests {
         assert_eq!(offered("Gravel's too.").scene, one);
         assert_eq!(offered("Gravel's.").scene, one);
 
-        // Each save makes the scene a new file, but it is still the same scene.
         let item = listed(&two, "Dust's.");
+        decide_later(&d, &item).unwrap();
+        assert_eq!(offered("Dust's.").scene, two);
+        // Saved since in the other window, or deleted and made anew: that can't be told, so the words
+        // are offered without a scene.
+        let item = listed(&two, "Dust's, saved since.");
         let text = fs::read_to_string(&two).unwrap();
         project::write_atomic(&two, &format!("{text}More.\n")).unwrap();
         decide_later(&d, &item).unwrap();
-        assert_eq!(offered("Dust's.").scene, two);
+        let nowhere = d.join(NO_SCENE);
+        assert!(offered("Dust's, saved since.").scene.starts_with(&nowhere));
 
         // One that says what the scene said when this window read it stays once that has changed.
         let item = listed(&two, "Dust again.");
@@ -1780,7 +1793,7 @@ mod tests {
         // A file where the scene's folder was means the scene is gone, and its words are offered.
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
         fs::write(one.parent().unwrap(), "a file").unwrap();
-        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 6);
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 7);
         let _ = fs::remove_dir_all(&d);
     }
 

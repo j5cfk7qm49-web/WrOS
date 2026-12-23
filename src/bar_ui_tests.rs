@@ -1054,7 +1054,7 @@ fn lock_from_the_power_menu_comes_back_to_the_page() {
     d.menu(&["Power", "Lock"]);
     assert!(!d.app.deck.lock_requested);
     assert_eq!(d.app.overlay, Overlay::None);
-    assert!(d.status().contains("a system request is pending"));
+    assert!(d.status().contains("Locking in a moment"));
 }
 
 #[test]

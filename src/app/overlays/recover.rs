@@ -74,7 +74,14 @@ impl App {
                     // The saved version goes into the history before this replaces it. If it can't,
                     // these words wait: the scene can have been written since, or be another one.
                     let replaceable = match std::fs::read_to_string(&it.scene) {
-                        Ok(saved) => history::snapshot(&root, &it.scene, &saved, None).is_ok(),
+                        Ok(saved) => {
+                            history::snapshot(&root, &it.scene, &saved, None).is_ok()
+                                && grimoire_core::recovery::make_sure(
+                                    &root,
+                                    &history::dir_for(&root, &it.scene),
+                                )
+                                .is_ok()
+                        }
                         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
                     };
                     // So do any that another window kept there since these were listed: the save

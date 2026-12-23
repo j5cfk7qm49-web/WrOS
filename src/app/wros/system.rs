@@ -211,6 +211,7 @@ impl App {
         }
         self.tick_update_chain();
         self.tick_power_wait();
+        self.tick_lock_wait();
         self.deck.tick_fetch_progress();
         self.tick_productivity();
         self.tick_online_updates();

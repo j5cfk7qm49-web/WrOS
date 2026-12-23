@@ -126,6 +126,9 @@ pub struct Deck {
     /// An installed appliance session checks the WrOS update server after login and daily.
     pub online_updates: bool,
     pub lock_requested: bool,
+    /// Lock was chosen during a system request, and since when it has waited for that.
+    pub lock_waiting: bool,
+    pub lock_since: Option<std::time::Instant>,
     pub suspend_available: bool,
     pub suspend_requested: bool,
     /// What closing the lid does, and where the writer's choice is kept.
@@ -276,6 +279,8 @@ impl Deck {
                 }
             },
             lock_requested: false,
+            lock_waiting: false,
+            lock_since: None,
             suspend_available: {
                 #[cfg(target_os = "linux")]
                 {

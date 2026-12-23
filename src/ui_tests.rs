@@ -1994,16 +1994,30 @@ fn palette_lock_enter_requests_lock_and_respects_busy() {
     d.key(KeyCode::Enter);
     assert!(
         !d.app.deck.lock_requested,
-        "pending system request (deck.busy) must block lock"
+        "a pending system request gets a moment to finish"
     );
     assert!(
-        d.app.msg.contains("a system request is pending")
-            && d.app.msg.contains("Try again in a moment"),
-        "refused busy lock must tell the writer why; msg={:?}",
+        d.app.msg.contains("Locking in a moment"),
+        "a lock that waits must say so; msg={:?}",
         d.app.msg
     );
-
     assert_eq!(d.app.overlay, Overlay::None);
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested);
+    // It locks by itself once the request has finished,
+    d.app.deck.busy = false;
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested, "once");
+    // and doesn't wait for one that takes long.
+    d.app.deck.busy = true;
+    d.app.request_console_lock();
+    assert!(!d.app.deck.lock_requested);
+    d.app.deck.lock_since =
+        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(4));
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
     d.app.deck.busy = false;
     d.ctrl('k');
     d.typed("lock");

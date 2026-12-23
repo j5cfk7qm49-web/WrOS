@@ -122,16 +122,46 @@ impl App {
         }
     }
 
+    /// Whether a lock still waits for the current system request. One can take minutes, downloading an
+    /// update say, and nobody who chose Lock should leave an open laptop behind. So it waits for a
+    /// moment only.
+    fn lock_waits(&mut self) -> bool {
+        const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+        let waits = self.deck.busy
+            && self
+                .deck
+                .lock_since
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                < LOCK_WAIT;
+        if !waits {
+            self.deck.lock_since = None;
+        }
+        waits
+    }
+
+    /// Lock now if it was chosen during a system request and has waited enough.
+    pub(super) fn tick_lock_wait(&mut self) {
+        if self.deck.lock_waiting && !self.lock_waits() {
+            self.deck.lock_waiting = false;
+            self.lock_now();
+        }
+    }
+
     /// Acts on `power_event`. False means the event must be retried after
-    /// the current system or backup operation finishes.
+    /// the current system or backup operation finishes, or in a moment.
     pub(crate) fn request_power_lock(&mut self, sleep: bool) -> bool {
         if sleep {
             return self.request_suspend();
         }
-        if self.deck.busy {
+        if self.deck.live_session || !self.deck.lock_available {
+            self.request_console_lock(); // says why not
+            return true;
+        }
+        if self.lock_waits() {
             return false;
         }
-        self.request_console_lock();
+        self.lock_now();
         true
     }
 
@@ -331,12 +361,17 @@ impl App {
                 .push("Console locking is unavailable in this session.");
             return;
         }
-        if self.deck.busy {
-            let notice = "Lock waiting: a system request is pending. Try again in a moment.";
+        if self.lock_waits() {
+            self.deck.lock_waiting = true;
+            let notice = "Locking in a moment: a system request is finishing.";
             self.deck.shell.notices.push(notice);
             self.msg = notice.into();
             return;
         }
+        self.lock_now();
+    }
+
+    fn lock_now(&mut self) {
         if !self.commit_saves()
             || self.project.dirty_count() != 0
             || self.tree_stale

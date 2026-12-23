@@ -14,6 +14,8 @@
 
 - If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you. If it can't be moved there yet, it stays where it is and WrOS tries again the next time.
 
+- Lock now locks even if WrOS is busy with a system request, like downloading an update. Before, it said it was waiting and never locked. Closing the lid does the same if you've set it to lock.
+
 - If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
 
 - If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.

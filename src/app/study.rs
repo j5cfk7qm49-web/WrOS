@@ -682,6 +682,10 @@ impl StudyDesk {
                     self.save_grade(store, grade, now)
                 }
                 KeyCode::Char('n' | 'N') => Ok(self.cancel()),
+                KeyCode::Up | KeyCode::Down => {
+                    self.scroll(key.code == KeyCode::Down);
+                    Ok(None)
+                }
                 _ => Ok(None),
             };
         }

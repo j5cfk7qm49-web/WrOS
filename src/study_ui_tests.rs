@@ -278,6 +278,11 @@ fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
     h.d.draw();
     assert!(h.d.shows("Is today really"));
     assert!(h.d.shows("You last saved a note on"));
+    // It can be scrolled where it doesn't fit, and stays until it is answered.
+    h.d.key(KeyCode::Down);
+    h.d.key(KeyCode::Up);
+    h.d.draw();
+    assert!(h.d.shows("Is today really"));
     h.d.key(KeyCode::Char('5'));
     h.d.key(KeyCode::Char('n'));
     h.d.draw();
