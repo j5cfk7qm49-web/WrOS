@@ -1000,6 +1000,8 @@ impl PagedBrain {
     }
 
     pub fn import(&mut self, update: &[u8]) -> Result<()> {
+        // Commands still waiting for others can change what Study shows without a new revision.
+        self.study_cache = None;
         self.journal.import(update)?;
         Ok(())
     }

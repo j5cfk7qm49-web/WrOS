@@ -905,7 +905,10 @@ class Sync(unittest.TestCase):
                 original(destination, data)
 
             with mock.patch.object(module, 'write_private', side_effect=fail):
-                self.assertEqual(self.sync()['status'], 'refused')
+                stopped = self.sync()
+            self.assertEqual((stopped['status'], len(stopped['parked'])), ('refused', 1))
+            # Not ready to be merged: the base doesn't know Drive's version yet.
+            self.assertNotIn(path, [p['path'] for p in stopped['pending']])
             retry = self.sync()
             self.assertEqual(retry['uploaded'], 0)
             self.assertEqual((self.remote / path).read_text(), 'theirs')

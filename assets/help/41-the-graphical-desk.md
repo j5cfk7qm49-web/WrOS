@@ -54,7 +54,7 @@ each view. In fullscreen Write, Tab and Shift-Tab stay in the visible editor.
 F11 still opens Write's independent second pane.
 
 If WrOS cannot save a layout or remember the open EPUB, it retries while
-the same screen setup is connected. You can keep writing.
+this project is open and the same screen setup is connected. You can keep writing.
 
 On the text console, the View menu leaves out the graphical desk
 commands and Ctrl-Alt-Tab leaves the view where it is. Switch views with the

@@ -517,6 +517,7 @@ class Service:
             pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
                    'deletes': 0, 'pending': pending, 'changed': [], 'message': ''}
+        ready = list(pending)
         try:
             progress('Comparing with Google Drive')
             owner = self.marker(folder)
@@ -653,6 +654,7 @@ class Service:
                     protected[path] = [None, base.get(path)]
                     record('restored.json', protected)
                 record('base.json', base)
+                ready = list(pending)
                 if decided:
                     del protected[path]
                     record('restored.json', protected)
@@ -664,7 +666,9 @@ class Service:
             if not summary['changed'] and not summary['parked']:
                 raise
             # The app has to hear of the files that did change, or it would go on showing the old ones.
-            return summary | {'status': 'refused', 'message': explain(exc)}
+            # It merges what is pending, so a conflict waits until the base knows about it. Merged
+            # before that, it would come back.
+            return summary | {'status': 'refused', 'message': explain(exc), 'pending': ready}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():
