@@ -4,7 +4,7 @@
 
 - EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
 
-- Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. Older versions do not understand the separate restore sync state.
+- Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. If you go back to rc35, it leaves a reconnected copy alone and says its sync link isn't valid. Drive sync for that copy works again on rc36.
 
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
 

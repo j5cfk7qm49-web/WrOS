@@ -464,20 +464,62 @@ class Sync(unittest.TestCase):
         history = list((self.book / '.grimoire/history').rglob('*.md'))
         self.assertEqual([file.read_bytes() for file in history], [newer])
         self.assertIn('from-drive', history[0].name)
+        self.assertEqual(json.loads(link.read_text())['version'], 2)  # rc35 refuses this link
         # Power went after the kept version was saved and before the base noted it, whether
         # this was the first one kept or a newer one.
         record = next(self.service.state.glob('*/restored.json')).with_name('base.json')
-        before, others = record.read_text(), json.loads(record.read_text())
+        others = json.loads(record.read_text())
         del others[scene]
-        kept = record.with_name('restored.json').read_text()
+        restored = record.with_name('restored.json')
+        kept = restored.read_text()
         for interrupted in (others, others | {scene: 'e' * 32}):
             (self.remote / scene).write_bytes(newer)
             record.write_text(json.dumps(interrupted))
-            record.with_name('restored.json').write_text(kept)
+            restored.write_text(kept)
             (self.book / scene).write_text('intentional new revision')
             result = self.sync()
             self.assertEqual((result['uploaded'], result['pending']), (1, []))
+        self.assertNotIn(scene, json.loads(restored.read_text()))
+        # Power goes during an upload, after either record. The phone then brings the kept
+        # version back, and that must not be undone.
+        real = module.write_private
+        for stop in ('restored.json', 'base.json'):
+            (self.remote / scene).write_bytes(newer)
+            record.write_text(json.dumps(others | {scene: module.digests(self.remote / scene)[0]}))
+            restored.write_text(kept)
+            (self.book / scene).write_text(f'revision until {stop}')
+
+            def cut(path, data):
+                real(path, data)
+                if path.name == stop:
+                    raise KeyboardInterrupt
+
+            with mock.patch.object(module, 'write_private', cut), self.assertRaises(KeyboardInterrupt):
+                self.sync()
+            self.sync()
+            (self.remote / scene).write_bytes(newer)
+            self.assertEqual(self.sync()['downloaded'], 1)
+            self.assertEqual((self.remote / scene).read_bytes(), newer)
+        # A version saved to History but never recorded isn't saved there twice.
+        kept_files = list((self.book / '.grimoire/history').rglob('*from-drive*.md'))
+        self.assertEqual(len({f.read_bytes() for f in kept_files}), len(kept_files))
+        (self.remote / scene).write_text('intentional new revision')
         self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
+
+    def test_a_full_conflict_list_stops_before_parking_anything(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.book / 'notes/ideas.md').write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real = module.state_bytes
+
+        def full(name, value):
+            module.require(name != 'pending.json' or not value, 'Sync stopped: pending.json is full.')
+            return real(name, value)
+
+        with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'pending.json'):
+            self.sync()
+        self.assertEqual([p.name for p in (self.book / 'notes').glob('*from Drive*')], [])
 
     def test_a_full_restore_record_stops_before_copying_anything(self):
         self.service.enable(str(self.book))

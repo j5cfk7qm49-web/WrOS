@@ -196,7 +196,9 @@ impl<S: Replica> Journal<S> {
         if let Some(checkpoint) = first.and_then(|first| first.compare) {
             let known = store.known_edits();
             let waiting = store.checkpoint()?.pending;
-            store.import(&checkpoint.snapshot)?;
+            if let Some(snapshot) = &checkpoint.snapshot {
+                store.import(snapshot)?;
+            }
             if let Some(pending) = &checkpoint.pending {
                 store.import(pending)?;
             }
@@ -472,7 +474,12 @@ struct UnpublishedFirst {
     /// The journal must still hold every update up to this one.
     promised: u64,
     /// Set when no manifest says how much that is: the journal must hold all of this instead.
-    compare: Option<Checkpoint>,
+    compare: Option<UnpublishedFiles>,
+}
+
+struct UnpublishedFiles {
+    snapshot: Option<Vec<u8>>,
+    pending: Option<Vec<u8>>,
 }
 
 // Without CURRENT, only the files of a first publication are safe to go on from. A later
@@ -486,7 +493,10 @@ fn unpublished_first(
     if snapshots.is_empty() && pending.is_empty() {
         return Ok(None);
     }
-    if !matches!(snapshots.as_slice(), [(1, _)]) || !matches!(pending.as_slice(), [] | [(1, _)]) {
+    // rc35 set the snapshot aside first, so its own tidying can have left the other file alone.
+    if !matches!(snapshots.as_slice(), [] | [(1, _)])
+        || !matches!(pending.as_slice(), [] | [(1, _)])
+    {
         return Err(StorageError::InvalidManifest);
     }
     let manifest = match read_checked(&root.join("CURRENT.new")) {
@@ -514,12 +524,15 @@ fn unpublished_first(
     // A checkpoint with updates still waiting promises nothing about the journal either.
     let promised = manifest.map_or(0, |first| first.active.covered_through);
     let compare = if promised == 0 {
-        Some(Checkpoint {
-            snapshot: read_checked(&checkpoint_file(root, 1, "snapshot"))?,
-            pending: pending
+        let read = |files: &[(u64, PathBuf)]| {
+            files
                 .first()
                 .map(|(_, path)| read_checked(path))
-                .transpose()?,
+                .transpose()
+        };
+        Some(UnpublishedFiles {
+            snapshot: read(&snapshots)?,
+            pending: read(&pending)?,
         })
     } else {
         None
@@ -663,7 +676,8 @@ fn quarantine_partial_files(
             quarantine(root, &path, report)?;
         }
     }
-    for suffix in [".snapshot", ".pending"] {
+    // The snapshot goes last: while it is here, the next open knows what the rest belonged to.
+    for suffix in [".pending", ".snapshot"] {
         for (number, path) in numbered_files(root, "checkpoint-", suffix)? {
             if number > generation {
                 quarantine(root, &path, report)?;
