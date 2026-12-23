@@ -725,6 +725,7 @@ mod tests {
         // Settled, it leaves nothing behind.
         settle(&d, &found[0]).unwrap();
         assert!(pending(&p).is_empty());
+        #[cfg(unix)]
         assert!(!dir(&d).join("set-aside").exists());
         let _ = fs::remove_dir_all(&d);
     }

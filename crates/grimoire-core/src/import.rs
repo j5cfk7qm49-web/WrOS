@@ -99,13 +99,17 @@ impl DraftText {
         within_limit(written, text.len())?;
         for id in std::mem::take(&mut self.notes) {
             let note = &footnotes[&id];
-            // Each line can gain a break and four spaces.
-            within_limit(written, note.len() + 5 * note.lines().count())?;
+            let label = format!("\n\n[^docx-{id}]: ");
             let mut lines = note.lines();
-            text.push_str(&format!(
-                "\n\n[^docx-{id}]: {}",
-                lines.next().unwrap_or_default()
-            ));
+            let first = lines.next().unwrap_or_default();
+            // A line after the first gains a break, and four spaces unless it's empty.
+            let rest: usize = lines
+                .clone()
+                .map(|line| line.len() + if line.is_empty() { 1 } else { 5 })
+                .sum();
+            within_limit(written, label.len() + first.len() + rest)?;
+            text.push_str(&label);
+            text.push_str(first);
             for line in lines {
                 text.push('\n');
                 if !line.is_empty() {
@@ -1393,6 +1397,13 @@ mod tests {
             .map(|n| para(&format!("Chapter {n}")) + used)
             .collect();
         assert!(word(&chapters, &notes).unwrap_err().contains("64 MB"));
+        // Only what is written counts: 500 of these make 48 MiB.
+        let short = format!(
+            r#"<w:footnote w:id="7">{}</w:footnote>"#,
+            para("word").repeat(10_000)
+        );
+        let scenes = (used.to_owned() + &para("***")).repeat(500);
+        assert_eq!(word(&scenes, &short), Ok(()));
         // The text and the notes count together.
         let long = para(&"word ".repeat(8 * 1024 * 1024));
         let some = (used.to_owned() + &para("***")).repeat(400);
