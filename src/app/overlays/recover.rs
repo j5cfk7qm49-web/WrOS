@@ -62,7 +62,16 @@ impl App {
                     if !seen.insert(it.scene.clone()) {
                         continue;
                     }
-                    if held.contains(&it.scene) {
+                    // The saved version goes into the history before this replaces it. If it can't,
+                    // these words wait: the scene can have been written since, or be another one.
+                    let replaceable = match std::fs::read_to_string(&it.scene) {
+                        Ok(saved) => history::snapshot(&root, &it.scene, &saved, None).is_ok(),
+                        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    };
+                    if !replaceable {
+                        let _ = grimoire_core::recovery::decide_later(&root, it);
+                    }
+                    if !replaceable || held.contains(&it.scene) {
                         left += 1;
                         continue;
                     }

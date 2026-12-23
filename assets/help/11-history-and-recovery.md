@@ -25,7 +25,7 @@ Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A
 
 If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
 
-- **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history.
+- **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history. If the history can't be written, the scene stays as it is and the words wait.
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
 - **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move, rename or delete it, and come back with it if you restore it from the Trash. If the scene's name has changed since, WrOS shows both names.
 

@@ -18,7 +18,7 @@
 
 - Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone gives each connection over Wi-Fi five seconds, so a slow or stuck one can't hold it up for long. Linking through Drive works either way.
 
-- Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size, or too big for the memory that's free, before reading them.
+- Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size before reading them, and notes and history that look too big for the memory that's free. Attachments are read a piece at a time, so a large one is fine.
 
 - Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
 

@@ -444,19 +444,20 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
 }
 
 /// Each time something was set aside, as a folder that mirrors the project.
-fn set_aside_folders(root: &Path) -> Vec<PathBuf> {
+/// An error when it can't be told: what isn't listed may still be there.
+fn set_aside_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let base = dir(root).join(SET_ASIDE);
-    if !matches!(verify_real_dir_chain(root, &base, false), Ok(true)) {
-        return Vec::new();
+    if !verify_real_dir_chain(root, &base, false)? {
+        return Ok(Vec::new());
     }
-    let Ok(entries) = fs::read_dir(&base) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect()
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(&base)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    Ok(folders)
 }
 
 /// A folder among those set aside that nothing else has used or will.
@@ -562,7 +563,7 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         moved
     };
     let mut staged = Vec::new();
-    let folders = set_aside_folders(root);
+    let folders = set_aside_folders(root).unwrap_or_default();
     for folder in &folders {
         for (from, to) in &moves {
             let own = fresh_set_aside(root);
@@ -588,10 +589,10 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) -> bool {
     let mut released = true;
     let at = folder.join(rel);
     let mut files = Vec::new();
-    if matches!(verify_real_dir_chain(root, &at, false), Ok(true)) {
-        collect(&at, &mut files);
-    } else {
-        files.push(at);
+    match at.symlink_metadata() {
+        Ok(info) if info.is_dir() => released = collect(&at, &mut files).is_ok(),
+        Ok(_) => files.push(at),
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
     }
     for file in files {
         let Ok(rel) = file.strip_prefix(folder) else {
@@ -629,7 +630,9 @@ pub(crate) fn release(root: &Path, scene: &Path) -> Result<()> {
     let Ok(rel) = scene.strip_prefix(root) else {
         return Ok(());
     };
-    for folder in set_aside_folders(root) {
+    for folder in set_aside_folders(root)
+        .with_context(|| format!("looking for words kept for an earlier {}", rel.display()))?
+    {
         anyhow::ensure!(
             release_from(root, &folder, rel),
             "words kept for an earlier {} can't be moved out of its way",
@@ -673,7 +676,8 @@ pub fn pending(p: &Project) -> Vec<Pending> {
         return Vec::new();
     }
     let mut files = Vec::new();
-    collect(&base, &mut files);
+    // What can be listed is offered.
+    let _ = collect(&base, &mut files);
     files.sort();
     let mut out = Vec::new();
     for file in files {
@@ -813,23 +817,23 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
     Ok(target)
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = e.path();
-        if ft.is_dir() {
-            if matches!(fs::symlink_metadata(&path), Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir())
-            {
-                collect(&path, out);
+/// Every copy below `dir`, never through a link. An error once all that can be listed has been, if
+/// some couldn't.
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    let mut all = Ok(());
+    for entry in fs::read_dir(dir)? {
+        let kind = entry.and_then(|e| Ok((e.path(), e.file_type()?)));
+        match kind {
+            Ok((path, kind)) if kind.is_dir() => all = collect(&path, out).and(all),
+            Ok((path, kind)) => {
+                if kind.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
+                    out.push(path);
+                }
             }
-        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
-            out.push(path);
+            Err(e) => all = Err(e),
         }
     }
+    all
 }
 
 #[cfg(test)]
@@ -1140,6 +1144,26 @@ mod tests {
         fs::remove_file(&other).unwrap();
         let retire = |path: &Path| crate::history::set_aside(&d, path);
         assert!(project::create_with(&folder, "Dust", false, &retire).is_err());
+        assert!(!dust.exists());
+        // Nor where they can't even be listed, at the top or further down.
+        let inside = fs::read_dir(&locked)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let below = inside.join("manuscript/01-Act-One");
+        for hidden in [&locked, &below] {
+            let mode = fs::metadata(hidden).unwrap().permissions();
+            fs::set_permissions(hidden, fs::Permissions::from_mode(0o111)).unwrap();
+            let made = if hidden == &locked {
+                project::create_with(&folder, "Dust", false, &retire)
+            } else {
+                crate::history::set_aside(&d, &folder).map(|()| folder.clone())
+            };
+            fs::set_permissions(hidden, mode).unwrap();
+            assert!(made.is_err(), "{}", hidden.display());
+        }
         assert!(!dust.exists());
         // One that moved here can't be stopped, so the prompt says whose words they are.
         fs::write(&dust, "---\ntitle: Other\n---\n\nSaved.\n").unwrap();

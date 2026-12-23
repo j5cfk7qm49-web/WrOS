@@ -3554,13 +3554,15 @@ fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
     // A plain file where the history folder goes: nothing can be kept there.
     let _ = fs::remove_dir_all(root.join(".grimoire/history"));
     fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
     d.key(KeyCode::Enter);
 
-    let saved = fs::read_to_string(&scene).unwrap();
-    assert!(saved.contains("Second crash."), "{saved}");
+    // Neither can the saved version, so nothing replaces it, and both copies wait.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
     let left = recovery::pending(&Project::load(&root).unwrap());
-    assert_eq!(left.len(), 1);
-    assert!(left[0].text.contains("First crash."));
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["Second crash.", "First crash."]);
+    assert!(left.iter().all(|item| item.set_aside));
     assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
 }
 
