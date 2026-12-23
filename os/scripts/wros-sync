@@ -185,6 +185,12 @@ def safe_relative(path):
             and all(part not in ('', '.', '..') for part in path.split('/')))
 
 
+def room_for_copy(relative):
+    """Is there room in this file's name to mark a copy of it from Drive?"""
+    path = Path(relative)
+    return len(os.fsencode(f'{path.stem} (from Drive, 2026-01-01 00-00) 9999{path.suffix}')) <= 255
+
+
 def usable_name(relative):
     """Can this laptop keep a file under this name, and list it on one line?"""
     return (all(len(os.fsencode(part)) <= 255 for part in relative.split('/'))
@@ -631,6 +637,9 @@ class Service:
                             action = 'history'
                     elif path not in base and action == 'park':
                         action = 'history'
+                if action == 'park' and not room_for_copy(path):
+                    # Shortened, the copy's name would seem to be some other scene's.
+                    action = 'unverifiable'
                 actions.append((path, action))
             deletes = sum(action in ('delete_local', 'delete_remote') for _, action in actions)
             emptied = bool(base) and (not local or not remote)
@@ -731,7 +740,7 @@ class Service:
                     del protected[path]
                     record('restored.json', protected)
         except Offline as exc:
-            return summary | {'status': 'offline', 'message': str(exc)}
+            return summary | {'status': 'offline', 'message': str(exc) + self.busy_note()}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():
@@ -746,12 +755,15 @@ class Service:
             summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
             summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name that's used twice or this laptop can't use."
-        for name in self.busy:
-            summary['message'] += f' Another program keeps saving a scene. Its newest version is in {name}.'
+        summary['message'] += self.busy_note()
         changed = len(summary['skipped']) - len(unverifiable)
         if changed:
             summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
         return summary
+
+    def busy_note(self):
+        return ''.join(f' Another program keeps saving a scene. Its newest version is in {name}.'
+                       for name in self.busy)
 
     # ------------------------------------------------------------- actions
 
@@ -1050,10 +1062,6 @@ class Service:
         if action == 'park':
             path = Path(relative)
             parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){path.suffix}')
-            # With no room in the name for that, there is no copy the writer could settle it with.
-            # Shortened, it would seem to be some other scene's. The file is skipped and reported.
-            if len(os.fsencode(parked.name)) > 250:
-                raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), parked.name)
             n = 2
             while (root / parked).exists():
                 parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')

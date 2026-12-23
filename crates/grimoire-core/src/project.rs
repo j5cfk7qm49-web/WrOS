@@ -2607,8 +2607,8 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
         let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
         let trash = trash_dir(root);
         let lock = TrashLock::take(&trash);
-        if lock.may_rewrite() {
-            let (mut text, waiting) = read_origins(&trash);
+        let (mut text, waiting, whole) = read_origins(&trash);
+        if lock.may_rewrite() && whole {
             text.push_str(&line);
             write_origins(&trash, &text, &waiting);
         } else {
@@ -2630,8 +2630,9 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     }
 }
 
-/// The whole record, and the files of lines still waiting to join it, which come after.
-fn read_origins(trash: &Path) -> (String, Vec<PathBuf>) {
+/// The record, with the lines still waiting to join it at the end, the files those are in, and
+/// whether the record itself could be read. One that couldn't must not be replaced.
+fn read_origins(trash: &Path) -> (String, Vec<PathBuf>, bool) {
     let mut waiting: Vec<_> = fs::read_dir(trash)
         .into_iter()
         .flatten()
@@ -2646,13 +2647,22 @@ fn read_origins(trash: &Path) -> (String, Vec<PathBuf>) {
         .collect();
     waiting.sort();
     let mut text = String::new();
-    for file in std::iter::once(&trash.join(ORIGINS)).chain(&waiting) {
-        text.push_str(&fs::read_to_string(file).unwrap_or_default());
+    let mut add = |lines: &str| {
+        text.push_str(lines);
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-    }
-    (text, waiting)
+    };
+    let whole = match fs::read_to_string(trash.join(ORIGINS)) {
+        Ok(lines) => {
+            add(&lines);
+            true
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    // One that can't be read stays, and may be readable next time.
+    waiting.retain(|file| fs::read_to_string(file).map(|lines| add(&lines)).is_ok());
+    (text, waiting, whole)
 }
 
 /// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
@@ -2726,7 +2736,7 @@ fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> 
     if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
         anyhow::bail!("that trash path isn't inside the project");
     }
-    let (text, _) = read_origins(&trash_dir(root));
+    let (text, ..) = read_origins(&trash_dir(root));
     let Some((_, from)) = text
         .lines()
         .rev()
@@ -2839,8 +2849,8 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     }
     // A record left behind is for a name that is gone, and does no harm.
     let trash = trash_dir(root);
-    let (text, waiting) = read_origins(&trash);
-    if lock.may_rewrite() && !text.is_empty() {
+    let (text, waiting, whole) = read_origins(&trash);
+    if lock.may_rewrite() && whole && !text.is_empty() {
         let kept: String = text
             .lines()
             .filter(|l| l.split_once('\t').is_none_or(|(went, _)| went != name))
@@ -2857,10 +2867,14 @@ pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
     if !lock.may_rewrite() {
         return Ok(false); // a restore is putting scenes in it right now
     }
-    let (_, waiting) = read_origins(trash);
+    // Nothing is left for any of these lines to be about, readable or not.
+    let mut waiting = Vec::new();
     for entry in fs::read_dir(trash)? {
         let entry = entry?;
-        if entry.file_name() != ORIGINS && !waiting.contains(&entry.path()) {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".origins-") && entry.file_type()?.is_file() {
+            waiting.push(entry.path());
+        } else if name != ORIGINS {
             return Ok(false);
         }
     }
@@ -4032,6 +4046,19 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&trash).unwrap().count(), 1);
         assert_eq!(trashed_from(&root, &late), Some(home));
+        // A record or a waiting line that can't be read is never replaced or cleared.
+        let damaged = b"damaged \xff.md\tnotes/damaged.md\n";
+        for name in [ORIGINS, ".origins-0"] {
+            let readable = fs::read(trash.join(ORIGINS)).unwrap();
+            fs::write(trash.join(name), damaged).unwrap();
+            note_trash_origin(&root, &trash.join("after.md"), &root.join("notes/after.md"));
+            assert_eq!(fs::read(trash.join(name)).unwrap(), damaged);
+            assert_eq!(
+                trashed_from(&root, &trash.join("after.md")),
+                Some(root.join("notes/after.md"))
+            );
+            fs::write(trash.join(ORIGINS), readable).unwrap();
+        }
         let held = fs::File::open(&trash).unwrap();
         held.lock().unwrap();
         note_trash_origin(&root, &late, &root.join("notes/late.md"));

@@ -1055,6 +1055,12 @@ class Sync(unittest.TestCase):
         self.assertEqual((self.remote / name).read_text(), 'Theirs.')
         self.assertEqual(len(list((self.book / 'notes').glob('*長*'))), 1)
         self.assertEqual([p.name for p in (self.book / 'notes').iterdir() if p.name.startswith('.')], [])
+        # Its size doesn't count against the room for files that do come in.
+        (self.remote / name).write_text('Theirs. ' * 1000)
+        (self.remote / 'notes/new.md').write_text('New.')
+        space = mock.Mock(free=module.FREE_AFTER + 100)
+        with mock.patch.object(module.shutil, 'disk_usage', return_value=space):
+            self.assertEqual(self.sync()['downloaded'], 1)
         # A save that has to be kept beside it gets a name of its own.
         left = self.book / 'notes/.wros-sync-0123456789abcdef'
         left.write_text('A save.')
@@ -1081,6 +1087,11 @@ class Sync(unittest.TestCase):
         newest = [p for p in note.parent.iterdir() if p.read_text() == saves[-1]]
         self.assertEqual(len(newest), 1)
         self.assertIn(newest[0].name, message)
+        # And when the connection goes before the run is over.
+        self.service.busy = ['Scene (from WrOS).md']
+        with mock.patch.object(self.service, 'scan_remote', side_effect=module.Offline('No connection.')), \
+                mock.patch.object(self.service, 'busy_note', return_value=self.service.busy_note()):
+            self.assertIn('Scene (from WrOS).md', self.sync()['message'])
 
     def test_a_download_is_on_disk_before_it_takes_the_scenes_name(self):
         real, order = os.fsync, []

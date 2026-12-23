@@ -279,7 +279,7 @@ impl CommonplaceDesk {
         self.read.pdf.clear();
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn store_for_test(&mut self) -> &mut PagedBrain {
         self.open_store()
             .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
