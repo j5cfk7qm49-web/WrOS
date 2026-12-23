@@ -2552,11 +2552,23 @@ impl std::fmt::Display for TrashedTo {
     }
 }
 
+/// Held while the Trash's origin record is changed: a restore from backup adds to the same record
+/// from its own process. `None` where the folder can't be locked.
+struct TrashLock(#[allow(dead_code)] Option<fs::File>);
+
+impl TrashLock {
+    fn take(trash: &Path) -> Self {
+        let folder = fs::File::open(trash).ok();
+        TrashLock(folder.filter(|folder| folder.lock().is_ok()))
+    }
+}
+
 /// Remember that `went` (at the top of the Trash) came from `from`, so
 /// Restore can put it back there.
 pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     if let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) {
         let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
+        let _lock = TrashLock::take(&trash_dir(root));
         let origins = trash_dir(root).join(ORIGINS);
         let mut text = fs::read_to_string(&origins).unwrap_or_default();
         text.push_str(&line);
@@ -2736,6 +2748,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     if !top {
         return Ok((target, note));
     }
+    let _lock = TrashLock::take(&trash_dir(root));
     if let Ok(text) = fs::read_to_string(&origins) {
         let kept: String = text
             .lines()
@@ -2749,6 +2762,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
 
 /// Remove the restore record only when the Trash contains nothing else.
 pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
+    let _lock = TrashLock::take(trash);
     for entry in fs::read_dir(trash)? {
         if entry?.file_name() != ORIGINS {
             return Ok(false);
@@ -3848,6 +3862,28 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
+        let root = std::env::temp_dir().join(format!("grimoire-trash-lock-{}", std::process::id()));
+        let trash = trash_dir(&root);
+        fs::create_dir_all(&trash).unwrap();
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        let (deleted, from) = (trash.join("gone.md"), root.join("manuscript/gone.md"));
+        let folder = root.clone();
+        let noting = std::thread::spawn(move || note_trash_origin(&folder, &deleted, &from));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(trash.join(ORIGINS), "restored.md\tmanuscript/restored.md\n").unwrap();
+        drop(held);
+        noting.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(trash.join(ORIGINS)).unwrap(),
+            "restored.md\tmanuscript/restored.md\ngone.md\tmanuscript/gone.md\n"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_list_replaces_the_old_one_whole() {
         let front = "title: Kaelen\naliases:\n  - Kae\n  - The Wren\npov:\n";

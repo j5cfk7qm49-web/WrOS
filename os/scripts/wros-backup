@@ -6,7 +6,7 @@ network, mounted manuscripts, or restore over an existing book. The only deletio
 retention of automatic snapshots (retention_forget); manual ones are never pruned.
 """
 import configparser
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import ctypes
 from datetime import datetime, timedelta, timezone
 import errno
@@ -478,11 +478,19 @@ def drive_project(root):
     return None
 
 
-def record_origins(target, origins):
+@contextmanager
+def recorded_origins(target, origins):
+    """Write the Trash's origin records, and keep the app from changing them until the copies they
+    are for are in place. The app takes the same lock (`TrashLock` in project.rs)."""
     if not origins:
+        yield
         return
     fd = scene_directory(target, Path('.grimoire/trash'))
     try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass  # a drive without locks
         flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open('.origins', flags, 0o600, dir_fd=fd), 'a+b') as stream:
             info = os.fstat(stream.fileno())
@@ -496,6 +504,7 @@ def record_origins(target, origins):
             stream.flush()
             os.fsync(stream.fileno())
         os.fsync(fd)
+        yield
     finally:
         os.close(fd)
 
@@ -503,8 +512,7 @@ def record_origins(target, origins):
 def merge_saved_scenes(stage, target, snapshot, actual):
     current = inventory(target)
     stamp = restic_time(snapshot['time']).astimezone().strftime('%Y-%m-%d_%H%M%S')
-    versions = deleted = 0
-    changed, origins = [], []
+    in_trash, in_history, origins = [], [], []
     for relative, entry in actual['files'].items():
         scene = Path(relative)
         if (scene.suffix.lower() != '.md' or any(part.startswith('.') for part in scene.parts)
@@ -520,11 +528,18 @@ def merge_saved_scenes(stage, target, snapshot, actual):
         else:
             folder = Path('.grimoire/history') / unicodedata.normalize('NFC', str(scene.with_suffix('')))
             name = f'{stamp}-from-backup-{key}.md'
-        changed.append((relative, entry, missing, folder, name))
+        (in_trash if missing else in_history).append((relative, entry, folder, name))
     # Before the copies: a Trash copy must always know which scene it was, even if this stops and
     # the writer has made that scene again by the next try.
-    record_origins(target, origins)
-    for relative, entry, missing, folder, name in changed:
+    with recorded_origins(target, origins):
+        place_scenes(stage, target, in_trash)
+    place_scenes(stage, target, in_history)
+    return (f'From backup: {len(in_history)} scene versions in history, {len(in_trash)} scenes in Trash. '
+            'Current files kept.')
+
+
+def place_scenes(stage, target, scenes):
+    for relative, entry, folder, name in scenes:
         fd = scene_directory(target, folder)
         try:
             try:
@@ -535,14 +550,9 @@ def merge_saved_scenes(stage, target, snapshot, actual):
                     require(stat.S_ISREG(os.fstat(saved.fileno()).st_mode)
                             and hashlib.file_digest(saved, 'sha256').hexdigest() == entry['sha256'],
                             'An existing recovery copy differs.')
-            if missing:
-                deleted += 1
-            else:
-                versions += 1
             os.fsync(fd)
         finally:
             os.close(fd)
-    return f'From backup: {versions} scene versions in history, {deleted} scenes in Trash. Current files kept.'
 
 
 def inventory(root, copy_to=None, *, brain=False):
