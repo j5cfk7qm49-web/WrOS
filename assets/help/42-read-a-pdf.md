@@ -14,8 +14,10 @@ Press r to refresh, n and p (or Page Up and Page Down when another page
 exists) to change pages, or click a visible file or review action to select it
 before pressing Enter. WrOS checks the top level
 of each folder. If two Drive files share a name, rename one and refresh.
-If another file is still being added, WrOS waits a moment and then says *A file is
-already being added*. Let the other one finish, then try again.
+If another PDF or audio file is still being added, WrOS waits a moment and then says
+*A file is already being added*. For two EPUBs it says *An EPUB is already being
+added*. Let the other one finish, then try again. An EPUB and a PDF don't hold each
+other up.
 
 Press Enter on a file to check a copy. For a PDF or audio file, choose
 **Review details…**. Choose a new work or an existing edition. An existing

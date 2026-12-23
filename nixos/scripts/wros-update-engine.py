@@ -2805,7 +2805,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                  version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
                  store_dir=Path("/nix/store"), package_keyring=None, opener=None,
                  upstream_file=DEFAULT_UPSTREAM_FILE, firmware_sets_dir=FIRMWARE_SETS,
-                 runner=None, **_unused):
+                 runner=None, state_dir=DEFAULT_STATE_DIR, **_unused):
     previous = os.umask(0o022)
     keyring = resolve_trust_anchor(keyring)
     signers = resolve_trust_anchor(signers)
@@ -2829,7 +2829,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
                 remove_download(old)
-        if installed is not None:
+        # Until the installed version has proved itself, its own download stays: after going back, it
+        # can be tried again without a network.
+        if installed is not None and not os.path.lexists(Store(state_dir).probation_path):
             remove_installed_downloads(cache, installed)
 
         prefix = firmware_prefix(closure)

@@ -231,7 +231,7 @@ Choose **This laptop**, a **USB stick**, or **Google Drive**. Use the arrows and
 From the works list, choose an existing edition or **New work and edition**. Type to filter the existing editions. Review the title, authors and publication details before adding a new edition. Press **e** and enter a correction such as `title = Along the Estuary`, then press Enter to apply it. Press Enter again to file the EPUB.
 If the save fails, the review stays open so you can correct the details
 or try again.
-If another file is still being added, WrOS waits a moment and then says *An EPUB is already being added*. Let the other one finish, then try again.
+If another EPUB is still being added, WrOS waits a moment and then says *An EPUB is already being added*. Let the other one finish, then try again.
 
 If Commonplace already has the same bytes, open the existing edition or **Attach a reference to the same file**. A renamed download of the same book still counts as the same EPUB.
 Adding it again to its own edition opens the EPUB.

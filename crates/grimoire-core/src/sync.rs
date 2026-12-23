@@ -95,8 +95,35 @@ pub enum Probe {
     Bytes(Vec<u8>),
 }
 
+/// Open an ordinary file. Another program can put something else at the same path, and a pipe would
+/// wait for ever for someone to write to it.
+fn open_ordinary(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_ordinary(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open_ordinary(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn probe(path: &Path) -> Probe {
-    match fs::read(path) {
+    match read_ordinary(path) {
         Ok(b) => Probe::Bytes(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Probe::Missing,
         Err(e) => Probe::Unreadable(e),
@@ -231,8 +258,11 @@ fn publish_guarded(
         Ok(SaveOutcome::Written)
     };
     let conflict = || {
+        let on_disk = read_ordinary(path).ok();
         Ok(SaveOutcome::Conflict {
-            on_disk: fs::read_to_string(path).unwrap_or_default(),
+            on_disk: on_disk
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default(),
         })
     };
     let tmp = crate::atomic::stage(path, text.as_bytes())?;
@@ -359,7 +389,7 @@ type Held = (u64, u64, Vec<u8>);
 fn held(path: &Path) -> Option<Held> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = open_ordinary(path).ok()?;
     let info = file.metadata().ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -1264,6 +1294,39 @@ mod tests {
             assert_eq!(visible.contains(&"newer\n".to_string()), stop == 1);
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_put_in_place_of_a_scene_is_put_back_and_never_waited_for() {
+        use std::os::unix::fs::FileTypeExt;
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-pipe");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let pipe = || {
+            fs::remove_file(&f).unwrap();
+            let name = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+            // SAFETY: the name is NUL-terminated.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        };
+        let saved = publish_guarded(&f, "evening\n", seen, &pipe, &|| {});
+        assert!(
+            matches!(saved, Ok(SaveOutcome::Conflict { .. })),
+            "{saved:?}"
+        );
+        assert!(f.symlink_metadata().unwrap().file_type().is_fifo());
+        assert!(matches!(probe(&f), Probe::Unreadable(_)));
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| *p != f)
+            .unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "evening\n");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]

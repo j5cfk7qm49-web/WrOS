@@ -18,7 +18,7 @@ Drive state:
 
 Hidden files and folders (.grimoire, .git) and parked copies never sync.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import ctypes
 import errno
@@ -313,6 +313,7 @@ class Service:
         self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
         self.sizes = {}  # path -> bytes on Drive, from the last full listing
         self.busy = []  # copies holding the newest save of a scene that something keeps saving
+        self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -579,7 +580,7 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
-        self.listings, self.busy = {}, []
+        self.listings, self.busy, self.landed = {}, [], []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
@@ -745,6 +746,7 @@ class Service:
                     if local[path] != protected[path][0]:
                         summary['skipped'].append(path)  # edited since: the next sync sends it
                     continue
+                landed = len(self.landed)
                 try:
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
                                       remote.get(path), stamp, timeline)
@@ -764,6 +766,8 @@ class Service:
                         unverifiable.append(path)  # syncing again won't help: one needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
+                    if len(self.landed) > landed:
+                        summary['changed'].append(path)
                 elif isinstance(done, dict):
                     pending.append(done)
                     summary['parked'].append(done['parked'])
@@ -800,7 +804,7 @@ class Service:
         except InterruptedError:
             raise
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            if not (summary['changed'] or summary['parked'] or self.busy):
+            if not (summary['changed'] or summary['parked'] or self.busy or self.landed):
                 raise
             # The app has to hear of the files that did change, or it would go on showing the old ones.
             return summary | {'status': 'refused', 'message': explain(exc) + self.busy_note()}
@@ -825,8 +829,10 @@ class Service:
         return summary
 
     def busy_note(self):
-        return ''.join(f' Another program keeps saving a scene. Its newest version is in {name}.'
-                       for name in self.busy)
+        return ''.join(
+            [f' Another program keeps saving a scene. Its newest version is in {name}.' for name in self.busy]
+            + [f' {name} has the version from Drive now. A newer save of it is in {aside}.'
+               for name, aside in self.landed])
 
     # ------------------------------------------------------------- actions
 
@@ -969,7 +975,10 @@ class Service:
                 swapped = False
             if not swapped:
                 # It could not go back over the scene, so it takes the free name or one beside it.
-                self.return_name(temp, local)
+                aside = self.return_name(temp, local)
+                with suppress(OSError):
+                    if aside and held(local) == fresh:
+                        self.landed.append((local.name, aside.name))
                 return
             out = holds()
             if out is not None and out == placed:
@@ -1083,13 +1092,16 @@ class Service:
             return False
 
     def return_name(self, temp, local):
-        """Give a file moved aside its name back, or a name beside it if a newer save has that."""
+        """Give a file moved aside its name back, or a name beside it if something else has that.
+        Returns the name beside it."""
+        aside = None
         try:
             if not rename_with(temp, local, RENAME_NOREPLACE):
                 os.link(temp, local)
         except FileExistsError:
-            self.keep_beside(temp, local)
+            aside = self.keep_beside(temp, local)
         temp.unlink(missing_ok=True)
+        return aside
 
     def save_drive_history(self, root, folder, relative, expected, stamp):
         scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')

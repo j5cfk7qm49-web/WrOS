@@ -1567,6 +1567,23 @@ class Sync(unittest.TestCase):
         self.assertEqual((note.read_text(), note.stat().st_ino), ('From the phone.\n', saved[0]))
         self.assertIn('First.\n', {p.read_text() for p in note.parent.glob('ideas*.md')})
 
+    def test_a_save_that_cannot_go_back_is_named_and_the_scene_counts_as_changed(self):
+        real, swaps = module.rename_with, []
+
+        def rename_with(source, target, flags):
+            if flags == module.RENAME_EXCHANGE:
+                swaps.append(target)
+                if len(swaps) == 2:
+                    raise OSError(5, 'Input/output error')
+            return real(source, target, flags)
+
+        with mock.patch.object(module, 'rename_with', rename_with):
+            note, result = self.race(lambda f: f.write_text('From the phone.\n'), ['First.\n'])
+        self.assertEqual(note.read_text(), 'From the phone.\n')
+        self.assertEqual((result['skipped'], result['changed']), (['notes/ideas.md'], ['notes/ideas.md']))
+        kept = next(p for p in note.parent.glob('ideas (from*.md') if 'First.' in p.read_text())
+        self.assertIn(kept.name, result['message'])
+
     def test_a_save_left_hidden_by_a_stopped_sync_comes_back(self):
         # The process ends right after a move, in a download and in a delete, and once because
         # there was no room to give the newest save a name.

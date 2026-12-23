@@ -135,7 +135,7 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 **File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
 
-Every change to a note is saved in a small file of its own. When about five thousand have built up, WrOS waits until no note has been saved for ten minutes and nothing has been typed for a minute, then gathers them into one checkpoint. It keeps the checkpoint before that one too. If a checkpoint can't be saved, your notes stay as they are and WrOS tries again an hour later. If Commonplace couldn't open again after that, WrOS tries every ten minutes and says *Could not open Commonplace* until it works.
+Every change to a note is saved in a small file of its own. When about five thousand have built up, WrOS waits until no note has been saved for ten minutes and nothing has been typed for a minute, then gathers them into one checkpoint. It keeps the checkpoint before that one too. If a checkpoint can't be saved, your notes stay as they are and WrOS tries again an hour later. If Commonplace couldn't open again after that, WrOS tries every hour, once nothing has been typed for a minute, and says *Could not open Commonplace* until it works. Opening it yourself tries at once.
 
 If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
 

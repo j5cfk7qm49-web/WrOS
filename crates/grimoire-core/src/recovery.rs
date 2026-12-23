@@ -577,9 +577,10 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
     for folder in &folders {
         for (from, to) in &moves {
             for waiting in [folder.join(from), folder.join(under_way(from))] {
-                let own = fresh_set_aside(root);
-                if carry(root, &waiting, &own.join(from)) {
-                    staged.push((own, from, to));
+                // Not under its old path, where another scene can be by now.
+                let own = fresh_set_aside(root).join(under_way(from));
+                if carry(root, &waiting, &own) {
+                    staged.push((own, to));
                 }
             }
         }
@@ -590,8 +591,8 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
             release_from(root, folder, to);
         }
     }
-    for (own, from, to) in staged {
-        carry(root, &own.join(from), &own.join(to));
+    for (own, to) in staged {
+        carry(root, &own, &fresh_set_aside(root).join(to));
     }
 }
 
@@ -648,13 +649,19 @@ pub(crate) fn while_moving<T>(
         })
         .collect();
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let at = |rel: &Path| which(&root.join(rel));
+    let were: Vec<_> = moves.iter().map(|(from, _)| at(from)).collect();
     let moved = make_way(&root, &moves).and_then(|()| files());
     if moved.is_ok() {
         follow_all(&root, renames);
-    } else {
-        // Nothing went, so they belong where they were.
-        for folder in set_aside_folders(&root).unwrap_or_default() {
-            for (from, _) in &moves {
+        return moved;
+    }
+    // Everything that is back where it was gets its words back. A move that couldn't be undone
+    // can have left another scene there, and then they go on waiting as words of none.
+    let folders = set_aside_folders(&root).unwrap_or_default();
+    for ((from, _), was) in moves.iter().zip(were) {
+        if was.is_some() && at(from) == was {
+            for folder in &folders {
                 carry(&root, &folder.join(under_way(from)), &folder.join(from));
             }
         }
@@ -662,18 +669,35 @@ pub(crate) fn while_moving<T>(
     moved
 }
 
+/// Which file or folder is at a path, whatever it is called.
+#[cfg(unix)]
+fn which(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = path.symlink_metadata().ok()?;
+    Some((info.dev(), info.ino()))
+}
+
+#[cfg(not(unix))]
+fn which(path: &Path) -> Option<std::time::SystemTime> {
+    path.symlink_metadata().ok()?.created().ok()
+}
+
 fn make_way(root: &Path, moves: &[(&Path, &Path)]) -> Result<()> {
     let folders = set_aside_folders(root).context("looking for words kept for these scenes")?;
     for folder in &folders {
         for (from, _) in moves {
-            let taken = moves
-                .iter()
-                .any(|(_, to)| to.starts_with(from) || from.starts_with(to));
             let waiting = folder.join(from);
+            if matches!(waiting.symlink_metadata(), Err(e) if absent(&e)) {
+                continue;
+            }
+            // Some drives take names that differ only in capitals for one and the same.
+            let taken = moves.iter().any(|(_, to)| {
+                to.starts_with(from)
+                    || from.starts_with(to)
+                    || crate::names::same_file(&root.join(from), &root.join(to))
+            });
             anyhow::ensure!(
-                !taken
-                    || carry(root, &waiting, &fresh_set_aside(root).join(under_way(from)))
-                    || matches!(waiting.symlink_metadata(), Err(e) if absent(&e)),
+                !taken || carry(root, &waiting, &fresh_set_aside(root).join(under_way(from))),
                 "words kept for {} can't be moved with it",
                 from.display()
             );
@@ -1580,6 +1604,32 @@ Saved.
         assert!(failed.is_err());
         assert_eq!(offered(), start);
 
+        // One that fails and can't be undone, with the scenes left at each other's place, gives
+        // neither the other's.
+        let trade = || {
+            let tmp = d.join("manuscript/tmp.md");
+            fs::rename(&one, &tmp).unwrap();
+            fs::rename(&two, &one).unwrap();
+            fs::rename(&tmp, &two).unwrap();
+        };
+        let failed: Result<()> = while_moving(&swap, || {
+            trade();
+            anyhow::bail!("and no way back")
+        });
+        assert!(failed.is_err());
+        assert!(nowhere(offered()));
+        for item in pending(&Project::load(&d).unwrap()) {
+            settle(&d, &item).unwrap();
+        }
+        trade();
+        for (scene, words) in [(&one, "Gravel's."), (&two, "Dust's.")] {
+            keep(&d, scene, words).unwrap();
+        }
+        for item in pending(&Project::load(&d).unwrap()) {
+            decide_later(&d, &item).unwrap();
+        }
+        assert_eq!(offered(), start);
+
         // While the files move, and if it stops there, the words belong to no scene. Then each
         // scene has its own.
         while_moving(&swap, || {
@@ -1618,7 +1668,23 @@ Saved.
             assert!(one.exists() && !two.exists());
             // Once they can, the arriving scene has only its own.
             crate::review_notes::tracked_rename(&one, &two).unwrap();
-            assert_eq!(offered(), [("Dust's.".to_string(), two)]);
+            assert_eq!(offered(), [("Dust's.".to_string(), two.clone())]);
+
+            // On some drives a new name can be the same file: other capitals, say. Its own words
+            // aren't taken for an earlier scene's.
+            let alias = two.with_file_name("02-dust.md");
+            fs::hard_link(&two, &alias).unwrap();
+            while_moving(&[(two.clone(), alias.clone())], || {
+                assert!(offered()[0].1.starts_with(d.join(NO_SCENE)));
+                Ok(fs::remove_file(&two)?)
+            })
+            .unwrap();
+            assert_eq!(offered(), [("Dust's.".to_string(), alias.clone())]);
+
+            // If the last step can't be done, they wait as words of no scene too.
+            let long = d.join("manuscript").join("x".repeat(300));
+            follow_all(&d, &[(alias, long)]);
+            assert!(offered()[0].1.starts_with(d.join(NO_SCENE)));
         }
         let _ = fs::remove_dir_all(&d);
     }

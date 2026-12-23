@@ -1939,6 +1939,21 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 replaced.mkdir()
                 (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc13'}))
 
+            # The installed one's goes at once, but not while that version is still proving itself.
+            state = Path(tmp) / 'probation-state'
+            state.mkdir()
+            running = Path(tmp) / 'running-version'
+            running.write_text('0.1.0~rc1')
+            for proving in (True, False):
+                (state / 'probation.json').write_text('{}') if proving else (state / 'probation.json').unlink()
+                replaced.mkdir(exist_ok=True)
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc1'}))
+                with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \
+                        self.assertRaises(OSError):
+                    self.engine.fetch_online(
+                        cache=cache, **online, **{**paths, 'state_dir': state, 'version_file': running})
+                self.assertEqual(replaced.exists(), proving)
+
             waiting()
             with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \
                     self.assertRaises(OSError):
