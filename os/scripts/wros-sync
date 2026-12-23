@@ -498,13 +498,26 @@ class Service:
                     'Invalid restore identity.')
         home = self.state / (f'{project_id}-{restore_id}' if restore_id else project_id)
         home.mkdir(exist_ok=True, mode=0o700)
+        # path -> [restored draft held back, Drive version kept in History]. No kept version: it is
+        # still being saved. No draft: the writer has moved on, and the version is the new base.
         protected = read_json(home / 'restored.json', {}) if restore_id else {}
         require(all(safe_relative(path) and isinstance(pair, list) and len(pair) == 2
-                    and all(isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
+                    and all(v is None or isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
                     for path, pair in protected.items()), 'Invalid restored scene record.')
         base = read_json(home / 'base.json', {})
         require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
                     for k, v in base.items()), 'Sync stopped: invalid base.json.')
+        # Finish what a stopped run had already decided, before comparing anything with it.
+        decided = [path for path, (draft, _) in protected.items() if draft is None]
+        for path in decided:
+            version = protected.pop(path)[1]
+            if version is None:
+                base.pop(path, None)
+            else:
+                base[path] = version
+        if decided:
+            write_private(home / 'base.json', state_bytes('base.json', base))
+            write_private(home / 'restored.json', state_bytes('restored.json', protected))
         pending = []
         for entry in read_json(home / 'pending.json', []):
             require(isinstance(entry, dict) and safe_relative(entry.get('path'))
@@ -528,9 +541,9 @@ class Service:
                 local = scan_local(root)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
-            # A path leaves this record before its base moves on, so the kept version is its base.
             for path, (_, kept) in protected.items():
-                base[path] = kept
+                if kept is not None:
+                    base[path] = kept
             paused = {p['path'] for p in pending}
             # A restored scene and a newer Drive scene can intentionally differ.
             # Keep both until the writer actually edits the recovered draft.
@@ -540,7 +553,7 @@ class Service:
                     continue
                 if restore_id and path.lower().endswith('.md'):
                     pair = protected.get(path)
-                    if pair and local.get(path) == pair[0]:
+                    if pair and pair[1] is not None and local.get(path) == pair[0]:
                         if remote.get(path) in (None, pair[1]):
                             continue
                         if local[path] != remote[path]:
@@ -572,8 +585,15 @@ class Service:
             state_bytes('restored.json', protected | {
                 path: [local[path], remote[path]] for path, action in work if action == 'history'})
             state_bytes('pending.json', pending + [
-                {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 100',
+                {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 999999999999',
                  'merge_base': str(home / 'merge-base' / path)} for path, action in work if action == 'park'])
+            # Which drafts were restored has to be known before anything stops this run. An edit
+            # made before the next one is the writer's, and must reach Drive.
+            before = len(protected)
+            protected |= {path: [local[path], None] for path, action in work
+                          if action == 'history' and path not in protected}
+            if len(protected) > before:
+                write_private(home / 'restored.json', state_bytes('restored.json', protected))
             if owner is None:
                 self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
@@ -583,10 +603,12 @@ class Service:
                     if not self.save_drive_history(root, folder, path, remote[path], stamp):
                         summary['skipped'].append(path)
                         continue
-                    protected[path] = [local[path], remote[path]]
+                    protected[path] = [protected[path][0], remote[path]]
                     write_private(home / 'restored.json', state_bytes('restored.json', protected))
                     base[path] = remote[path]
                     write_private(home / 'base.json', state_bytes('base.json', base))
+                    if local[path] != protected[path][0]:
+                        summary['skipped'].append(path)  # edited since: the next sync sends it
                     continue
                 try:
                     done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
@@ -606,17 +628,22 @@ class Service:
                     summary[done] += 1
                     if action in ('download', 'delete_local'):
                         summary['changed'].append(path)
-                if path in protected and done != 'skipped':
-                    # Before the base: a kept version still on record is taken as the base.
-                    del protected[path]
-                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
-                elif action in ('adopt', 'forget') and index + 1 < len(work):
+                decided = path in protected and done != 'skipped'
+                if not decided and action in ('adopt', 'forget') and index + 1 < len(work):
                     continue
                 # A crash may leave an older base, but never an unprotected conflict.
                 write_private(home / 'pending.json', state_bytes('pending.json', pending))
                 if isinstance(done, dict):
                     self.remember(home, base, path, remote[path], root / done['parked'])
+                if decided:
+                    # One write lets go of the draft and says what the base becomes, so stopping
+                    # anywhere here can't send this version over a newer one on Drive.
+                    protected[path] = [None, base.get(path)]
+                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
                 write_private(home / 'base.json', state_bytes('base.json', base))
+                if decided:
+                    del protected[path]
+                    write_private(home / 'restored.json', state_bytes('restored.json', protected))
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc)}
         # Merge bases of settled files are no longer needed.
@@ -628,8 +655,9 @@ class Service:
         summary['synced_at'] = datetime.now(timezone.utc).isoformat()
         summary['message'] = (f"Synced: {summary['uploaded']} up, {summary['downloaded']} down, "
                               f"{summary['deleted']} deleted" + (f", {len(pending)} to merge" if pending else '') + '.')
-        if protected:
-            summary['message'] += f' Drive versions kept in scene history: {len(protected)}.'
+        kept = sum(version is not None for _, version in protected.values())
+        if kept:
+            summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
             summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name this laptop can't use."
         changed = len(summary['skipped']) - len(unverifiable)
@@ -809,6 +837,7 @@ class Service:
             # An interrupted run may have saved this very version and not recorded it.
             for saved in directory.glob(f'*-from-drive-{sha}.md'):
                 if stat.S_ISREG(saved.lstat().st_mode) and digests(saved)[1] == sha:
+                    sync_directory(directory)  # it may have stopped before this
                     return True
             with temp.open('rb') as stream:
                 os.fsync(stream.fileno())

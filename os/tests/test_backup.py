@@ -533,6 +533,33 @@ class EncryptedBackup(unittest.TestCase):
         self.assertEqual([file.read_text() for file in saved], ['deleted'])
         self.assertIn(saved[0].name + '\tmanuscript/gone.md', (trash / '.origins').read_text())
 
+    def test_a_scene_in_trash_keeps_its_origin_when_the_restore_stops(self):
+        self.initialize()
+        missing = self.project / 'manuscript/gone.md'
+        missing.write_text('deleted')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        missing.unlink()
+        trash = self.project / '.grimoire/trash'
+        trash.mkdir(parents=True, exist_ok=True)
+        (trash / '.origins').write_text('cut short')
+        request = {'operation': 'restore', 'snapshot': snapshot['id'],
+                   'project': str(self.project), 'destination': str(self.project)}
+        real = module.place_copy
+
+        def cut(source, name, fd):
+            real(source, name, fd)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(module, 'place_copy', cut), self.assertRaises(KeyboardInterrupt):
+            module.dispatch(self.service, request)
+        missing.write_text('written again')
+        module.dispatch(self.service, request)
+        saved = list(trash.glob('*from-backup*.md'))
+        self.assertEqual([file.read_text() for file in saved], ['deleted'])
+        self.assertEqual((trash / '.origins').read_text(),
+                         'cut short\n' + saved[0].name + '\tmanuscript/gone.md\n')
+        self.assertEqual(missing.read_text(), 'written again')
+
     def test_restore_into_a_project_on_its_own_drive(self):
         self.initialize()
         scene = self.project / 'manuscript/01-scène.md'
