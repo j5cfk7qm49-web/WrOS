@@ -451,6 +451,7 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
     let nodes = Project::load(root)?.nodes;
     let mut scenes = nodes.iter().filter(|n| n.kind == Kind::Scene);
     if item.scene_is.is_some() {
+        // These include the ones in the Trash. The words go along there, and come back with it.
         if let Some(moved) = scenes.clone().find(|n| which(&n.path) == item.scene_is) {
             return Ok(moved.path.strip_prefix(root)?.to_path_buf());
         }
@@ -1757,6 +1758,18 @@ mod tests {
         assert!(pending(&read).iter().any(|item| item.text == "Dust again."));
         assert_eq!(offered("Dust again.").scene, two);
 
+        // A scene that went to the Trash meanwhile has its words back when it comes back itself.
+        // One made at its old path, with its very title, isn't it.
+        let item = listed(&two, "Dust's, deleted.");
+        let gone = project::trash(&d, &two).unwrap();
+        let text = fs::read_to_string(&gone).unwrap();
+        fs::write(&two, &text).unwrap();
+        decide_later(&d, &item).unwrap();
+        assert_eq!(offered("Dust's, deleted.").scene, gone);
+        fs::remove_file(&two).unwrap();
+        assert_eq!(project::restore(&d, &gone).unwrap(), two);
+        assert_eq!(offered("Dust's, deleted.").scene, two);
+
         // Another one there that isn't it, with the scene itself gone, doesn't get them.
         let item = listed(&two, "Dust's last.");
         let new = "---\ntitle: Newcomer\n---\n\nNew.\n";
@@ -1767,7 +1780,38 @@ mod tests {
         // A file where the scene's folder was means the scene is gone, and its words are offered.
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
         fs::write(one.parent().unwrap(), "a file").unwrap();
-        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 5);
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 6);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restoring_onto_older_words_does_not_wait_for_itself() {
+        let d = book("later-restore");
+        let scene = d.join("manuscript/01-Act-One/02-Dust.md");
+        fs::write(&scene, "---\ntitle: Dust\n---\n\nDry.\n").unwrap();
+        let gone = project::trash(&d, &scene).unwrap();
+        // Words of others that were here before it, left without their scenes.
+        for n in 0..3 {
+            let words = dir(&d).join(SET_ASIDE).join(format!("{n}"));
+            let file = words.join("manuscript/01-Act-One/02-Dust.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, format!("Older {n}.")).unwrap();
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(project::restore(&d, &gone).unwrap(), scene);
+        assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+        assert!(pending(&Project::load(&d).unwrap()).is_empty());
+        // Where they came from is on record all the same.
+        let trash = project::trash_dir(&d);
+        let older: Vec<_> = fs::read_dir(&trash)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| fs::read_to_string(p).is_ok_and(|text| text.starts_with("Older")))
+            .collect();
+        assert_eq!(older.len(), 3);
+        for file in older {
+            assert_eq!(project::trashed_from(&d, &file), Some(scene.clone()));
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

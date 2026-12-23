@@ -2385,6 +2385,12 @@ pub fn create_with(
         anyhow::bail!("{}", clash_message(&file, &other));
     }
     let path = dir.join(&file);
+    // From making way for it until it is there: words another window sets aside meanwhile, for a
+    // scene that was here before, would become this one's.
+    let _turn = match book_root(dir) {
+        Some(root) => Some(crate::recovery::take_turn(&root)?),
+        None => None,
+    };
     if folder {
         if !path.exists() {
             before(&path)?;
@@ -2576,7 +2582,7 @@ impl std::fmt::Display for TrashedTo {
 /// Held while the Trash's origin record is changed: a restore from backup adds to the same record
 /// from its own process.
 enum TrashLock {
-    Held(#[allow(dead_code)] fs::File),
+    Held(#[allow(dead_code)] HeldTrash),
     /// This folder can't be locked, here or by the restore.
     Unsupported,
     /// Still held after two seconds, by a restore on a slow drive. The writer is waiting, so this
@@ -2584,14 +2590,36 @@ enum TrashLock {
     Busy,
 }
 
+struct HeldTrash(fs::File);
+
+thread_local! {
+    static TRASH_IS_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Drop for HeldTrash {
+    fn drop(&mut self) {
+        // A program WrOS starts has every open file for an instant, so closing it isn't enough.
+        let _ = self.0.unlock();
+        TRASH_IS_OURS.set(false);
+    }
+}
+
 impl TrashLock {
     fn take(trash: &Path) -> Self {
+        // A restore that sends older words to the Trash has it already. Waiting for itself would
+        // only take time, and their line can join the record later.
+        if TRASH_IS_OURS.get() {
+            return TrashLock::Busy;
+        }
         let Ok(folder) = fs::File::open(trash) else {
             return TrashLock::Unsupported;
         };
         for _ in 0..40 {
             match folder.try_lock() {
-                Ok(()) => return TrashLock::Held(folder),
+                Ok(()) => {
+                    TRASH_IS_OURS.set(true);
+                    return TrashLock::Held(HeldTrash(folder));
+                }
                 Err(fs::TryLockError::WouldBlock) => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }

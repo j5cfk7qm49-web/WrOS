@@ -1001,9 +1001,12 @@ class Service:
             if not swapped:
                 # It could not go back over the scene, so it takes the free name or one beside it.
                 aside = self.return_name(temp, local)
-                with suppress(OSError):
-                    if aside and held(local) == fresh:
-                        self.landed.append((local.name, aside.name))
+                try:
+                    still = held(local) == fresh
+                except OSError:
+                    still = True  # as far as anyone can tell
+                if aside and still:
+                    self.landed.append((local.name, aside.name))
                 return
             out = holds()
             if out is not None and out == placed:
@@ -1017,12 +1020,12 @@ class Service:
 
     def discard(self, temp, known):
         """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
-        can hold the editor's newest save if that could not be given a name. The next run finds it."""
-        try:
-            if digests(temp)[0] in known:
+        can hold the editor's newest save if that could not be given a name. The next run finds it,
+        and one that a program still has open, which could get more words."""
+        with suppress(OSError):
+            seen = held(temp)
+            if seen[2] in known and not in_use(temp) and held(temp) == seen:
                 temp.unlink()
-        except OSError:
-            pass
 
     def rescue_aside(self, root, folder, local, remote, base):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
@@ -1103,7 +1106,8 @@ class Service:
         raise ValueError('Too many copies of this scene are waiting to be merged.')
 
     def delete_local(self, local, expected):
-        """Remove the version this run read. A save that lands meanwhile stays."""
+        """Remove the version this run read. A save that lands meanwhile stays, and so does a file that
+        a program still has open. The next run tries again."""
         if not self.unchanged(local, expected):
             return False
         temp = aside(local.parent, local.name)
@@ -1113,7 +1117,7 @@ class Service:
             except FileNotFoundError:
                 return False  # moved or deleted since the check
             try:
-                if self.unchanged(temp, expected):
+                if not in_use(temp) and self.unchanged(temp, expected):
                     temp.unlink()
                     return True
             except OSError:

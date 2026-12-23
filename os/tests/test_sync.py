@@ -1538,6 +1538,27 @@ class Sync(unittest.TestCase):
         self.assertEqual(note.read_text(), 'From the phone.')
         self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
 
+    def test_a_file_a_program_has_open_is_neither_deleted_nor_lost_when_replaced(self):
+        self.service.enable(str(self.book))
+        note, phone = self.book / 'notes/ideas.md', self.remote / 'notes/ideas.md'
+        self.sync()
+        phone.unlink()
+        with note.open('ab') as program:
+            result = self.sync()
+            self.assertEqual((result['deleted'], result['skipped']), (0, ['notes/ideas.md']))
+            program.write(b'Written later.')
+        self.assertIn('Written later.', note.read_text())
+        self.sync()  # it was changed here and deleted there
+        self.sync()
+        phone.write_text('From the phone.')
+        with note.open('ab') as program:
+            self.assertEqual(self.sync()['downloaded'], 1)
+            program.write(b'And after the swap.')
+        self.sync()
+        self.assertEqual(note.read_text(), 'From the phone.')
+        self.assertTrue(any('And after the swap.' in p.read_text() for p in note.parent.glob('*.md')))
+        self.assertEqual([p.name for p in note.parent.glob('.*')], [])
+
     def test_a_hidden_file_a_program_has_open_is_not_removed_under_it(self):
         self.service.enable(str(self.book))
         self.sync()

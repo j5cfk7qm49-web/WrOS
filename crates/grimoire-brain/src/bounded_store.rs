@@ -1049,6 +1049,11 @@ impl PagedBrain {
     }
 
     pub fn checkpoint(&mut self) -> Result<()> {
+        // In a library that had no saves before, the first one is what a jump of the clock shows
+        // by. This can clear it away.
+        if self.saved_before.is_none() {
+            self.saved_before = first_saved(&self.store_root);
+        }
         self.journal.checkpoint()?;
         // What it had to leave, whichever checkpoint this was.
         self.checkpoint_held = self.journal.edits_to_replay();
@@ -1286,6 +1291,7 @@ mod rc36_capture {
         lock(0o755);
         assert!(failed.is_err());
         assert!(brain.checkpoint_due(EVERY));
+        assert!(brain.saved_before().is_some());
         // The library itself is fine meanwhile.
         drop(brain.journal.pin_graph_history().unwrap());
         brain.idle_checkpoint().unwrap();
