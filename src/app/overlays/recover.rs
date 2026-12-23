@@ -149,7 +149,7 @@ impl App {
                     "left for now · offered again next time".into()
                 } else {
                     format!(
-                        "couldn't set aside {failed} recovered cop{} · decide before you edit {}",
+                        "couldn't set aside {failed} recovered cop{} · open this project again to decide, before you edit {}",
                         if failed == 1 { "y" } else { "ies" },
                         if failed == 1 {
                             "that scene"

@@ -16,7 +16,7 @@
 
 - Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 chapters or scenes, so a file built to be enormous can't use up the laptop's memory.
 
-- Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone can't be held up by another device on the same Wi-Fi.
+- Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone gives each connection over Wi-Fi five seconds, so a slow or stuck one can't hold it up for long. Linking through Drive works either way.
 
 - Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size, or too big for the memory that's free, before reading them.
 
@@ -24,7 +24,7 @@
 
 - WrOS deletes an update's download once the new version has started properly, and clears older ones once the next has finished downloading. If there isn't room for both, the older one goes first. Going back doesn't use them.
 
-- Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps years of notes inside what an encrypted backup can hold.
+- Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps the number of saved files down over the years. An encrypted backup still holds up to 5 GiB, notes and media together.
 
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
 

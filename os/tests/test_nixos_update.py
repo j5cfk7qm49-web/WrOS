@@ -1850,6 +1850,25 @@ class NixosUpdateEngineTests(unittest.TestCase):
             for kept in (waiting, partial, other, link, shared, outside / 'file'):
                 self.assertTrue(kept.exists(), kept)
 
+            # One that couldn't be cleared then goes at the next start, but not while a version is
+            # still proving itself.
+            missed = download('b' * 16, '0.1.0~rc2')
+
+            def start():
+                return self.engine.reconcile(
+                    state_dir=store.dir, trigger_path=args['trigger_path'], profile=args['profile'],
+                    version_file=args['version_file'], current_system=args['current_system'],
+                    gcroots_dir=args['gcroots_dir'], download_cache=cache,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 0, '', ''))
+
+            with mock.patch.object(self.engine, 'read_probation', return_value={'failed_logins': 0}):
+                start()
+            self.assertTrue(missed.exists())
+            store.probation_path.unlink(missing_ok=True)
+            self.assertEqual(start()['status'], 'idle')
+            self.assertFalse(missed.exists())
+            self.assertTrue(waiting.exists())
+
     def test_a_new_fetch_clears_the_downloads_it_replaces(self):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-fetch-') as tmp:
             got, paths, online, cache, *_ = self._firmware_update(Path(tmp))

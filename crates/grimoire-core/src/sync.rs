@@ -171,6 +171,25 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     }
 }
 
+/// Held while a scene in this folder is swapped, and swapped back if it has to be. Drive sync and
+/// other windows take the same lock (`swap_turn` in wros-sync), so that one can't be undoing a
+/// swap in the middle of another's. It takes moments. After a second this goes on without it:
+/// nothing is lost then either, but a version reported as set beside the scene can end up as it.
+#[cfg(target_os = "linux")]
+fn swap_turn(path: &Path) -> Option<fs::File> {
+    let folder = fs::File::open(path.parent()?).ok()?;
+    for _ in 0..20 {
+        match folder.try_lock() {
+            Ok(()) => return Some(folder),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::Error(_)) => return None,
+        }
+    }
+    None
+}
+
 /// This drive has no such operation, as opposed to the operation failing.
 #[cfg(target_os = "linux")]
 fn unsupported(e: &io::Error) -> bool {
@@ -205,6 +224,7 @@ fn publish_guarded(
         })
     };
     let tmp = crate::atomic::stage(path, text.as_bytes())?;
+    let _turn = swap_turn(path);
     staged();
     let Some(seen) = seen else {
         // Nothing was there. Anything that is now belongs to someone else.
@@ -1172,11 +1192,18 @@ mod tests {
             seen,
             &|| fs::write(&f, "theirs\n").unwrap(),
             &|| {
+                // Drive sync has to wait its turn.
+                let folder = fs::File::open(&d).unwrap();
+                assert!(matches!(
+                    folder.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
                 let file = fs::OpenOptions::new().append(true).open(&f).unwrap();
                 opened.borrow_mut().get_or_insert(file);
             },
         )
         .unwrap();
+        assert!(fs::File::open(&d).unwrap().try_lock().is_ok());
         // It writes long after the clash is settled.
         let mut file = opened.into_inner().unwrap();
         file.write_all(b"and one line more\n").unwrap();

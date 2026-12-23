@@ -558,7 +558,8 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         moved
     };
     let mut staged = Vec::new();
-    for folder in set_aside_folders(root) {
+    let folders = set_aside_folders(root);
+    for folder in &folders {
         for (from, to) in &moves {
             let own = fresh_set_aside(root);
             if carry(&folder.join(from), &own.join(from)) {
@@ -566,8 +567,34 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
             }
         }
     }
+    // What still waits where something is arriving belongs to a scene that went without WrOS.
+    for folder in &folders {
+        for (_, to) in &moves {
+            release_from(root, folder, to);
+        }
+    }
     for (own, from, to) in staged {
         carry(&own.join(from), &own.join(to));
+    }
+}
+
+/// Send the copies one folder holds for `rel`, a scene or a folder of them, to the Trash.
+fn release_from(root: &Path, folder: &Path, rel: &Path) {
+    let at = folder.join(rel);
+    let mut files = Vec::new();
+    if matches!(verify_real_dir_chain(root, &at, false), Ok(true)) {
+        collect(&at, &mut files);
+    } else {
+        files.push(at);
+    }
+    for file in files {
+        let Ok(rel) = file.strip_prefix(folder) else {
+            continue;
+        };
+        let scene = root.join(rel);
+        if let Some((text, when)) = read_safe_recovery_file(root, &file) {
+            let _ = keep_orphan(root, &orphan(scene, file, text, when));
+        }
     }
 }
 
@@ -578,10 +605,7 @@ pub(crate) fn release(root: &Path, scene: &Path) {
         return;
     };
     for folder in set_aside_folders(root) {
-        let file = folder.join(rel);
-        if let Some((text, when)) = read_safe_recovery_file(root, &file) {
-            let _ = keep_orphan(root, &orphan(scene.to_path_buf(), file, text, when));
-        }
+        release_from(root, &folder, rel);
     }
 }
 
@@ -733,7 +757,10 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         let _ = fs::remove_file(&target);
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
-    project::note_trash_origin(root, &target, &item.scene);
+    // Its scene can have been in the Trash itself, and nothing goes back to there.
+    if !item.scene.starts_with(&trash) {
+        project::note_trash_origin(root, &target, &item.scene);
+    }
     try_remove_safe_recovery_file(root, &item.file, Some(&item.text)).with_context(|| {
         format!(
             "kept in Trash at {}, but couldn't remove the recovery copy {}",
@@ -940,6 +967,60 @@ mod tests {
                 settle(&d, &item).unwrap();
             }
         }
+
+        // A scene goes without WrOS, and another is moved to its path. Then the same for a folder.
+        let (lost, other) = (to.join("03-Lost.md"), to.join("04-Other.md"));
+        for (scene, words) in [(&lost, "Lost's."), (&other, "Other's.")] {
+            fs::write(scene, "Saved.").unwrap();
+            keep(&d, scene, words).unwrap();
+        }
+        for item in pending(&Project::load(&d).unwrap()) {
+            decide_later(&d, &item).unwrap();
+        }
+        fs::rename(&other, &lost).unwrap();
+        crate::history::follow_all(&d, &[(other, lost.clone())]);
+        let texts = |offered: Vec<(PathBuf, String)>| -> Vec<_> {
+            offered.into_iter().map(|(_, text)| text).collect()
+        };
+        assert!(offered().contains(&(lost.clone(), "Other's.".into())));
+        assert!(!texts(offered()).contains(&"Lost's.".into()));
+        let (three, four) = (d.join("manuscript/03"), d.join("manuscript/04"));
+        for (folder, words) in [(&three, "Three's."), (&four, "Four's.")] {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("01.md"), "Saved.").unwrap();
+            keep(&d, &folder.join("01.md"), words).unwrap();
+        }
+        for item in pending(&Project::load(&d).unwrap()) {
+            decide_later(&d, &item).unwrap();
+        }
+        fs::remove_dir_all(&three).unwrap();
+        fs::rename(&four, &three).unwrap();
+        crate::history::follow_all(&d, &[(four, three.clone())]);
+        assert!(offered().contains(&(three.join("01.md"), "Four's.".into())));
+        assert!(!texts(offered()).contains(&"Three's.".into()));
+        let trash = project::trash_dir(&d);
+        let in_trash = |words: &str| {
+            fs::read_dir(&trash)
+                .unwrap()
+                .any(|e| fs::read_to_string(e.unwrap().path()).is_ok_and(|text| text == words))
+        };
+        assert!(in_trash("Lost's.") && in_trash("Three's."));
+
+        // Words whose scene was itself in the Trash don't go back there.
+        let gone = trash.join("1-gone.md");
+        fs::write(&gone, "Saved.").unwrap();
+        crate::history::follow_all(&d, &[(three.join("01.md"), gone.clone())]);
+        fs::remove_file(&gone).unwrap();
+        for item in pending(&Project::load(&d).unwrap()) {
+            if item.text == "Four's." || item.text == "Other's." {
+                let kept = keep_orphan(&d, &item).unwrap();
+                let from = project::trashed_from(&d, &kept);
+                let was = (item.text == "Other's.").then(|| lost.clone());
+                assert_eq!(from, was);
+            }
+        }
+        fs::remove_file(&lost).unwrap();
+        fs::remove_dir_all(&three).unwrap();
 
         // The first is deleted, and a new scene takes its path.
         let again = to.join("01-Gravel.md");

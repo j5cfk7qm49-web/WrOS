@@ -1879,13 +1879,16 @@ def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VER
             # A failed firmware prune must not change the healthy boot result.
             print(f'Could not remove old versions; the next start tries again: {error}', file=sys.stderr)
         if res['status'] == 'ready':
-            try:
-                clear_installed_downloads(cache=download_cache, version_file=version_file,
-                                          current_system=current_system)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                # Neither may a download that could not be cleared.
-                print(f'Could not clear the finished update download: {error}', file=sys.stderr)
+            clear_or_report(cache=download_cache, version_file=version_file, current_system=current_system)
     return res
+
+
+def clear_or_report(**where):
+    """A download that can't be cleared must not change a healthy result. The next start tries again."""
+    try:
+        clear_installed_downloads(**where)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Could not clear the finished update download: {error}', file=sys.stderr)
 
 
 def stage_rollback(*, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS, state_dir=DEFAULT_STATE_DIR,
@@ -2131,7 +2134,7 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
               version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
               store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
               profile=DEFAULT_PROFILE, runner=None, now=None, booted_system=DEFAULT_BOOTED_SYSTEM,
-              **_unused):
+              download_cache=None, **_unused):
     store = Store(state_dir)
     if not os.path.lexists(store.dir):
         return {'status': 'idle', 'message': 'No update state.'}
@@ -2207,6 +2210,10 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                                      run=runner, retry_only=True)
     except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
         pass  # it stays recorded for the next start
+    # The same goes for its download, once the version has proved itself.
+    if probation is None:
+        clear_or_report(cache=download_cache or ONLINE_CACHE, version_file=version_file,
+                        current_system=current_system)
     return {'status': 'idle', 'message': 'Update state is consistent.'}
 
 

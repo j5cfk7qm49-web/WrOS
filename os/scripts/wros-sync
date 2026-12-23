@@ -18,6 +18,7 @@ Drive state:
 
 Hidden files and folders (.grimoire, .git) and parked copies never sync.
 """
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import ctypes
 import errno
@@ -101,6 +102,25 @@ def rename_with(source, target, flags):
     if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
         return False
     raise OSError(error, os.strerror(error), str(target))
+
+
+@contextmanager
+def swap_turn(directory):
+    """Held while a scene in this folder is swapped, and swapped back if it has to be. The editor
+    takes the same lock (`swap_turn` in sync.rs). After a second this goes on without it."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for _ in range(20):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+            except OSError:
+                break  # a drive without locks
+        yield
+    finally:
+        os.close(fd)
 
 
 # The ending rclone gives a file while it downloads it.
@@ -779,31 +799,32 @@ class Service:
         with temp.open('rb') as stream:
             os.fsync(stream.fileno())
         fresh = digests(temp)[0]  # taken now: after the swap either name may hold a newer save
-        try:
-            if expected is None:
-                if not rename_with(temp, local, RENAME_NOREPLACE):
+        with swap_turn(local.parent):
+            try:
+                if expected is None:
+                    if not rename_with(temp, local, RENAME_NOREPLACE):
+                        if not self.unchanged(local, expected):
+                            return False
+                        os.replace(temp, local)
+                    return True
+                if not rename_with(temp, local, RENAME_EXCHANGE):
+                    # This drive can't swap. Look once more, as late as possible.
                     if not self.unchanged(local, expected):
                         return False
                     os.replace(temp, local)
+                    return True
+            except (FileExistsError, FileNotFoundError):
+                return False
+            known.clear()
+            try:
+                replaced = self.unchanged(temp, expected)
+            except OSError:
+                self.put_back(temp, local, fresh)
+                raise
+            if replaced:
                 return True
-            if not rename_with(temp, local, RENAME_EXCHANGE):
-                # This drive can't swap. Look once more, as late as possible.
-                if not self.unchanged(local, expected):
-                    return False
-                os.replace(temp, local)
-                return True
-        except (FileExistsError, FileNotFoundError):
-            return False
-        known.clear()
-        try:
-            replaced = self.unchanged(temp, expected)
-        except OSError:
             self.put_back(temp, local, fresh)
-            raise
-        if replaced:
-            return True
-        self.put_back(temp, local, fresh)
-        return False
+            return False
 
     def put_back(self, temp, local, fresh):
         """Return a newer save that came out of `local`, where Drive's file, whose checksum is
@@ -899,16 +920,17 @@ class Service:
         if not self.unchanged(local, expected):
             return False
         temp = aside(local.parent, local.name)
-        os.rename(local, temp)
-        try:
-            if self.unchanged(temp, expected):
-                temp.unlink()
-                return True
-        except OSError:
+        with swap_turn(local.parent):
+            os.rename(local, temp)
+            try:
+                if self.unchanged(temp, expected):
+                    temp.unlink()
+                    return True
+            except OSError:
+                self.return_name(temp, local)
+                raise
             self.return_name(temp, local)
-            raise
-        self.return_name(temp, local)
-        return False
+            return False
 
     def return_name(self, temp, local):
         """Give a file moved aside its name back, or a name beside it if a newer save has that."""

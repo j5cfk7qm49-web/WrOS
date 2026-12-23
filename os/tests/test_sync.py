@@ -1087,6 +1087,11 @@ class Sync(unittest.TestCase):
                 os.replace(note.parent / '.editor', note)
                 done = real(source, target, flags)
                 opened.append(note.open('a'))
+                # The editor has to wait its turn.
+                folder = os.open(note.parent, os.O_RDONLY)
+                self.addCleanup(os.close, folder)
+                with self.assertRaises(BlockingIOError):
+                    module.fcntl.flock(folder, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
                 return done
             return real(source, target, flags)
 
