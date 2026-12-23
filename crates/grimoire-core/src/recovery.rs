@@ -613,8 +613,8 @@ fn carry(root: &Path, old: &Path, new: &Path) -> bool {
 }
 
 /// Where the copies for `rel` wait while it moves and something else takes its path. It names no
-/// scene, so if this stops before [`follow_all`] they are offered as words whose scene is gone. It
-/// is this run's own, so a later move can't take them for its own either.
+/// scene, so if this stops halfway they are offered as words whose scene is gone. It is this run's
+/// own, so a later move can't take them for its own either.
 fn under_way(rel: &Path) -> PathBuf {
     static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let run = RUN.get_or_init(|| {
@@ -626,10 +626,10 @@ fn under_way(rel: &Path) -> PathBuf {
     Path::new(NO_SCENE).join(run).join(rel)
 }
 
-/// Move scenes or folders, with `files` doing the moving. At no point, even if it stops halfway,
-/// can words kept for one scene be offered as another's: those kept for an earlier scene where
-/// something arrives go to the Trash first, and those of a scene whose path is taken wait under a
-/// name of their own until [`follow_all`]. If either can't be done, nothing moves.
+/// Move scenes or folders, with `files` doing the moving, and the words kept for them. At no point,
+/// even if it stops halfway, can those be offered as another scene's. The ones kept for an earlier
+/// scene where something arrives go to the Trash first, and the ones of a scene whose path is taken
+/// wait under a name of their own meanwhile. If either can't be done, nothing moves.
 pub(crate) fn while_moving<T>(
     renames: &[(PathBuf, PathBuf)],
     files: impl FnOnce() -> Result<T>,
@@ -649,7 +649,9 @@ pub(crate) fn while_moving<T>(
         .collect();
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
     let moved = make_way(&root, &moves).and_then(|()| files());
-    if moved.is_err() {
+    if moved.is_ok() {
+        follow_all(&root, renames);
+    } else {
         // Nothing went, so they belong where they were.
         for folder in set_aside_folders(&root).unwrap_or_default() {
             for (from, _) in &moves {
@@ -1159,7 +1161,7 @@ mod tests {
         fs::rename(&one, &tmp).unwrap();
         fs::rename(&two, &one).unwrap();
         fs::rename(&tmp, &two).unwrap();
-        crate::history::follow_all(
+        follow_all(
             &d,
             &[(one.clone(), two.clone()), (two.clone(), one.clone())],
         );
@@ -1169,7 +1171,7 @@ mod tests {
             d.join("manuscript/01-Act-Two"),
         );
         fs::rename(&from, &to).unwrap();
-        crate::history::follow_all(&d, &[(from, to.clone())]);
+        follow_all(&d, &[(from, to.clone())]);
         assert_eq!(
             offered(),
             [
@@ -1187,7 +1189,7 @@ mod tests {
         fs::rename(back.join(gravel), &tmp).unwrap();
         fs::rename(back.join(dust), back.join(gravel)).unwrap();
         fs::rename(&tmp, back.join(dust)).unwrap();
-        crate::history::follow_all(
+        follow_all(
             &d,
             &[
                 (to.clone(), back.clone()),
@@ -1209,14 +1211,14 @@ mod tests {
         }
         for (from, into) in [(&dust, &tmp), (&tmp, &dust)] {
             fs::rename(from, into).unwrap();
-            crate::history::follow_all(&d, &[(from.clone(), into.clone())]);
+            follow_all(&d, &[(from.clone(), into.clone())]);
         }
         assert_eq!(offered().len(), 3);
-        crate::history::follow_all(&d, &[(dust.clone(), gravel.clone()), (gravel, dust)]);
+        follow_all(&d, &[(dust.clone(), gravel.clone()), (gravel, dust)]);
         let folders = fs::read_dir(dir(&d).join(SET_ASIDE)).unwrap().count();
         assert_eq!((offered().len(), folders), (3, 3));
         fs::rename(&back, &to).unwrap();
-        crate::history::follow_all(&d, &[(back, to.clone())]);
+        follow_all(&d, &[(back, to.clone())]);
         for item in pending(&Project::load(&d).unwrap()) {
             if item.text == "Dust's too." {
                 settle(&d, &item).unwrap();
@@ -1233,7 +1235,7 @@ mod tests {
             decide_later(&d, &item).unwrap();
         }
         fs::rename(&other, &lost).unwrap();
-        crate::history::follow_all(&d, &[(other, lost.clone())]);
+        follow_all(&d, &[(other, lost.clone())]);
         let texts = |offered: Vec<(PathBuf, String)>| -> Vec<_> {
             offered.into_iter().map(|(_, text)| text).collect()
         };
@@ -1250,7 +1252,7 @@ mod tests {
         }
         fs::remove_dir_all(&three).unwrap();
         fs::rename(&four, &three).unwrap();
-        crate::history::follow_all(&d, &[(four, three.clone())]);
+        follow_all(&d, &[(four, three.clone())]);
         assert!(offered().contains(&(three.join("01.md"), "Four's.".into())));
         assert!(!texts(offered()).contains(&"Three's.".into()));
         let trash = project::trash_dir(&d);
@@ -1264,7 +1266,7 @@ mod tests {
         // Words whose scene was itself in the Trash don't go back there.
         let gone = trash.join("1-gone.md");
         fs::write(&gone, "Saved.").unwrap();
-        crate::history::follow_all(&d, &[(three.join("01.md"), gone.clone())]);
+        follow_all(&d, &[(three.join("01.md"), gone.clone())]);
         fs::remove_file(&gone).unwrap();
         let mut checked = 0;
         for item in pending(&Project::load(&d).unwrap()) {
@@ -1376,7 +1378,7 @@ mod tests {
         assert!(!dust.exists());
         // One that moved here can't be stopped, so the prompt says whose words they are.
         fs::write(&dust, "---\ntitle: Other\n---\n\nSaved.\n").unwrap();
-        crate::history::follow_all(&d, &[(other, dust)]);
+        follow_all(&d, &[(other, dust)]);
         let found = pending(&Project::load(&d).unwrap());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.len(), 1);
@@ -1496,8 +1498,51 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_moved_in_two_steps_keeps_its_words() {
+        let d = book("later-steps");
+        let folder = d.join("manuscript/01-Act-One");
+        for entry in fs::read_dir(&folder).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let scene = |name: &str, title: &str| {
+            let file = folder.join(name);
+            fs::write(
+                &file,
+                format!(
+                    "---
+title: {title}
+---
+
+Saved.
+"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        // One has no number, so moving another past it numbers them all first.
+        scene("00-Other.md", "Other");
+        let moving = scene("03-X.md", "X");
+        scene("Y.md", "Y");
+        keep(&d, &moving, "X's.").unwrap();
+        decide_later(&d, &pending(&Project::load(&d).unwrap())[0]).unwrap();
+        project::move_item(&d, &moving, false).unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "X's.");
+        let now = fs::read_to_string(&found[0].scene).unwrap();
+        assert!(now.contains("title: X"), "{now}");
+        // Into the Trash and back too.
+        let gone = project::trash(&d, &found[0].scene).unwrap();
+        let back = project::restore(&d, &gone).unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!((found.len(), &found[0].scene), (1, &back));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_move_that_stops_anywhere_never_gives_one_scene_the_words_of_another() {
-        let d = book("later-stopped");
+        let d = book("later-moving");
         let (one, two) = (
             d.join("manuscript/01-Act-One/01-Gravel.md"),
             d.join("manuscript/01-Act-One/02-Dust.md"),
@@ -1535,17 +1580,17 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(offered(), start);
 
-        // One that stops right after the files moved leaves words that belong to no scene.
+        // While the files move, and if it stops there, the words belong to no scene. Then each
+        // scene has its own.
         while_moving(&swap, || {
             let tmp = d.join("manuscript/tmp.md");
             fs::rename(&one, &tmp)?;
             fs::rename(&two, &one)?;
-            Ok(fs::rename(&tmp, &two)?)
+            fs::rename(&tmp, &two)?;
+            assert!(nowhere(offered()));
+            Ok(())
         })
         .unwrap();
-        assert!(nowhere(offered()));
-        // And one that doesn't gives each scene its own.
-        crate::history::follow_all(&d, &swap);
         let swapped = [
             ("Dust's.".to_string(), one.clone()),
             ("Gravel's.".to_string(), two.clone()),
@@ -1571,10 +1616,8 @@ mod tests {
             lock(0o755);
             assert!(format!("{:#}", moved.unwrap_err()).contains("out of its way"));
             assert!(one.exists() && !two.exists());
-            // Once they can, the arriving scene is never offered them, even before it is followed.
+            // Once they can, the arriving scene has only its own.
             crate::review_notes::tracked_rename(&one, &two).unwrap();
-            assert!(offered().iter().all(|(text, _)| text != "Gravel's."));
-            crate::history::follow_all(&d, &[(one, two.clone())]);
             assert_eq!(offered(), [("Dust's.".to_string(), two)]);
         }
         let _ = fs::remove_dir_all(&d);

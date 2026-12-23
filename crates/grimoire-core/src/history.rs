@@ -354,7 +354,6 @@ pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         set_aside_dir(&new);
         let _ = fs::rename(&tmp, &new);
     }
-    crate::recovery::follow_all(root, renames);
 }
 
 /// A new scene is starting at `scene`: any history left there by one that
