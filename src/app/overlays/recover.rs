@@ -20,6 +20,20 @@ impl App {
                 // Copies whose words are safe once this save goes through.
                 let mut settled = Vec::new();
                 let mut seen = std::collections::BTreeSet::new();
+                // The newest copy becomes the scene. Older ones go into its history first, or stay
+                // set aside if that fails: saving the scene clears its ordinary copy.
+                let mut held = std::collections::BTreeSet::new();
+                for it in &items {
+                    if seen.insert(it.scene.clone()) || !it.scene.exists() {
+                        continue;
+                    }
+                    if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {
+                        settled.push(it);
+                    } else if grimoire_core::recovery::decide_later(&root, it).is_err() {
+                        held.insert(it.scene.clone());
+                    }
+                }
+                seen.clear();
                 for it in &items {
                     let Some(idx) = self.project.nodes.iter().position(|n| n.path == it.scene)
                     else {
@@ -35,11 +49,11 @@ impl App {
                         left += 1;
                         continue;
                     }
-                    // The newest copy becomes the scene. Older ones go into its history.
                     if !seen.insert(it.scene.clone()) {
-                        if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {
-                            settled.push(it);
-                        }
+                        continue;
+                    }
+                    if held.contains(&it.scene) {
+                        left += 1;
                         continue;
                     }
                     if it.set_aside {
@@ -78,7 +92,7 @@ impl App {
                     };
                     if left > 0 {
                         self.msg.push_str(&format!(
-                            " · {left} unreadable/non-UTF-8 draft(s) left in recovery, not overwritten"
+                            " · {left} draft(s) left in recovery: the scene can't be read, or its history can't be written"
                         ));
                     }
                 }

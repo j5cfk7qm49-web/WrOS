@@ -876,6 +876,43 @@ class Sync(unittest.TestCase):
         texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
 
+    def test_a_second_save_right_after_the_swap_is_kept_too(self):
+        # The second save lands before the first is put back, not during it.
+        real = self.service.put_back
+
+        def put_back(temp, local, fresh):
+            local.with_name('.editor').write_text('Second.\n')
+            os.replace(local.with_name('.editor'), local)
+            return real(temp, local, fresh)
+
+        with mock.patch.object(self.service, 'put_back', put_back):
+            note, result = self.race(lambda f: f.write_text('From the phone.\n'), ['First.\n'])
+        self.assertEqual(result['downloaded'], 0)
+        texts = {p.read_text() for p in note.parent.glob('ideas*.md')}
+        self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
+
+    def test_a_file_that_cannot_be_checked_after_moving_goes_back(self):
+        for remote, text in ((None, 'Ideas.\n'), ('From the phone.\n', 'Ideas.\n')):
+            with self.subTest(remote=remote):
+                self.service.enable(str(self.book))
+                self.sync()
+                note, phone = self.book / 'notes/ideas.md', self.remote / 'notes/ideas.md'
+                phone.unlink() if remote is None else phone.write_text(remote)
+                real, seen = self.service.unchanged, []
+
+                def unreadable(path, expected):
+                    if path.name.startswith('.wros-sync-'):
+                        seen.append(path)
+                        raise OSError(5, 'Input/output error')
+                    return real(path, expected)
+
+                with mock.patch.object(self.service, 'unchanged', unreadable), self.assertRaises(OSError):
+                    self.sync()
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(note.read_text(), text)
+                phone.write_text(text)
+                self.sync()
+
     def test_a_save_that_lands_during_a_delete_stays(self):
         note, result = self.race(lambda f: f.unlink(), ['Typed meanwhile.\n'])
         self.assertEqual(note.read_text(), 'Typed meanwhile.\n')

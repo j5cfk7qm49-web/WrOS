@@ -3506,6 +3506,29 @@ fn restoring_two_recovered_copies_keeps_the_older_one_in_history() {
     assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
 }
 
+#[test]
+fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
+    let root = book("recover-no-history", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // A plain file where the history folder goes: nothing can be kept there.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    d.key(KeyCode::Enter);
+
+    let mut words = vec![fs::read_to_string(&scene).unwrap()];
+    for item in recovery::pending(&Project::load(&root).unwrap()) {
+        words.push(item.text);
+    }
+    let words = words.join("\n");
+    assert!(words.contains("First crash."), "{words}");
+    assert!(words.contains("Second crash."), "{words}");
+}
+
 // ---- lists ------------------------------------------------------------------
 
 #[test]

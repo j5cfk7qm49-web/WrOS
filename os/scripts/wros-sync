@@ -629,6 +629,7 @@ class Service:
         on what came out. Its newer words go straight back. False means nothing was replaced."""
         if not self.unchanged(local, expected):
             return False
+        fresh = digests(temp)[0]  # taken now: after the swap either name may hold a newer save
         try:
             if expected is None:
                 if not rename_with(temp, local, RENAME_NOREPLACE):
@@ -639,17 +640,25 @@ class Service:
                 return True
         except (FileExistsError, FileNotFoundError):
             return False
-        if self.unchanged(temp, expected):
+        try:
+            replaced = self.unchanged(temp, expected)
+        except OSError:
+            self.put_back(temp, local, fresh)
+            raise
+        if replaced:
             return True
-        self.put_back(temp, local)
+        self.put_back(temp, local, fresh)
         return False
 
-    def put_back(self, temp, local):
-        """Return a newer save that came out of `local`. `temp` is left holding Drive's file,
-        which the caller discards, unless yet another save landed: then that one is kept."""
-        ours = digests(local)[0]
+    def put_back(self, temp, local, fresh):
+        """Return a newer save that came out of `local`. The caller discards `temp`, so unless it
+        then holds Drive's file, whose checksum is `fresh`, what it holds is kept first."""
         rename_with(temp, local, RENAME_EXCHANGE)
-        if digests(temp)[0] != ours:
+        try:
+            discard = digests(temp)[0] == fresh
+        except OSError:
+            discard = False
+        if not discard:
             self.keep_beside(temp, local)
 
     def keep_beside(self, temp, local):
@@ -670,16 +679,24 @@ class Service:
             return False
         temp = local.with_name('.wros-sync-' + secrets.token_hex(8))
         os.rename(local, temp)
-        if not self.unchanged(temp, expected):
-            try:
-                if not rename_with(temp, local, RENAME_NOREPLACE):
-                    os.link(temp, local)
-            except FileExistsError:
-                self.keep_beside(temp, local)
-            temp.unlink(missing_ok=True)
-            return False
-        temp.unlink()
-        return True
+        try:
+            if self.unchanged(temp, expected):
+                temp.unlink()
+                return True
+        except OSError:
+            self.return_name(temp, local)
+            raise
+        self.return_name(temp, local)
+        return False
+
+    def return_name(self, temp, local):
+        """Give a file moved aside its name back, or a name beside it if a newer save has that."""
+        try:
+            if not rename_with(temp, local, RENAME_NOREPLACE):
+                os.link(temp, local)
+        except FileExistsError:
+            self.keep_beside(temp, local)
+        temp.unlink(missing_ok=True)
 
     def save_drive_history(self, root, folder, relative, expected, stamp):
         scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')

@@ -268,6 +268,7 @@ const DATE_JUMP: i64 = 60 * 24 * 60 * 60;
 
 /// A grade waiting for the writer to say whether today's date is right.
 struct DateQuestion {
+    card: DueCard,
     grade: u8,
     now: DateTime<Local>,
     last: DateTime<Local>,
@@ -395,6 +396,16 @@ impl StudyDesk {
             .retain(|item, versions| active_conflicts.get(item) == Some(versions));
         self.all_due = all.due_count() as u64;
         self.due = current.due_cards().to_vec();
+        // The grade was for one card. If that card changed or went, so does the question.
+        if let Some(question) = &self.date_question
+            && self.due.first().is_none_or(|due| {
+                due.key != question.card.key
+                    || due.prompt != question.card.prompt
+                    || due.answer != question.card.answer
+            })
+        {
+            self.date_question = None;
+        }
         self.conflicted = current.conflicted().to_vec();
         let next_conflict = self
             .conflicted
@@ -610,7 +621,20 @@ impl StudyDesk {
         }
         if let Some(question) = &self.date_question {
             let grade = question.grade;
+            let (asked, last) = (question.now.date_naive(), question.last);
+            let now = self.now();
             return match key.code {
+                // The date moved again while the question was up. Ask about the one it is now.
+                KeyCode::Char('y' | 'Y')
+                    if key.kind == KeyEventKind::Press
+                        && now.date_naive() != asked
+                        && now.timestamp().saturating_sub(last.timestamp()) > DATE_JUMP =>
+                {
+                    if let Some(question) = &mut self.date_question {
+                        question.now = now;
+                    }
+                    Ok(Some("The date has changed · check it again".into()))
+                }
                 KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
                     self.date_question = None;
                     self.save_grade(store, grade)
@@ -778,11 +802,13 @@ impl StudyDesk {
                 let now = self.now();
                 let last = store.last_studied().map_err(anyhow::Error::msg)?;
                 if let Some(last) = last
+                    && let Some(card) = self.due.first().cloned()
                     && now.timestamp().saturating_sub(last) > DATE_JUMP
                     && let Some(last) = DateTime::from_timestamp(last, 0)
                 {
                     self.scroll = 0;
                     self.date_question = Some(DateQuestion {
+                        card,
                         grade,
                         now,
                         last: last.with_timezone(&Local),

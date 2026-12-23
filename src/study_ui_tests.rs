@@ -118,6 +118,36 @@ fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
     h.d.draw();
     assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
 
+    // The date moves again while the question is up: yes was for the other date.
+    h.d.key(KeyCode::Char('4'));
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(7300)));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.app.msg.contains("check it again"));
+    h.d.draw();
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+
+    // The card changes elsewhere: the grade was not for this one.
+    let other = store(&mut h.d)
+        .due_cards(i64::MAX / 2, None)
+        .unwrap()
+        .next
+        .unwrap()
+        .key
+        .node;
+    store(&mut h.d)
+        .set_note(other, "Smallest ocean :: Arctic")
+        .unwrap();
+    h.d.app.switch_desk_view(DeskView::Outline);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(!h.d.shows("Is today really"));
+    assert!(h.d.shows("Smallest ocean"));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+    h.d.key(KeyCode::Enter);
+
     // With the date put right, grading asks nothing.
     h.d.app.commonplace.set_study_clock(None);
     h.d.key(KeyCode::Char('4'));

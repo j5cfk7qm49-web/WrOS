@@ -272,19 +272,24 @@ pub fn clear(root: &Path, scene: &Path) {
     remove_safe_recovery_file(root, &file);
 }
 
-/// Between a scene's name and the time its words were set aside, in the name of a copy the writer
-/// chose to decide about later. Saves only ever touch the plain name, so such a copy stays until
-/// it is restored or sent to the Trash. An older version that doesn't know the name offers it as
-/// words whose scene is gone, which also keeps them.
-const LATER: &str = ".later-";
+/// Where copies the writer chose to decide about later are kept, each under the time it was set
+/// aside and then the scene's own path. No scene lives in a folder of this name, and saves only
+/// ever touch the plain path, so such a copy stays until it is restored or sent to the Trash. An
+/// older version that doesn't know the folder offers it as words whose scene is gone, which also
+/// keeps them.
+const SET_ASIDE: &str = "set-aside";
 
-/// The scene a set-aside copy belongs to, or `None` for an ordinary recovery copy.
-fn set_aside_scene(scene: &Path) -> Option<PathBuf> {
-    let name = scene.file_name()?.to_str()?.strip_suffix(".md")?;
-    let (stem, stamp) = name.rsplit_once(LATER)?;
-    let numbers = stamp.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-    (!stem.is_empty() && !stamp.is_empty() && numbers)
-        .then(|| scene.with_file_name(format!("{stem}.md")))
+/// The scene a set-aside copy belongs to, from its place in the recovery folder, or `None` for an
+/// ordinary recovery copy.
+fn set_aside_scene(rel: &Path) -> Option<PathBuf> {
+    let mut parts = rel.components();
+    if parts.next()?.as_os_str() != SET_ASIDE {
+        return None;
+    }
+    let stamp = parts.next()?.as_os_str().to_str()?;
+    let scene = parts.as_path();
+    (stamp.bytes().all(|b| b.is_ascii_digit() || b == b'-') && !scene.as_os_str().is_empty())
+        .then(|| scene.to_path_buf())
 }
 
 /// The writer will decide about this copy later: move it out of the way of the scene's own saves.
@@ -296,23 +301,20 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     if !is_safe_recovery_file(root, &item.file) {
         anyhow::bail!("recovery path {} is unavailable", item.file.display());
     }
-    let stem = item
-        .file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("the recovery copy has no readable name")?;
+    let base = dir(root);
+    let rel = item.file.strip_prefix(&base)?;
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     for n in 1..1000 {
-        let count = if n == 1 {
-            String::new()
+        let folder = if n == 1 {
+            format!("{stamp}")
         } else {
-            format!("-{n}")
+            format!("{stamp}-{n}")
         };
-        let to = item
-            .file
-            .with_file_name(format!("{stem}{LATER}{stamp}{count}.md"));
+        let to = base.join(SET_ASIDE).join(folder).join(rel);
+        let parent = to.parent().context("the recovery copy has no folder")?;
+        verify_real_dir_chain(root, parent, true)?;
         match crate::sync::publish_no_clobber(&item.file, &to) {
             Ok(()) => {
                 crate::atomic::sync_parent(&to);
@@ -363,13 +365,9 @@ pub fn pending(p: &Project) -> Vec<Pending> {
         let Ok(rel) = file.strip_prefix(&base) else {
             continue;
         };
-        let mut scene = p.root.join(rel);
-        // A real scene with a name like that keeps its own copy.
-        let owner = set_aside_scene(&scene).filter(|_| !p.nodes.iter().any(|n| n.path == scene));
+        let owner = set_aside_scene(rel);
         let set_aside = owner.is_some();
-        if let Some(owner) = owner {
-            scene = owner;
-        }
+        let scene = p.root.join(owner.as_deref().unwrap_or(rel));
         let Some((text, when)) = read_safe_recovery_file(&p.root, &file) else {
             continue;
         };
@@ -564,15 +562,15 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_whose_own_name_looks_set_aside_keeps_its_own_copy() {
-        let d = book("later-name");
-        let scene = d.join("manuscript/01-Act-One/01-Gravel.later-12.md");
-        fs::write(&scene, "Saved.\n").unwrap();
-        let p = Project::load(&d).unwrap();
+    fn words_set_aside_for_a_scene_that_goes_are_still_offered_under_its_name() {
+        let d = book("later-gone");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
         keep(&d, &scene, "Unsaved.\n").unwrap();
-        let found = pending(&p);
+        decide_later(&d, &pending(&Project::load(&d).unwrap())[0]).unwrap();
+        fs::remove_file(&scene).unwrap();
+        let found = pending(&Project::load(&d).unwrap());
         assert_eq!(found.len(), 1);
-        assert_eq!((&found[0].scene, found[0].set_aside), (&scene, false));
+        assert_eq!((&found[0].scene, found[0].set_aside), (&scene, true));
         let _ = fs::remove_dir_all(&d);
     }
 

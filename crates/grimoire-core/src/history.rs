@@ -84,11 +84,14 @@ fn page_within(
     let listed = stamped(root, scene);
     let start = match after {
         None => 0,
-        Some(last) => match listed.iter().position(|(file, _)| file == last) {
-            Some(at) => at + 1,
-            // The copy the last page ended on has gone. Don't guess at a place.
-            None => return (Vec::new(), false),
-        },
+        // By place in the order, so it still works if that copy has gone since.
+        Some(last) => {
+            let Some(when) = stamp_of(last) else {
+                return (Vec::new(), false);
+            };
+            let last = (last.to_path_buf(), when);
+            listed.partition_point(|copy| newest_first(copy, &last).is_le())
+        }
     };
     let mut out: Vec<Version> = Vec::new();
     let mut read = 0;
@@ -144,14 +147,28 @@ fn stamped(root: &Path, scene: &Path) -> Vec<(PathBuf, DateTime<Local>)> {
         .flat_map(|rd| rd.flatten())
         .filter_map(|e| {
             let file = e.path();
-            let stem = file.file_stem()?.to_string_lossy().to_string();
-            // `2026-09-16_214107` or, for two in one second, `…_214107-2`.
-            let stamp = stem.split('-').take(3).collect::<Vec<_>>().join("-");
-            let naive = NaiveDateTime::parse_from_str(&stamp, STAMP).ok()?;
-            let when = Local.from_local_datetime(&naive).earliest()?;
+            let when = stamp_of(&file)?;
             Some((file, when))
         })
         .collect();
+    out.sort_by(newest_first);
+    out
+}
+
+/// When a copy was kept, from its name.
+fn stamp_of(file: &Path) -> Option<DateTime<Local>> {
+    let stem = file.file_stem()?.to_string_lossy().to_string();
+    // `2026-09-16_214107` or, for two in one second, `…_214107-2`.
+    let stamp = stem.split('-').take(3).collect::<Vec<_>>().join("-");
+    let naive = NaiveDateTime::parse_from_str(&stamp, STAMP).ok()?;
+    Local.from_local_datetime(&naive).earliest()
+}
+
+/// The order copies are listed in.
+fn newest_first(
+    a: &(PathBuf, DateTime<Local>),
+    b: &(PathBuf, DateTime<Local>),
+) -> std::cmp::Ordering {
     let sequence = |file: &Path| {
         file.file_stem()
             .and_then(|s| s.to_str())
@@ -159,12 +176,9 @@ fn stamped(root: &Path, scene: &Path) -> Vec<(PathBuf, DateTime<Local>)> {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1)
     };
-    out.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then_with(|| sequence(&b.0).cmp(&sequence(&a.0)))
-            .then_with(|| b.0.cmp(&a.0))
-    });
-    out
+    b.1.cmp(&a.1)
+        .then_with(|| sequence(&b.0).cmp(&sequence(&a.0)))
+        .then_with(|| b.0.cmp(&a.0))
 }
 
 /// Keep a copy of `text` unless the newest copy already says exactly that, or
@@ -683,10 +697,11 @@ mod tests {
         // Big scenes end a page early instead of filling memory.
         let (kept, more) = page_within(&d, &scene, None, 100, 8);
         assert_eq!((kept.len(), more), (2, true));
-        assert_eq!(
-            page_within(&d, &scene, Some(Path::new("gone.md")), 2, usize::MAX),
-            (Vec::new(), false)
-        );
+        // The copy a page ended on can go before the next one is read.
+        let gone = seen[1].file.clone();
+        fs::remove_file(&gone).unwrap();
+        let (kept, more) = page_within(&d, &scene, Some(&gone), 2, usize::MAX);
+        assert_eq!((&kept[..], more), (&seen[2..4], true));
         fs::remove_dir_all(&d).unwrap();
     }
 

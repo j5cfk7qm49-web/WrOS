@@ -8,7 +8,7 @@
 
 - After Sleep, WrOS waits for your password before it says the session is unlocked or shows your writing again behind the lock screen.
 
-- Scene history opens a long scene's saved copies a page at a time, so years of copies no longer have to fit in memory at once. Nothing is removed.
+- Scene history opens with a long scene's newest saved copies and reads older ones as you reach them, so opening it no longer loads years of copies at once. Nothing is removed.
 
 - Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
 
