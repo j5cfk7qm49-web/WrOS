@@ -2540,6 +2540,8 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
     }
     let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
         .with_context(|| format!("moving {} to the trash", path.display()))?;
+    // Deleting doesn't wait long for another window that is setting words aside.
+    let _turn = crate::recovery::take_turn(root);
     let waiting = crate::recovery::set_aside_folders(root).unwrap_or_default();
     fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
     crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);

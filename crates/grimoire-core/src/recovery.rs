@@ -397,9 +397,11 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
         anyhow::bail!("recovery path {} is unavailable", item.file.display());
     }
     let base = dir(root);
-    let rel = item.file.strip_prefix(&base)?;
+    // No move can start or be under way from here on, so where the scene is now is where it stays.
+    let _turn = take_turn(root)?;
+    let rel = place_now(root, item)?;
     for _ in 1..1000 {
-        let to = fresh_set_aside(root).join(rel);
+        let to = fresh_set_aside(root).join(&rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
         verify_real_dir_chain(root, parent, true)?;
         let staged = crate::atomic::stage(&to, item.text.as_bytes())?;
@@ -438,6 +440,59 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     anyhow::bail!("too many copies set aside for {}", item.title)
 }
 
+/// Where a listed copy's scene is by now, below the project. Another window can have moved it since,
+/// and another scene can be at its old path. If it can't be told, the words belong to no scene.
+fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
+    let rel = item.scene.strip_prefix(root)?.to_path_buf();
+    let now = which(&item.scene);
+    if now == item.scene_is {
+        return Ok(rel);
+    }
+    let nodes = Project::load(root)?.nodes;
+    let mut scenes = nodes.iter().filter(|n| n.kind == Kind::Scene);
+    if item.scene_is.is_some() {
+        if let Some(moved) = scenes.clone().find(|n| which(&n.path) == item.scene_is) {
+            return Ok(moved.path.strip_prefix(root)?.to_path_buf());
+        }
+        // Each save makes it a new file, but not one with another title.
+        if now.is_none() || scenes.any(|n| n.path == item.scene && n.title == item.title) {
+            return Ok(rel);
+        }
+    }
+    let name = rel.file_name().context("the recovery copy has no name")?;
+    Ok(Path::new(NO_SCENE).join(name))
+}
+
+/// Held while scenes move with the words kept for them, and while words are set aside. Another window
+/// does the same. It takes moments, unless a program was stopped in the middle of it.
+pub(crate) struct Turn(Option<fs::File>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // A program WrOS starts has every open file for an instant, so closing it isn't enough.
+        if let Some(folder) = &self.0 {
+            let _ = folder.unlock();
+        }
+    }
+}
+
+pub(crate) fn take_turn(root: &Path) -> Result<Turn> {
+    // Without the folder there are no words, and some drives have no locks.
+    let Ok(folder) = fs::File::open(dir(root)) else {
+        return Ok(Turn(None));
+    };
+    for _ in 0..40 {
+        match folder.try_lock() {
+            Ok(()) => return Ok(Turn(Some(folder))),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::Error(_)) => return Ok(Turn(None)),
+        }
+    }
+    anyhow::bail!("another window is busy with recovered words · try again in a moment")
+}
+
 /// Another window can have kept words for `scene` since `listed` was read, and saving the scene
 /// clears them. Set them aside, to be offered the next time. An error means they can't be, so the
 /// scene must not be saved over them.
@@ -456,7 +511,9 @@ pub fn keep_unlisted(root: &Path, scene: &Path, listed: &[Pending]) -> Result<()
     if listed.iter().any(|i| i.scene == scene && i.text == text) {
         return Ok(());
     }
-    decide_later(root, &orphan(scene.to_path_buf(), file, text, when))
+    let mut found = orphan(scene.to_path_buf(), file, text, when);
+    found.scene_is = which(scene);
+    decide_later(root, &found)
 }
 
 /// Each time something was set aside, as a folder that mirrors the project.
@@ -663,6 +720,7 @@ pub(crate) fn while_moving<T>(
         })
         .collect();
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let _turn = take_turn(&root)?;
     let at = |rel: &Path| which(&root.join(rel));
     let were: Vec<_> = moves.iter().map(|(from, _)| at(from)).collect();
     let under_way = UnderWay::new();
@@ -694,14 +752,19 @@ pub(crate) fn while_moving<T>(
 
 /// Which file or folder is at a path, whatever it is called.
 #[cfg(unix)]
-fn which(path: &Path) -> Option<(u64, u64)> {
+type Which = (u64, u64);
+#[cfg(not(unix))]
+type Which = SystemTime;
+
+#[cfg(unix)]
+fn which(path: &Path) -> Option<Which> {
     use std::os::unix::fs::MetadataExt;
     let info = path.symlink_metadata().ok()?;
     Some((info.dev(), info.ino()))
 }
 
 #[cfg(not(unix))]
-fn which(path: &Path) -> Option<std::time::SystemTime> {
+fn which(path: &Path) -> Option<Which> {
     path.symlink_metadata().ok()?.created().ok()
 }
 
@@ -821,7 +884,7 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
 /// save. Numbers are used again after a restart, so one that belongs to another program, or to a
 /// process younger than the file, isn't it.
 #[cfg(target_os = "linux")]
-fn still_saving(pid: u32, file: &Path) -> bool {
+fn still_saving(pid: u32, written: SystemTime) -> bool {
     let proc = Path::new("/proc").join(pid.to_string());
     let Ok(name) = fs::read_to_string(proc.join("comm")) else {
         return false;
@@ -845,17 +908,30 @@ fn still_saving(pid: u32, file: &Path) -> bool {
         let since = std::time::Duration::from_secs(boot + ticks / rate.max(1));
         SystemTime::UNIX_EPOCH.checked_add(since)
     };
-    let written = file.metadata().and_then(|m| m.modified());
-    match (started(), written) {
-        // The start is only known to about a second.
-        (Some(started), Ok(written)) => started <= written + std::time::Duration::from_secs(2),
-        _ => true,
-    }
+    // The start is only known to about a second.
+    started().is_none_or(|started| started <= written + std::time::Duration::from_secs(2))
+}
+
+/// When a file was last written or given another name. In the middle of a save the hidden name holds
+/// the scene's old file, which can have been written long before the save began.
+#[cfg(target_os = "linux")]
+fn last_changed(file: &Path) -> io::Result<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let info = file.symlink_metadata()?;
+    let seconds = u64::try_from(info.ctime()).unwrap_or(0);
+    let nanos = u32::try_from(info.ctime_nsec()).unwrap_or(0);
+    let named = SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, nanos);
+    Ok(info.modified()?.max(named))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn still_saving(_pid: u32, _file: &Path) -> bool {
+fn still_saving(_pid: u32, _written: SystemTime) -> bool {
     true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn last_changed(file: &Path) -> io::Result<SystemTime> {
+    file.symlink_metadata()?.modified()
 }
 
 /// Put the names in `folder` on disk, and those of the folders it is in, up to the project. Syncing a
@@ -907,11 +983,17 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
             let Some((scene, pid)) = crate::atomic::staged_scene(&file) else {
                 continue;
             };
-            // In the middle of a save this name can hold the scene's old file, dates and all, for a
-            // moment. Not while the turn is ours.
+            // Another window can be in the middle of one. If it takes long, this waits for the next
+            // time the project opens.
             #[cfg(target_os = "linux")]
-            let _turn = crate::sync::swap_turn(&file);
-            if !entry.file_type().is_ok_and(|t| t.is_file()) || still_saving(pid, &file) {
+            let turn = crate::sync::swap_turn(&file);
+            #[cfg(target_os = "linux")]
+            if matches!(turn, crate::sync::SwapTurn::Busy) {
+                continue;
+            }
+            if !entry.file_type().is_ok_and(|t| t.is_file())
+                || !last_changed(&file).is_ok_and(|written| !still_saving(pid, written))
+            {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&file) else {
@@ -956,6 +1038,8 @@ pub struct Pending {
     pub when: Option<SystemTime>,
     /// The writer chose to decide about it later, so saves leave it alone.
     pub set_aside: bool,
+    /// Which file the scene was when this was listed.
+    scene_is: Option<Which>,
 }
 
 /// Recovered copies worth offering. A copy identical to the saved scene is
@@ -1010,6 +1094,7 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .and_then(|f| project::front_scalar(f, "title"))
             .filter(|t| set_aside && !t.trim().is_empty() && *t != node.title);
         out.push(Pending {
+            scene_is: which(&scene),
             scene,
             title: match kept_from {
                 Some(from) => format!("{} (kept from “{from}”)", node.title),
@@ -1052,6 +1137,7 @@ fn orphan(scene: PathBuf, file: PathBuf, text: String, when: Option<SystemTime>)
         recovered_words: crate::notes::count_words(&body),
         text,
         set_aside: false,
+        scene_is: None,
     }
 }
 
@@ -1493,20 +1579,29 @@ mod tests {
         let own = left("01-Gravel.md", std::process::id().into());
         let other = folder.join(".~lock.notes.txt.4999995.tmp");
         fs::write(&own, "Half a sa").unwrap();
-        // One from before a restart, with a number that this process, or another program, has now.
-        let yesterday = SystemTime::now() - std::time::Duration::from_secs(86_400);
-        let reused = folder.join(format!(".~lock.01-Gravel.md.{}.1.tmp", std::process::id()));
-        fs::write(&reused, "From before the restart.").unwrap();
+        // One from before a restart can have a number that this process, or another program, has
+        // now. A scene's old file that was just swapped out is as old, but only by when it was
+        // written.
+        let now = SystemTime::now();
+        let yesterday = now - std::time::Duration::from_secs(86_400);
+        assert!(still_saving(std::process::id(), now));
+        assert!(!still_saving(std::process::id(), yesterday));
+        let swapped = folder.join(format!(".~lock.01-Gravel.md.{}.1.tmp", std::process::id()));
+        fs::write(&swapped, "Just swapped out.").unwrap();
         fs::File::options()
             .write(true)
-            .open(&reused)
+            .open(&swapped)
             .unwrap()
             .set_modified(yesterday)
             .unwrap();
         fs::write(&other, "Not a scene.").unwrap();
 
         let p = Project::load(&d).unwrap();
-        assert_eq!(adopt_interrupted_saves(&p), 5);
+        // Nothing is touched while another window has its turn in that folder.
+        let turn = crate::sync::swap_turn(&scene);
+        assert_eq!(adopt_interrupted_saves(&p), 1);
+        drop(turn);
+        assert_eq!(adopt_interrupted_saves(&p), 3);
         assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(&scene).unwrap(), saved);
         let mut texts: Vec<_> = crate::history::versions(&d, &scene)
@@ -1514,14 +1609,7 @@ mod tests {
             .map(|v| v.text)
             .collect();
         texts.sort();
-        assert_eq!(
-            texts,
-            [
-                "And a later save's.",
-                "Another program's words.",
-                "From before the restart."
-            ]
-        );
+        assert_eq!(texts, ["And a later save's.", "Another program's words."]);
         let trash = project::trash_dir(&d);
         let gone = fs::read_dir(&trash)
             .unwrap()
@@ -1537,8 +1625,8 @@ mod tests {
             .map(|e| e.unwrap().path())
             .filter(|p| crate::atomic::is_temp(p))
             .collect();
-        assert_eq!(hidden.len(), 2);
-        assert!(hidden.contains(&own) && hidden.contains(&other));
+        assert_eq!(hidden.len(), 3);
+        assert!([own, other, swapped].iter().all(|p| hidden.contains(p)));
         assert_eq!(adopt_interrupted_saves(&Project::load(&d).unwrap()), 0);
         let _ = fs::remove_dir_all(&d);
     }
@@ -1611,29 +1699,64 @@ mod tests {
             d.join("manuscript/01-Act-One/02-Dust.md"),
         );
         fs::write(&two, "---\ntitle: Dust\n---\n\nDry.\n").unwrap();
-        while_moving(
-            &[(one.clone(), two.clone()), (two.clone(), one.clone())],
-            || {
-                let tmp = d.join("manuscript/tmp.md");
-                fs::rename(&one, &tmp)?;
-                fs::rename(&two, &one)?;
-                fs::rename(&tmp, &two)?;
-                // Dust is at `one` by now, and the other window knows that.
-                keep(&d, &one, "Dust's.")?;
-                decide_later(&d, &pending(&Project::load(&d)?)[0])
-            },
-        )
+        let trade = || -> Result<()> {
+            let tmp = d.join("manuscript/tmp.md");
+            fs::rename(&one, &tmp)?;
+            fs::rename(&two, &one)?;
+            Ok(fs::rename(&tmp, &two)?)
+        };
+        let swap = [(one.clone(), two.clone()), (two.clone(), one.clone())];
+        let listed = |scene: &Path, words: &str| {
+            keep(&d, scene, words).unwrap();
+            let found = pending(&Project::load(&d).unwrap());
+            found.into_iter().find(|item| item.text == words).unwrap()
+        };
+        let offered = |words: &str| {
+            let found = pending(&Project::load(&d).unwrap());
+            found.into_iter().find(|item| item.text == words).unwrap()
+        };
+
+        // The other window has them on its list, and the writer decides there during the move.
+        let item = listed(&one, "Gravel's.");
+        let mut other = None;
+        while_moving(&swap, || {
+            trade()?;
+            let root = d.clone();
+            let window = std::thread::spawn(move || decide_later(&root, &item));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!window.is_finished(), "it waits for its turn");
+            other = Some(window);
+            Ok(())
+        })
         .unwrap();
-        let found = pending(&Project::load(&d).unwrap());
-        assert_eq!(
-            (found.len(), &found[0].scene, found[0].text.as_str()),
-            (1, &one, "Dust's.")
-        );
+        other.unwrap().join().unwrap().unwrap();
+        assert_eq!(offered("Gravel's.").scene, two);
+
+        // Or decides after it, by a list from before.
+        let item = listed(&two, "Gravel's too.");
+        while_moving(&swap, trade).unwrap();
+        decide_later(&d, &item).unwrap();
+        assert_eq!(offered("Gravel's too.").scene, one);
+        assert_eq!(offered("Gravel's.").scene, one);
+
+        // Each save makes the scene a new file, but it is still the same scene.
+        let item = listed(&two, "Dust's.");
+        let text = fs::read_to_string(&two).unwrap();
+        project::write_atomic(&two, &format!("{text}More.\n")).unwrap();
+        decide_later(&d, &item).unwrap();
+        assert_eq!(offered("Dust's.").scene, two);
+
+        // Another one there that isn't it, with the scene itself gone, doesn't get them.
+        let item = listed(&two, "Dust's last.");
+        let new = "---\ntitle: Newcomer\n---\n\nNew.\n";
+        project::write_atomic(&two, new).unwrap();
+        decide_later(&d, &item).unwrap();
+        assert!(offered("Dust's last.").scene.starts_with(d.join(NO_SCENE)));
 
         // A file where the scene's folder was means the scene is gone, and its words are offered.
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
         fs::write(one.parent().unwrap(), "a file").unwrap();
-        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 1);
+        assert_eq!(pending(&Project::load(&d).unwrap()).len(), 4);
         let _ = fs::remove_dir_all(&d);
     }
 

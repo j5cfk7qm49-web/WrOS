@@ -215,18 +215,32 @@ fn swap_folder(folder: &Path) -> PathBuf {
 /// swap in the middle of another's. It takes moments. After a second this goes on without it:
 /// nothing is lost then either, but a version reported as set beside the scene can end up as it.
 #[cfg(target_os = "linux")]
-pub(crate) fn swap_turn(path: &Path) -> Option<fs::File> {
-    let folder = fs::File::open(swap_folder(path.parent()?)).ok()?;
+pub(crate) enum SwapTurn {
+    Held(#[allow(dead_code)] fs::File),
+    /// This drive has no locks, or the folder can't be opened.
+    Unsupported,
+    /// Something else still has it after a second.
+    Busy,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn swap_turn(path: &Path) -> SwapTurn {
+    let folder = path
+        .parent()
+        .and_then(|folder| fs::File::open(swap_folder(folder)).ok());
+    let Some(folder) = folder else {
+        return SwapTurn::Unsupported;
+    };
     for _ in 0..20 {
         match folder.try_lock() {
-            Ok(()) => return Some(folder),
+            Ok(()) => return SwapTurn::Held(folder),
             Err(fs::TryLockError::WouldBlock) => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(fs::TryLockError::Error(_)) => return None,
+            Err(fs::TryLockError::Error(_)) => return SwapTurn::Unsupported,
         }
     }
-    None
+    SwapTurn::Busy
 }
 
 /// This drive has no such operation, as opposed to the operation failing.
@@ -1373,7 +1387,8 @@ mod tests {
         sprint.lock().unwrap();
         let start = std::time::Instant::now();
         let turn = swap_turn(&f);
-        assert!(turn.is_some() && start.elapsed().as_millis() < 500);
+        assert!(matches!(turn, SwapTurn::Held(_)));
+        assert!(start.elapsed().as_millis() < 500);
         fs::remove_dir_all(&d).unwrap();
     }
 
