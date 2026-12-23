@@ -17,7 +17,7 @@ use ratatui::{
     layout::{Position, Size},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, Read},
     os::fd::{AsFd, AsRawFd, FromRawFd},
@@ -501,6 +501,8 @@ struct ClientState {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     seat_name: Option<u32>,
+    /// Every seat there is, by name, with its version.
+    seats: BTreeMap<u32, u32>,
     output_proxies: HashMap<u32, wl_output::WlOutput>,
     output_table: OutputTable,
     layer_shell: Option<(ZwlrLayerShellV1, u32)>,
@@ -556,6 +558,7 @@ impl Default for ClientState {
             wm_base: None,
             seat: None,
             seat_name: None,
+            seats: BTreeMap::new(),
             output_proxies: HashMap::new(),
             output_table: OutputTable::default(),
             layer_shell: None,
@@ -1140,6 +1143,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 if state.output_proxies.contains_key(&name) {
                     state.remove_output(name);
                 }
+                state.seats.remove(&name);
                 if state.seat_name == Some(name)
                     && let Some(seat) = state.seat.clone()
                 {
@@ -1149,6 +1153,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                     if seat.version() >= 5 {
                         seat.release();
                     }
+                    state.take_seat(registry, qh);
                 }
                 return;
             }
@@ -1166,10 +1171,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "wl_seat" => {
                 // One writer, one seat. Taking another would leave the devices of the first.
-                if state.seat.is_none() {
-                    state.seat = Some(registry.bind(name, version.min(7), qh, ()));
-                    state.seat_name = Some(name);
-                }
+                state.seats.insert(name, version);
+                state.take_seat(registry, qh);
             }
             "wl_output" => {
                 state.output_table.add(OutputId(name));
@@ -1361,6 +1364,16 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
 }
 
 impl ClientState {
+    /// Bind a seat if there is one and none is bound. They are only announced once.
+    fn take_seat(&mut self, registry: &wl_registry::WlRegistry, qh: &QueueHandle<Self>) {
+        if self.seat.is_none()
+            && let Some((&name, &version)) = self.seats.first_key_value()
+        {
+            self.seat = Some(registry.bind(name, version.min(7), qh, ()));
+            self.seat_name = Some(name);
+        }
+    }
+
     fn set_devices(
         &mut self,
         seat: &wl_seat::WlSeat,
@@ -1798,8 +1811,9 @@ mod tests {
         assert_ne!(p.state.pointer.as_ref(), Some(&pointer));
         assert_eq!(p.state.keyboard.as_ref(), Some(&new));
 
-        // A second seat changes nothing. Once the first has gone, the next one is taken.
+        // A second seat changes nothing. Once the first has gone, the second is taken.
         p.state.seat_name = Some(5);
+        p.state.seats.insert(5, 7);
         let registry_event = |state: &mut ClientState, event| {
             <ClientState as Dispatch<wl_registry::WlRegistry, ()>>::event(
                 state,
@@ -1818,10 +1832,10 @@ mod tests {
         registry_event(&mut p.state, second());
         assert_eq!(p.state.seat.as_ref(), Some(&seat));
         registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 5 });
-        assert!(p.state.seat.is_none() && p.state.keyboard.is_none());
-        assert!(p.state.pointer.is_none());
-        registry_event(&mut p.state, second());
+        assert!(p.state.keyboard.is_none() && p.state.pointer.is_none());
         assert!(p.state.seat.is_some() && p.state.seat.as_ref() != Some(&seat));
+        registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 6 });
+        assert!(p.state.seat.is_none());
         Ok(())
     }
 
