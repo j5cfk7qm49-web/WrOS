@@ -622,6 +622,44 @@ class Sync(unittest.TestCase):
         self.assertEqual((result['uploaded'], result['parked']), (1, []))
         self.assertEqual((self.remote / 'notes/ideas.md').read_text(), 'Mine.\n')
 
+    def test_a_restored_scenes_conflict_is_settled_once_after_two_power_cuts(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        name = 'manuscript/01-Part/01-Scene.md'
+        scene, phone = self.book / name, self.remote / name
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        scene.write_text('older copy')
+        self.service.enable(str(self.book))
+        self.sync()  # the draft is held back, and Drive's version is in History
+        real = module.write_private
+
+        def cut_at(name):
+            def cut(path, data):
+                real(path, data)
+                if path.name == name:
+                    raise KeyboardInterrupt
+            return mock.patch.object(module, 'write_private', cut)
+
+        # Both sides change it. The power goes once it is listed, and again during the repair.
+        for stop in ('restored.json', 'base.json'):
+            with self.subTest(stop=stop):
+                scene.write_text(f'mine until {stop}')
+                phone.write_text(f'phone until {stop}')
+                with cut_at('pending.json'), self.assertRaises(KeyboardInterrupt):
+                    self.sync()
+                with cut_at(stop), self.assertRaises(KeyboardInterrupt):
+                    self.sync()
+                state = next(self.service.state.glob('*/restored.json'))
+                pending = json.loads(state.with_name('pending.json').read_text())
+                (self.book / pending[0]['parked']).unlink()  # the writer keeps the scene
+                result = self.sync()
+                self.assertEqual((result['uploaded'], result['parked']), (1, []))
+                self.assertEqual(phone.read_text(), f'mine until {stop}')
+                # Held back again for the next round.
+                digest = module.digests(scene)[0]
+                state.write_text(json.dumps({name: [digest, digest]}))
+
     def test_a_record_an_older_wros_let_grow_can_shrink_but_not_grow(self):
         self.service.enable(str(self.book))
         self.sync()
