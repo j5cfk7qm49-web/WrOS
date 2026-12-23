@@ -271,6 +271,25 @@ fn first_checkpoint_stopped<S: Replica>(
     folder
 }
 
+#[test]
+fn a_new_library_opens_however_far_a_failed_checkpoints_tidying_got() {
+    // The manifest goes first, then the updates still waiting, then the snapshot.
+    let files = ["CURRENT", "pending", "snapshot"].map(|kind| match kind {
+        "CURRENT" => kind.to_owned(),
+        kind => format!("checkpoint-00000000000000000001.{kind}"),
+    });
+    for done in 1..=files.len() {
+        let folder = first_checkpoint_stopped::<LoroStore>(true, |root| {
+            for file in &files[..done] {
+                fs::remove_file(root.join(file)).unwrap();
+            }
+        });
+        let disk = DurableStore::open(folder.path(), 2).unwrap();
+        assert!(disk.has_pending().unwrap(), "{done}");
+        assert_eq!(disk.project().unwrap().body(page(1)), Some("".into()));
+    }
+}
+
 fn a_stopped_first_checkpoint_replays<S: Replica>() {
     let unpublished = |root: &std::path::Path| {
         fs::rename(root.join("CURRENT"), root.join("CURRENT.new")).unwrap();

@@ -93,7 +93,8 @@ answer, write `front ::` and put each answer line in a child note.
   search, `↑` and `↓` to scroll, `R` to refresh, and `Esc` for the menu.
 - If it's been more than 60 days since you last graded a card, Study shows
   today's date and asks if it's right before it saves the grade. Before your
-  first grade, it goes by when you last saved a note. Press `Y` to
+  first grade, it goes by the last note you saved before WrOS last opened
+  Commonplace. Press `Y` to
   save it. Press `N` if the date is wrong, then set it in **Settings › System
   › Date and time**. A card graded on the wrong day can stay hidden for a long
   time.

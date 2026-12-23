@@ -335,15 +335,8 @@ impl<S: Replica> Journal<S> {
         if let Err(error) = publish_checkpoint(&self.root, active, previous, &checkpoint, S::ENGINE)
         {
             self.failed = true;
-            // Give back the space it took, unless it did become the current one. The saves it was
-            // made from are all still there.
-            if read_manifest(&self.root)
-                .is_ok_and(|now| now.is_none_or(|now| now.active.generation != generation))
-            {
-                for kind in ["pending", "snapshot", "new"] {
-                    let _ = fs::remove_file(checkpoint_file(&self.root, generation, kind));
-                }
-            }
+            // Best effort: the next open sets aside whatever is left.
+            let _ = discard_unpublished(&self.root, generation);
             return Err(error);
         }
         self.generation = generation;
@@ -658,6 +651,28 @@ fn publish_checkpoint(
     Ok(())
 }
 
+/// Give back the space a failed checkpoint took, unless it did become the current one. The saves
+/// it was made from are all still there.
+fn discard_unpublished(root: &Path, generation: u64) -> Result<(), StorageError> {
+    if read_manifest(root)?.is_some_and(|now| now.active.generation == generation) {
+        return Ok(());
+    }
+    // The unpublished manifest goes first, and for certain: in a new library, one that names files
+    // which are gone would keep it from opening. Without it, any of them can be missing.
+    let unpublished = root.join("CURRENT.new");
+    if unpublished.is_file() {
+        fs::remove_file(&unpublished)?;
+        sync_directory(root)?;
+    }
+    for kind in ["pending", "snapshot", "new"] {
+        match fs::remove_file(checkpoint_file(root, generation, kind)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn checkpoint_file(root: &Path, generation: u64, kind: &str) -> PathBuf {
     root.join(format!("checkpoint-{generation:020}.{kind}"))
 }
@@ -942,6 +957,43 @@ mod r129_f8_tests {
     use crate::model::{Change, Edit, OpId, Place};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn only_a_checkpoint_that_never_became_current_is_discarded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let mut journal = Journal::<PagedLoroStore>::open(root, 1).unwrap();
+        journal.checkpoint().unwrap();
+        journal.checkpoint().unwrap();
+        drop(journal);
+        let files = || {
+            let mut names: Vec<_> = fs::read_dir(root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("checkpoint-") || name.starts_with("CURRENT"))
+                .collect();
+            names.sort();
+            names
+        };
+        let all = files();
+        discard_unpublished(root, 2).unwrap();
+        assert_eq!(files(), all);
+
+        // The next one stopped with its manifest written and not yet in place.
+        for kind in ["snapshot", "pending", "new"] {
+            fs::write(checkpoint_file(root, 3, kind), "third").unwrap();
+        }
+        fs::copy(root.join(CURRENT), root.join("CURRENT.new")).unwrap();
+        discard_unpublished(root, 3).unwrap();
+        assert_eq!(files(), all);
+
+        // Which one is current can't be told, so nothing goes.
+        fs::write(checkpoint_file(root, 3, "snapshot"), "third").unwrap();
+        fs::write(root.join(CURRENT), "damaged").unwrap();
+        let before = files();
+        assert!(discard_unpublished(root, 3).is_err());
+        assert_eq!(files(), before);
+    }
 
     #[test]
     fn r129_f8_pinned_graph_history_read_does_not_block_on_live_loro_txn_lock() {

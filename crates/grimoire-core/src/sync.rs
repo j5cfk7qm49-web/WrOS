@@ -1004,6 +1004,16 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Whether the drive the tests run on can swap two files.
+    #[cfg(target_os = "linux")]
+    fn can_swap() -> bool {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        exchange(&a, &b).is_ok()
+    }
+
     /// What `scene.md` and its folder hold after another program acts between check and save.
     #[cfg(target_os = "linux")]
     fn raced(
@@ -1037,8 +1047,10 @@ mod tests {
             fs::write(&new, theirs).unwrap();
             fs::rename(new, f).unwrap();
         });
-        // Ours was the scene for an instant, so it is kept beside it.
-        assert_eq!(replaced, (clash, Some(theirs.into()), 2));
+        // Ours was the scene for an instant, so it is kept beside it. On a drive that can't swap
+        // files it never was.
+        let files = if can_swap() { 2 } else { 1 };
+        assert_eq!(replaced, (clash, Some(theirs.into()), files));
         let in_place = raced("race-write", Some("morning\n"), &|f| {
             fs::write(f, theirs).unwrap()
         });
@@ -1074,11 +1086,7 @@ mod tests {
             // Taken away: theirs is what the folder should hold.
             (&[None], "theirs\n", &[]),
         ];
-        let d = scratch("race-back-probe");
-        let (a, b) = (d.join("a"), d.join("b"));
-        fs::write(&a, "a").unwrap();
-        fs::write(&b, "b").unwrap();
-        if exchange(&a, &b).is_err_and(|e| unsupported(&e)) {
+        if !can_swap() {
             return; // nothing is ever put back on such a drive
         }
         for (n, (steps, scene, beside)) in cases.into_iter().enumerate() {
@@ -1133,6 +1141,9 @@ mod tests {
     fn a_program_that_opened_our_version_in_that_instant_loses_nothing() {
         use std::cell::RefCell;
         use std::io::Write;
+        if !can_swap() {
+            return;
+        }
         let d = scratch("race-open");
         let f = d.join("scene.md");
         fs::write(&f, "morning\n").unwrap();
