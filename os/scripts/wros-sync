@@ -578,10 +578,17 @@ class Service:
                 path = entry['path']
                 if path in noted:
                     self.remember(home, base, path, remote[path], root / entry['parked'])
-                    protected.pop(path, None)
             if noted:
+                # As when a draft is let go: the decision first, so an older kept version can't
+                # take the base back if this stops too.
+                held_back = [path for path in noted if path in protected]
+                if held_back:
+                    protected |= {path: [None, remote[path]] for path in held_back}
+                    record('restored.json', protected)
                 record('base.json', base)
-                if restore_id:
+                if held_back:
+                    for path in held_back:
+                        protected.pop(path, None)
                     record('restored.json', protected)
             paused = {p['path'] for p in pending}
             # A restored scene and a newer Drive scene can intentionally differ.

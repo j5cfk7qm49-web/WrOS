@@ -14346,6 +14346,33 @@ fn the_trash_empties_after_asking_and_nothing_starts_in_it() {
     // Esc keeps everything.
     d.key(KeyCode::Esc);
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 2);
+    // A restore from backup puts another file at the same path before the answer.
+    d.key(KeyCode::Char('d'));
+    let item = fs::read_dir(&trash)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .unwrap();
+    let restored = trash.join(".restored");
+    fs::write(&restored, "Restored just now.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(fs::read_to_string(&item).unwrap(), "Restored just now.");
+    assert!(d.app.msg.contains("other items remain"), "{}", d.app.msg);
+    let on = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(on.unwrap());
+    d.key(KeyCode::Char('d'));
+    fs::write(&restored, "Restored again.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert!(item.exists());
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
+    d.app.sel = d
+        .app
+        .visible
+        .iter()
+        .position(|&i| d.app.project.nodes[i].path == trash)
+        .unwrap();
     d.key(KeyCode::Char('d'));
     d.key(KeyCode::Char('y'));
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 0);

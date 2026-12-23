@@ -336,6 +336,8 @@ pub struct App {
     pre_snapshotted: HashSet<PathBuf>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
+    /// What was at each path when the writer was asked about deleting it for good.
+    asked_about: HashMap<PathBuf, Option<[i64; 4]>>,
     /// What was done in the tree — deletes, renames, moves, new things — so
     /// Ctrl-Z outside the editor can take it back, and Ctrl-Y put it again.
     tree_undo: Vec<TreeStep>,
@@ -1229,6 +1231,7 @@ impl App {
             last_attempt: None,
             pre_snapshotted: HashSet::new(),
             undo_stash: HashMap::new(),
+            asked_about: HashMap::new(),
             tree_undo: Vec::new(),
             tree_redo: Vec::new(),
             find_opts: search::Opts::default(),
@@ -5256,6 +5259,7 @@ impl App {
             return;
         };
         let n = &self.project.nodes[idx];
+        self.asked_about = HashMap::from([(n.path.clone(), project::identity(&n.path))]);
         self.overlay = Overlay::Confirm {
             path: n.path.clone(),
             name: n.title.clone(),
@@ -5284,6 +5288,10 @@ impl App {
             self.msg = "the Trash is already empty".into();
             return;
         }
+        self.asked_about = entries
+            .iter()
+            .map(|p| (p.clone(), project::identity(p)))
+            .collect();
         self.overlay = Overlay::Confirm {
             path: trash,
             name: match entries.len() {
@@ -5321,6 +5329,17 @@ impl App {
             return;
         }
         let root = self.project.root.clone();
+        let asked = std::mem::take(&mut self.asked_about);
+        // A restore from backup can put a scene back under the very name it had in the Trash.
+        let same = |p: &Path| {
+            asked
+                .get(p)
+                .is_none_or(|seen| *seen == project::identity(p))
+        };
+        if permanent && trash_entries.is_none() && !same(&path) {
+            self.msg = "it changed while you were being asked · nothing was deleted".into();
+            return;
+        }
         self.close_document_views_under(&path);
         let emptying = trash_entries.is_some();
         let done = if let Some(entries) = trash_entries {
@@ -5331,6 +5350,9 @@ impl App {
                     "the Trash folder changed"
                 );
                 for entry in entries {
+                    if !same(&entry) {
+                        continue;
+                    }
                     if let Err(err) = project::destroy(&entry)
                         && !err
                             .downcast_ref::<std::io::Error>()

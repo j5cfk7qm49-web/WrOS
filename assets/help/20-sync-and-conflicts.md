@@ -21,8 +21,10 @@ To recover the full snapshot, including other files, choose a new folder.
 The restored copy starts with sync off. When you reconnect it to Drive,
 different Drive scenes go into History. Editing a restored scene lets it
 sync again. If Drive sync wasn't on yet when the backup was made, the copy
-doesn't know its Drive folder. It gets a new one, and the scenes in the old
-folder aren't compared. Commonplace always needs a separate folder.
+doesn't know its Drive folder. WrOS gives it a new one and doesn't compare the
+scenes in the old folder. If Drive already has a folder with the project's name
+that no WrOS project is using, WrOS uses that one and compares what's in it, so look
+there before you turn sync on. Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
@@ -53,6 +55,7 @@ list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
 If an older WrOS already made one larger than that, sync carries on as long as it
 doesn't grow. Settling copies and deleting files you don't need makes it smaller.
+Sync can't read a record over 64 MiB, and stops.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
 
 A queued backup that passes its restore check on retry is kept as the latest

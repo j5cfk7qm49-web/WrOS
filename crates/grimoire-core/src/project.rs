@@ -2737,6 +2737,9 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     if let Some(source_parent) = trashed.parent() {
         reject_linked_ancestors(root, source_parent, "trash")?;
     }
+    // From here to the end: a restore from backup can put the same item back meanwhile, and its
+    // record must not go with this one's.
+    let lock = TrashLock::take(&trash_dir(root));
     let mut wanted = trashed_from_checked(root, trashed)?
         .unwrap_or_else(|| root.join("manuscript").join(&original_name));
     let wanted_parent = wanted.parent().context("nowhere to put it back")?;
@@ -2786,7 +2789,6 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         return Ok((target, note));
     }
     // A record left behind is for a name that is gone, and does no harm.
-    let lock = TrashLock::take(&trash_dir(root));
     if lock.may_rewrite()
         && let Ok(text) = fs::read_to_string(&origins)
     {
@@ -2817,6 +2819,34 @@ pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
         Err(e) => return Err(e.into()),
     }
     Ok(true)
+}
+
+/// What tells a file or folder from another one put at the same path later. `None` if it's gone.
+pub fn identity(path: &Path) -> Option<[i64; 4]> {
+    let info = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |n: u64| i64::from_ne_bytes(n.to_ne_bytes());
+        Some([
+            id(info.dev()),
+            id(info.ino()),
+            info.ctime(),
+            info.ctime_nsec(),
+        ])
+    }
+    #[cfg(not(unix))]
+    {
+        let made = info.created().ok()?;
+        let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let part = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        Some([
+            part(info.len()),
+            0,
+            part(since.as_secs()),
+            since.subsec_nanos().into(),
+        ])
+    }
 }
 
 /// Remove something for good. Only ever reached for what is already in the
