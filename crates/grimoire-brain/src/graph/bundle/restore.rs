@@ -867,8 +867,10 @@ fn inspect_history(
                 .values()
                 .filter(|record| record.is_live())
                 .filter(|record| {
-                    [record.edge.from, record.edge.to].iter().any(|id| {
-                        !matches!(items.status(*id), ItemStatus::Live | ItemStatus::Unfiled)
+                    [record.edge.from, record.edge.to].iter().any(|&id| {
+                        // A joined note lives on under the note it was joined to.
+                        let id = items.resolve_alias(id);
+                        !matches!(items.status(id), ItemStatus::Live | ItemStatus::Unfiled)
                     })
                 })
                 .count();

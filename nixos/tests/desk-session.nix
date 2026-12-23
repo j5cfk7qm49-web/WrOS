@@ -206,10 +206,12 @@ pkgs.testers.runNixOSTest {
         scene, recovery = crash_paths("Killed draft")
         probe = dirty_probe(marker, scene, recovery)
         start = time.monotonic()
-        type_draft(marker[:-1])
+        type_draft(marker)
         final = time.monotonic()
-        desk.send_key(marker[-1])
-        time.sleep(0.25)
+        # Keys arrive in order. One more after the marker, and time to handle it, means the
+        # marker itself is in the editor. Autosave waits two seconds after the last key.
+        desk.send_key("x")
+        time.sleep(1)
         desk.succeed(probe + f"kill -{signal} {int(pid)}")
         end = time.monotonic()
         assert end - final < 2 and end - start < 20, "Cannot prove signal preceded autosave"
