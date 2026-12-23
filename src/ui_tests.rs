@@ -3507,6 +3507,41 @@ fn restoring_two_recovered_copies_keeps_the_older_one_in_history() {
 }
 
 #[test]
+fn older_recovered_words_outlive_a_scene_that_goes_while_they_are_offered() {
+    let root = book("recover-scene-gone", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    // The one under the scene's own name, which a save of the scene clears, is the older.
+    let project = Project::load(&root).unwrap();
+    let listed = recovery::pending(&project);
+    let own = listed.iter().find(|item| !item.set_aside).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&own.file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    fs::remove_file(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    let mut words: Vec<_> = grimoire_core::history::versions(&root, &scene)
+        .into_iter()
+        .map(|v| v.text)
+        .collect();
+    words.extend(fs::read_to_string(&scene));
+    if let Ok(project) = Project::load(&root) {
+        words.extend(recovery::pending(&project).into_iter().map(|i| i.text));
+    }
+    let words = words.join("\n");
+    assert!(words.contains("First crash."), "{words}");
+    assert!(words.contains("Second crash."), "{words}");
+}
+
+#[test]
 fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
     let root = book("recover-no-history", true);
     let scene = first_scene(&root);

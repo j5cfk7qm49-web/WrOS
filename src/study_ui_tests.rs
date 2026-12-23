@@ -87,6 +87,49 @@ fn sample_pdf_ref(edition: grimoire_brain::library::EditionKey, quote: &str) -> 
 }
 
 #[test]
+fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
+    use std::time::{Duration, Instant};
+    let mut h = harness("tidy-failed");
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Saved")
+        .unwrap();
+    let app = &mut h.d.app;
+    app.deck.shell.backup.status.configured = true;
+    app.commonplace.fail_checkpoint = true;
+    app.last_edit = None;
+    let ago = |minutes: u64| Instant::now().checked_sub(Duration::from_secs(minutes * 60));
+    app.tick_commonplace_backup(); // sees this version for the first time
+    let rest = |app: &mut crate::app::App| {
+        app.commonplace.backup_observed.as_mut().unwrap().1 = ago(11).unwrap();
+        app.commonplace.backup_attempted = None;
+        app.msg.clear();
+        app.tick_commonplace_backup();
+    };
+
+    // Typing in a note's draft counts, though nothing is saved yet.
+    app.note_input();
+    rest(app);
+    assert!(!app.msg.contains("tidy"), "{}", app.msg);
+    assert!(app.commonplace.backup_attempted.is_some());
+
+    // It fails once everything is quiet. The backup goes ahead all the same.
+    app.deck.shell.backup.job = None;
+    app.commonplace.last_input = ago(2);
+    rest(app);
+    assert!(app.msg.contains("tidy"), "{}", app.msg);
+    assert!(app.commonplace.backup_attempted.is_some());
+
+    // The next try waits an hour.
+    app.deck.shell.backup.job = None;
+    rest(app);
+    assert!(!app.msg.contains("tidy"), "{}", app.msg);
+    app.deck.shell.backup.job = None;
+    app.commonplace.checkpoint_failed = ago(61);
+    rest(app);
+    assert!(app.msg.contains("tidy"), "{}", app.msg);
+}
+
+#[test]
 fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
     let mut h = harness("date-jump");
     store(&mut h.d)

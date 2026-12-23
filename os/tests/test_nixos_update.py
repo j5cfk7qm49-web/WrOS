@@ -1860,6 +1860,33 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertFalse(replaced.exists())
             self.assertTrue(unrelated.exists())
 
+            # An earlier update that isn't installed stays until this one is ready.
+            def waiting():
+                replaced.mkdir()
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+
+            waiting()
+            with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \
+                    self.assertRaises(OSError):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertTrue(replaced.exists())
+            self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['path'], got['path'])
+            self.assertFalse(replaced.exists())
+
+            # Without room for both, it goes before the download rather than blocking every update.
+            waiting()
+            real, room = self.engine.require_free_space, []
+
+            def tight(target, needed):
+                room.append(replaced.exists())
+                if replaced.exists():
+                    self.engine.fail('not enough free disk space')
+                return real(target, needed)
+
+            with mock.patch.object(self.engine, 'require_free_space', tight):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(room, [True, False])
+
     def test_rc36_i186(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

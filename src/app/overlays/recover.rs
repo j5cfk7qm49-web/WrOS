@@ -24,7 +24,10 @@ impl App {
                 // set aside if that fails: saving the scene clears its ordinary copy.
                 let mut held = std::collections::BTreeSet::new();
                 for it in &items {
-                    if seen.insert(it.scene.clone()) || !it.scene.exists() {
+                    // One whose scene isn't in the project is kept in the Trash below. A scene
+                    // whose file went while this was open is still in it, and is saved again.
+                    let known = self.project.nodes.iter().any(|n| n.path == it.scene);
+                    if seen.insert(it.scene.clone()) || !known {
                         continue;
                     }
                     if history::snapshot(&root, &it.scene, &it.text, None).is_ok() {

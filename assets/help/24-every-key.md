@@ -227,7 +227,8 @@ If the hint doesn't
 offer `b`, press `e` and save your draft as usual. If Study kept your
 unchanged blank draft when a no-cards version was replaced, `b` can
 save it. If Study refuses a blank draft, add text or pick a fresh
-version.
+version. When Study asks if today's date is right, press `y` to save the
+grade, or `n` or `Esc` to cancel it and set the date first.
 
 | Key | Does |
 |---|---|
@@ -236,7 +237,7 @@ version.
 | `f` | filter by #tag or saved search title. Enter an empty filter for all cards |
 | `↑` `↓` | scroll long cards |
 | `r` | check for cards that have come due |
-| `Esc` | return to version selection during conflict editing, cancel the filter, or open the menu |
+| `Esc` | return to version selection during conflict editing, cancel the filter or a question about the date, or open the menu |
 
 ## The outline
 

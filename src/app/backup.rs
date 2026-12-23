@@ -225,6 +225,8 @@ pub struct AutoBackup {
 pub const AUTO_PAUSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// How long the manuscript rests before Commonplace may tidy its saved edits.
 const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long after a checkpoint fails before the next try, which reads the library again.
+const CHECKPOINT_RETRY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 pub const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const AUTO_RETRY: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(15 * 60),
@@ -1154,6 +1156,21 @@ impl App {
         }
     }
 
+    /// Someone is at the keyboard, whether or not it changes the manuscript.
+    pub(crate) fn note_input(&mut self) {
+        self.commonplace.last_input = Some(std::time::Instant::now());
+    }
+
+    /// Nothing is being typed anywhere, and no recent try has failed.
+    fn may_checkpoint(&self, now: std::time::Instant) -> bool {
+        let rested = |last: Option<std::time::Instant>, pause| {
+            last.is_none_or(|last| now.duration_since(last) >= pause)
+        };
+        rested(self.last_edit, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.last_input, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.checkpoint_failed, CHECKPOINT_RETRY)
+    }
+
     pub(crate) fn tick_commonplace_backup(&mut self) {
         if let Some(error) = self.commonplace.next_copy_error() {
             self.msg = format!("Could not refresh readable Commonplace copies · {error}");
@@ -1171,20 +1188,24 @@ impl App {
             *observed = (revision.clone(), now);
         }
         let unchanged_for = now.duration_since(observed.1);
-        let quiet = unchanged_for >= AUTO_PAUSE
-            && self
-                .last_edit
-                .is_none_or(|edit| now.duration_since(edit) >= CHECKPOINT_PAUSE);
-        if quiet && self.deck.shell.backup.job.is_none() {
+        if unchanged_for >= AUTO_PAUSE
+            && self.may_checkpoint(now)
+            && self.deck.shell.backup.job.is_none()
+        {
             // Before the backup, so the copy it takes is the tidied one.
             match self
                 .commonplace
                 .idle_checkpoint(grimoire_brain::bounded_store::IDLE_CHECKPOINT_EDITS)
             {
-                Ok(_) => {}
+                Ok(_) => self.commonplace.checkpoint_failed = None,
                 Err(error) => {
                     self.msg = format!("Could not tidy Commonplace's saved edits · {error}");
-                    return;
+                    self.commonplace.checkpoint_failed = Some(now);
+                    // The backup matters more than the tidying, as long as the same library opened
+                    // again.
+                    if self.commonplace.backed_up_version().as_ref() != Some(&revision) {
+                        return;
+                    }
                 }
             }
         }

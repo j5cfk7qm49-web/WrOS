@@ -141,7 +141,7 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
         let on_disk = fs::read_to_string(path).unwrap_or_default();
         return Ok(SaveOutcome::Conflict { on_disk });
     }
-    publish_guarded(path, text, seen, &|| {})
+    publish_guarded(path, text, seen, &|| {}, &|| {})
 }
 
 /// Swap two files in one step, so that neither is ever missing or lost.
@@ -184,13 +184,15 @@ fn unsupported(e: &io::Error) -> bool {
 /// text takes long enough for Drive sync or another program to save there too, so the check is
 /// made again on whatever the new text replaced. If that was something unseen, it is put
 /// straight back and reported as the conflict it is. `staged` runs once the text is on disk and
-/// before it takes its place; tests use it to be the other program.
+/// before it takes its place, and `swapped` before a replaced version goes back; tests use them
+/// to be the other program.
 #[cfg(target_os = "linux")]
 fn publish_guarded(
     path: &Path,
     text: &str,
     seen: Option<Fingerprint>,
     staged: &dyn Fn(),
+    swapped: &dyn Fn(),
 ) -> Result<SaveOutcome> {
     let replace = |tmp: &Path| -> Result<SaveOutcome> {
         fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
@@ -253,21 +255,53 @@ fn publish_guarded(
         crate::atomic::sync_parent(path);
         return Ok(SaveOutcome::Written);
     }
-    // Someone else's version came out. Put it back where they saved it.
-    if exchange(&tmp, path).is_err() {
-        // Both are still on disk. Give theirs a name the writer can find.
-        preserve_exchanged_inode(&tmp, path);
-        crate::atomic::sync_parent(path);
-        return Ok(SaveOutcome::Written);
-    }
-    // `tmp` is ours again, unless yet another save landed in between.
-    if matches!(probe(&tmp), Probe::Bytes(b) if b == text.as_bytes()) {
-        let _ = fs::remove_file(&tmp);
-    } else {
-        preserve_exchanged_inode(&tmp, path);
-    }
+    // Someone else's version came out, so nothing here may be reported as saved.
+    let settled = put_back(&tmp, path, text.as_bytes(), swapped);
     crate::atomic::sync_parent(path);
+    settled?;
     conflict()
+}
+
+/// `tmp` holds a version that `ours` replaced at `path` before anyone had seen it. Put it back. A
+/// program that saves on top meanwhile has seen what it replaced, so its version is the newest
+/// and stays the scene. Whatever ends up in `tmp` other than `ours` gets a name beside the scene.
+/// `swapped` runs before each swap; tests use it to be the other program.
+#[cfg(target_os = "linux")]
+fn put_back(tmp: &Path, path: &Path, ours: &[u8], swapped: &dyn Fn()) -> Result<()> {
+    let holds = |file: &Path| match probe(file) {
+        Probe::Bytes(b) => Some(b),
+        _ => None,
+    };
+    let mut placed = Some(ours.to_vec());
+    // Each round but the first is another save landing within an instant of the last.
+    for _ in 0..8 {
+        swapped();
+        let putting = holds(tmp);
+        if exchange(tmp, path).is_err() {
+            // The scene was taken away, so its name is free. Otherwise keep this one beside it.
+            if publish_no_clobber(tmp, path).is_ok() {
+                return Ok(());
+            }
+            break;
+        }
+        let out = holds(tmp);
+        if out.is_some() && out == placed {
+            break;
+        }
+        placed = putting;
+    }
+    if holds(tmp).is_some_and(|b| b == ours) {
+        // The caller still has these words.
+        let _ = fs::remove_file(tmp);
+        return Ok(());
+    }
+    let kept = preserve_exchanged_inode(tmp, path);
+    anyhow::ensure!(
+        kept != tmp,
+        "another version of this scene couldn't be given a name · it's in {}",
+        kept.display()
+    );
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -276,6 +310,7 @@ fn publish_guarded(
     text: &str,
     _seen: Option<Fingerprint>,
     _staged: &dyn Fn(),
+    _swapped: &dyn Fn(),
 ) -> Result<SaveOutcome> {
     write_atomic(path, text)?;
     Ok(SaveOutcome::Written)
@@ -986,7 +1021,7 @@ mod tests {
             fs::write(&f, before).unwrap();
         }
         let seen = Fingerprint::read(&f);
-        let out = publish_guarded(&f, "evening version\n", seen, &|| other(&f)).unwrap();
+        let out = publish_guarded(&f, "evening version\n", seen, &|| other(&f), &|| {}).unwrap();
         let files = fs::read_dir(&d).unwrap().count();
         let left = fs::read_to_string(&f).ok();
         fs::remove_dir_all(&d).unwrap();
@@ -1014,6 +1049,75 @@ mod tests {
         // A new scene, where nothing was expected.
         let created = raced("race-new", None, &|f| fs::write(f, theirs).unwrap());
         assert_eq!(created, replaced);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn saves_that_land_while_another_goes_back_are_all_kept() {
+        use std::cell::Cell;
+        // (what happens at each swap, the scene afterwards, the copies beside it)
+        type Case = (
+            &'static [Option<&'static str>],
+            &'static str,
+            &'static [&'static str],
+        );
+        let cases: [Case; 4] = [
+            (&[], "theirs\n", &[]),
+            // One more save on top of ours: it stays the scene, and theirs is kept beside it.
+            (&[Some("newer\n")], "newer\n", &["theirs\n"]),
+            (
+                &[Some("newer\n"), Some("newest\n")],
+                "newest\n",
+                &["newer\n"],
+            ),
+            // Taken away: theirs is what the folder should hold.
+            (&[None], "theirs\n", &[]),
+        ];
+        for (n, (steps, scene, beside)) in cases.into_iter().enumerate() {
+            let d = scratch(&format!("race-back-{n}"));
+            let f = d.join("scene.md");
+            fs::write(&f, "morning\n").unwrap();
+            let seen = Fingerprint::read(&f);
+            let at = Cell::new(0);
+            let out = publish_guarded(
+                &f,
+                "evening version\n",
+                seen,
+                &|| fs::write(&f, "theirs\n").unwrap(),
+                &|| match steps.get(at.replace(at.get() + 1)) {
+                    Some(Some(text)) => {
+                        let new = f.with_extension("new");
+                        fs::write(&new, text).unwrap();
+                        fs::rename(new, &f).unwrap();
+                    }
+                    Some(None) => fs::remove_file(&f).unwrap(),
+                    None => {}
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                out,
+                SaveOutcome::Conflict {
+                    on_disk: scene.into()
+                },
+                "case {n}"
+            );
+            let copies: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| *p != f)
+                .collect();
+            assert!(
+                copies.iter().all(|p| !crate::atomic::is_temp(p)),
+                "case {n}"
+            );
+            let texts: Vec<_> = copies
+                .iter()
+                .map(|p| fs::read_to_string(p).unwrap())
+                .collect();
+            assert_eq!(texts, beside, "case {n}");
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]

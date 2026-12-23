@@ -86,8 +86,12 @@ pub struct CommonplaceDesk {
     active_side: bool,
     pub(crate) side_visible: bool,
     pub(crate) side_area: Rect,
-    pub(super) backup_observed: Option<(String, std::time::Instant)>,
-    pub(super) backup_attempted: Option<std::time::Instant>,
+    pub(crate) backup_observed: Option<(String, std::time::Instant)>,
+    pub(crate) backup_attempted: Option<std::time::Instant>,
+    pub(crate) checkpoint_failed: Option<std::time::Instant>,
+    pub(crate) last_input: Option<std::time::Instant>,
+    #[cfg(test)]
+    pub(crate) fail_checkpoint: bool,
     paths: Option<(PathBuf, PathBuf)>,
     note_hits: Vec<(Rect, usize)>,
     /// A message from the last Outline action for the status line.
@@ -313,6 +317,10 @@ impl CommonplaceDesk {
     /// Gather the edits saved one file at a time into a checkpoint, once `edits` of them wait.
     /// A failure leaves every saved file in place and opens the library again from them.
     pub(super) fn idle_checkpoint(&mut self, edits: usize) -> anyhow::Result<bool> {
+        #[cfg(test)]
+        if self.fail_checkpoint {
+            anyhow::bail!("no room");
+        }
         let Some(store) = self
             .store
             .as_mut()

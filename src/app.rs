@@ -2498,6 +2498,7 @@ impl App {
 
     /// Text pasted into the terminal arrives in one piece.
     pub fn paste(&mut self, text: &str) {
+        self.note_input();
         if matches!(self.overlay, Overlay::PaperDetails { .. }) {
             self.paste_paper_details(text);
             return;

@@ -22,7 +22,7 @@
 
 - Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
 
-- WrOS deletes an update's download once the new version has started properly, and clears older ones when it downloads the next. Going back doesn't use them.
+- WrOS deletes an update's download once the new version has started properly, and clears older ones once the next has finished downloading. If there isn't room for both, the older one goes first. Going back doesn't use them.
 
 - Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps years of notes inside what an encrypted backup can hold.
 

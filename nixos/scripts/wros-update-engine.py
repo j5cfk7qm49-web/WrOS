@@ -2670,16 +2670,20 @@ def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSIO
     if lock is None:
         return  # a download is running; the next update clears them
     try:
-        for entry in finished_downloads(cache):
-            try:
-                manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
-                newer = compare_versions(manifest['version'], 'gt', installed)
-            except (OSError, ValueError, KeyError, TypeError):
-                newer = False  # nothing can be installed from it
-            if not newer:
-                shutil.rmtree(entry)
+        remove_installed_downloads(cache, installed)
     finally:
         os.close(lock)
+
+
+def remove_installed_downloads(cache, installed):
+    for entry in finished_downloads(cache):
+        try:
+            manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
+            newer = compare_versions(manifest['version'], 'gt', installed)
+        except (OSError, ValueError, KeyError, TypeError):
+            newer = False  # nothing can be installed from it
+        if not newer:
+            shutil.rmtree(entry)
 
 
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
@@ -2711,11 +2715,16 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
                 shutil.rmtree(old)
-        # This release replaces every earlier download. Staging copies what it needs, so an
-        # update already waiting for its restart does not read from here.
-        for old in finished_downloads(cache):
-            if old != target:
-                shutil.rmtree(old)
+        if installed is not None:
+            remove_installed_downloads(cache, installed)
+
+        def remove_replaced():
+            # Staging copies what it needs, so an update already waiting for its restart does not
+            # read from here.
+            for old in finished_downloads(cache):
+                if old != target:
+                    shutil.rmtree(old)
+
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
         if prefix:
@@ -2754,7 +2763,13 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 done += _saved_download_size(part, size, sha256, allow_short=True)
                 to_download.append(item)
 
-        require_free_space(cache, total - done)
+        # An earlier download can still be installed without a network, so it stays until this one
+        # is ready, unless there isn't room for both. Then it goes, or no update could ever arrive.
+        try:
+            require_free_space(cache, total - done)
+        except ValueError:
+            remove_replaced()
+            require_free_space(cache, total - done)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
@@ -2771,6 +2786,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         if target.exists():
             shutil.rmtree(target)
         os.replace(partial, target)
+        remove_replaced()
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:

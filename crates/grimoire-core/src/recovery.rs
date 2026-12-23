@@ -97,8 +97,13 @@ fn is_safe_recovery_file(root: &Path, file: &Path) -> bool {
 
 /// Remove a recovery copy only if every directory below `root` is a real
 /// directory and the leaf is a regular file (never following a link or
-/// replaced directory).
-fn try_remove_safe_recovery_file(root: &Path, file: &Path) -> io::Result<()> {
+/// replaced directory). With `expected`, only while it holds exactly those words: other words stay
+/// to be offered themselves, and a copy that can't be checked is an error.
+fn try_remove_safe_recovery_file(
+    root: &Path,
+    file: &Path,
+    expected: Option<&str>,
+) -> io::Result<()> {
     let base = dir(root);
     let rel_under_base = file
         .strip_prefix(&base)
@@ -115,11 +120,17 @@ fn try_remove_safe_recovery_file(root: &Path, file: &Path) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        remove_safe_unix(root, file)
+        remove_safe_unix(root, file, expected)
     }
     #[cfg(not(unix))]
     {
         if is_safe_recovery_file(root, file) {
+            if expected.is_some_and(|text| fs::read_to_string(file).is_ok_and(|t| t != text)) {
+                return Ok(());
+            }
+            if expected.is_some() {
+                fs::read_to_string(file)?;
+            }
             fs::remove_file(file)
         } else {
             Err(io::Error::new(
@@ -131,11 +142,11 @@ fn try_remove_safe_recovery_file(root: &Path, file: &Path) -> io::Result<()> {
 }
 
 fn remove_safe_recovery_file(root: &Path, file: &Path) {
-    let _ = try_remove_safe_recovery_file(root, file);
+    let _ = try_remove_safe_recovery_file(root, file, None);
 }
 
 #[cfg(unix)]
-fn remove_safe_unix(root: &Path, file: &Path) -> io::Result<()> {
+fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::{FromRawFd, OwnedFd};
@@ -209,11 +220,53 @@ fn remove_safe_unix(root: &Path, file: &Path) -> io::Result<()> {
                 "not a regular file",
             ));
         }
-        if libc::unlinkat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), 0) != 0 {
+        let Some(expected) = expected else {
+            return match libc::unlinkat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), 0) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            };
+        };
+        // Another window can keep new words under this name at any moment. Take the file out from
+        // under it first, so the words checked are the ones removed. A crash here leaves a copy
+        // that is still offered.
+        let taken_c = CString::new(format!(
+            "settling-{}-{}.md",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        let (dir, leaf, taken) = (dir_fd.as_raw_fd(), leaf_c.as_ptr(), taken_c.as_ptr());
+        if libc::renameat(dir, leaf, dir, taken) != 0 {
             return Err(io::Error::last_os_error());
         }
+        let held = (|| {
+            use std::io::Read;
+            let fd = libc::openat(
+                dir,
+                taken,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            );
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut text = String::new();
+            fs::File::from(OwnedFd::from_raw_fd(fd)).read_to_string(&mut text)?;
+            Ok(text)
+        })();
+        if held.as_ref().is_ok_and(|text| text == expected) {
+            return match libc::unlinkat(dir, taken, 0) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            };
+        }
+        // Back under its own name, unless newer words have that by now. Then both are offered.
+        if libc::linkat(dir, taken, dir, leaf, 0) == 0 {
+            libc::unlinkat(dir, taken, 0);
+        }
+        held.map(|_| ())
     }
-    Ok(())
 }
 
 fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<SystemTime>)> {
@@ -355,11 +408,9 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
 
 /// These words are safe somewhere else now, so the recovery copy can go.
 /// A copy kept since then under the same name holds other words, and stays to be offered itself.
+/// One that can't be read any more can't be checked, so it stays and this fails.
 pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
-    if read_safe_recovery_file(root, &item.file).is_some_and(|(text, _)| text != item.text) {
-        return Ok(());
-    }
-    match try_remove_safe_recovery_file(root, &item.file) {
+    match try_remove_safe_recovery_file(root, &item.file, Some(&item.text)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -416,7 +467,7 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             continue;
         };
         if text == node.file_text() {
-            remove_safe_recovery_file(&p.root, &file);
+            let _ = try_remove_safe_recovery_file(&p.root, &file, Some(&text));
             continue;
         }
         let (_, body) = project::split_frontmatter(&text);
@@ -504,7 +555,7 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
     project::note_trash_origin(root, &target, &item.scene);
-    try_remove_safe_recovery_file(root, &item.file).with_context(|| {
+    try_remove_safe_recovery_file(root, &item.file, Some(&item.text)).with_context(|| {
         format!(
             "kept in Trash at {}, but couldn't remove the recovery copy {}",
             target.display(),
@@ -612,6 +663,22 @@ mod tests {
         let mut texts: Vec<_> = pending(&p).into_iter().map(|i| i.text).collect();
         texts.sort_unstable();
         assert_eq!(texts, ["Kept since.", "Listed."]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_that_can_no_longer_be_read_is_never_cleared() {
+        let d = book("later-unreadable");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        keep(&d, &scene, "Listed.").unwrap();
+        let listed = pending(&Project::load(&d).unwrap());
+        let damaged = b"words \xff and more";
+        fs::write(&listed[0].file, damaged).unwrap();
+        assert!(settle(&d, &listed[0]).is_err());
+        assert!(decide_later(&d, &listed[0]).is_err());
+        assert_eq!(fs::read(&listed[0].file).unwrap(), damaged);
+        let folder = listed[0].file.parent().unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&d);
     }
 
