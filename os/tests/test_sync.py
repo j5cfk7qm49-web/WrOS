@@ -581,6 +581,27 @@ class Sync(unittest.TestCase):
         self.assertEqual((self.remote / 'notes/a-gone.md').read_text(), 'Both sides delete this.')
         self.assertTrue(gone.exists())
 
+        # The same when settling the next file is what fails.
+        gone.unlink()
+        (self.remote / 'notes/a-gone.md').unlink()
+        for name in ('b-same.md', 'c-same.md'):
+            for side in (self.book, self.remote):
+                (side / 'notes' / name).write_text('Added to both.')
+        real = module.write_private
+
+        def full(path, data):
+            if path.name == 'c-same.md':
+                raise OSError(28, 'No space left')
+            real(path, data)
+
+        with mock.patch.object(module, 'write_private', full), self.assertRaises(OSError):
+            self.sync()
+        noted = json.loads(next(self.service.state.glob('*/base.json')).read_text())
+        self.assertNotIn('notes/a-gone.md', noted)
+        self.assertIn('notes/b-same.md', noted)
+        gone.write_text('Both sides delete this.')
+        self.assertEqual((self.sync()['deleted'], gone.exists()), (0, True))
+
     def test_a_conflict_listed_just_before_a_power_cut_is_settled_once(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -614,9 +635,11 @@ class Sync(unittest.TestCase):
             (self.book / 'notes/new.md').write_text('One more.')
             with self.assertRaisesRegex(ValueError, 'would exceed'):
                 self.sync()
-            (self.book / 'notes/new.md').unlink()
-            (self.book / 'notes/ideas.md').unlink()
-            self.assertEqual(self.sync()['deleted'], 1)
+            # There is room again once a file is gone from both sides.
+            (self.book / 'notes/new.md').rename(self.book / 'notes/a.md')
+            for side in (self.book, self.remote):
+                (side / 'notes/ideas.md').unlink()
+            self.assertEqual(self.sync()['uploaded'], 1)
         self.assertLess(state.stat().st_size, size)
 
     def test_a_full_conflict_list_stops_before_parking_anything(self):
