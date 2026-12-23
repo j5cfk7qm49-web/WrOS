@@ -1478,6 +1478,24 @@ class Sync(unittest.TestCase):
                 self.assertFalse(hidden.exists())
                 self.assertIn(text, [p.read_text() for p in note.parent.glob('*.md')])
 
+    def test_a_hidden_file_a_program_has_open_is_not_removed_under_it(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        hidden = note.with_name(module.ASIDE + 'd' * 16 + '-ideas.md')
+        hidden.write_bytes(note.read_bytes())
+        with hidden.open('ab') as program:
+            self.sync()
+            self.assertTrue(hidden.exists())
+            program.write(b'Written later.')
+        self.sync()
+        self.assertFalse(hidden.exists())
+        self.assertTrue(any('Written later.' in p.read_text() for p in note.parent.glob('*.md')))
+        # One nobody has open any more, and that is kept elsewhere, goes.
+        hidden.write_bytes(note.read_bytes())
+        self.sync()
+        self.assertFalse(hidden.exists())
+
     def test_hidden_words_come_back_if_drive_changed_during_the_scan(self):
         self.service.enable(str(self.book))
         self.sync()

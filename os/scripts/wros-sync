@@ -198,6 +198,18 @@ def held(path):
     return info.st_dev, info.st_ino, md5
 
 
+def in_use(path):
+    """Does another program of this writer's have this very file open? It could still write to it."""
+    info = os.stat(path, follow_symlinks=False)
+    for process in Path('/proc').glob('[0-9]*'):
+        with suppress(OSError):  # it has ended, or isn't this writer's
+            for descriptor in (process / 'fd').iterdir():
+                with suppress(OSError):
+                    if os.path.samestat(os.stat(descriptor), info):
+                        return True
+    return False
+
+
 def is_parked(name):
     return ' (from ' in Path(name).stem
 
@@ -1013,7 +1025,8 @@ class Service:
         or on Drive is kept there. What it held when they last agreed is the version that run was
         replacing, but only if the replacement is in place. Both sides are looked at again, as they
         can have been saved since they were listed. Another
-        file that once held the same words proves nothing: they may be gone from it. Anything else
+        file that once held the same words proves nothing: they may be gone from it. One that a
+        program still has open waits, as more words can come. Anything else
         is a save. It gets its own name back if that is free and was synced. True if any came back."""
         rescued = False
         settled = {}
@@ -1053,6 +1066,8 @@ class Service:
                     else:
                         self.keep_beside(temp, original)
                     rescued = True
+                elif in_use(temp):
+                    continue
                 temp.unlink(missing_ok=True)
         return rescued
 

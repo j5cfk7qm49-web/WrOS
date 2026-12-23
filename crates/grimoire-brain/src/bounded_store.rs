@@ -254,8 +254,8 @@ impl PagedBrain {
         self.saved_before
     }
 
-    pub fn keep_saved_before(&mut self, first: std::time::SystemTime) {
-        self.saved_before = Some(first);
+    pub fn keep_saved_before(&mut self, first: Option<std::time::SystemTime>) {
+        self.saved_before = first;
     }
 
     pub fn project(&self) -> Result<Snapshot> {

@@ -458,7 +458,18 @@ mod tests {
             here.set_linked_note(node, "Something else", BTreeSet::new(), false)
                 .is_err()
         );
-        // Works can still be linked, however many at once.
+        // Works can still be linked, however many at once. Both versions of the text stay.
+        let versions = |brain: &mut PagedBrain| {
+            let conflicts = brain.study_conflicts().unwrap();
+            let texts: Vec<_> = conflicts
+                .iter()
+                .flat_map(|conflict| conflict.text_alternatives.iter().flatten())
+                .map(|version| version.value.clone())
+                .collect();
+            texts
+        };
+        let both = versions(&mut here);
+        assert_eq!(both.len(), 2);
         let works = [(); 2].map(|()| here.create_note(Place::default()).unwrap());
         assert!(
             here.set_linked_note(node, &shown, BTreeSet::from(works), false)
@@ -468,6 +479,7 @@ mod tests {
             assert_eq!(here.backlink_count(work).unwrap(), 1);
         }
         assert_eq!(here.note(node).unwrap().unwrap(), shown);
+        assert_eq!(versions(&mut here), both);
     }
 
     #[test]

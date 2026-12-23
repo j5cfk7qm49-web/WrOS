@@ -2664,18 +2664,23 @@ fn read_origins(trash: &Path) -> Origins {
 fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
     let listing = fs::read_dir(trash);
     let mut complete = !matches!(&listing, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
-    let mut waiting: Vec<_> = listing
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(".origins-"))
-                && e.file_type().is_ok_and(|t| t.is_file())
-        })
-        .map(|e| e.path())
-        .collect();
+    let mut waiting = Vec::new();
+    for entry in listing.into_iter().flatten() {
+        // One that can't be looked at could have been a waiting line.
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|n| n.starts_with(".origins-")) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => waiting.push(entry.path()),
+            Ok(_) => {}
+            Err(_) => complete = false,
+        }
+    }
     waiting.sort();
     let mut text = String::new();
     let mut add = |lines: &str| {

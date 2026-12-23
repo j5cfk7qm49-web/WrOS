@@ -136,7 +136,10 @@ fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
     from.take(MAX_DRAFT_BYTES + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
-    within_limit(&mut 0, bytes.len())?;
+    ensure!(
+        bytes.len() as u64 <= MAX_DRAFT_BYTES,
+        "this draft's file is larger than 64 MB inside, too much to bring in as one project"
+    );
     Ok(bytes)
 }
 

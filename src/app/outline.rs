@@ -91,7 +91,7 @@ pub struct CommonplaceDesk {
     pub(crate) checkpoint_failed: Option<std::time::Instant>,
     pub(crate) last_input: Option<std::time::Instant>,
     /// The library, and when a note was last saved in it before this session.
-    first_saved: Option<(PathBuf, std::time::SystemTime)>,
+    first_saved: Option<(PathBuf, Option<std::time::SystemTime>)>,
     #[cfg(test)]
     pub(crate) fail_checkpoint: bool,
     paths: Option<(PathBuf, PathBuf)>,
@@ -479,7 +479,7 @@ impl CommonplaceDesk {
             let mut store = PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?;
             match &self.first_saved {
                 Some((library, first)) if *library == path => store.keep_saved_before(*first),
-                _ => self.first_saved = store.saved_before().map(|first| (path, first)),
+                _ => self.first_saved = Some((path, store.saved_before())),
             }
             self.store = Some(store);
         }

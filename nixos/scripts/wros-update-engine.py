@@ -2786,10 +2786,19 @@ def remove_download(entry):
         print(f'Could not remove an old update download: {error}', file=sys.stderr)
 
 
-def remove_installed_downloads(cache, installed, keep=None):
-    """Remove the finished downloads that are no newer than this version, other than `keep`."""
+def download_version(entry):
+    try:
+        return json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))['version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove_installed_downloads(cache, installed, keep=None, proving=None):
+    """Remove the finished downloads that are no newer than this version, other than `keep` and the
+    one of the version that is still `proving` itself."""
     for entry in finished_downloads(cache):
-        if entry != keep and not newer_download(entry, installed):
+        if (entry != keep and not newer_download(entry, installed)
+                and not (proving and download_version(entry) == proving)):
             remove_download(entry)
 
 
@@ -2848,7 +2857,8 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 remove_download(old)
         # Until the installed version has proved itself, its own download stays: after going back, it
         # can be tried again without a network.
-        if installed is not None and not os.path.lexists(Store(state_dir).probation_path):
+        proving = installed if os.path.lexists(Store(state_dir).probation_path) else None
+        if installed is not None and not proving:
             remove_installed_downloads(cache, installed)
 
         prefix = firmware_prefix(closure)
@@ -2908,7 +2918,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         os.replace(partial, target)
         # Staging copies what it needs, so an update already waiting for its restart does not read
         # from here.
-        remove_installed_downloads(cache, closure['version'], keep=target)
+        remove_installed_downloads(cache, closure['version'], keep=target, proving=proving)
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:
