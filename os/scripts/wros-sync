@@ -179,6 +179,15 @@ def digests(path):
     return md5.hexdigest(), sha.hexdigest()
 
 
+def held(path):
+    """Which file is at a path, and its checksum. Another program can save the very same words as a
+    file of its own, and that is still the newer save."""
+    with open(path, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        md5 = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
+    return info.st_dev, info.st_ino, md5
+
+
 def is_parked(name):
     return ' (from ' in Path(name).stem
 
@@ -840,7 +849,7 @@ class Service:
         # cut short, and the next sync would take that for the writer's edit.
         with temp.open('rb') as stream:
             os.fsync(stream.fileno())
-        fresh = digests(temp)[0]  # taken now: after the swap either name may hold a newer save
+        fresh = held(temp)  # taken now: after the swap either name may hold a newer save
         with swap_turn(local.parent):
             try:
                 if expected is None:
@@ -869,13 +878,13 @@ class Service:
             return False
 
     def put_back(self, temp, local, fresh):
-        """Return a newer save that came out of `local`, where Drive's file, whose checksum is
-        `fresh`, now is. The editor can save again meanwhile. Its newest save stays the scene, and
+        """Return a newer save that came out of `local`, where Drive's file, which was `fresh`,
+        now is. The editor can save again meanwhile. Its newest save stays the scene, and
         what is left in `temp` is kept beside it. That goes for Drive's file too: it was the scene
         for an instant, and a program that opened it then may still write to it."""
         def holds():
             try:
-                return digests(temp)[0]
+                return held(temp)
             except OSError:
                 return None
 
@@ -895,7 +904,8 @@ class Service:
                 settled = True
                 break
             placed = putting
-        kept = self.keep_beside(temp, local, 'Drive' if holds() == fresh else 'WrOS')
+        left = holds()
+        kept = self.keep_beside(temp, local, 'Drive' if left and left[2] == fresh[2] else 'WrOS')
         if not settled:
             self.busy.append(kept.name)
 

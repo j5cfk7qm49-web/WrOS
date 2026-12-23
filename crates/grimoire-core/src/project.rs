@@ -2471,7 +2471,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf> {
 
 /// The book `dir` is in: the nearest folder above it (or it) with a
 /// settings file or a manuscript folder.
-fn book_root(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn book_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|a| {
             project_files::path(a, FileKind::Settings).is_file() || a.join("manuscript").is_dir()
@@ -2662,7 +2662,7 @@ fn read_origins(trash: &Path) -> Origins {
 /// is read; tests use it to be the other program.
 fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
     let listing = fs::read_dir(trash);
-    let complete = !matches!(&listing, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
+    let mut complete = !matches!(&listing, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
     let mut waiting: Vec<_> = listing
         .into_iter()
         .flatten()
@@ -2700,6 +2700,7 @@ fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
         }
         Err(e) => {
             gone |= e.kind() == std::io::ErrorKind::NotFound;
+            complete = false; // what it says isn't known
             false
         }
     });
@@ -3808,7 +3809,16 @@ fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
             anyhow::bail!("two items would move to {}", to.display());
         }
     }
-    let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
+    let note_move = crate::recovery::while_moving(renames, || {
+        let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
+        rename_files(renames)?;
+        Ok(note_move)
+    })?;
+    crate::review_notes::MoveGuard::finish(note_move)
+}
+
+/// The two passes of [`rename_all`].
+fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
@@ -3854,7 +3864,7 @@ fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
             return Err(e);
         }
     }
-    crate::review_notes::MoveGuard::finish(note_move)
+    Ok(())
 }
 
 /// Bring back anything a move left under its temporary name — a crash or a

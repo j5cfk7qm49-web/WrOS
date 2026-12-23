@@ -3566,6 +3566,21 @@ fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
     assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
 }
 
+#[test]
+fn restoring_words_keeps_those_another_window_kept_since() {
+    let root = book("recover-unlisted", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Listed.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    recovery::keep(&root, &scene, "From another window.\n").unwrap();
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Listed."));
+    let left = recovery::pending(&Project::load(&root).unwrap());
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["From another window."]);
+    assert!(left[0].set_aside);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_save_that_was_cut_off_is_mentioned_when_the_project_opens_where_it_was_left() {

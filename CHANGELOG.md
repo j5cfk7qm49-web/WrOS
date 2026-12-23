@@ -12,7 +12,7 @@
 
 - Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
 
-- If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you.
+- If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you. If it can't be moved there yet, it stays where it is and WrOS tries again the next time.
 
 - If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
 

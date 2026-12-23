@@ -1090,6 +1090,15 @@ impl App {
                 Ok(notice) => notice.unwrap_or_default(),
                 Err(error) => format!("read · {error}"),
             };
+        } else if key.code == KeyCode::Esc {
+            // The library can't be opened, but what is open over the list can be left.
+            let read = &mut self.commonplace.read;
+            if read.prompt.is_some() {
+                read.close_catalogue();
+            } else if read.import.take().is_none() {
+                read.open = None;
+                read.editions.clear();
+            }
         }
     }
 }

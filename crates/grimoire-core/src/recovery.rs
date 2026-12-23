@@ -446,6 +446,27 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     anyhow::bail!("too many copies set aside for {}", item.title)
 }
 
+/// Another window can have kept words for `scene` since `listed` was read, and saving the scene
+/// clears them. Set them aside, to be offered the next time. An error means they can't be, so the
+/// scene must not be saved over them.
+pub fn keep_unlisted(root: &Path, scene: &Path, listed: &[Pending]) -> Result<()> {
+    let Some(file) = file_for(root, scene) else {
+        return Ok(());
+    };
+    let Some((text, when)) = read_safe_recovery_file(root, &file) else {
+        anyhow::ensure!(
+            matches!(file.symlink_metadata(), Err(e) if absent(&e)),
+            "words kept for {} can't be read",
+            scene.display()
+        );
+        return Ok(());
+    };
+    if listed.iter().any(|i| i.scene == scene && i.text == text) {
+        return Ok(());
+    }
+    decide_later(root, &orphan(scene.to_path_buf(), file, text, when))
+}
+
 /// Each time something was set aside, as a folder that mirrors the project.
 /// An error when it can't be told: what isn't listed may still be there.
 fn set_aside_folders(root: &Path) -> Result<Vec<PathBuf>> {
@@ -551,27 +572,15 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         .collect();
     // A scene before the folder it is in, or it would leave with the folder.
     moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
-    let carry = |old: &Path, new: &Path| -> bool {
-        let (Some(from), Some(to)) = (old.parent(), new.parent()) else {
-            return false;
-        };
-        if old.symlink_metadata().is_err()
-            || !matches!(verify_real_dir_chain(root, from, false), Ok(true))
-            || !matches!(verify_real_dir_chain(root, to, true), Ok(true))
-        {
-            return false;
-        }
-        let moved = move_copy(root, old, new).is_ok() || new.symlink_metadata().is_ok();
-        tidy_set_aside(root, if moved { from } else { to });
-        moved
-    };
     let mut staged = Vec::new();
     let folders = set_aside_folders(root).unwrap_or_default();
     for folder in &folders {
         for (from, to) in &moves {
-            let own = fresh_set_aside(root);
-            if carry(&folder.join(from), &own.join(from)) {
-                staged.push((own, from, to));
+            for waiting in [folder.join(from), folder.join(under_way(from))] {
+                let own = fresh_set_aside(root);
+                if carry(root, &waiting, &own.join(from)) {
+                    staged.push((own, from, to));
+                }
             }
         }
     }
@@ -582,8 +591,109 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
         }
     }
     for (own, from, to) in staged {
-        carry(&own.join(from), &own.join(to));
+        carry(root, &own.join(from), &own.join(to));
     }
+}
+
+/// Move a copy, or a folder of them, between two set-aside folders. False if it is still where it
+/// was, or was never there.
+fn carry(root: &Path, old: &Path, new: &Path) -> bool {
+    let (Some(from), Some(to)) = (old.parent(), new.parent()) else {
+        return false;
+    };
+    if old.symlink_metadata().is_err()
+        || !matches!(verify_real_dir_chain(root, from, false), Ok(true))
+        || !matches!(verify_real_dir_chain(root, to, true), Ok(true))
+    {
+        return false;
+    }
+    let moved = move_copy(root, old, new).is_ok() || new.symlink_metadata().is_ok();
+    tidy_set_aside(root, if moved { from } else { to });
+    moved
+}
+
+/// Where the copies for `rel` wait while it moves and something else takes its path. It names no
+/// scene, so if this stops before [`follow_all`] they are offered as words whose scene is gone. It
+/// is this run's own, so a later move can't take them for its own either.
+fn under_way(rel: &Path) -> PathBuf {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let run = RUN.get_or_init(|| {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        format!("moving-{}-{}", std::process::id(), now.as_nanos())
+    });
+    Path::new(NO_SCENE).join(run).join(rel)
+}
+
+/// Move scenes or folders, with `files` doing the moving. At no point, even if it stops halfway,
+/// can words kept for one scene be offered as another's: those kept for an earlier scene where
+/// something arrives go to the Trash first, and those of a scene whose path is taken wait under a
+/// name of their own until [`follow_all`]. If either can't be done, nothing moves.
+pub(crate) fn while_moving<T>(
+    renames: &[(PathBuf, PathBuf)],
+    files: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some(root) = renames
+        .first()
+        .and_then(|(from, _)| project::book_root(from.parent()?))
+    else {
+        return files();
+    };
+    let mut moves: Vec<_> = renames
+        .iter()
+        .filter(|(from, to)| from != to)
+        .filter_map(|(from, to)| {
+            Some((from.strip_prefix(&root).ok()?, to.strip_prefix(&root).ok()?))
+        })
+        .collect();
+    moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let moved = make_way(&root, &moves).and_then(|()| files());
+    if moved.is_err() {
+        // Nothing went, so they belong where they were.
+        for folder in set_aside_folders(&root).unwrap_or_default() {
+            for (from, _) in &moves {
+                carry(&root, &folder.join(under_way(from)), &folder.join(from));
+            }
+        }
+    }
+    moved
+}
+
+fn make_way(root: &Path, moves: &[(&Path, &Path)]) -> Result<()> {
+    let folders = set_aside_folders(root).context("looking for words kept for these scenes")?;
+    for folder in &folders {
+        for (from, _) in moves {
+            let taken = moves
+                .iter()
+                .any(|(_, to)| to.starts_with(from) || from.starts_with(to));
+            let waiting = folder.join(from);
+            anyhow::ensure!(
+                !taken
+                    || carry(root, &waiting, &fresh_set_aside(root).join(under_way(from)))
+                    || matches!(waiting.symlink_metadata(), Err(e) if absent(&e)),
+                "words kept for {} can't be moved with it",
+                from.display()
+            );
+        }
+    }
+    for folder in &folders {
+        for (_, to) in moves {
+            anyhow::ensure!(
+                release_from(root, folder, to),
+                "words kept for an earlier {} can't be moved out of its way",
+                to.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// Send the copies one folder holds for `rel`, a scene or a folder of them, to the Trash. False if
@@ -595,7 +705,7 @@ fn release_from(root: &Path, folder: &Path, rel: &Path) -> bool {
     match at.symlink_metadata() {
         Ok(info) if info.is_dir() => released = collect(&at, &mut files).is_ok(),
         Ok(_) => files.push(at),
-        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+        Err(e) => return absent(&e),
     }
     for file in files {
         let Ok(rel) = file.strip_prefix(folder) else {
@@ -1382,6 +1492,91 @@ mod tests {
         assert!(pending(&p).is_empty());
         #[cfg(unix)]
         assert!(!dir(&d).join(".set-aside").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_move_that_stops_anywhere_never_gives_one_scene_the_words_of_another() {
+        let d = book("later-stopped");
+        let (one, two) = (
+            d.join("manuscript/01-Act-One/01-Gravel.md"),
+            d.join("manuscript/01-Act-One/02-Dust.md"),
+        );
+        fs::write(&two, "---\ntitle: Dust\n---\n\nDry.\n").unwrap();
+        for (scene, words) in [(&one, "Gravel's."), (&two, "Dust's.")] {
+            keep(&d, scene, words).unwrap();
+        }
+        for item in pending(&Project::load(&d).unwrap()) {
+            decide_later(&d, &item).unwrap();
+        }
+        let offered = || {
+            let mut found: Vec<_> = pending(&Project::load(&d).unwrap())
+                .into_iter()
+                .map(|i| (i.text, i.scene))
+                .collect();
+            found.sort();
+            found
+        };
+        let start = [
+            ("Dust's.".to_string(), two.clone()),
+            ("Gravel's.".to_string(), one.clone()),
+        ];
+        assert_eq!(offered(), start);
+        let swap = [(one.clone(), two.clone()), (two.clone(), one.clone())];
+        let nowhere = |found: Vec<(String, PathBuf)>| {
+            found.len() == 2 && found.iter().all(|(_, s)| s.starts_with(d.join(NO_SCENE)))
+        };
+
+        // A move that fails puts everything back.
+        let failed: Result<()> = while_moving(&swap, || {
+            assert!(nowhere(offered()));
+            anyhow::bail!("no room")
+        });
+        assert!(failed.is_err());
+        assert_eq!(offered(), start);
+
+        // One that stops right after the files moved leaves words that belong to no scene.
+        while_moving(&swap, || {
+            let tmp = d.join("manuscript/tmp.md");
+            fs::rename(&one, &tmp)?;
+            fs::rename(&two, &one)?;
+            Ok(fs::rename(&tmp, &two)?)
+        })
+        .unwrap();
+        assert!(nowhere(offered()));
+        // And one that doesn't gives each scene its own.
+        crate::history::follow_all(&d, &swap);
+        let swapped = [
+            ("Dust's.".to_string(), one.clone()),
+            ("Gravel's.".to_string(), two.clone()),
+        ];
+        assert_eq!(offered(), swapped);
+
+        // Dust goes without WrOS. While Gravel's own old words can't be moved out of the way,
+        // nothing takes that path.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let kept = pending(&Project::load(&d).unwrap())
+                .into_iter()
+                .find(|i| i.scene == two)
+                .unwrap();
+            let folder = kept.file.parent().unwrap().to_path_buf();
+            fs::remove_file(&two).unwrap();
+            let lock = |mode| {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            lock(0o555);
+            let moved = crate::review_notes::tracked_rename(&one, &two);
+            lock(0o755);
+            assert!(format!("{:#}", moved.unwrap_err()).contains("out of its way"));
+            assert!(one.exists() && !two.exists());
+            // Once they can, the arriving scene is never offered them, even before it is followed.
+            crate::review_notes::tracked_rename(&one, &two).unwrap();
+            assert!(offered().iter().all(|(text, _)| text != "Gravel's."));
+            crate::history::follow_all(&d, &[(one, two.clone())]);
+            assert_eq!(offered(), [("Dust's.".to_string(), two)]);
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

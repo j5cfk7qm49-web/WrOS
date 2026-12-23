@@ -182,8 +182,26 @@ fn boxes_and_drafts_still_answer_when_commonplace_was_closed_under_them() {
     h.d.key(KeyCode::Char('b'));
     assert_eq!(h.d.app.commonplace.draft_for_test().as_deref(), Some("ab"));
     h.d.key(KeyCode::Esc);
-    h.d.key(KeyCode::Esc);
     assert_eq!(h.d.app.commonplace.draft_for_test(), None);
+    std::fs::remove_file(&library).unwrap();
+    std::fs::rename(&away, &library).unwrap();
+
+    // In Study and Read the next key opens it again, and Esc leaves a question while it can't.
+    for (view, ask) in [(DeskView::Study, 'f'), (DeskView::Read, '/')] {
+        h.d.app.switch_desk_view(view);
+        h.d.app.commonplace.close_store_for_test();
+        h.d.key(KeyCode::Char(ask));
+        assert!(h.d.app.commonplace.is_open_for_test());
+        assert!(h.d.app.commonplace.asking_for_test());
+        lose(&mut h);
+        h.d.key(KeyCode::Char('x'));
+        assert!(h.d.app.commonplace.asking_for_test());
+        assert!(h.d.app.msg.contains("Could not open"), "{}", h.d.app.msg);
+        h.d.key(KeyCode::Esc);
+        assert!(!h.d.app.commonplace.asking_for_test());
+        std::fs::remove_file(&library).unwrap();
+        std::fs::rename(&away, &library).unwrap();
+    }
 }
 
 #[test]

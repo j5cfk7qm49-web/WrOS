@@ -71,7 +71,10 @@ impl App {
                         Ok(saved) => history::snapshot(&root, &it.scene, &saved, None).is_ok(),
                         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
                     };
-                    if !replaceable || held.contains(&it.scene) {
+                    // So do any that another window kept there since these were listed: the save
+                    // below clears them.
+                    let kept = grimoire_core::recovery::keep_unlisted(&root, &it.scene, &items);
+                    if !replaceable || held.contains(&it.scene) || kept.is_err() {
                         left += 1;
                         if grimoire_core::recovery::decide_later(&root, it).is_err() {
                             stuck += 1;

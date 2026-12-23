@@ -485,8 +485,12 @@ impl MoveGuard {
     }
 }
 pub(crate) fn tracked_rename(from: &Path, to: &Path) -> Result<()> {
-    let guard = MoveGuard::prepare(&[(from.into(), to.into())])?;
-    std::fs::rename(from, to)?;
+    let renames = [(from.into(), to.into())];
+    let guard = crate::recovery::while_moving(&renames, || {
+        let guard = MoveGuard::prepare(&renames)?;
+        std::fs::rename(from, to)?;
+        Ok(guard)
+    })?;
     MoveGuard::finish(guard)
 }
 

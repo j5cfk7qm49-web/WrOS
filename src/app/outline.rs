@@ -371,6 +371,11 @@ impl CommonplaceDesk {
     }
 
     #[cfg(test)]
+    pub(crate) fn asking_for_test(&self) -> bool {
+        self.study.has_input() || self.read.has_input()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_open_for_test(&self) -> bool {
         self.store.is_some()
     }
@@ -1828,13 +1833,12 @@ impl App {
                 _ => {}
             }
         }
-        // A tidy that failed can leave the library closed with a box open over the list, and those
+        // A tidy that failed can leave the library closed. Read, Study and a box open over the list
         // do nothing without it. Drafts and forms don't need it to be typed in or left, and the
         // list opens it again itself.
-        let studying = self.desk_view == DeskView::Study;
-        let boxed = !studying && self.desk_view != DeskView::Read && self.commonplace.box_open();
-        if (boxed || studying)
-            && self.commonplace.outline.is_some()
+        let other_view = matches!(self.desk_view, DeskView::Read | DeskView::Study);
+        let boxed = !other_view && self.commonplace.box_open();
+        if (boxed || other_view)
             && self.commonplace.store.is_none()
             && let Err(error) = self.commonplace.reopen_store()
         {

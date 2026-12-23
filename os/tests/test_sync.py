@@ -1387,6 +1387,21 @@ class Sync(unittest.TestCase):
         self.assertLessEqual({'First.\n', 'Second.\n'}, texts)
         self.assertEqual(note.read_text(), 'Second.\n')  # the newest stays the scene
 
+    def test_a_later_save_of_the_same_words_as_drive_stays_the_scene(self):
+        real, saved = self.service.put_back, []
+
+        def put_back(temp, local, fresh):
+            editor = local.with_name('.editor')
+            editor.write_text('From the phone.\n')
+            saved.append(editor.stat().st_ino)
+            os.replace(editor, local)
+            return real(temp, local, fresh)
+
+        with mock.patch.object(self.service, 'put_back', put_back):
+            note, _ = self.race(lambda f: f.write_text('From the phone.\n'), ['First.\n'])
+        self.assertEqual((note.read_text(), note.stat().st_ino), ('From the phone.\n', saved[0]))
+        self.assertIn('First.\n', {p.read_text() for p in note.parent.glob('ideas*.md')})
+
     def test_a_save_left_hidden_by_a_stopped_sync_comes_back(self):
         # The process ends right after a move, in a download and in a delete, and once because
         # there was no room to give the newest save a name.

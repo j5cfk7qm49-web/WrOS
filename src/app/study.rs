@@ -316,6 +316,22 @@ impl StudyDesk {
             || self.conflict.as_ref().is_some_and(|c| c.editing)
     }
 
+    /// Close what is only being asked or typed. It needs no library, so it works while that can't
+    /// be opened.
+    fn cancel(&mut self) -> Option<String> {
+        if self.date_question.take().is_some() {
+            return Some(
+                "Grade not saved · set the date in Settings › System › Date and time".into(),
+            );
+        }
+        if self.input.take().is_none()
+            && let Some(conflict) = &mut self.conflict
+        {
+            conflict.editing = false;
+        }
+        None
+    }
+
     fn now(&self) -> DateTime<Local> {
         #[cfg(test)]
         if let Some(clock) = self.clock {
@@ -636,6 +652,9 @@ impl StudyDesk {
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return Ok(None);
         }
+        if key.code == KeyCode::Esc && self.has_input() {
+            return Ok(self.cancel());
+        }
         if let Some(question) = &self.date_question {
             let grade = question.grade;
             let (asked, last) = (question.now.date_naive(), question.last);
@@ -662,20 +681,13 @@ impl StudyDesk {
                     }
                     self.save_grade(store, grade, now)
                 }
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    self.date_question = None;
-                    Ok(Some(
-                        "Grade not saved · set the date in Settings › System › Date and time"
-                            .into(),
-                    ))
-                }
+                KeyCode::Char('n' | 'N') => Ok(self.cancel()),
                 _ => Ok(None),
             };
         }
         if let Some(input) = &mut self.input {
             match key.code {
                 KeyCode::Enter => self.set_filter(store)?,
-                KeyCode::Esc => self.input = None,
                 KeyCode::Char(c) if !c.is_control() => input.insert(c),
                 KeyCode::Left => input.left(),
                 KeyCode::Right => input.right(),
@@ -692,10 +704,6 @@ impl StudyDesk {
                 match key.code {
                     KeyCode::Enter => {
                         return Ok(Some(self.save_conflict_resolution(store)?));
-                    }
-                    KeyCode::Esc => {
-                        conflict.editing = false;
-                        return Ok(None);
                     }
                     KeyCode::Char(c) if !c.is_control() => conflict.editor.insert(c),
                     KeyCode::Left => conflict.editor.left(),
@@ -858,6 +866,8 @@ impl App {
                 Ok(message) => message.unwrap_or_default(),
                 Err(error) => format!("Study · {error}"),
             };
+        } else if key.code == KeyCode::Esc {
+            self.msg = self.commonplace.study.cancel().unwrap_or_default();
         }
     }
 
