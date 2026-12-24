@@ -339,10 +339,17 @@ pub fn marks(text: &str) -> Vec<Mark> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    let (mut previous, mut line, mut col) = (0, 0, 0);
     for (a, b, kind) in ranges(text) {
-        let line = text[..a].matches('\n').count();
-        let line_start = text[..a].rfind('\n').map_or(0, |i| i + 1);
-        let col = text[line_start..a].chars().count();
+        for ch in text[previous..a].chars() {
+            if ch == '\n' {
+                line += 1;
+                col = 0;
+            } else {
+                col += 1;
+            }
+        }
+        previous = a;
         let first_end = text[a..b].find('\n').map_or(b, |i| a + i);
         let end = col + text[a..first_end].chars().count();
         let snippet = match kind {
@@ -351,8 +358,22 @@ pub fn marks(text: &str) -> Vec<Mark> {
                 one_line(inner)
             }
             MarkKind::Tk => {
-                let line_end = text[a..].find('\n').map_or(text.len(), |i| a + i);
-                one_line(&text[line_start..line_end])
+                // Bound both the scan and the owned preview even on a pasted
+                // paragraph with thousands of TK marks.
+                let start = text[..a]
+                    .char_indices()
+                    .rev()
+                    .take(96)
+                    .take_while(|(_, c)| *c != '\n')
+                    .last()
+                    .map_or(a, |(i, _)| i);
+                let limit = text[a..]
+                    .char_indices()
+                    .take(160)
+                    .take_while(|(_, c)| *c != '\n')
+                    .last()
+                    .map_or(a, |(i, c)| a + i + c.len_utf8());
+                one_line(&text[start..limit])
             }
         };
         out.push(Mark {
@@ -456,6 +477,19 @@ mod tests {
         assert_eq!(s[0], vec![(7, 14, MarkKind::Note)]);
         assert_eq!(s[1], vec![(0, 6, MarkKind::Note)]);
         assert_eq!(s[2], vec![(0, 8, MarkKind::Note), (15, 17, MarkKind::Tk)]);
+    }
+
+    #[test]
+    fn rc36_risk_c_004_long_tk_lines_keep_bounded_context_and_positions() {
+        let text = format!("Intro\n{}end", "é TK ".repeat(4096));
+        let found = marks(&text);
+        assert_eq!(found.len(), 4096);
+        assert!(
+            found
+                .iter()
+                .all(|m| m.snippet.chars().count() <= 256 && m.snippet.contains("TK"))
+        );
+        assert_eq!((found[4095].line, found[4095].col), (1, 4095 * 5 + 2));
     }
 
     #[test]

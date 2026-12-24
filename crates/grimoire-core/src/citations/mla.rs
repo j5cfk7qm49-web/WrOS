@@ -102,7 +102,7 @@ pub fn render(sources: &Sources, groups: &[Vec<Cite<'_>>]) -> Result<PaperCitati
         .zip(groups)
         .map(|(cite, group)| {
             if group.iter().any(|c| c.suppress_author) {
-                suppress_names(&cite.citation.0, group)
+                suppress_names(&cite.citation.0, group, sources)
             } else {
                 let mut out = Vec::new();
                 flatten(&cite.citation.0, false, &mut out)?;
@@ -124,7 +124,54 @@ pub fn render(sources: &Sources, groups: &[Vec<Cite<'_>>]) -> Result<PaperCitati
     })
 }
 
-fn suppress_names(children: &[ElemChild], group: &[Cite<'_>]) -> Result<Vec<Formatted>> {
+/// A source without an author, but with an editor say, as it is cited without that name: by its
+/// title. `None` for any other source.
+fn by_title(cite: &Cite<'_>, sources: &Sources) -> Result<Option<Vec<Formatted>>> {
+    let named = |value: &serde_json::Value| {
+        value.as_array().is_some_and(|people| {
+            people
+                .iter()
+                .any(|p| p.get("family").is_some() || p.get("literal").is_some())
+        })
+    };
+    let Some(record) = sources.get(cite.key) else {
+        return Ok(None);
+    };
+    if record.get("author").is_some_and(named)
+        || record.get("title").is_none()
+        || !record.values().any(named)
+    {
+        return Ok(None);
+    }
+    let mut record = record.clone();
+    record.retain(|_, value| !named(value));
+    let mut alone = Sources::default();
+    alone.add(record)?;
+    let cite = Cite {
+        key: cite.key,
+        page: cite.page,
+        locator: cite.locator.clone(),
+        suppress_author: false,
+    };
+    let mut runs = render(&alone, &[vec![cite]])?
+        .citations
+        .pop()
+        .unwrap_or_default();
+    if let Some(run) = runs.first_mut() {
+        run.text = run.text.trim_start_matches('(').to_owned();
+    }
+    if let Some(run) = runs.last_mut() {
+        run.text = run.text.trim_end_matches(')').to_owned();
+    }
+    runs.retain(|run| !run.text.is_empty());
+    Ok(Some(runs))
+}
+
+fn suppress_names(
+    children: &[ElemChild],
+    group: &[Cite<'_>],
+    sources: &Sources,
+) -> Result<Vec<Formatted>> {
     // The MLA layout wraps each source in an Entry node. Keep the locator and
     // disambiguating title from the regular citation, and remove only names.
     let entries: Vec<_> = children
@@ -147,7 +194,15 @@ fn suppress_names(children: &[ElemChild], group: &[Cite<'_>]) -> Result<Vec<Form
             .get(i)
             .context("The MLA processor returned an unknown source")?;
         let mut entry = Vec::new();
-        flatten(children, cite.suppress_author, &mut entry)?;
+        match cite
+            .suppress_author
+            .then(|| by_title(cite, sources))
+            .transpose()?
+            .flatten()
+        {
+            Some(titled) => entry = titled,
+            None => flatten(children, cite.suppress_author, &mut entry)?,
+        }
         while entry.first().is_some_and(|t| t.text.trim().is_empty()) {
             entry.remove(0);
         }
@@ -194,6 +249,44 @@ fn flatten(children: &[ElemChild], omit_names: bool, runs: &mut Vec<Formatted>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rc36_cr210_002_an_edited_book_keeps_its_title_without_its_editor() {
+        let sources = Sources::parse(
+            r#"[{"id":"tides","type":"book","title":"Tide Tables","editor":[{"family":"Rao","given":"Mina"}]},
+                {"id":"lee","type":"book","title":"Shore","author":[{"family":"Lee","given":"Ana"}]}]"#,
+        )
+        .unwrap();
+        let cite = |key, page, suppress_author| Cite {
+            key,
+            page,
+            locator: None,
+            suppress_author,
+        };
+        let text = |group: Vec<Cite<'_>>| -> String {
+            let result = render(&sources, &[group]).unwrap();
+            assert!(!result.works_cited.is_empty());
+            result.citations[0]
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect()
+        };
+        assert_eq!(text(vec![cite("tides", None, true)]), "(Tide Tables)");
+        assert_eq!(
+            text(vec![cite("tides", Some("12"), true)]),
+            "(Tide Tables 12)"
+        );
+        assert_eq!(text(vec![cite("tides", Some("12"), false)]), "(Rao 12)");
+        assert_eq!(text(vec![cite("lee", Some("3"), true)]), "(3)");
+        let both = text(vec![
+            cite("lee", Some("3"), true),
+            cite("tides", Some("12"), true),
+        ]);
+        assert!(
+            both.contains("3") && both.contains("Tide Tables 12"),
+            "{both}"
+        );
+    }
 
     #[test]
     fn authorless_citation_keeps_its_title_when_author_is_suppressed() {

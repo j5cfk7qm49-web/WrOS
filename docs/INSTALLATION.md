@@ -12,7 +12,9 @@ Have a verified backup of anything on the target disk. [Release checklist](RELEA
    offers **Install WrOS to disk**. Save live-session work to persistent storage before
    restarting. [Live session](LIVE_SESSION.md)
 2. Choose the keyboard layout, a host name, your name, login name and password, and the disk
-   password. The installer works without a network. Before it erases anything it checks again
+   password. Check the layout by typing in the host name field. The installer stops before
+   asking for passwords if the layout switch fails. The name `wros-keys` is reserved.
+   The installer works without a network. Before it erases anything it checks again
    that the disk is the one it showed you and that nothing on it is in use. It makes the disk
    bootable only as its very last step, so an install that stops part-way leaves a disk that
    doesn't start rather than a broken one; run the installer again.

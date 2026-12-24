@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use grimoire_core::epub::{EpubError, EpubReader, LimitKind, Package, limits::MAX_ARCHIVE_BYTES};
 
-use super::{Media, MediaKind, hash_media};
+use super::{Media, MediaKind, hash_media, hash_media_until};
 use crate::projection::Result;
 
-const RESERVE: u64 = 512 * 1024 * 1024;
+pub(crate) const RESERVE: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct StagedEpub {
@@ -41,10 +41,56 @@ pub fn is_download_ticket(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("acsm"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalPin {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: i64,
+    pub ctime_secs: i64,
+    pub ctime_nanos: i64,
+    pub ino: u64,
+    pub dev: u64,
+}
+
+impl LocalPin {
+    pub fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            size: meta.len(),
+            mtime_secs: meta.mtime(),
+            mtime_nanos: meta.mtime_nsec(),
+            ctime_secs: meta.ctime(),
+            ctime_nanos: meta.ctime_nsec(),
+            ino: meta.ino(),
+            dev: meta.dev(),
+        }
+    }
+
+    fn matches(&self, meta: &fs::Metadata) -> bool {
+        meta.len() == self.size
+            && meta.mtime() == self.mtime_secs
+            && meta.mtime_nsec() == self.mtime_nanos
+            && meta.ctime() == self.ctime_secs
+            && meta.ctime_nsec() == self.ctime_nanos
+            && meta.ino() == self.ino
+            && meta.dev() == self.dev
+    }
+}
+
 pub fn stage_local(
     library: &Path,
     source_root: &Path,
     input: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<StagedEpub> {
+    stage_local_pinned(library, source_root, input, None, cancel, progress)
+}
+
+pub fn stage_local_pinned(
+    library: &Path,
+    source_root: &Path,
+    input: &Path,
+    expected: Option<LocalPin>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<StagedEpub> {
@@ -59,6 +105,13 @@ pub fn stage_local(
     }
     let mut source = parent.open_file(name)?;
     let before = source.metadata()?;
+    if let Some(pin) = expected
+        && !pin.matches(&before)
+    {
+        return Err(
+            "This file changed since the list was loaded. Refresh and review it again.".into(),
+        );
+    }
     stage_stream(
         library,
         name,
@@ -110,10 +163,7 @@ fn stage_stream(
     if !lock.metadata()?.is_file() {
         return Err("The Commonplace EPUB staging lock is unavailable".into());
     }
-    lock.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => io::Error::other("An EPUB is already being added"),
-        fs::TryLockError::Error(error) => error,
-    })?;
+    super::take_staging_lock(&lock, "An EPUB is already being added")?;
 
     // O_TMPFILE leaves a linkable inode without a directory entry after an
     // interruption. Only the guarded publication can give it a durable name.
@@ -188,16 +238,25 @@ impl<F: FnMut(&[u8]) -> io::Result<()>> Write for WriteChunk<F> {
     }
 }
 
-fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
+pub(crate) fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
+    ensure_space_with_reserve(file, additional, RESERVE)
+}
+
+pub(crate) fn ensure_space_with_reserve(
+    file: &File,
+    additional: u64,
+    reserve: u64,
+) -> io::Result<()> {
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // The descriptor is live and statvfs initializes the output on success.
     if unsafe { libc::fstatvfs(file.as_raw_fd(), info.as_mut_ptr()) } == -1 {
         return Err(io::Error::last_os_error());
     }
     let info = unsafe { info.assume_init() };
-    if u128::from(info.f_bavail) * u128::from(info.f_frsize) < u128::from(RESERVE + additional) {
+    let required = u128::from(reserve).saturating_add(u128::from(additional));
+    if u128::from(info.f_bavail) * u128::from(info.f_frsize) < required {
         return Err(io::Error::other(
-            "Keep at least 512 MiB free in Commonplace to add an EPUB",
+            "Keep at least 512 MiB free in Commonplace to add media",
         ));
     }
     Ok(())
@@ -205,7 +264,7 @@ fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
 
 pub(crate) struct Directory<'a> {
     pub(crate) file: File,
-    original: &'a Path,
+    pub(crate) original: &'a Path,
 }
 
 impl<'a> Directory<'a> {
@@ -221,7 +280,7 @@ impl<'a> Directory<'a> {
         root.walk(relative)
     }
 
-    fn walk(&self, path: &Path) -> io::Result<Self> {
+    pub(crate) fn walk(&self, path: &Path) -> io::Result<Self> {
         let mut at = Self {
             file: self.file.try_clone()?,
             original: self.original,
@@ -285,6 +344,19 @@ impl<'a> Directory<'a> {
     }
 
     pub(crate) fn rename(&self, before: &str, target: &Self, after: &str) -> io::Result<()> {
+        self.rename_unsynced(before, target, after)?;
+        target.file.sync_all()?;
+        self.file.sync_all()
+    }
+
+    /// The same no-replace rename without syncing either folder, for a caller
+    /// that must finish handling the moved entry before a sync can fail.
+    pub(crate) fn rename_unsynced(
+        &self,
+        before: &str,
+        target: &Self,
+        after: &str,
+    ) -> io::Result<()> {
         let before = CString::new(before.as_bytes())?;
         let after = CString::new(after.as_bytes())?;
         // No external entry can be replaced by this same-filesystem rename.
@@ -300,19 +372,32 @@ impl<'a> Directory<'a> {
         {
             return Err(io::Error::last_os_error());
         }
-        target.file.sync_all()?;
-        self.file.sync_all()
+        Ok(())
     }
 
-    pub(crate) const DIFFERS: &'static str = "The stored EPUB differs from its fingerprint";
+    pub(crate) const DIFFERS: &'static str = "The stored attachment differs from its fingerprint";
 
     pub(crate) fn verify(&self, name: &str, media: &Media) -> Result<File> {
+        self.verify_with_limit_until(name, media, MAX_ARCHIVE_BYTES, || false)
+    }
+
+    pub(crate) fn verify_with_limit_until(
+        &self,
+        name: &str,
+        media: &Media,
+        max_bytes: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<File> {
         let mut file = self.open_file(OsStr::new(name))?;
         let before = file.metadata()?;
-        if before.len() != media.size || before.len() > MAX_ARCHIVE_BYTES {
+        if before.len() != media.size || before.len() > max_bytes {
             return Err(Self::DIFFERS.into());
         }
-        let (hash, size) = hash_media(&mut (&mut file).take(MAX_ARCHIVE_BYTES + 1), io::sink())?;
+        let (hash, size) = hash_media_until(
+            &mut (&mut file).take(max_bytes.saturating_add(1)),
+            io::sink(),
+            cancelled,
+        )?;
         let after = file.metadata()?;
         if hash != media.sha256
             || size != media.size
@@ -331,4 +416,50 @@ fn directory(path: &Path) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_local_pinned_rejects_swapped_epub_before_copying_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let drop_dir = temp.path().join("drop");
+        let library = temp.path().join("library");
+        fs::create_dir_all(&drop_dir).unwrap();
+        fs::create_dir_all(&library).unwrap();
+
+        let original = drop_dir.join("book.epub");
+        fs::write(&original, b"original-epub-bytes").unwrap();
+        let pin = LocalPin::from_meta(&fs::metadata(&original).unwrap());
+
+        // Replace the path with a different file (new inode) after the pin was captured.
+        let replacement = drop_dir.join("replacement.epub");
+        fs::write(&replacement, b"replacement-epub-bytes-longer").unwrap();
+        fs::rename(&replacement, &original).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut progress_calls = 0usize;
+        let err = stage_local_pinned(
+            &library,
+            &drop_dir,
+            &original,
+            Some(pin),
+            &cancel,
+            |_, _| {
+                progress_calls += 1;
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("changed since the list was loaded"),
+            "{err}"
+        );
+        assert_eq!(
+            progress_calls, 0,
+            "no bytes should be copied on pin mismatch"
+        );
+    }
 }

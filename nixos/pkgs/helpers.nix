@@ -39,7 +39,6 @@ let
   helperSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
-      (src + "/os/config/foot.ini")
       (src + "/os/config/wros-keys-triggers.conf")
       (src + "/os/scripts")
       (src + "/nixos/scripts")
@@ -55,7 +54,6 @@ pkgs.stdenv.mkDerivation {
     runHook preBuild
     mkdir -p "$out/libexec" "$out/bin" "$out/lib/wros-backup" "$out/lib/wros-update" "$out/share/wros"
 
-    install -m 644 os/config/foot.ini "$out/share/wros/foot.ini"
     install -m 644 os/config/wros-keys-triggers.conf "$out/share/wros/wros-keys.conf"
     substituteInPlace "$out/share/wros/wros-keys.conf" \
       --replace-fail "/usr/libexec/wros-media-key" "$out/libexec/wros-media-key"
@@ -135,7 +133,6 @@ pkgs.stdenv.mkDerivation {
 
     substituteInPlace "$out/libexec/wros-session" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
-      --replace-fail "/usr/bin/foot" "${pkgs.foot}/bin/foot" \
       --replace-fail "/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1" "${pkgs.wayland}/lib/libwayland-egl.so.1" \
       --replace-fail "/usr/bin/logger" "${pkgs.util-linux}/bin/logger" \
       --replace-fail "/usr/bin/pkexec" "${wrapperDir}/pkexec" \

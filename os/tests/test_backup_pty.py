@@ -117,19 +117,30 @@ class NativeBackupPTY(unittest.TestCase):
                     identifier = next(iter(config['verified']))
                     self.assertEqual(Path(config['key']).stat().st_mode & 0o777, 0o600)
                     terminal.send(b'\x1b[F\r')
-                    terminal.screen_shows('Restore snapshot and your settings into a NEW folder')
+                    # This project is offered first. Its current writing stays as it is.
+                    terminal.screen_shows('This project or a new folder')
+                    terminal.send(b'\r\r')
+                    terminal.screen_shows('From backup: 0 scene versions')
+                    self.assertEqual(primary.read_bytes(), original)
+                    # A new folder gets the full verified copy.
+                    restored = project.parent/(project.name + '-restored-' + identifier[:8])
+                    terminal.send(b'\x1b[F\r')
+                    terminal.screen_shows('This project or a new folder')
+                    terminal.send(b'\x1b[3~')
+                    terminal.paste(str(restored))
                     terminal.send(b'\r\r')
                     terminal.screen_shows('Restore verified')
-                    restored = project.parent/(project.name + '-restored-' + identifier[:8])
                     self.assertEqual((restored/primary.relative_to(project)).read_bytes(), original)
                     self.assertEqual(primary.read_bytes(), original)
                     if os.environ.get('WROS_CAPTURE_PTY') == '1':
                         captures = ROOT/'build/verification/backup-screens'
                         captures.mkdir(parents=True, exist_ok=True)
                         (captures/f'backup-{width}x{height}.txt').write_text(terminal.screen.text + '\n', encoding='utf-8')
-                    # A second restore to its default existing target must refuse.
+                    # A second restore to that folder must refuse.
                     terminal.send(b'\x1b[F\r')
-                    terminal.screen_shows('Restore snapshot and your settings into a NEW folder')
+                    terminal.screen_shows('This project or a new folder')
+                    terminal.send(b'\x1b[3~')
+                    terminal.paste(str(restored))
                     terminal.send(b'\r\r')
                     terminal.screen_shows('Destination already exists')
                     self.assertEqual(primary.read_bytes(), original)

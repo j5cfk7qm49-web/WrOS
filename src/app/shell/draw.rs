@@ -22,7 +22,7 @@ pub(in crate::app) fn draw(frame: &mut ratatui::Frame, app: &App, area: Rect, th
             .job
             .as_ref()
             .and_then(|job| job.offer())
-        && draw_link_offer(frame, area, &offer, app.linux_console)
+        && draw_link_offer(frame, area, &offer, app.linux_console, theme)
     {
         // The QR page fills the screen and has no rows: clicks are judged against it, not
         // against the box and rows of the page before it (#124).
@@ -258,6 +258,7 @@ fn draw_link_offer(
     area: Rect,
     offer: &crate::backup_service::LinkOffer,
     linux_console: bool,
+    theme: &Theme,
 ) -> bool {
     use ratatui::style::{Color, Style};
     use ratatui::text::{Line, Span};
@@ -323,7 +324,10 @@ fn draw_link_offer(
         Line::from(""),
         Line::from(Span::styled(
             format!("   {}", offer.code),
-            Style::default().fg(Color::White),
+            Style {
+                bg: theme.bg,
+                ..Style::default().fg(theme.text)
+            },
         )),
         Line::from(""),
         Line::from("This screen says when Drive is linked. Escape cancels."),

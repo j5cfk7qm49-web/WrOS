@@ -916,14 +916,19 @@ impl App {
             }
 
             Key::Char('D') if page == Page::Voice => {
-                self.prose_dashboard.pending_profile = self
+                if let Some(id) = self
                     .prose_dashboard
                     .voices
                     .as_ref()
                     .and_then(|s| s.value.profiles.get(self.prose_dashboard.selected))
-                    .map(|p| p.id);
-                self.prose_dashboard.page = Page::DeleteVoice;
-                Ok(())
+                    .map(|p| p.id)
+                {
+                    self.prose_dashboard.pending_profile = Some(id);
+                    self.prose_dashboard.page = Page::DeleteVoice;
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("no selected profile"))
+                }
             }
             Key::Char('y') if page == Page::DeleteVoice => {
                 let result = self
@@ -938,7 +943,15 @@ impl App {
                             .and_then(|s| voice::remove(s, id))
                     });
                 if result.is_ok() {
+                    self.prose_dashboard.pending_profile = None;
                     self.prose_dashboard.page = Page::Voice;
+                    let len = self
+                        .prose_dashboard
+                        .voices
+                        .as_ref()
+                        .map_or(0, |s| s.value.profiles.len());
+                    self.prose_dashboard.selected =
+                        self.prose_dashboard.selected.min(len.saturating_sub(1));
                 }
                 result
             }
@@ -1444,4 +1457,89 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         " · l dialogue"
     };
     f.render_widget(Paragraph::new(format!("r run · d model once? · p profile · f fiction{dialogue} · o footnotes · v voice\nEnter inspect · Tab filter · a apply one · g original/Harper · w reviewed · x dismiss\n↑↓ select · PgUp/PgDn scroll · Esc back/close · F1 offline help")).style(Style::default().fg(theme.dim)),footer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grimoire_core::project::Project;
+
+    fn test_app(root: &std::path::Path) -> App {
+        std::fs::create_dir_all(root.join("manuscript/01-chapter")).unwrap();
+        std::fs::write(
+            root.join("manuscript/01-chapter/01-scene.md"),
+            "The rain fell steadily over the quiet harbor.
+",
+        )
+        .unwrap();
+        let project = Project::load(root).unwrap();
+        App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn delete_voice_requires_selected_profile_and_clamps_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        app.prose_dashboard.voices = Some(voice::load(dir.path()).unwrap());
+        app.prose_dashboard.page = Page::Voice;
+        app.prose_dashboard.selected = 0;
+
+        // Pressing D with no profiles must stay on Page::Voice.
+        app.on_prose_dashboard_key(Key::Char('D'));
+        assert_eq!(app.prose_dashboard.page, Page::Voice);
+        assert!(app.prose_dashboard.pending_profile.is_none());
+
+        // Add two profiles, delete the second (selected == 1), and verify
+        // pending_profile is cleared and selected is clamped to 0.
+        let store = app.prose_dashboard.voices.as_mut().unwrap();
+        let mut text = String::new();
+        for seg in 0..50 {
+            for w in 0..120 {
+                let idx = (seg * 17 + w) % 200;
+                text.push_str(&format!("sample{idx}"));
+                text.push_str(if w % 15 == 14 { ". " } else { " " });
+            }
+            text.push_str("\n\n");
+        }
+        let opts = prose::Options::default();
+        let s1 = Snapshot::new(
+            std::path::Path::new("a.md"),
+            SourceUnit::EditorBody,
+            SourceRole::Manuscript,
+            1,
+            text.clone(),
+        )
+        .unwrap();
+        let s2 = Snapshot::new(
+            std::path::Path::new("b.md"),
+            SourceUnit::EditorBody,
+            SourceRole::Manuscript,
+            1,
+            text,
+        )
+        .unwrap();
+        let p1 = voice::prepare("One", &[s1], opts.clone(), "2026-01-01T00:00:00Z").unwrap();
+        let p2 = voice::prepare("Two", &[s2], opts, "2026-01-01T00:00:00Z").unwrap();
+        voice::save(store, p1).unwrap();
+        voice::save(store, p2).unwrap();
+
+        app.prose_dashboard.selected = 1;
+        app.on_prose_dashboard_key(Key::Char('D'));
+        assert_eq!(app.prose_dashboard.page, Page::DeleteVoice);
+        assert!(app.prose_dashboard.pending_profile.is_some());
+
+        app.on_prose_dashboard_key(Key::Char('y'));
+        assert_eq!(app.prose_dashboard.page, Page::Voice);
+        assert!(app.prose_dashboard.pending_profile.is_none());
+        assert_eq!(app.prose_dashboard.selected, 0);
+    }
 }

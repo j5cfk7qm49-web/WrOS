@@ -11,6 +11,10 @@ use wros_sys::{ImportStick, Request as SystemRequest};
 
 #[cfg(target_os = "linux")]
 mod epub;
+#[cfg(target_os = "linux")]
+pub(in crate::app) mod inbox;
+#[cfg(target_os = "linux")]
+mod media;
 
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
@@ -19,6 +23,8 @@ const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
 pub(crate) struct ImportMedia {
     #[cfg(target_os = "linux")]
     epub: Option<crate::app::read::epub::Target>,
+    #[cfg(target_os = "linux")]
+    media: Option<crate::app::read::pdf::review::MediaTarget>,
     sticks: Vec<ImportStick>,
     pending: Option<SystemRequest>,
     refresh: bool,
@@ -122,6 +128,14 @@ pub(crate) enum ImportStage {
         job: Job<grimoire_brain::library::epub::StagedEpub>,
         name: String,
     },
+    #[cfg(target_os = "linux")]
+    CopyingMedia {
+        job: Job<crate::catalogue::review::StagedMedia>,
+        entry: Option<Box<inbox::DropEntry>>,
+        name: String,
+    },
+    #[cfg(target_os = "linux")]
+    DropInbox(Box<inbox::DropInboxState>),
     Done(String),
 }
 
@@ -243,6 +257,7 @@ fn newest(root: &Path) -> String {
 
 /// Only one book on this laptop may own a Drive folder (the design's Keep both rule). A copy
 /// from a laptop folder or a USB stick leaves the original's sync link behind.
+#[cfg(test)]
 fn drop_sync_identity(book: &Path) -> anyhow::Result<()> {
     let link = book.join(".grimoire/sync.json");
     if fs::symlink_metadata(&link).is_ok() {
@@ -294,13 +309,24 @@ impl App {
         }
     }
 
+    pub(crate) fn importing_media(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.import_media.media.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn copying_epub(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
             matches!(
                 self.overlay,
                 Overlay::Import(ImportState {
-                    stage: ImportStage::CopyingEpub { .. },
+                    stage: ImportStage::CopyingEpub { .. } | ImportStage::CopyingMedia { .. },
                     ..
                 })
             )
@@ -315,6 +341,7 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             self.import_media.epub = None;
+            self.import_media.media = None;
         }
         self.import_media.sticks.clear();
         self.import_media.error = None;
@@ -477,6 +504,11 @@ impl App {
     }
 
     pub(super) fn on_import_key(&mut self, key: Key) {
+        #[cfg(target_os = "linux")]
+        if self.reviewing_drops() {
+            self.on_drop_inbox_key(key);
+            return;
+        }
         let adding_epub = self.importing_epub();
         let Overlay::Import(state) = &mut self.overlay else {
             return;
@@ -636,7 +668,16 @@ impl App {
                 }
             }
             #[cfg(target_os = "linux")]
+            ImportStage::DropInbox(_) => {}
+            #[cfg(target_os = "linux")]
             ImportStage::CopyingEpub { job, .. } => {
+                if key == Key::Esc {
+                    job.cancel();
+                    state.sel = 3;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            ImportStage::CopyingMedia { job, .. } => {
                 if key == Key::Esc {
                     job.cancel();
                     state.sel = 3;
@@ -790,9 +831,9 @@ impl App {
             let run = || -> anyhow::Result<ImportDone> {
                 let drive = incoming.source == ImportSource::Drive;
                 fs::create_dir_all(&documents)?;
-                // Replace and Merge need a checked source beside the destination; the
-                // temporary directory removes it on success, failure or cancellation.
-                let stage = if drive && matches!(&how, How::Replace(_) | How::Merge(_)) {
+                // Stage Drive imports privately so sync identity is validated and cleaned
+                // before publication; TempDir removes it on failure or cancellation.
+                let stage = if drive {
                     Some(
                         tempfile::Builder::new()
                             .prefix(".wros-import-drive-")
@@ -906,27 +947,46 @@ impl App {
                     let fresh = !matches!(how, How::Merge(_));
                     let (path, merge) = match how {
                         How::New | How::KeepBoth => {
-                            let path = if drive {
-                                source.to_path_buf()
+                            let path = free_destination(&documents, &incoming.name);
+                            if drive {
+                                book_copy::rename_new(source, &path)?;
+                                if let Some(parent) = path.parent() {
+                                    fs::File::open(parent)
+                                        .and_then(|dir| dir.sync_all())
+                                        .map_err(|e| {
+                                            anyhow::anyhow!(
+                                                "project was moved into place, but publication could not be confirmed: {e}"
+                                            )
+                                        })?;
+                                }
                             } else {
-                                let path = free_destination(&documents, &incoming.name);
-                                book_copy::copy_book(source, &path, cancel, &mut progress)?;
-                                drop_sync_identity(&path)?;
-                                path
-                            };
+                                book_copy::copy_book_without_sync_identity(
+                                    source,
+                                    &path,
+                                    cancel,
+                                    &mut progress,
+                                )?;
+                            }
                             (path, None)
                         }
                         How::Replace(path) => {
-                            let replaced = book_copy::replace_with_copy(
-                                source,
-                                &path,
-                                now.date(),
-                                cancel,
-                                &mut progress,
-                            )?;
-                            if !drive {
-                                drop_sync_identity(&path)?;
-                            }
+                            let replaced = if drive {
+                                book_copy::replace_with_copy(
+                                    source,
+                                    &path,
+                                    now.date(),
+                                    cancel,
+                                    &mut progress,
+                                )?
+                            } else {
+                                book_copy::replace_with_copy_without_sync_identity(
+                                    source,
+                                    &path,
+                                    now.date(),
+                                    cancel,
+                                    &mut progress,
+                                )?
+                            };
                             settle_replaced_identity(&path, &replaced)?;
                             (path, None)
                         }
@@ -1023,6 +1083,7 @@ impl App {
             if !matches!(&self.overlay, Overlay::Help { back: Some(back), .. } if matches!(**back, Overlay::Import(_)))
             {
                 self.import_media.epub = None;
+                self.import_media.media = None;
             }
         }
         self.import_media.open = importing;
@@ -1052,11 +1113,21 @@ impl App {
             return;
         };
         #[cfg(target_os = "linux")]
+        if matches!(state.stage, ImportStage::DropInbox(_)) {
+            self.tick_drop_inbox();
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if matches!(
             state.stage,
             ImportStage::ReadingEpubDrive { .. } | ImportStage::CopyingEpub { .. }
         ) {
             self.tick_epub_import();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(state.stage, ImportStage::CopyingMedia { .. }) {
+            self.tick_media_import();
             return;
         }
         if let ImportStage::ReadingDrive { dir, job, selected } = &state.stage {
@@ -1169,6 +1240,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let Overlay::Import(state) = &app.overlay else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    if let ImportStage::DropInbox(inbox) = &state.stage {
+        inbox::draw_drop_inbox(f, inbox, state.sel, area, t);
+        return;
+    }
     let box_area = centred(area, 92.min(area.width.saturating_sub(4)), 20);
     f.render_widget(Clear, box_area);
     let epub = app.importing_epub();
@@ -1317,6 +1393,18 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 hint = " please wait for cleanup";
             }
         }
+        #[cfg(target_os = "linux")]
+        ImportStage::CopyingMedia { job, name, .. } => {
+            say(format!("Checking {name}"));
+            say(job.status_line());
+            hint = " esc cancel";
+            if state.sel == 3 {
+                say("Removing the unfinished copy…".into());
+                hint = " please wait for cleanup";
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ImportStage::DropInbox(_) => {}
         ImportStage::Done(text) => {
             say(text.clone());
             hint = if epub {

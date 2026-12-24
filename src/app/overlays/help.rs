@@ -47,17 +47,59 @@ impl App {
             Overlay::Scratchpad => "scratchpad",
             Overlay::Handoff => "handoff",
             // In the menu, the topic for the highlighted row.
+            #[cfg(target_os = "linux")]
+            Overlay::Bar { .. }
+                if self.pdf_book_open()
+                    && self
+                        .bar_highlight()
+                        .is_some_and(|row| row.action == Action::QuoteIntoDraft) =>
+            {
+                "read-a-pdf"
+            }
             Overlay::Bar { .. } => self
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
+            #[cfg(target_os = "linux")]
+            Overlay::Import(_) if self.reviewing_drops() => "read-a-pdf",
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
+            Overlay::Import(_) if self.importing_media() => "read-a-pdf",
+            #[cfg(target_os = "linux")]
+            Overlay::ProjectSources(dialog) if dialog.is_pdf_quote() => "read-a-pdf",
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
+            #[cfg(target_os = "linux")]
+            Overlay::None
+                if self.desk_view == crate::app::outline::DeskView::Read
+                    && self.pdf_read_help() =>
+            {
+                "read-a-pdf"
+            }
             #[cfg(target_os = "linux")]
             Overlay::None
                 if self.desk_view == crate::app::outline::DeskView::Read
                     && self.epub_read_help() =>
             {
                 "read-an-epub"
+            }
+            // An open Commonplace Markdown export prompt opens Outline notes help.
+            Overlay::None if self.commonplace.markdown_export_modal_open() => "outline-notes",
+            // An open EPUB note edit form on Outline opens EPUB help.
+            #[cfg(target_os = "linux")]
+            Overlay::None
+                if self.outline_actions_available() && self.commonplace.epub_edit_open() =>
+            {
+                "read-an-epub"
+            }
+            // A connections, schema or query panel has its own topic.
+            Overlay::None if self.outline_panel_open() => "outline-connections",
+            // The Outline and Study share the Outline notes topic.
+            Overlay::None
+                if self.outline_actions_available()
+                    || self.desk_view == crate::app::outline::DeskView::Study =>
+            {
+                "outline-notes"
+            }
+            Overlay::ExportCommonplace { .. } | Overlay::ExportWrosLibrary { .. } => {
+                "outline-notes"
             }
             Overlay::NewBook { .. }
             | Overlay::Books { .. }
@@ -122,7 +164,17 @@ impl App {
             Overlay::None => !self.focus.is_editor(),
             Overlay::Deck(super::super::wros::Page::KeyboardTest { .. }) => false,
             Overlay::Deck(super::super::wros::Page::Settings)
-                if self.deck.shell.nav.current() == super::super::shell::Route::MusicServerForm =>
+                if matches!(
+                    self.deck.shell.nav.current(),
+                    super::super::shell::Route::MusicServerForm
+                        | super::super::shell::Route::ChangePassword
+                        | super::super::shell::Route::WifiConnect
+                        | super::super::shell::Route::BackupForm
+                        | super::super::shell::Route::UpdateBundleForm
+                        | super::super::shell::Route::ManualClock
+                        | super::super::shell::Route::KeyboardWizard
+                        | super::super::shell::Route::Timezones
+                ) =>
             {
                 false
             }
@@ -135,6 +187,7 @@ impl App {
             | Overlay::Rename { .. }
             | Overlay::Sprint { .. }
             | Overlay::Author { .. }
+            | Overlay::ExportWrosLibrary { .. }
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }
@@ -623,5 +676,541 @@ fn glue(words: &mut Vec<Vec<(String, Style)>>, piece: String, style: Style) {
     match words.last_mut() {
         Some(w) => w.push((piece, style)),
         None => words.push(vec![(piece, style)]),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::epub_reference::{
+        EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+        compose_note_body,
+    };
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, NodeId, OpId, Place};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceReference, PdfSourceTarget};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let len = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn minimal_epub_bytes() -> Vec<u8> {
+        let container = br#"<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:test-epub</dc:identifier>
+    <dc:title>Test Book</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"#;
+        let ch1 = br#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Chapter 1</title></head>
+  <body><p>Hello brave new world of writing.</p></body>
+</html>"#;
+        stored_zip(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/ch1.xhtml", ch1),
+        ])
+    }
+
+    #[test]
+    fn rc36_rb249_001() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let scene = proj_dir.join("manuscript/01-chapter/01-scene.md");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, "Opening paragraph.\n").unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.focus = Focus::Editor;
+        let lib_dir = dir.path().join("Commonplace");
+        let cache_dir = dir.path().join("cache");
+        app.commonplace
+            .set_paths(lib_dir.clone(), cache_dir.clone());
+        app.set_pdf_data_dir(dir.path().join("pdf-data"));
+
+        let mut store = PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Test Book", &[]), 0),
+            )
+            .unwrap();
+        let epub_path = dir.path().join("book.epub");
+        std::fs::write(&epub_path, minimal_epub_bytes()).unwrap();
+        let epub_file = store.attach_media(edition, &epub_path).unwrap();
+
+        let pdf_path = dir.path().join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let pdf_file = store.attach_media(edition, &pdf_path).unwrap();
+        drop(store);
+
+        // Open Commonplace store before calling open_epub_source.
+        app.switch_desk_view(crate::app::outline::DeskView::Read);
+
+        let epub_ref = EpubSourceReference {
+            version: 1,
+            target: EpubSourceTarget {
+                edition,
+                media_sha256: epub_file.sha256,
+            },
+            display: EpubSourceDisplay {
+                title: "Test Book".into(),
+                credits: String::new(),
+                section: None,
+                quote: None,
+            },
+            locator: EpubLocator {
+                locator_version: 1,
+                start: EpubPlace {
+                    href: "OEBPS/ch1.xhtml".into(),
+                    version: 1,
+                    block: 0,
+                    grapheme: 0,
+                    element: Vec::new(),
+                    cfi: None,
+                    before: String::new(),
+                    excerpt: "Hello".into(),
+                    after: String::new(),
+                },
+                span: None,
+            },
+            capture: String::new(),
+        };
+        let note_body = compose_note_body("Note", &epub_ref).unwrap();
+        assert!(app.open_epub_source(
+            NodeId::Note(OpId {
+                clock: 999,
+                device: 999,
+            }),
+            &note_body,
+            false,
+        ));
+        assert!(
+            app.epub_read_help(),
+            "expected EPUB open, got msg: {}",
+            app.msg
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for _ in 0..50 {
+            app.tick_read();
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, &mut app, None);
+                })
+                .unwrap();
+            for key in [
+                KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+                KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+            ] {
+                app.on_desk_key(key);
+            }
+            app.open_quote_into_draft();
+            if matches!(&app.overlay, Overlay::ProjectSources(d) if d.is_quote()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            matches!(&app.overlay, Overlay::ProjectSources(d) if d.is_quote()),
+            "expected quote preview dialog, got msg: {}",
+            app.msg
+        );
+        assert_eq!(app.help_context(), "read-an-epub");
+
+        let pdf_ref = PdfSourceReference {
+            version: 1,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: pdf_file.sha256,
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Test Book".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: None,
+                quote: None,
+            },
+            anchor: None,
+        };
+        let store = app.commonplace.store.as_mut().unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .open_at_source(store, &pdf_ref)
+            .unwrap();
+        // The open preview came from the EPUB, so it keeps the EPUB help.
+        assert_eq!(app.help_context(), "read-an-epub");
+        app.restore_paired_epub(None);
+        assert_eq!(app.help_context(), "read-an-epub");
+
+        // In the menu, Quote into draft takes the PDF first, as the action does,
+        // even while an EPUB is also open.
+        app.overlay = Overlay::None;
+        let rows = app.bar_rows(crate::palette::Title::View);
+        let sel = rows
+            .iter()
+            .position(|row| row.action == crate::app::Action::QuoteIntoDraft)
+            .expect("View menu has Quote into draft while reading a PDF");
+        app.overlay = Overlay::Bar {
+            title: crate::palette::Title::View,
+            control: None,
+            open: true,
+            sel,
+            side: None,
+            tile: None,
+        };
+        assert_eq!(app.help_context(), "read-a-pdf");
+    }
+    #[test]
+    fn nrev_143_001_masked_forms_keep_question_mark_and_allow_f1() {
+        use crate::app::backup::FormKind;
+        use crate::app::shell::Route;
+        use crate::app::wros::Page as DeckPage;
+        use crate::backup_service::Request as BackupRequest;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::sync::{Arc, Mutex};
+        use wros_sys::{Backend, Reply, Request as SysRequest, Simulated};
+
+        struct RecordingBackend {
+            inner: Simulated,
+            seen: Arc<Mutex<Vec<SysRequest>>>,
+        }
+        impl Backend for RecordingBackend {
+            fn request(&mut self, request: SysRequest) -> anyhow::Result<Reply> {
+                self.seen.lock().unwrap().push(request.clone());
+                self.inner.request(request)
+            }
+            fn simulated(&self) -> bool {
+                true
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("manuscript/01-chapter")).unwrap();
+        std::fs::write(
+            dir.path().join("manuscript/01-chapter/01-scene.md"),
+            "Draft text.\n",
+        )
+        .unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        app.deck.use_test_backend(Box::new(RecordingBackend {
+            inner: Simulated::laptop(),
+            seen: Arc::clone(&seen),
+        }));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, app: &mut App| -> String {
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, app, None);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let wait_deck = |app: &mut App| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while app.deck.busy && std::time::Instant::now() < end {
+                app.tick_deck();
+                std::thread::yield_now();
+            }
+            assert!(!app.deck.busy);
+        };
+        let send_text = |app: &mut App, text: &str| {
+            let mut confirm_quit = false;
+            for ch in text.chars() {
+                let mods = if ch == '?' {
+                    KeyModifiers::SHIFT
+                } else {
+                    KeyModifiers::NONE
+                };
+                crate::on_key(
+                    app,
+                    KeyEvent::new(KeyCode::Char(ch), mods),
+                    &mut confirm_quit,
+                );
+            }
+        };
+
+        // 1. ChangePassword masked form
+        app.open_settings();
+        app.deck.shell.nav.open(Route::LocalAccounts);
+        for _ in 0..8 {
+            let screen = render(&mut terminal, &mut app);
+            if screen.contains("› Change your password") {
+                break;
+            }
+            app.on_settings_key(Key::Down);
+        }
+        app.on_settings_key(Key::Enter);
+        assert_eq!(app.deck.shell.nav.current(), Route::ChangePassword);
+        send_text(&mut app, "abc?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(
+            app.overlay,
+            Overlay::Deck(DeckPage::Settings),
+            "Shift-? must not open Help on ChangePassword"
+        );
+        assert_eq!(app.deck.shell.nav.current(), Route::ChangePassword);
+        assert!(
+            !screen.contains("tail"),
+            "secret suffix leaked onto screen:\n{screen}"
+        );
+        // Independent F1 opens Help and Esc returns to the form.
+        let mut confirm_quit = false;
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        // Complete and submit to verify full secret value with '?'.
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        send_text(&mut app, "new?tail1");
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        send_text(&mut app, "new?tail1");
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        wait_deck(&mut app);
+        let pw_req = seen.lock().unwrap().iter().find_map(|r| match r {
+            SysRequest::ChangePassword { current, new } => Some((
+                current.as_ref().map(|s| s.as_str().to_owned()),
+                new.as_ref().map(|s| s.as_str().to_owned()),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            pw_req,
+            Some((Some("abc?tail".into()), Some("new?tail1".into())))
+        );
+
+        // 2. WifiConnect masked form
+        app.open_settings();
+        app.open_wifi_network(wros_sys::WifiNetwork {
+            ssid: "Studio-WPA".into(),
+            security: "WPA2".into(),
+            signal: 80,
+            in_use: false,
+        });
+        assert_eq!(app.deck.shell.nav.current(), Route::WifiConnect);
+        send_text(&mut app, "net?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        assert_eq!(app.deck.shell.nav.current(), Route::WifiConnect);
+        assert_eq!(
+            app.deck.shell.wifi_form.as_ref().unwrap().password.as_str(),
+            "net?tail"
+        );
+        assert!(!screen.contains("tail"));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+
+        // 3. BackupForm masked form
+        app.open_settings();
+        app.deck.shell.nav.open(Route::Backups);
+        app.open_backup_form(FormKind::Google, String::new());
+        assert_eq!(app.deck.shell.nav.current(), Route::BackupForm);
+        send_text(&mut app, "key?tail");
+        let screen = render(&mut terminal, &mut app);
+        assert_eq!(app.overlay, Overlay::Deck(DeckPage::Settings));
+        assert_eq!(app.deck.shell.nav.current(), Route::BackupForm);
+        assert!(!screen.contains("tail"));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        assert!(matches!(app.overlay, Overlay::Help { .. }));
+        crate::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut confirm_quit,
+        );
+        let req = app
+            .deck
+            .shell
+            .backup
+            .form
+            .take()
+            .unwrap()
+            .request(dir.path());
+        match req {
+            BackupRequest::ConnectGoogle { authorization } => {
+                assert_eq!(authorization.0.as_str(), "key?tail");
+            }
+            _ => panic!("unexpected backup request"),
+        }
+
+        // 4. Audit the remaining Settings text-input routes.
+        for route in [
+            Route::MusicServerForm,
+            Route::UpdateBundleForm,
+            Route::ManualClock,
+            Route::KeyboardWizard,
+            Route::Timezones,
+        ] {
+            app.open_settings();
+            app.deck.shell.nav.open(route);
+            assert!(
+                !app.question_opens_help(),
+                "Shift-? must not open Help on {route:?}"
+            );
+        }
     }
 }

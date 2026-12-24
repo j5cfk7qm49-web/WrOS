@@ -5,12 +5,10 @@ use grimoire_core::{
     accounting::{Role, Source, Totals},
     editor::Editor,
     measure::{Counts, Mutation, Origin},
-    productivity::{self as model, Metric, Snapshot, SprintKind, SprintStatus},
+    productivity::{self as model, Metric, Reading, Snapshot, SprintKind, SprintStatus},
     project::Kind,
-    statefile::Store,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// Every real source editor opts in; App applies disabled/unavailable policy
 /// before routing another input. Programmatic loads never enqueue input.
@@ -174,29 +172,222 @@ impl App {
             },
         );
     }
+    /// What the current sprint reads now. History that is only temporarily
+    /// incomplete (maintenance that can't finish yet, with every edit still
+    /// recorded or queued) is held, so the sprint keeps its baseline; only
+    /// edits that couldn't be recorded count as lost.
+    pub(super) fn sprint_reading(&self) -> Reading {
+        let p = &self.productivity;
+        let Some(s) = &p.sprint else {
+            return Reading::Lost;
+        };
+        match p.snapshot.lifetime(s.metric(), s.mode, s.include_footnotes) {
+            Some(r) => Reading::Complete(r),
+            None if !p.ledger.complete && p.unrecorded == Counts::default() => Reading::Held,
+            None => Reading::Lost,
+        }
+    }
     /// Debounced metadata checkpoints are independent of prose saves. A normal
     /// quit/book switch refuses to discard pending records; force quit remains
     /// an explicit, separately labelled user choice.
     pub fn checkpoint_productivity(&mut self, force: bool) -> bool {
+        self.checkpoint_with_measurements(force, &mut false)
+    }
+
+    // A challenge needs a published ledger, even if saving a timer fails.
+    // Keep the full checkpoint result for quit, project switches and timers.
+    pub(super) fn checkpoint_challenge(&mut self) -> bool {
+        let mut published = false;
+        self.checkpoint_with_measurements(true, &mut published);
+        published
+    }
+
+    fn checkpoint_with_measurements(&mut self, force: bool, published: &mut bool) -> bool {
         self.capture_productivity();
         let now = self.productivity.clock.now();
         if !force && now.mono_ms.saturating_sub(self.productivity.last_flush) < 30_000 {
             return true;
         }
         self.productivity.last_flush = now.mono_ms;
-        if let Err(e) = self.productivity.ledger.flush() {
-            self.productivity.warning =
-                format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
+        // A reopened sprint recovers only its saved local gain. Paused
+        // ledger groups cannot increase it, even if settings cannot be saved.
+        // A previous settings save may have failed after a clean settlement.
+        // Retry that exact result before flushing, without counting it twice.
+        let independent_edits =
+            self.productivity.following_sprint && self.productivity.unchanged_recovery();
+        let deferred = self
+            .productivity
+            .prepare_recovery(&self.project.root)
+            .err()
+            .map(|e| format!("Sprint recovery deferred: {e:#}; r reload/retry"));
+        // A pristine, paused recovery can publish independent ledger edits
+        // even if the settings file cannot be reloaded. Keep the warning.
+        if !self.productivity.following_sprint
+            && !self.productivity.unchanged_recovery()
+            && let Some(warning) = &deferred
+        {
+            self.productivity.warning = warning.clone();
             return false;
         }
-        self.refresh_productivity_snapshot();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
+        let saved_pending = self
+            .productivity
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled);
+        let needs_checkpoint = self.productivity.sprint.as_ref().is_some_and(|s| {
+            if s.held_unsettled {
+                s.anchor_ms.is_none()
+            } else {
+                saved_pending
+            }
         });
+        let mut marker_error = None;
+        if self.productivity.ledger.pending_count() > 0
+            && deferred.is_none()
+            && !independent_edits
+            && needs_checkpoint
+            && let Err(e) = self.productivity.update(|settings| {
+                let sprint = settings.sprint.as_mut().context("Missing pending sprint")?;
+                sprint.settle_held(Reading::Held, true);
+                Ok(())
+            })
+        {
+            marker_error = Some(format!(
+                "Sprint checkpoint not recorded: {e:#}; r reload/retry"
+            ));
+        }
+        let mut marker_saved = false;
+        if self.productivity.ledger.pending_count() > 0
+            && let Some(marker) = self
+                .productivity
+                .sprint
+                .as_ref()
+                .and_then(|s| s.publication_marker())
+        {
+            let live = self.productivity.sprint.replace(marker);
+            let result = self.productivity.update(|_| Ok(()));
+            self.productivity.sprint = live;
+            // Independent ledger edits must still be written if sprint
+            // settings are stale or unwritable. Report the failed checkpoint.
+            match result {
+                Ok(()) => marker_saved = true,
+                Err(e) => {
+                    marker_error = Some(format!(
+                        "Sprint checkpoint not recorded: {e:#}; r reload/retry"
+                    ))
+                }
+            }
+        }
+        // A failed settings write must not leave an exact-looking count
+        // on restart. A clean settlement already in memory needs no invalidation.
+        if saved_pending
+            && self.productivity.ledger.pending_count() > 0
+            && !independent_edits
+            && !self.productivity.following_sprint
+            && (marker_error.is_some() || deferred.is_some())
+            && self
+                .productivity
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled || s.anchor_ms.is_some())
+            && let Err(error) = self.productivity.mark_interrupted(&self.project.root)
+        {
+            self.productivity.warning = format!(
+                "Sprint checkpoint and recovery record unavailable: {error:#}; pending edits retained; r reload/retry"
+            );
+            return false;
+        }
+        // flush appends only this writer's published groups to known, even
+        // when a later part fails. Capture that prefix before folding or
+        // reloading can mix in another window's edits.
+        let first = self.productivity.ledger.known.len();
+        let flushed = self.productivity.ledger.flush();
+        #[cfg(test)]
+        if let Some(hook) = self.productivity.after_sprint_flush.take() {
+            hook();
+        }
+        if let Some(sprint) = &mut self.productivity.sprint {
+            sprint.record_published(&self.productivity.ledger.known[first..]);
+        }
+        if let Err(e) = flushed {
+            self.productivity.warning =
+                format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
+            // A force quit can skip the next checkpoint. Save the local
+            // gain for the published prefix without crediting pending edits.
+            // Keep the live count retryable. Only the saved copy must
+            // remember that an unpublished suffix could still be lost.
+            if (marker_saved || marker_error.is_some())
+                && let Some(marker) = self
+                    .productivity
+                    .sprint
+                    .as_ref()
+                    .and_then(|s| s.publication_marker())
+            {
+                let live = self.productivity.sprint.replace(marker);
+                let result = self.productivity.update(|_| Ok(()));
+                self.productivity.sprint = live;
+                if let Err(error) = result {
+                    self.productivity
+                        .warning
+                        .push_str(&format!("; sprint checkpoint not recorded: {error:#}"));
+                }
+            }
+            // A recovery that failed inside the save marks history incomplete;
+            // show that now instead of the last complete totals, on an open
+            // Edits page too.
+            self.refresh_productivity_snapshot();
+            if let Overlay::Productivity { page, sel, .. } = self.overlay {
+                self.productivity.build_rows(page, sel);
+            }
+            return false;
+        }
+        // The save above stands either way. Maintenance that fails, even after
+        // moving files, makes history incomplete rather than leaving the old
+        // complete flag in place; a later checkpoint rereads it. A save that
+        // finished an interrupted fold also rereads, like a fold here would.
+        let reread = self.productivity.ledger.take_reread();
+        match self.productivity.ledger.fold_if_needed(&now.day()) {
+            Ok(changed) if changed || reread || !self.productivity.ledger.complete => {
+                self.productivity.ledger.reload();
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.productivity.ledger.complete = false;
+                self.productivity.ledger.warning =
+                    format!("Ledger unavailable/incomplete: {e:#}; originals preserved");
+            }
+        }
+        self.refresh_productivity_snapshot();
+        *published = (deferred.is_none() || self.productivity.following_sprint)
+            && self.productivity.ledger.pending_count() == 0
+            && self.productivity.unrecorded == Counts::default();
+        if let Some(warning) = marker_error {
+            self.productivity.warning = warning;
+            return false;
+        }
+        if let Some(warning) = deferred {
+            self.productivity.warning = warning;
+            return self.productivity.following_sprint
+                && self.productivity.unrecorded == Counts::default();
+        }
+        let reading = self.sprint_reading();
+        // Pending edits from this recovery interval were handled before
+        // flush. Earlier groups in this session may have been published
+        // independently while another window owned the sprint.
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
+            // A sprint saved while history was catching up counts those
+            // words once a complete reading comes back after a restart.
+            if s.settle_held(reading, false) {
+                if s.status == SprintStatus::Completed && s.break_timer.is_some() {
+                    // Earlier checkpoints could contain a break over pending work.
+                    let _ = s.skip_break(&now);
+                }
+                // A failed automatic checkpoint is derived from the shared
+                // snapshot. Remember it separately from subsequent user work.
+                self.productivity.unsaved_settlement = Some(s.clone());
+            }
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();
@@ -292,16 +483,12 @@ impl App {
             self.checkpoint_productivity(true);
             return;
         }
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         let finished = self
             .productivity
             .sprint
             .as_mut()
-            .is_some_and(|s| s.advance(&now, reading));
+            .is_some_and(|s| s.advance_reading(&now, reading));
         if finished
             || self.productivity.ledger.pending_count() > 0
             || self.productivity.sprint.as_ref().is_some_and(|s| {
@@ -336,37 +523,52 @@ impl App {
         // Materialize the live monotonic segment before comparing serialized
         // state: an un-ticked running timer is still unsaved local work.
         let now = self.productivity.clock.now();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
         }
         let root = self.project.root.clone();
-        match Store::load(
-            &root,
-            Path::new(".grimoire/writingdeck/productivity.json"),
-            model::Settings::default(),
-        ) {
+        match model::Settings::load(&root) {
             Ok(s) => {
                 let before = serde_json::to_value(&self.productivity.config.sprint).ok();
                 let incoming = serde_json::to_value(&s.value.sprint).ok();
                 let live = serde_json::to_value(&self.productivity.sprint).ok();
-                let pending_sprint_work = self.productivity.sprint.is_some()
+                let pending_sprint_work = !self.productivity.unchanged_recovery()
+                    && self.productivity.sprint.is_some()
                     && (self.productivity.ledger.pending_count() > 0
                         || self.productivity.unrecorded != Counts::default());
-                if incoming != before && (live != before || pending_sprint_work) {
+                // A second window may have settled, resumed, or finished
+                // the sprint. Its progress can legitimately change. Only a
+                // pristine automatic result can yield to that saved state.
+                let recovered_elsewhere = self
+                    .productivity
+                    .unsaved_settlement
+                    .as_ref()
+                    .is_some_and(|auto| {
+                        self.productivity.sprint.as_ref() == Some(auto)
+                            && s.value
+                                .sprint
+                                .iter()
+                                .chain(&s.value.sprint_history)
+                                .any(|saved| saved.id == auto.id && saved.kind == auto.kind)
+                    });
+                if incoming != before
+                    && !recovered_elsewhere
+                    && (live != before || pending_sprint_work)
+                {
                     self.productivity.warning="Conflicting external and uncheckpointed local sprint states; both originals retained, no automatic merge/overwrite".into();
                     self.msg = self.productivity.warning.clone();
                     return;
                 }
                 if incoming != before {
+                    self.productivity.timer_revision =
+                        self.productivity.timer_revision.wrapping_add(1);
+                    self.productivity.unsaved_settlement = None;
                     self.productivity.sprint = s.value.sprint.clone();
                 }
                 self.productivity.config = s.value.clone();
                 self.productivity.store = Some(s);
+                self.productivity.release_settled_sprint();
             }
             Err(e) => {
                 self.productivity.warning =
@@ -378,8 +580,11 @@ impl App {
         self.productivity.day = None;
         self.productivity.activity.pause();
         self.capture_productivity();
-        if self.checkpoint_productivity(true) {
+        let checkpointed = self.checkpoint_productivity(true);
+        if checkpointed && self.productivity.ledger.complete {
             self.msg = "Recorded metadata explicitly reloaded/retried; prose never replaced".into();
+        } else if !self.productivity.ledger.complete {
+            self.msg = self.productivity.ledger.warning.clone();
         } else {
             self.msg = self.productivity.warning.clone();
         }

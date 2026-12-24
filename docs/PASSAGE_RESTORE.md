@@ -21,7 +21,7 @@ runs form one temporary passage, separated by retained text. The adapter verifie
 that the diff reconstructs the entire current UTF-8 body before replacing any
 range. Bounds are 2 MiB per compared body, 16,384 runs and 4,096 groups. Exceeding
 a bound refuses the comparison in full. Existing editor-ownership/review limits
-and the 1-MiB guarded milestone/variant sidecar bounds still apply.
+and the guarded sidecar limits (1 MiB for milestones, 64 MiB for variants) still apply.
 
 Application rechecks document identity, editor epoch/revision, source ownership,
 backing-file fingerprint, guarded metadata and the reviewed in-memory metadata

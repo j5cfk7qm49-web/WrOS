@@ -42,9 +42,36 @@ USB mount after either outcome.
   fixed page with text. Record peak memory, page-turn latency and idle CPU
   with Wi-Fi off on the HP Stream, including a refused oversized image.
 
-With Write and Study paired, open Find anything in Write and click Study.
+With Write and Study open on the graphical desk (or three views such as Write
+beside read over Outline), open Find anything in Write and click another view.
 Keep typing in the box, then press Esc. Check that Write takes the next key
-and you can switch to Study again.
+and that Ctrl-Alt-Arrows move focus between views.
+With three views open, press Ctrl-Alt-Tab twice quickly and check that focus
+advances two views.
+Open Find while the active view is wide enough. Leave the cursor in the
+middle of the query. Use an external display resolution change to bring the
+tile below 34 columns or 10 rows. Check that typing and Enter leave the
+hidden box alone, then check that Esc closes it.
+
+Restore the display size and repeat with a fresh Find box. This time press
+Ctrl-D to give it the screen. Check that typing continues at the original
+cursor position and that F1 opens help once the view has room.
+
+With three views in a row, move a divider and check that the other one
+stays in place, including when the adjacent tile has reached its minimum.
+
+Save different arrangements on the laptop and on a dock. Start an EPUB import
+review or **Correct EPUB**, connect the dock, and disconnect it again before
+confirming. Check that the confirmation stays open and the laptop arrangement
+is still active afterwards. Repeat while leaving the dock connected and check
+that its saved arrangement opens after confirmation.
+Repeat with an unfinished bookmark label and with a search query. Finish the
+bookmark or close Find and check that WrOS then restores the connected layout.
+Repeat with **Choose an EPUB** or **Find the EPUB again…** open.
+Move a divider just before opening Find and connecting the dock. Unplug the
+dock, close Find, then reopen the project to check that the laptop kept the
+divider position it applied. Close down to read, open a different EPUB, and
+check that read stays in place and remembers that EPUB when the project reopens.
 
 ## 2. Lid, lock and sleep
 

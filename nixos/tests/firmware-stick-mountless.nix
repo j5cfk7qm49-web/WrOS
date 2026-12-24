@@ -104,6 +104,23 @@ pkgs.testers.runNixOSTest {
             )
             assert outcome is None, f"unexpected outcome: {{outcome!r}}"
         """)
+        # Leave a partial image in the same DynamicUser cache as an interrupted reader.
+        # A failed import must clean it without granting the parser any mount privileges.
+        for attempt in range(2):
+            machine.succeed(
+                "systemd-run --wait --collect -p DynamicUser=yes -p CacheDirectory=wros-stick-reader "
+                "-p Environment=PATH=/run/current-system/sw/bin "
+                "sh -ec 'cd \"$CACHE_DIRECTORY\"; mkdir wros-stick-abcdefgh; "
+                "head -c 1048576 /dev/zero > wros-stick-abcdefgh/nix-store.squashfs'"
+            )
+            machine.succeed("test -f /var/cache/wros-stick-reader/wros-stick-abcdefgh/nix-store.squashfs")
+            wrong = ("0" if nar_sha256[0] != "0" else "1") + nar_sha256[1:]
+            refused = runner_script.replace(nar_sha256, wrong)
+            machine.fail(f"python3 -I - <<'PY'\n{refused}\nPY")
+            machine.fail(f"nix-store --check-validity {store_path}")
+            machine.fail("test -e /var/cache/wros-stick-reader/wros-stick-abcdefgh")
+            assert stick_dev not in machine.succeed("cat /proc/self/mountinfo")
+
         machine.succeed(f"python3 -I - <<'PY'\n{runner_script}\nPY")
 
         # Verify the package landed in /nix/store with exact payload and relative symlink.

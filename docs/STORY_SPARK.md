@@ -21,7 +21,7 @@ Existing-text revision/read-through exercises remain useful in mode 2. They are 
 
 Daily is separately stored at `spark/daily/YYYY-MM-DD.json`. It requires a verified IANA civil timezone. The first successful date selection freezes its original zone, filters, version and components. Same-date reboot/DST/travel reopens that result. Reroll creates an ordinary combined descendant and does not overwrite the day. Daily selection does not advance the main stream counter. A corpus upgrade does not substitute current wording into a historical hash/version: unavailable content is reported while references remain.
 
-Recent component IDs from twelve results are avoided. If only that policy exhausts a pool, a receipt explicitly marks recent-repeat relaxation. Hard filters, compatibility and dismissals are not relaxed. History retains 128 results, favorites 64, dismissals 128, recent context 12 and source receipts 256. Favorite/dismissal/source capacity failures are explicit; no silent favorite/source eviction or automated receipt pruning is claimed. Daily and assignment date files are separate, not an indefinite bounded archive.
+Recent component IDs from twelve results are avoided. If only that policy exhausts a pool, a receipt explicitly marks recent-repeat relaxation. Hard filters, compatibility and dismissals are not relaxed. History retains 128 results, favorites 64, dismissals 128 and recent context 12. Source receipts have no count limit; `spark/state.json` is capped at 64 MiB. Favorite/dismissal/source capacity failures are explicit; no silent favorite/source eviction or automated receipt pruning is claimed. Daily and assignment date files are separate, not an indefinite bounded archive.
 
 ## Source-safe explicit actions
 

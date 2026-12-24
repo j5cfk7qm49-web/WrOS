@@ -13,18 +13,23 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Install WrOS to disk…**: only on a live USB stick.
 - **Lock** saves and locks right away. Unlock to get back to where you were writing. If saving fails, the status line tells you what happened and WrOS stays unlocked.
 - **Sleep**, **Restart…** and **Shut down…** ask first, as in Settings › System › Battery and power.
-  Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If something has to
-  finish first, or sleep isn't possible, you stay in Settings and it says why.
+  Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If a backup or a
+  system task has to finish first, WrOS locks after a few seconds and sleeps when it's done. `Esc`
+  cancels that until the lock screen shows. From then on, unlocking does. The plain-text console
+  waits unlocked instead, for ten minutes at most: see *WrOS*. If sleep isn't possible, you stay in
+  Settings and it says why. A laptop that won't sleep once it's locked stays locked.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File
 
-- **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read. See *Read an EPUB*.
+- **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read (close an open PDF by returning to Library first). See *Read an EPUB*.
+- **Review drops…** checks `~/Documents/Library Drop`, and `WrOS/Library Drop` on Google Drive when Google Drive is connected, from the Library in read (close an open PDF or EPUB first). See *Read a PDF*.
+- **Export Commonplace…** (when Outline, read or Study is showing, or the Commonplace side pane is open): opens a two-choice box for **Markdown files** (readable Markdown files in a folder you choose, defaulting to `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`) or **WrOS library bundle** (a self-contained portable copy of Commonplace in a new folder, defaulting to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`). Both exports are also in `Ctrl-K` as **Export Markdown…** and **Export WrOS library…**. See *Outline notes and their places* and *On disk*.
 - **Settle conflicts…**: only there when a sync service has left two copies of a scene that disagree. See *Sync & conflicts*.
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
-- **MLA 9 paper details…**: set up the details for an MLA paper before export.
+- **MLA 9 paper details…** (left out of File while in read; use `Ctrl-K` or switch views): set up the details for an MLA paper before export.
 - **Export…**: the manuscript as a Word file, a PDF, an EPUB or a paperback. See *Compile*.
-- **Compile to Markdown** and **Update the project map**: see *On disk*.
+- **Compile to Markdown** (left out of File while in read; in `Ctrl-K` it's **Compile manuscript (Markdown)**, or switch views) and **Update the project map**: see *On disk*.
 - **Back up now**: the open project, to the places Settings › Backups and accounts names.
 - **Writing sessions…** and **Save this session now**: your sittings, like a diary. See *Writing sessions*.
 - **Move writing history out…**: only for an older project in a synced folder. See *Writing sessions*.
@@ -36,16 +41,19 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Search the whole project…** (`/`): a word or phrase in every scene and note, with replace. See *Find & replace*.
 - **Italic** (`Ctrl-I`) and **Bold** (`Ctrl-B`): on the selection or the word at the cursor, and off again.
 - **Insert footnote here**.
+- In Outline, the menu adds **Place existing item…**, **New child…**, **Make card…** (`Shift-C`), **Item locations** (`I`), **Remove this placement** (`Delete`), **Delete item everywhere…** (`Shift-Delete`) and **Unfiled**. A note can sit in more than one place and stays one note. See *Outline notes and their places*.
+- While placing an item in Outline, `Ctrl-K` hides **Item locations**, **Remove this placement**, and **Delete item everywhere…**, while **Edit** still lists them and rejects them until you press `Enter` or `Esc`. Outline actions also wait while a Connections panel or source editor is open.
+- In Outline, the menu also adds **Connections** (`c`). **Add relationship…** (`A` in Connections), **Add type…**, **Types and fields**, **Incomplete items**, **Conflicts**, **Edit query…** and **Show placements** are in `Ctrl-K`. See *Connections, types and queries*.
 
 ## View
 
-- **Pair with Write**, **Pair with read**, **Pair with Outline** and **Pair with Study** choose the companion. **Focus other view**, **Swap sides** and **Close side-by-side** manage the pair.
-  In Foot, the menu leaves out the pair commands. Switch views with the tiles or Ctrl-K.
-- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** arrange it.
-- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** apply in the matching orientation. **Toggle focus mode** gives the active view the screen or restores the pair. See *Side-by-side views*.
+- **Open a view ›** (on the graphical desk, while fewer than four views are open): **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, **Open Write below**, **Open read below**, **Open Outline below**, and **Open Study below** open views that are not open yet.
+- **Arrange views ›** (on the graphical desk, with two or more views open): **Focus next view** (`Ctrl-Alt-Tab`), **Swap with next view** (`Ctrl-Alt-S`), **Equalise views** (`Ctrl-Alt-E`), **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40**, **Set split to 70:30** (when the focused split can take a preset), and **Close this view**.
+- **Toggle focus mode** (`Ctrl-D`, when two or more views are open) gives the active view the screen or restores the layout. The four directional focus moves (`Ctrl-Alt-Arrows`: **Focus view left/right/up/down**) and four divider moves (`Ctrl-Alt-Shift-Arrows`: **Move divider left/right/up/down**) stay on their keys and in **Find anything** (`Ctrl-K`).
+  On the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K. See *The graphical desk*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
 - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
-- **Quote into draft…** (`q`): while reading an EPUB with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB*.
+- **Quote into draft…** (`q`): while reading an EPUB or PDF with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB* and *Read a PDF*.
 - **Study** opens cards made in Outline notes. Press Enter to reveal an answer, then choose a grade from 0 to 5. Press F for a tag or saved search. The S tile takes its theme colour when cards are due, and the upper bottom bar shows how many are left today. When updating from rc35, Study keeps your review history and uses it to work out new due dates.
 - Outline opens to **Today**. Press `N` to add a note, `Enter` to edit or save, and `Esc` to cancel an edit. Use `↑` and `↓` to choose a note, `→` to open its children, and `←` to go back. `P` shows named pages, where `N` adds a page. `T` returns to Today.
 - **Outline beside Write** opens the notes tagged for this project. A note created in that list receives the project tag. Press `Esc` outside an edit to return to the manuscript, or select the W tile. You can also click either pane.

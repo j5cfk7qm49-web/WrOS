@@ -689,9 +689,13 @@ impl Project {
                 }
                 continue;
             }
-            if !path.is_dir() {
-                continue;
-            }
+            let stat_err = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => continue,
+                Ok(meta) if meta.is_dir() => None,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => Some(Unavailable::from_io(&e)),
+            };
             let idx = p.push(Node {
                 kind: Kind::Category,
                 area,
@@ -714,10 +718,15 @@ impl Project {
                 parked: false,
                 clash: false,
                 copy_of: None,
-                disk: DiskState::default(),
+                disk: DiskState {
+                    unavailable: stat_err,
+                    ..DiskState::default()
+                },
             });
-            let kids = p.scan(idx, &path, 1, area);
-            p.nodes[idx].children = kids;
+            if p.nodes[idx].disk.unavailable.is_none() {
+                let kids = p.scan(idx, &path, 1, area)?;
+                p.nodes[idx].children = kids;
+            }
             p.roots.push(idx);
         }
         p.mark_clashes();
@@ -776,18 +785,25 @@ impl Project {
     /// that can't be read becomes a row that says so rather than stopping the
     /// book opening: an online-only file with no connection is a normal thing
     /// to have in a synced book.
-    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Vec<usize> {
+    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Result<Vec<usize>> {
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) => {
                 self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         // Sorted by the name each entry stands for: an iCloud stub
         // `.01-Scene.md.icloud` takes the place of `01-Scene.md`.
         let mut entries: Vec<(std::ffi::OsString, PathBuf, bool)> = Vec::new();
-        for e in rd.filter_map(|e| e.ok()) {
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
+                    continue;
+                }
+            };
             let name = e.file_name();
             let path = e.path();
             if let Some(real) = icloud_stub_for(&path) {
@@ -798,6 +814,12 @@ impl Project {
                 continue;
             }
             if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_symlink())
+                && !allowed_symlink_md(&path, &self.root)
+                && !trashed_md_alias(area, &path, &self.root)
+            {
                 continue;
             }
             entries.push((name, path, false));
@@ -817,7 +839,30 @@ impl Project {
         for (_, path, stub) in entries {
             if stub {
                 out.push(self.placeholder(&path, depth, area, Unavailable::icloud(), None));
-            } else if path.is_dir() {
+                continue;
+            }
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.nodes[at]
+                            .disk
+                            .unavailable
+                            .get_or_insert_with(|| Unavailable::from_io(&e));
+                        if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                            out.push(self.placeholder(
+                                &path,
+                                depth,
+                                area,
+                                Unavailable::from_io(&e),
+                                None,
+                            ));
+                        }
+                    }
+                    continue;
+                }
+            };
+            if meta.is_dir() {
                 let idx = self.push(Node {
                     kind: Kind::Container,
                     area,
@@ -846,10 +891,28 @@ impl Project {
                     copy_of: None,
                     disk: DiskState::default(),
                 });
-                let kids = self.scan(idx, &path, depth + 1, area);
+                let kids = self.scan(idx, &path, depth + 1, area)?;
                 self.nodes[idx].children = kids;
                 out.push(idx);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            } else if path.extension().and_then(|s| s.to_str()) == Some("md")
+                && meta.file_type().is_symlink()
+                && !allowed_symlink_md(&path, &self.root)
+                && trashed_md_alias(area, &path, &self.root)
+            {
+                out.push(self.placeholder(
+                    &path,
+                    depth,
+                    area,
+                    Unavailable {
+                        tag: "alias",
+                        why: "This linked Markdown alias can't be read while it is in the Trash; restore it to reopen it.".into(),
+                    },
+                    None,
+                ));
+            } else if path.extension().and_then(|s| s.to_str()) == Some("md")
+                && (meta.is_file()
+                    || (meta.file_type().is_symlink() && allowed_symlink_md(&path, &self.root)))
+            {
                 let copy = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -857,43 +920,68 @@ impl Project {
                 out.push(self.load_file(&path, depth, area, copy));
             }
         }
-        self.copies_after_originals(out)
+        Ok(self.copies_after_originals(out))
     }
 
     /// Each conflict copy right after the scene it's a copy of, however its
     /// name happens to sort ("Scene (1)" sorts before "Scene.md"), so the two
     /// versions are always read side by side.
     fn copies_after_originals(&self, out: Vec<usize>) -> Vec<usize> {
-        let stem = |i: usize| {
-            self.nodes[i]
+        let mut stem_calls = 0usize;
+        self.copies_after_originals_counted(out, &mut stem_calls)
+    }
+
+    fn copies_after_originals_counted(
+        &self,
+        out: Vec<usize>,
+        stem_calls: &mut usize,
+    ) -> Vec<usize> {
+        use std::collections::{HashMap, HashSet};
+
+        let mut stems: Vec<String> = Vec::with_capacity(out.len());
+        for &i in &out {
+            *stem_calls += 1;
+            let s = self.nodes[i]
                 .path
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let original_of = |i: usize| {
-            self.nodes[i]
+                .unwrap_or_default();
+            stems.push(s);
+        }
+        let originals: HashSet<&str> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                self.nodes[**i].kind == Kind::Scene && self.nodes[**i].copy_of.is_none()
+            })
+            .map(|(pos, _)| stems[pos].as_str())
+            .collect();
+        let mut copies_by_orig: HashMap<&str, Vec<usize>> = HashMap::new();
+        for &i in &out {
+            if let Some(orig) = self.nodes[i]
                 .copy_of
                 .as_ref()
-                .map(|c| c.original.clone())
-                .filter(|o| {
-                    out.iter()
-                        .any(|&j| self.nodes[j].copy_of.is_none() && stem(j) == *o)
-                })
-        };
+                .map(|c| c.original.as_str())
+                .filter(|o| originals.contains(o))
+            {
+                copies_by_orig.entry(orig).or_default().push(i);
+            }
+        }
         let mut ordered = Vec::with_capacity(out.len());
-        for &i in &out {
-            if original_of(i).is_some() {
+        for (pos, &i) in out.iter().enumerate() {
+            if self.nodes[i]
+                .copy_of
+                .as_ref()
+                .is_some_and(|c| originals.contains(c.original.as_str()))
+            {
                 continue;
             }
             ordered.push(i);
-            if self.nodes[i].kind == Kind::Scene && self.nodes[i].copy_of.is_none() {
-                let me = stem(i);
-                ordered.extend(
-                    out.iter()
-                        .copied()
-                        .filter(|&j| original_of(j).as_deref() == Some(me.as_str())),
-                );
+            if self.nodes[i].kind == Kind::Scene
+                && self.nodes[i].copy_of.is_none()
+                && let Some(copies) = copies_by_orig.remove(stems[pos].as_str())
+            {
+                ordered.extend(copies);
             }
         }
         ordered
@@ -1268,7 +1356,14 @@ impl Project {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(i, n)| n.in_manuscript && n.never_read() && !n.parked && !self.in_trash(*i))
+            .filter(|(i, n)| {
+                n.in_manuscript
+                    && !n.parked
+                    && !self.in_trash(*i)
+                    && (n.never_read()
+                        || (matches!(n.kind, Kind::Category | Kind::Container)
+                            && n.disk.unavailable.is_some()))
+            })
             .map(|(_, n)| n.title.clone())
             .collect()
     }
@@ -1285,14 +1380,31 @@ impl Project {
                 }
                 continue;
             }
-            if path.is_dir() {
-                on_disk.insert(path.clone());
-                list_tree(&path, &mut on_disk);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    on_disk.insert(path.clone());
+                    list_tree(&path, &self.root, &mut on_disk);
+                }
+                // `load` keeps a section it can't look at as an unavailable
+                // row, so count it here too. Once it can be read again, the
+                // check below asks for a fresh read.
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    on_disk.insert(path.clone());
+                }
+                _ => {}
             }
         }
         let in_tree: std::collections::BTreeSet<PathBuf> =
             self.nodes.iter().map(|n| n.path.clone()).collect();
-        on_disk != in_tree
+        if on_disk != in_tree {
+            return true;
+        }
+        // Retry a scan if a previously unreadable folder can be read completely again.
+        self.nodes.iter().any(|n| {
+            matches!(n.kind, Kind::Category | Kind::Container)
+                && n.disk.unavailable.is_some()
+                && dir_scan_readable(&n.path)
+        })
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -1300,9 +1412,52 @@ impl Project {
     }
 }
 
+fn dir_scan_readable(path: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(path) else {
+        return false;
+    };
+    for entry in rd {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        // A 0444 directory can enumerate names while refusing metadata lookups;
+        // require metadata access before treating the folder as recovered.
+        if fs::symlink_metadata(entry.path()).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Every folder and `.md` file under `dir`, as [`Project::load`] would read
 /// them (hidden names skipped).
-fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+fn trashed_md_alias(area: Area, path: &Path, root: &Path) -> bool {
+    area == Area::Trash
+        && path.extension().and_then(|s| s.to_str()) == Some("md")
+        && trashed_from(root, path).is_some()
+}
+
+/// True if `path` is a symlink resolving to a regular file inside `root`.
+/// Linked folders and unresolvable or out-of-project targets return false.
+fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
+    if path.extension().and_then(|s| s.to_str()) != Some("md") {
+        return false;
+    }
+    let (Ok(canon_root), Ok(canon_target)) = (fs::canonicalize(root), fs::canonicalize(path))
+    else {
+        return false;
+    };
+    canon_target.starts_with(&canon_root) && fs::metadata(&canon_target).is_ok_and(|m| m.is_file())
+}
+
+#[cfg(test)]
+fn project_root_of(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|a| {
+        a.join("book.toml").is_file() || a.join("manuscript").is_dir() || a.join("notes").is_dir()
+    })
+}
+
+fn list_tree(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if let Some(real) = icloud_stub_for(&e.path()) {
@@ -1315,10 +1470,16 @@ fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
             continue;
         }
         let path = e.path();
-        if path.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             out.insert(path.clone());
-            list_tree(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            list_tree(&path, root, out);
+        } else if (ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md"))
+            || (ft.is_symlink()
+                && (allowed_symlink_md(&path, root)
+                    || (path.starts_with(trash_dir(root))
+                        && trashed_md_alias(Area::Trash, &path, root))))
+        {
             out.insert(path);
         }
     }
@@ -1525,7 +1686,7 @@ pub fn set_front_list(front: Option<&str>, key: &str, items: &[String]) -> Strin
 }
 
 /// `01-the-archive.md` -> `The Archive`, unless frontmatter names it.
-fn display_title(path: &Path, front: Option<&str>) -> String {
+pub fn display_title(path: &Path, front: Option<&str>) -> String {
     if let Some(f) = front
         && let Some(t) = front_get(f, "title")
     {
@@ -1778,6 +1939,7 @@ fn scaffold_title(root: &Path, title: Option<&str>) -> String {
 }
 
 fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
+    crate::projects_shelf::check_project_destination(root)?;
     let manuscript = Area::Manuscript.path(root);
     let settings = project_files::new_path(root, FileKind::Settings);
     let sources = root.join("sources.json");
@@ -1825,6 +1987,7 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
 /// after its folder). An empty shape gets only a manuscript folder; other
 /// shapes get the sections and starter pages.
 pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<()> {
+    crate::projects_shelf::check_project_destination(root)?;
     if root.join("manuscript").is_dir() {
         anyhow::bail!("{} already contains a manuscript/", root.display());
     }
@@ -1841,6 +2004,7 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
     // leave a project.toml that can't be read).
     let toml_title = toml::Value::String(title.clone()).to_string();
 
+    fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     write_new(
         &project_files::new_path(root, FileKind::Settings),
         &format!(
@@ -2013,7 +2177,10 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
 
     // Out of the notebook, into sections.
     let notes = Area::Notes.path(root);
-    for dir in tree_entries(&notes).into_iter().filter(|p| p.is_dir()) {
+    for dir in tree_entries_in(&notes, Some(root))
+        .into_iter()
+        .filter(|p| p.is_dir())
+    {
         let area = match display_title(&dir, None).to_lowercase().as_str() {
             "characters" => Area::Characters,
             "places" => Area::Places,
@@ -2032,7 +2199,7 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
             renames.push((dir.clone(), target));
         } else {
             // Merge what doesn't collide; anything that would is left where it is.
-            for item in tree_entries(&dir) {
+            for item in tree_entries_in(&dir, Some(root)) {
                 let to = target.join(item.file_name().unwrap_or_default());
                 if !to.exists() {
                     fs::rename(&item, &to).with_context(|| format!("moving {}", item.display()))?;
@@ -2089,7 +2256,7 @@ fn keep_page_label(root: &Path) -> Result<Option<String>> {
     if table.contains_key("part_label") {
         return Ok(None);
     }
-    let pages = tree_entries(&Area::Manuscript.path(root))
+    let pages = tree_entries_in(&Area::Manuscript.path(root), Some(root))
         .into_iter()
         .filter(|p| p.is_dir() && is_page_folder(p))
         .count();
@@ -2197,6 +2364,17 @@ fn write_new(path: &Path, body: &str) -> Result<()> {
 /// whatever is already there. Nothing existing is renamed, so links from
 /// Obsidian or anywhere else keep working. Returns the new path.
 pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf> {
+    create_with(dir, name, folder, &|_| Ok(()))
+}
+
+/// [`create`], with `before` told the new path just before anything is there: the time to let go
+/// of what an older thing at that path left behind. If that fails, nothing is made.
+pub fn create_with(
+    dir: &Path,
+    name: &str,
+    folder: bool,
+    before: &dyn Fn(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     let name = name.trim();
     let name = if name.is_empty() { "Untitled" } else { name };
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -2207,13 +2385,23 @@ pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf> {
         anyhow::bail!("{}", clash_message(&file, &other));
     }
     let path = dir.join(&file);
+    // From making way for it until it is there: words another window sets aside meanwhile, for a
+    // scene that was here before, would become this one's.
+    let _turn = match book_root(dir) {
+        Some(root) => Some(crate::recovery::take_turn(&root)?),
+        None => None,
+    };
     if folder {
+        if !path.exists() {
+            before(&path)?;
+        }
         fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
         return Ok(path);
     }
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
+    before(&path)?;
     // The title is kept exactly as typed; only the filename is tidied.
     let title = name.replace('"', "'");
     write_atomic(
@@ -2289,11 +2477,13 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf> {
 
 /// The book `dir` is in: the nearest folder above it (or it) with a
 /// settings file or a manuscript folder.
-fn book_root(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn book_root(dir: &Path) -> Option<PathBuf> {
+    // A chapter can be called "manuscript" too, so what only a project has decides, if there is any.
     dir.ancestors()
         .find(|a| {
-            project_files::path(a, FileKind::Settings).is_file() || a.join("manuscript").is_dir()
+            project_files::path(a, FileKind::Settings).is_file() || a.join(".grimoire").is_dir()
         })
+        .or_else(|| dir.ancestors().find(|a| a.join("manuscript").is_dir()))
         .map(Path::to_path_buf)
 }
 
@@ -2354,23 +2544,251 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
         target = dir.join(format!("{stamp}-{n}-{name}"));
         n += 1;
     }
-    crate::review_notes::tracked_rename(path, &target)
+    // Words another window is setting aside for it right now have to go along.
+    let _turn = crate::recovery::take_turn(root)?;
+    let waiting = crate::recovery::set_aside_folders(root)?;
+    let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
         .with_context(|| format!("moving {} to the trash", path.display()))?;
+    fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
+    crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);
     // Where it came from, so Restore can put it back there. A hidden file,
     // so the Trash section never shows it.
     note_trash_origin(root, &target, path);
+    crate::review_notes::MoveGuard::finish(guard).map_err(|e| {
+        e.context(TrashedTo {
+            target: target.clone(),
+        })
+    })?;
     Ok(target)
+}
+
+/// The error `trash` returns when the item did reach the Trash but a later
+/// step failed: `target` is where it went.
+#[derive(Debug)]
+pub struct TrashedTo {
+    pub target: PathBuf,
+}
+
+impl std::fmt::Display for TrashedTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "moved to {} but not fully recorded",
+            self.target.display()
+        )
+    }
+}
+
+/// Held while the Trash's origin record is changed: a restore from backup adds to the same record
+/// from its own process.
+enum TrashLock {
+    Held(#[allow(dead_code)] HeldTrash),
+    /// This folder can't be locked, here or by the restore.
+    Unsupported,
+    /// Still held after two seconds, by a restore on a slow drive. The writer is waiting, so this
+    /// goes no further, and the record itself is left alone.
+    Busy,
+}
+
+struct HeldTrash(fs::File);
+
+thread_local! {
+    static TRASH_IS_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Drop for HeldTrash {
+    fn drop(&mut self) {
+        // A program WrOS starts has every open file for an instant, so closing it isn't enough.
+        let _ = self.0.unlock();
+        TRASH_IS_OURS.set(false);
+    }
+}
+
+impl TrashLock {
+    fn take(trash: &Path) -> Self {
+        // A restore that sends older words to the Trash has it already. Waiting for itself would
+        // only take time, and their line can join the record later.
+        if TRASH_IS_OURS.get() {
+            return TrashLock::Busy;
+        }
+        let Ok(folder) = fs::File::open(trash) else {
+            return TrashLock::Unsupported;
+        };
+        for _ in 0..40 {
+            match folder.try_lock() {
+                Ok(()) => {
+                    TRASH_IS_OURS.set(true);
+                    return TrashLock::Held(HeldTrash(folder));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(fs::TryLockError::Error(_)) => return TrashLock::Unsupported,
+            }
+        }
+        TrashLock::Busy
+    }
+
+    fn may_rewrite(&self) -> bool {
+        !matches!(self, TrashLock::Busy)
+    }
 }
 
 /// Remember that `went` (at the top of the Trash) came from `from`, so
 /// Restore can put it back there.
 pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
-    if let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) {
-        let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
-        let origins = trash_dir(root).join(ORIGINS);
-        let mut text = fs::read_to_string(&origins).unwrap_or_default();
-        text.push_str(&line);
-        let _ = crate::atomic::write_text(&origins, &text);
+    note_origin(root, went, from, &|file| fs::remove_file(file));
+}
+
+/// `clear` removes a line that has joined the record; tests use it to be a power cut.
+fn note_origin(
+    root: &Path,
+    went: &Path,
+    from: &Path,
+    clear: &dyn Fn(&Path) -> std::io::Result<()>,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) else {
+        return;
+    };
+    let line = format!(
+        "{}	{}
+",
+        went.to_string_lossy(),
+        rel.to_string_lossy()
+    );
+    let trash = trash_dir(root);
+    let lock = TrashLock::take(&trash);
+    // It waits in a file of its own first, behind any others, and counts from then on. The last line
+    // about a name is the one that holds. If the power goes while they join the record, those still
+    // waiting are read again after it, and this one is still the last.
+    let last = read_origins(&trash).last;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let place = now.as_nanos().max(last.saturating_add(1));
+    let own = trash.join(format!(
+        "{ORIGINS}-{place:020}-{}-{:06}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = crate::atomic::write_text(&own, &line);
+    // If something else has the lock, the writer goes on. The next change that has it takes the
+    // line into the record.
+    let origins = read_origins(&trash);
+    if lock.may_rewrite() && origins.whole && origins.complete {
+        write_origins(&trash, &origins.text, &origins.waiting, clear);
+    }
+}
+
+#[derive(Default)]
+struct Origins {
+    /// The record, with the lines still waiting to join it at the end.
+    text: String,
+    /// The files those lines are in.
+    waiting: Vec<PathBuf>,
+    /// The highest number any such file has, even one that can't be read.
+    last: u128,
+    /// Whether the record itself could be read. One that couldn't must not be replaced.
+    whole: bool,
+    /// Whether the waiting lines could be looked for and read. If not, one may be missing from
+    /// `text`, and the others wait with it: read on its own later, it would seem to be the newest.
+    complete: bool,
+}
+
+fn read_origins(trash: &Path) -> Origins {
+    // Without the lock, a waiting line can join the record between reading the two. Then it is
+    // gone from where it was listed, and the record has to be read again.
+    for _ in 0..4 {
+        if let Some(read) = read_origins_once(trash, &|| {}) {
+            return read;
+        }
+    }
+    read_origins_once(trash, &|| {}).unwrap_or_default()
+}
+
+/// `None` if a waiting line went away meanwhile. `listed` runs once they are listed and the record
+/// is read; tests use it to be the other program.
+fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
+    let listing = fs::read_dir(trash);
+    let mut complete = !matches!(&listing, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
+    let mut waiting = Vec::new();
+    for entry in listing.into_iter().flatten() {
+        // One that can't be looked at could have been a waiting line.
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|n| n.starts_with(".origins-")) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => waiting.push(entry.path()),
+            Ok(_) => {}
+            Err(_) => complete = false,
+        }
+    }
+    waiting.sort();
+    let number = |file: &PathBuf| {
+        let name = file.file_name()?.to_str()?.strip_prefix(".origins-")?;
+        name.split('-').next()?.parse::<u128>().ok()
+    };
+    let last = waiting.iter().filter_map(number).max().unwrap_or(0);
+    let mut text = String::new();
+    let mut add = |lines: &str| {
+        text.push_str(lines);
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    };
+    let whole = match fs::read_to_string(trash.join(ORIGINS)) {
+        Ok(lines) => {
+            add(&lines);
+            true
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    listed();
+    // One that can't be read stays, and may be readable next time.
+    let mut gone = false;
+    waiting.retain(|file| match fs::read_to_string(file) {
+        Ok(lines) => {
+            add(&lines);
+            true
+        }
+        Err(e) => {
+            gone |= e.kind() == std::io::ErrorKind::NotFound;
+            complete = false; // what it says isn't known
+            false
+        }
+    });
+    (!gone).then_some(Origins {
+        text,
+        waiting,
+        last,
+        whole,
+        complete,
+    })
+}
+
+/// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
+/// lock. They go oldest first, and if one can't, those after it stay too: read again on its own, it
+/// would seem to be the newest.
+fn write_origins(
+    trash: &Path,
+    text: &str,
+    waiting: &[PathBuf],
+    clear: &dyn Fn(&Path) -> std::io::Result<()>,
+) {
+    if crate::atomic::write_text(&trash.join(ORIGINS), text).is_ok() {
+        for file in waiting {
+            match clear(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => break,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -2379,25 +2797,90 @@ const ORIGINS: &str = ".origins";
 
 /// Where something in the Trash was before it was deleted, if the Trash
 /// remembers (things deleted before 0.7.3 have no record).
-pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
-    // Something inside a deleted folder was wherever that folder was.
-    let inside = trashed.strip_prefix(trash_dir(root)).ok()?;
-    let mut parts = inside.components();
-    let name = parts.next()?.as_os_str().to_string_lossy().to_string();
-    let rest = parts.as_path();
-    let text = fs::read_to_string(trash_dir(root).join(ORIGINS)).ok()?;
-    text.lines().rev().find_map(|l| {
-        let (went, from) = l.split_once('\t')?;
-        (went == name).then(|| {
-            let was = root.join(from);
-            // (Joining an empty path would add a trailing slash.)
-            if rest.as_os_str().is_empty() {
-                was
-            } else {
-                was.join(rest)
+fn is_safe_rel_path(path: &Path) -> bool {
+    let mut has_part = false;
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(_) => has_part = true,
+            _ => return false,
+        }
+    }
+    has_part
+}
+
+fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+    check_ancestors(root, dir, label, false)
+}
+
+fn check_ancestors(root: &Path, dir: &Path, label: &str, allow_non_dir: bool) -> Result<()> {
+    let rel = dir
+        .strip_prefix(root)
+        .with_context(|| format!("that {label} path isn't inside the project"))?;
+    if !rel.as_os_str().is_empty() && !is_safe_rel_path(rel) {
+        anyhow::bail!("that {label} path isn't inside the project");
+    }
+    let mut cur = root.to_path_buf();
+    for part in rel.components() {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                anyhow::bail!("won't restore through linked folder {}", cur.display());
             }
-        })
-    })
+            Ok(meta) if !meta.is_dir() => {
+                if allow_non_dir {
+                    break;
+                }
+                anyhow::bail!("{} is not a folder", cur.display());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> {
+    let Ok(inside) = trashed.strip_prefix(trash_dir(root)) else {
+        return Ok(None);
+    };
+    let mut parts = inside.components();
+    let Some(first) = parts.next() else {
+        return Ok(None);
+    };
+    let name = first.as_os_str().to_string_lossy().to_string();
+    let rest = parts.as_path();
+    if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
+        anyhow::bail!("that trash path isn't inside the project");
+    }
+    let origins = read_origins(&trash_dir(root));
+    let Some((_, from)) = origins
+        .text
+        .lines()
+        .rev()
+        .find_map(|l| l.split_once('\t').filter(|(went, _)| *went == name))
+    else {
+        anyhow::ensure!(
+            origins.complete && origins.whole,
+            "the Trash can't be read just now, so where {name} came from isn't known"
+        );
+        return Ok(None);
+    };
+    let from_path = Path::new(from);
+    if !is_safe_rel_path(from_path) {
+        anyhow::bail!("the trash record for {name} points outside the project");
+    }
+    let was = root.join(from_path);
+    // (Joining an empty path would add a trailing slash.)
+    Ok(Some(if rest.as_os_str().is_empty() {
+        was
+    } else {
+        was.join(rest)
+    }))
+}
+
+pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
+    trashed_from_checked(root, trashed).ok().flatten()
 }
 
 /// Take something out of the Trash and put it back where it was: in its old
@@ -2433,8 +2916,20 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         _ => after_stamp,
     }
     .to_string();
-    let mut wanted =
-        trashed_from(root, trashed).unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    if let Some(source_parent) = trashed.parent() {
+        reject_linked_ancestors(root, source_parent, "trash")?;
+    }
+    // From here to the end: a restore from backup can put the same item back meanwhile, and its
+    // record must not go with this one's. Two at once could also choose the same free name.
+    let lock = TrashLock::take(&trash_dir(root));
+    anyhow::ensure!(
+        lock.may_rewrite(),
+        "something else is using the Trash · try again in a moment"
+    );
+    let mut wanted = trashed_from_checked(root, trashed)?
+        .unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    let wanted_parent = wanted.parent().context("nowhere to put it back")?;
+    check_ancestors(root, wanted_parent, "restore", !top)?;
     let mut note = None;
     // From inside a deleted folder whose old home is gone: rather than
     // building a folder nobody asked for, the top of its section, in view.
@@ -2455,6 +2950,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .parent()
         .context("nowhere to put it back")?
         .to_path_buf();
+    reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let mut target = wanted.clone();
     let mut n = 2;
@@ -2470,31 +2966,68 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         target = dir.join(format!("{stem}-{n}{ext}"));
         n += 1;
     }
+    // From before the move: once the name is free, another window can trash something under it, and
+    // that has a line of its own.
+    let ours: Vec<String> = read_origins(&trash_dir(root))
+        .text
+        .lines()
+        .filter(|l| l.split_once('\t').is_some_and(|(went, _)| went == name))
+        .map(str::to_string)
+        .collect();
     crate::review_notes::tracked_rename(trashed, &target)
         .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
     // The record belongs to what was deleted; a scene out of a deleted
     // chapter leaves the chapter's record for the rest of it.
-    let origins = trash_dir(root).join(ORIGINS);
     if !top {
         return Ok((target, note));
     }
-    if let Ok(text) = fs::read_to_string(&origins) {
-        let kept: String = text
-            .lines()
-            .filter(|l| l.split_once('\t').is_none_or(|(went, _)| went != name))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let _ = crate::atomic::write_text(&origins, &kept);
+    // A record left behind is for a name that is gone, and does no harm.
+    let trash = trash_dir(root);
+    let Origins {
+        text,
+        waiting,
+        whole,
+        complete,
+        ..
+    } = read_origins(&trash);
+    if lock.may_rewrite() && whole && complete && !text.is_empty() {
+        write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
+            fs::remove_file(file)
+        });
     }
     Ok((target, note))
 }
 
+/// `text` without `gone`, each of which goes once.
+fn without_lines(text: &str, mut gone: Vec<String>) -> String {
+    text.lines()
+        .filter(|line| {
+            let at = gone.iter().position(|g| g == line);
+            at.map(|at| gone.swap_remove(at)).is_none()
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// Remove the restore record only when the Trash contains nothing else.
 pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
+    let lock = TrashLock::take(trash);
+    if !lock.may_rewrite() {
+        return Ok(false); // a restore is putting scenes in it right now
+    }
+    // Nothing is left for any of these lines to be about, readable or not.
+    let mut waiting = Vec::new();
     for entry in fs::read_dir(trash)? {
-        if entry?.file_name() != ORIGINS {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".origins-") && entry.file_type()?.is_file() {
+            waiting.push(entry.path());
+        } else if name != ORIGINS {
             return Ok(false);
         }
+    }
+    for file in waiting {
+        fs::remove_file(file)?;
     }
     match fs::remove_file(trash.join(ORIGINS)) {
         Ok(()) => {}
@@ -2502,6 +3035,56 @@ pub fn finish_emptying_trash(trash: &Path) -> Result<bool> {
         Err(e) => return Err(e.into()),
     }
     Ok(true)
+}
+
+/// What tells a file or folder, with everything in it, from what is at the same path later. `None`
+/// if it's gone, or if all of it can't be seen.
+pub fn identity(path: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut paths = vec![path.to_path_buf()];
+    while let Some(path) = paths.pop() {
+        (&path, own_identity(&path)?).hash(&mut hasher);
+        if path.symlink_metadata().ok()?.is_dir() {
+            let mut inside = fs::read_dir(&path)
+                .ok()?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()?;
+            inside.sort();
+            paths.append(&mut inside);
+        }
+    }
+    Some(hasher.finish())
+}
+
+fn own_identity(path: &Path) -> Option<[i64; 4]> {
+    let info = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |n: u64| i64::from_ne_bytes(n.to_ne_bytes());
+        Some([
+            id(info.dev()),
+            id(info.ino()),
+            info.ctime(),
+            info.ctime_nsec(),
+        ])
+    }
+    #[cfg(not(unix))]
+    {
+        let made = info.created().ok()?;
+        let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let part = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let changed = info.modified().ok()?;
+        let changed = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some([
+            part(info.len()),
+            part(u64::try_from(changed.as_nanos()).unwrap_or(u64::MAX)),
+            part(since.as_secs()),
+            since.subsec_nanos().into(),
+        ])
+    }
 }
 
 /// Remove something for good. Only ever reached for what is already in the
@@ -2527,20 +3110,37 @@ pub struct Moved {
 /// What the tree orders in a folder: subfolders and `.md` files, nothing
 /// hidden — and no conflict copies, which aren't places in the book but
 /// versions of one, and travel with their original (see [`with_copies`]).
+#[cfg(test)]
 fn tree_entries(dir: &Path) -> Vec<PathBuf> {
+    tree_entries_in(dir, project_root_of(dir))
+}
+
+fn tree_entries_in(dir: &Path, root: Option<&Path>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter(|e| {
+                    e.file_type().is_ok_and(|ft| {
+                        ft.is_dir()
+                            || (ft.is_file()
+                                && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                            || (ft.is_symlink()
+                                && root.is_some_and(|r| allowed_symlink_md(&e.path(), r)))
+                    })
+                })
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() || p.extension().and_then(|s| s.to_str()) == Some("md"))
                 .collect()
         })
         .unwrap_or_default();
-    let stems = sync::md_stems(dir);
+    let stems: std::collections::HashSet<String> = v
+        .iter()
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .collect();
     let hint = sync::provider_of(dir);
     v.retain(|p| {
-        p.is_dir()
+        fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
             || p.file_stem().is_none_or(|s| {
                 sync::copy_of(&s.to_string_lossy(), &|x| stems.contains(x), hint).is_none()
             })
@@ -2634,7 +3234,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
     // (a note made in another app, say) is numbered first, in the order it
     // shows, so the move has numbers to swap.
     let mut numbering: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let entries = tree_entries(&parent);
+    let entries = tree_entries_in(&parent, Some(root));
     let at = entries
         .iter()
         .position(|p| p == path)
@@ -2660,17 +3260,32 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         }
         numbering = with_copies(&numbering);
         rename_all(&numbering)?;
-        rewrite_links(root, &numbering);
     }
     let path = &numbering
         .iter()
         .find(|(f, _)| f == path)
         .map_or(path.to_path_buf(), |(_, t)| t.clone());
-    let siblings = tree_entries(&parent);
-    let pos = siblings
-        .iter()
-        .position(|p| p == path)
-        .context("it isn't in its folder any more")?;
+    let siblings = tree_entries_in(&parent, Some(root));
+    let Some(pos) = siblings.iter().position(|p| p == path) else {
+        // Numbering can leave an alias pointing at a name that's gone, so it
+        // drops out of the listing. Put the names back rather than leave
+        // renames nobody can undo.
+        if !numbering.is_empty() {
+            let back: Vec<(PathBuf, PathBuf)> = numbering
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()))
+                .collect();
+            rename_all(&back)
+                .context("it isn't in its folder any more, and numbering couldn't be put back")?;
+        }
+        anyhow::bail!("it isn't in its folder any more");
+    };
+    // Links follow the numbering only once the move can go on, so a failed
+    // move leaves every link as it was.
+    if !numbering.is_empty() {
+        rewrite_links(root, &numbering);
+    }
     let neighbour = if up {
         pos.checked_sub(1)
     } else {
@@ -2712,7 +3327,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
             });
         }
         let grand = parent.parent().context("no folder above")?;
-        let uncles: Vec<PathBuf> = tree_entries(grand)
+        let uncles: Vec<PathBuf> = tree_entries_in(grand, Some(root))
             .into_iter()
             .filter(|p| p.is_dir())
             .collect();
@@ -2742,7 +3357,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
                 .to_string_lossy()
                 .to_string(),
         ));
-        let there = tree_entries(&dest);
+        let there = tree_entries_in(&dest, Some(root));
         let numbers: Vec<(usize, usize)> = there
             .iter()
             .filter_map(|p| split_number(p).map(|(n, w, _)| (n, w)))
@@ -2824,7 +3439,7 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     if great == root {
         return None;
     }
-    let aunts: Vec<PathBuf> = tree_entries(great)
+    let aunts: Vec<PathBuf> = tree_entries_in(great, Some(root))
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
@@ -2834,7 +3449,7 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     } else {
         (at + 1 < aunts.len()).then_some(at + 1)?
     };
-    let kids: Vec<PathBuf> = tree_entries(&aunts[aunt])
+    let kids: Vec<PathBuf> = tree_entries_in(&aunts[aunt], Some(root))
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
@@ -2845,10 +3460,151 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
     }
 }
 
+/// Track TOML multiline string delimiters (`"""` or `'''`) across lines,
+/// ignoring comment text and respecting escapes inside basic strings.
+fn next_multiline_delim(line: &str, current: Option<&'static str>) -> Option<&'static str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut delim = current;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    while i < bytes.len() {
+        if let Some(d) = delim {
+            if d == "\"\"\"" && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(d.as_bytes()) {
+                delim = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_basic {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_basic = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_literal {
+            if bytes[i] == b'\'' {
+                in_literal = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            break;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            delim = Some("\"\"\"");
+            i += 3;
+        } else if bytes[i..].starts_with(b"'''") {
+            delim = Some("'''");
+            i += 3;
+        } else if bytes[i] == b'"' {
+            in_basic = true;
+            i += 1;
+        } else if bytes[i] == b'\'' {
+            in_literal = true;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    delim
+}
+
+/// Scan a TOML RHS starting at `rhs` across `lines[start..]` to find the
+/// inclusive end line index of a single-line or multiline `[...]` array.
+/// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
+/// brackets, or non-comment tokens after the closing `]`).
+fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
+    let trimmed = rhs.trim_start();
+    if !trimmed.starts_with('[') {
+        // Not an array literal — refuse rewriting unexpected layouts.
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escape = false;
+    for (offset, line) in lines[start..].iter().enumerate() {
+        let slice = if offset == 0 { trimmed } else { *line };
+        let mut closed = false;
+        let bytes = slice.as_bytes();
+        for (idx, ch) in slice.char_indices() {
+            if closed {
+                if ch == '#' {
+                    break;
+                }
+                if !ch.is_whitespace() {
+                    return None;
+                }
+                continue;
+            }
+            if in_basic {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_basic = false;
+                }
+                continue;
+            }
+            if in_literal {
+                if ch == '\'' {
+                    in_literal = false;
+                }
+                continue;
+            }
+            match ch {
+                '#' => break,
+                '"' => {
+                    if bytes.get(idx..idx + 3) == Some(b"\"\"\"") {
+                        return None;
+                    }
+                    in_basic = true;
+                }
+                '\'' => {
+                    if bytes.get(idx..idx + 3) == Some(b"'''") {
+                        return None;
+                    }
+                    in_literal = true;
+                }
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        closed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if in_basic || in_literal {
+            return None;
+        }
+        if closed {
+            return Some(start + offset);
+        }
+    }
+    None
+}
+
 /// Save the order of the tree's sections in novel.toml, as one
 /// `sections = [...]` line; every other line of the file stays as it was.
 pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let path = project_files::path(root, FileKind::Settings);
+    let fname = path.file_name().unwrap_or_default().to_string_lossy();
     // Only a file that isn't there at all starts empty. One that can't be read
     // (online-only and offline, say) is refused: rewriting it from nothing
     // would leave the book with one line where its title and targets were.
@@ -2857,36 +3613,71 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             return Err(anyhow::Error::new(e).context(format!(
-                "{} can't be read right now, so the section order wasn't saved",
-                path.file_name().unwrap_or_default().to_string_lossy()
+                "{fname} can't be read right now, so the section order wasn't saved"
             )));
         }
     };
-    let keys: Vec<String> = order
+    let old_table: toml::Table = if old.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(&old).with_context(|| {
+            format!("{fname} couldn't be understood, so the section order wasn't saved")
+        })?
+    };
+    let wanted_keys: Vec<String> = order
         .iter()
         .filter(|&&a| a != Area::Trash)
-        .map(|a| format!("\"{}\"", a.key()))
+        .map(|a| a.key().to_string())
         .collect();
-    let line = format!("sections = [{}]", keys.join(", "));
+    let line = format!(
+        "sections = [{}]",
+        wanted_keys
+            .iter()
+            .map(|k| format!("\"{k}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let lines: Vec<&str> = old.lines().collect();
     let mut out = String::new();
     let mut done = false;
-    for l in old.lines() {
-        if l.trim_start().starts_with("sections") && l.contains('=') {
+    let mut in_table = false;
+    let mut multiline_delim: Option<&'static str> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        let trimmed = l.trim_start();
+        let started_in_multiline = multiline_delim.is_some();
+        if !started_in_multiline && !in_table && trimmed.starts_with('[') {
             if !done {
                 out.push_str(&line);
-                out.push('\n');
+                out.push_str("\n\n");
                 done = true;
             }
+            in_table = true;
+        }
+        if !started_in_multiline
+            && !in_table
+            && let Some((key, rhs)) = l.split_once('=')
+            && key.trim() == "sections"
+        {
+            if done {
+                anyhow::bail!(
+                    "{fname} has more than one sections entry, so the section order wasn't saved"
+                );
+            }
+            let Some(end) = sections_assignment_end(&lines, i, rhs) else {
+                anyhow::bail!("{fname} uses a sections layout WrOS won't rewrite automatically");
+            };
+            out.push_str(&line);
+            out.push('\n');
+            done = true;
+            i = end + 1;
             continue;
         }
-        // Keys after a [table] header would belong to it, so it goes first.
-        if !done && l.trim_start().starts_with('[') {
-            out.push_str(&line);
-            out.push_str("\n\n");
-            done = true;
-        }
+        multiline_delim = next_multiline_delim(l, multiline_delim);
         out.push_str(l);
         out.push('\n');
+        i += 1;
     }
     if !done {
         if !out.is_empty() && !out.ends_with("\n\n") {
@@ -2895,7 +3686,42 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         out.push_str(&line);
         out.push('\n');
     }
+    let mut new_table: toml::Table = toml::from_str(&out).with_context(|| {
+        format!("updated {fname} would not be valid TOML, so the section order wasn't saved")
+    })?;
+    let expected_val =
+        toml::Value::Array(wanted_keys.into_iter().map(toml::Value::String).collect());
+    if new_table.get("sections") != Some(&expected_val) {
+        anyhow::bail!("updated {fname} did not match the intended section order");
+    }
+    let mut old_without = old_table;
+    old_without.remove("sections");
+    new_table.remove("sections");
+    if !toml_tables_equal_with_nan(&old_without, &new_table) {
+        anyhow::bail!("updating section order would alter unrelated settings in {fname}");
+    }
     write_atomic(&path, &out)
+}
+
+fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.get(k).is_some_and(|ov| toml_values_equal_with_nan(v, ov)))
+}
+
+fn toml_values_equal_with_nan(a: &toml::Value, b: &toml::Value) -> bool {
+    match (a, b) {
+        (toml::Value::Float(x), toml::Value::Float(y)) => (x.is_nan() && y.is_nan()) || x == y,
+        (toml::Value::Array(xs), toml::Value::Array(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|(x, y)| toml_values_equal_with_nan(x, y))
+        }
+        (toml::Value::Table(ta), toml::Value::Table(tb)) => toml_tables_equal_with_nan(ta, tb),
+        _ => a == b,
+    }
 }
 
 // ── settling a conflict copy ────────────────────────────────────────
@@ -2966,7 +3792,7 @@ pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) 
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest).to_string();
                     // Everything after the original moves down one, so the
                     // copy can stand right after it.
-                    let mut renames: Vec<(PathBuf, PathBuf)> = tree_entries(dir)
+                    let mut renames: Vec<(PathBuf, PathBuf)> = tree_entries_in(dir, Some(root))
                         .into_iter()
                         .filter_map(|p| {
                             let (m, w, r) = split_number(&p)?;
@@ -3064,7 +3890,26 @@ const MOVING: &str = ".grimoire-moving-";
 /// already made are undone, so nothing is left hidden under a temporary name.
 fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let renames = &with_copies(renames);
-    let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
+    let mut seen_from = std::collections::HashSet::new();
+    let mut seen_to = std::collections::HashSet::new();
+    for (from, to) in renames {
+        if !seen_from.insert(from.as_path()) {
+            anyhow::bail!("{} is being moved more than once", from.display());
+        }
+        if !seen_to.insert(to.as_path()) {
+            anyhow::bail!("two items would move to {}", to.display());
+        }
+    }
+    let note_move = crate::recovery::while_moving(renames, || {
+        let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
+        rename_files(renames)?;
+        Ok(note_move)
+    })?;
+    crate::review_notes::MoveGuard::finish(note_move)
+}
+
+/// The two passes of [`rename_all`].
+fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
@@ -3110,7 +3955,7 @@ fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
             return Err(e);
         }
     }
-    crate::review_notes::MoveGuard::finish(note_move)
+    Ok(())
 }
 
 /// Bring back anything a move left under its temporary name — a crash or a
@@ -3257,9 +4102,10 @@ fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             collect_md(&p, out);
-        } else if name.ends_with(".md") {
+        } else if ft.is_file() && name.ends_with(".md") {
             out.push(p);
         }
     }
@@ -3336,6 +4182,166 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_restore_leaves_the_record_of_what_took_its_name_in_the_trash() {
+        let ours = "1-Dust.md\tmanuscript/Dust.md";
+        let text = format!("0-Old.md\tnotes/Old.md\n{ours}\n1-Dust.md\tnotes/Dust.md\n{ours}\n");
+        assert_eq!(
+            without_lines(&text, vec![ours.into()]),
+            format!("0-Old.md\tnotes/Old.md\n1-Dust.md\tnotes/Dust.md\n{ours}\n")
+        );
+    }
+
+    #[test]
+    fn the_newest_line_about_a_name_in_the_trash_holds_after_a_power_cut() {
+        let root =
+            std::env::temp_dir().join(format!("grimoire-trash-power-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let trash = trash_dir(&root);
+        fs::create_dir_all(&trash).unwrap();
+        let (dust, older, newer) = (
+            trash.join("1-Dust.md"),
+            root.join("notes/Dust.md"),
+            root.join("research/Dust.md"),
+        );
+        let lines = || fs::read_dir(&trash).unwrap().count();
+        // An older line still waits, even one from before the clock was set back.
+        let waiting = trash.join(format!(".origins-{:020}-1-0", u64::MAX));
+        fs::write(
+            &waiting,
+            "1-Dust.md	notes/Dust.md
+",
+        )
+        .unwrap();
+        assert_eq!(trashed_from(&root, &dust), Some(older));
+        // The power goes once both are in the record, before either file is gone, and then again
+        // once the older one is.
+        for left in [0, 1] {
+            let cleared = std::cell::Cell::new(0);
+            note_origin(&root, &dust, &newer, &|file| {
+                if cleared.replace(cleared.get() + 1) == left {
+                    return Err(std::io::Error::other("no power"));
+                }
+                fs::remove_file(file)
+            });
+            assert!(lines() > 1);
+            assert_eq!(trashed_from(&root, &dust), Some(newer.clone()));
+        }
+        // Nor can one that can't be read now come after it later, whatever number it has.
+        let unread = trash.join(format!(".origins-{:020}-1-0", u128::from(u64::MAX) * 2));
+        fs::write(&unread, b"\xff").unwrap();
+        note_trash_origin(&root, &dust, &newer);
+        fs::write(
+            &unread,
+            "1-Dust.md	notes/Dust.md
+",
+        )
+        .unwrap();
+        assert_eq!(trashed_from(&root, &dust), Some(newer.clone()));
+        // The next change tidies up, and nothing about it is different.
+        note_trash_origin(&root, &trash.join("2-Ash.md"), &root.join("notes/Ash.md"));
+        assert_eq!(lines(), 1);
+        assert_eq!(trashed_from(&root, &dust), Some(newer));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("grimoire-trash-lock-{}", std::process::id()));
+        let trash = trash_dir(&root);
+        fs::create_dir_all(&trash).unwrap();
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        let (deleted, from) = (trash.join("gone.md"), root.join("manuscript/gone.md"));
+        let folder = root.clone();
+        let noting = std::thread::spawn(move || note_trash_origin(&folder, &deleted, &from));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(trash.join(ORIGINS), "restored.md\tmanuscript/restored.md\n").unwrap();
+        drop(held);
+        noting.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(trash.join(ORIGINS)).unwrap(),
+            "restored.md\tmanuscript/restored.md\ngone.md\tmanuscript/gone.md\n"
+        );
+
+        // Held for longer than a writer should wait, the record is left alone, and the Trash isn't
+        // taken for empty. The note counts at once, whatever the restore writes meanwhile, and
+        // even if WrOS closes here.
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        let (late, home) = (trash.join("late.md"), root.join("notes/late.md"));
+        note_trash_origin(&root, &late, &home);
+        assert!(!finish_emptying_trash(&trash).unwrap());
+        fs::write(
+            trash.join(ORIGINS),
+            "rewritten.md\tmanuscript/rewritten.md\n",
+        )
+        .unwrap();
+        assert_eq!(trashed_from(&root, &late), Some(home.clone()));
+        drop(held);
+        // The next change with the lock takes it into the record.
+        note_trash_origin(&root, &trash.join("last.md"), &root.join("notes/last.md"));
+        assert_eq!(
+            fs::read_to_string(trash.join(ORIGINS)).unwrap(),
+            "rewritten.md\tmanuscript/rewritten.md\nlate.md\tnotes/late.md\nlast.md\tnotes/last.md\n"
+        );
+        assert_eq!(fs::read_dir(&trash).unwrap().count(), 1);
+        assert_eq!(trashed_from(&root, &late), Some(home));
+        // One that joins the record while it is being read is still found.
+        fs::write(trash.join(".origins-1"), "joining.md\tnotes/joining.md\n").unwrap();
+        let merged = read_origins_once(&trash, &|| {
+            let origins = read_origins(&trash);
+            write_origins(&trash, &origins.text, &origins.waiting, &|file| {
+                fs::remove_file(file)
+            });
+        });
+        assert!(merged.is_none());
+        assert!(
+            read_origins(&trash)
+                .text
+                .contains("joining.md\tnotes/joining.md\n")
+        );
+        // Where the waiting lines can't be looked for, not finding one proves nothing.
+        let unlisted = fs::Permissions::from_mode(0o311);
+        let mode = fs::metadata(&trash).unwrap().permissions();
+        fs::set_permissions(&trash, unlisted).unwrap();
+        let known = trashed_from_checked(&root, &trash.join("joining.md"));
+        let unknown = trashed_from_checked(&root, &trash.join("other.md"));
+        fs::set_permissions(&trash, mode).unwrap();
+        assert_eq!(known.unwrap(), Some(root.join("notes/joining.md")));
+        assert!(unknown.is_err());
+        // A record or a waiting line that can't be read is never replaced or cleared.
+        let damaged = b"damaged \xff.md\tnotes/damaged.md\n";
+        for name in [ORIGINS, ".origins-0"] {
+            let readable = fs::read(trash.join(ORIGINS)).unwrap();
+            fs::write(trash.join(name), damaged).unwrap();
+            note_trash_origin(&root, &trash.join("after.md"), &root.join("notes/after.md"));
+            assert_eq!(fs::read(trash.join(name)).unwrap(), damaged);
+            assert_eq!(
+                trashed_from(&root, &trash.join("after.md")),
+                Some(root.join("notes/after.md"))
+            );
+            // Once it can be read, it still comes before what was noted after it.
+            if name != ORIGINS {
+                fs::write(trash.join(name), "after.md\tresearch/after.md\n").unwrap();
+                assert_eq!(
+                    trashed_from(&root, &trash.join("after.md")),
+                    Some(root.join("notes/after.md"))
+                );
+            }
+            fs::write(trash.join(ORIGINS), readable).unwrap();
+        }
+        let held = fs::File::open(&trash).unwrap();
+        held.lock().unwrap();
+        note_trash_origin(&root, &late, &root.join("notes/late.md"));
+        drop(held);
+        assert!(finish_emptying_trash(&trash).unwrap());
+        assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_list_replaces_the_old_one_whole() {
         let front = "title: Kaelen\naliases:\n  - Kae\n  - The Wren\npov:\n";
@@ -4848,4 +5854,602 @@ mod tests {
         );
         fs::remove_dir_all(&d).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4986194904_a_move_that_breaks_an_alias_puts_the_numbers_back() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir("cr264-alias-numbering");
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("Target.md"), "Target.\n").unwrap();
+        symlink("Target.md", notes.join("Alias.md")).unwrap();
+        fs::create_dir_all(root.join("research")).unwrap();
+        let reference = root.join("research/Reference.md");
+        fs::write(&reference, "See [[02-Target]].\n").unwrap();
+        assert!(move_item(&root, &notes.join("Alias.md"), false).is_err());
+        assert_eq!(
+            fs::read_to_string(&reference).unwrap(),
+            "See [[02-Target]].\n",
+            "an unrelated link is left as it was"
+        );
+        assert!(
+            notes.join("Target.md").is_file(),
+            "the target keeps its name"
+        );
+        assert!(
+            notes.join("Alias.md").symlink_metadata().is_ok(),
+            "the alias keeps its name"
+        );
+        assert!(!notes.join("01-Alias.md").exists() && !notes.join("02-Target.md").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relink_skips_linked_entries() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("relink-skips-links-root");
+        let outside = temp_dir("relink-skips-links-outside");
+        let ch = root.join("manuscript/01-Chapter");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(outside.join("linked-dir")).unwrap();
+
+        let scene = ch.join("01-X.md");
+        fs::write(&scene, "Scene body.\n").unwrap();
+        let renamed = ch.join("02-X.md");
+        fs::rename(&scene, &renamed).unwrap();
+
+        let local_note = notes.join("local.md");
+        fs::write(&local_note, "See [[01-X]].\n").unwrap();
+
+        let outside_dir_note = outside.join("linked-dir/other.md");
+        fs::write(&outside_dir_note, "Outside dir sees [[01-X]].\n").unwrap();
+        let outside_file_note = outside.join("single.md");
+        fs::write(&outside_file_note, "Outside file sees [[01-X]].\n").unwrap();
+
+        symlink(outside.join("linked-dir"), notes.join("ext-dir")).unwrap();
+        symlink(&outside_file_note, notes.join("ext-file.md")).unwrap();
+
+        let changed = rewrite_links(&root, &[(scene, renamed)]);
+        assert_eq!(changed, 1, "only the real local note should be rewritten");
+        assert_eq!(fs::read_to_string(&local_note).unwrap(), "See [[02-X]].\n");
+        assert_eq!(
+            fs::read_to_string(&outside_dir_note).unwrap(),
+            "Outside dir sees [[01-X]].\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file_note).unwrap(),
+            "Outside file sees [[01-X]].\n"
+        );
+        assert!(
+            notes
+                .join("ext-dir")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            notes
+                .join("ext-file.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_stays_inside_project() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("restore-stays-root");
+        let other = temp_dir("restore-stays-other");
+        let ch = root.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(other.join("manuscript")).unwrap();
+
+        // Case 1: deleted scene whose old parent is replaced with a symlink to sibling project.
+        let scene = ch.join("01-One.md");
+        fs::write(&scene, "Original scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        let origins_path = trash_dir(&root).join(ORIGINS);
+        let orig_origins = fs::read_to_string(&origins_path).unwrap();
+        fs::remove_dir_all(&ch).unwrap();
+        symlink(other.join("manuscript"), &ch).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert!(
+            err.to_string().contains("linked folder"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), orig_origins);
+        assert!(
+            fs::read_dir(other.join("manuscript"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        // Clean symlink before testing record escapes.
+        fs::remove_file(&ch).unwrap();
+
+        // Case 2: absolute path in .origins.
+        let trash_name = trashed.file_name().unwrap().to_string_lossy().to_string();
+        let abs_target = other.join("abs/01-One.md");
+        let abs_origins = format!("{trash_name}\t{}\n", abs_target.display());
+        fs::write(&origins_path, &abs_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("abs").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), abs_origins);
+
+        // Case 3: parent-relative ../ path in .origins.
+        let rel_origins = format!(
+            "{trash_name}\t../{}/escaped/01-One.md\n",
+            other.file_name().unwrap().to_string_lossy()
+        );
+        fs::write(&origins_path, &rel_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("escaped").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), rel_origins);
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn zero_prefix_move_never_replaces_scene() {
+        let root = temp_dir("zero-prefix-move");
+        let ch1 = root.join("manuscript/01-Chapter-One");
+        let ch2 = root.join("manuscript/02-Chapter-Two");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+
+        let s1 = ch1.join("01-X.md");
+        let s2 = ch2.join("00-X.md");
+        fs::write(&s1, "First chapter scene.\n").unwrap();
+        fs::write(&s2, "Second chapter scene.\n").unwrap();
+        let note = notes.join("links.md");
+        let orig_note = "Links: [[01-X]] and [[00-X]].\n";
+        fs::write(&note, orig_note).unwrap();
+
+        let err = move_item(&root, &s1, false).unwrap_err();
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        assert_eq!(fs::read_to_string(&note).unwrap(), orig_note);
+        let mut stranded = Vec::new();
+        find_stranded(&root, &mut stranded);
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
+
+        // Two distinct sources targeting the same destination must also be refused.
+        let dup_dest = ch2.join("01-Same.md");
+        let err =
+            rename_all(&[(s1.clone(), dup_dest.clone()), (s2.clone(), dup_dest)]).unwrap_err();
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        stranded.clear();
+        find_stranded(&root, &mut stranded);
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn many_parked_copies_group_once() {
+        let mut p = Project {
+            root: PathBuf::from("/tmp/synthetic-copies"),
+            meta: ProjectMeta::default(),
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            meta_unreadable: None,
+        };
+        let mut out = Vec::with_capacity(2000);
+        // Push 1000 originals and 1000 parked copies interleaved in reverse order.
+        let mut orig_ids = Vec::with_capacity(1000);
+        let mut copy_ids = Vec::with_capacity(1000);
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let copy_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: format!("{orig_stem} (copy)"),
+                path: PathBuf::from(format!(
+                    "/tmp/synthetic-copies/manuscript/{orig_stem} (copy).md"
+                )),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: false,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: true,
+                clash: false,
+                copy_of: Some(sync::CopyOf {
+                    source: sync::Source::Dropbox,
+                    original: orig_stem.clone(),
+                    suffix: " (copy)".into(),
+                }),
+                disk: DiskState::default(),
+            });
+            copy_ids.push(copy_id);
+        }
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let orig_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: orig_stem.clone(),
+                path: PathBuf::from(format!("/tmp/synthetic-copies/manuscript/{orig_stem}.md")),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: true,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: false,
+                clash: false,
+                copy_of: None,
+                disk: DiskState::default(),
+            });
+            orig_ids.push(orig_id);
+        }
+        out.extend(copy_ids.iter().copied());
+        out.extend(orig_ids.iter().copied());
+
+        let mut stem_calls = 0usize;
+        let ordered = p.copies_after_originals_counted(out, &mut stem_calls);
+        assert_eq!(ordered.len(), 2000);
+        assert!(
+            stem_calls <= 2000,
+            "expected linear stem lookups, got {stem_calls}"
+        );
+        for n in 0..1000usize {
+            assert_eq!(ordered[n * 2], orig_ids[n], "original {n} out of place");
+            assert_eq!(
+                ordered[n * 2 + 1],
+                copy_ids[n],
+                "copy {n} not adjacent to original"
+            );
+        }
+    }
+
+    #[test]
+    fn section_move_preserves_multiline_settings() {
+        for name in ["project.toml", "novel.toml"] {
+            let root = temp_dir(&format!("sec-multiline-{}", name.replace('.', "-")));
+            let settings = root.join(name);
+            let original = "title = \"Salt House\"
+sections = [
+  \"manuscript\",
+  \"notes\",
+  \"characters\",
+]
+sections_extra = [\"keep-me\"]
+
+[nested]
+sections = [\"nested-keep\"]
+";
+            fs::write(&settings, original).unwrap();
+
+            let new_order = [Area::Characters, Area::Manuscript, Area::Notes, Area::Trash];
+            save_section_order(&root, &new_order).unwrap();
+            let updated = fs::read_to_string(&settings).unwrap();
+            let parsed: toml::Table = toml::from_str(&updated).unwrap();
+            assert_eq!(
+                parsed.get("title").and_then(|v| v.as_str()),
+                Some("Salt House")
+            );
+            assert_eq!(
+                parsed.get("sections").and_then(|v| v.as_array()).unwrap(),
+                &vec![
+                    toml::Value::String("characters".into()),
+                    toml::Value::String("manuscript".into()),
+                    toml::Value::String("notes".into()),
+                ]
+            );
+            assert_eq!(
+                parsed
+                    .get("sections_extra")
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
+                &vec![toml::Value::String("keep-me".into())]
+            );
+            assert_eq!(
+                parsed
+                    .get("nested")
+                    .and_then(|v| v.as_table())
+                    .and_then(|t| t.get("sections"))
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
+                &vec![toml::Value::String("nested-keep".into())]
+            );
+            // Unsupported triple-quoted/malformed layout must be refused byte-identically.
+            let bad = "sections = [\n  \"manuscript\",\n  \"\"\"not-ok\"\"\",\n]\n";
+            fs::write(&settings, bad).unwrap();
+            assert!(save_section_order(&root, &new_order).is_err());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), bad);
+
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_chapter_blocks_export() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("incomplete-chapter-export");
+        let ch1 = root.join("manuscript/01-Readable");
+        let ch2 = root.join("manuscript/02-Unreadable");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::write(ch1.join("01-One.md"), "Readable prose.\n").unwrap();
+        fs::write(ch2.join("01-Two.md"), "Hidden prose.\n").unwrap();
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip permission-deny assertions if running as root (chmod 000 is still readable).
+        let denied = fs::read_dir(&ch2).is_err();
+        if denied {
+            let p = Project::load(&root).unwrap();
+            let missing = p.missing_from_manuscript();
+            assert!(
+                !missing.is_empty(),
+                "unreadable chapter must be reported missing"
+            );
+            assert!(
+                p.ensure_whole().is_err(),
+                "ensure_whole must block incomplete manuscript"
+            );
+
+            let opts = crate::export::ExportOptions {
+                markdown: true,
+                docx: false,
+                epub: false,
+                ..Default::default()
+            };
+            assert!(crate::export::export(&p, &opts).is_err());
+        }
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = Project::load(&root).unwrap();
+        assert!(p.missing_from_manuscript().is_empty());
+        assert!(p.ensure_whole().is_ok());
+
+        // Simulated mid-list iterator error on a readable chapter still blocks export.
+        let ch1_idx = p.nodes.iter().position(|n| n.path == ch1).unwrap();
+        p.nodes[ch1_idx].disk.unavailable = Some(Unavailable::from_io(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated read_dir error",
+        )));
+        assert!(p.nodes.iter().any(|n| n.path == ch1.join("01-One.md")));
+        assert!(p.ensure_whole().is_err());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_chapter_is_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        // Case 1: self-linked folder is skipped promptly and the project still opens.
+        let root_self = temp_dir("linked-chapter-self");
+        let ms_self = root_self.join("manuscript");
+        fs::create_dir_all(&ms_self).unwrap();
+        let self_link = ms_self.join("02-Self");
+        symlink(&ms_self, &self_link).unwrap();
+
+        let proj_self = Project::load(&root_self).unwrap();
+        assert!(
+            !proj_self
+                .nodes
+                .iter()
+                .any(|n| n.path == self_link || n.path.starts_with(&self_link))
+        );
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ms_self, &root_self, &mut listed);
+        assert!(!listed.contains(&self_link));
+        assert!(tree_entries(&ms_self).is_empty());
+        fs::remove_dir_all(&root_self).unwrap();
+
+        // Case 2: outside linked Markdown file is skipped and left untouched.
+        let root_ext = temp_dir("linked-scene-root");
+        let outside = temp_dir("linked-scene-outside");
+        let ch = root_ext.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        let outside_file = outside.join("secret.md");
+        fs::write(&outside_file, "Outside prose.\n").unwrap();
+        let scene_link = ch.join("01-Ext.md");
+        symlink(&outside_file, &scene_link).unwrap();
+
+        let proj_ext = Project::load(&root_ext).unwrap();
+        assert!(!proj_ext.nodes.iter().any(|n| n.path == scene_link));
+        assert_eq!(
+            fs::read_to_string(&outside_file).unwrap(),
+            "Outside prose.\n"
+        );
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ch, &root_ext, &mut listed);
+        assert!(!listed.contains(&scene_link));
+        assert!(tree_entries(&ch).is_empty());
+        fs::remove_dir_all(&root_ext).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+
+        // Case 3: in-project symlink from notes/ to manuscript/ still loads as before.
+        let root_in = temp_dir("linked-scene-in-project");
+        let ch_in = root_in.join("manuscript/01-Chapter");
+        let notes_in = root_in.join("notes");
+        fs::create_dir_all(&ch_in).unwrap();
+        fs::create_dir_all(&notes_in).unwrap();
+        let scene = ch_in.join("01-Scene.md");
+        fs::write(&scene, "Inside prose.\n").unwrap();
+        let alias = notes_in.join("primary-symbolic-alias.md");
+        symlink(&scene, &alias).unwrap();
+
+        let proj_in = Project::load(&root_in).unwrap();
+        assert!(proj_in.nodes.iter().any(|n| n.path == alias));
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&notes_in, &root_in, &mut listed);
+        assert!(listed.contains(&alias));
+        assert!(tree_entries(&notes_in).contains(&alias));
+        fs::remove_dir_all(&root_in).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4974106389_blocks_export_when_chapter_lists_but_cannot_stat_scene() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let ch = root.join("manuscript/01-Ch");
+        fs::create_dir_all(&ch).unwrap();
+        fs::write(ch.join("Scene.md"), "Words.").unwrap();
+        fs::set_permissions(&ch, fs::Permissions::from_mode(0o444)).unwrap();
+        let p = Project::load(root).unwrap();
+        let res = p.ensure_whole();
+        let _ = fs::set_permissions(&ch, fs::Permissions::from_mode(0o755));
+        assert!(
+            res.is_err(),
+            "expected ensure_whole to block export when Scene.md cannot be statted"
+        );
+    }
+
+    #[test]
+    fn cr264_4974097211_dir_scan_readable_checks_full_iteration() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(dir_scan_readable(d.path()));
+        assert!(!dir_scan_readable(&d.path().join("missing")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cr264_4974097216_keeps_deleted_relative_md_alias_visible_in_trash() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let scene = root.join("manuscript/Scene.md");
+        fs::write(&scene, "Words.").unwrap();
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let alias = notes.join("Alias.md");
+        std::os::unix::fs::symlink("../manuscript/Scene.md", &alias).unwrap();
+        let gone = trash(root, &alias).unwrap();
+        let p = Project::load(root).unwrap();
+        let row = p
+            .nodes
+            .iter()
+            .find(|n| n.path == gone)
+            .expect("trashed relative alias should stay visible in Trash");
+        assert!(row.disk.unavailable.is_some());
+        let restored = restore(root, &gone).unwrap();
+        assert_eq!(restored, alias);
+        assert!(
+            restored
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn cr264_4974106392_allows_section_order_save_with_unrelated_nan() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let cfg = project_files::path(root, FileKind::Settings);
+        let mut contents = fs::read_to_string(&cfg).unwrap();
+        contents.push_str("\ncustom = nan\n");
+        fs::write(&cfg, contents).unwrap();
+        save_section_order(root, &[Area::Notes, Area::Manuscript]).unwrap();
+        let after = fs::read_to_string(&cfg).unwrap();
+        assert!(after.contains("custom = nan"));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cr264_4976658566_dir_scan_readable_requires_metadata_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("chapter");
+    fs::create_dir(&dir).expect("mkdir");
+    fs::write(dir.join("cover.png"), b"png").expect("write");
+
+    assert!(dir_scan_readable(&dir));
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o444)).expect("chmod 0444");
+    let readable_0444 = dir_scan_readable(&dir);
+    // Restore permissions before dropping tempdir.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            !readable_0444,
+            "0444 folder without metadata access must not look recovered"
+        );
+    }
+    assert!(dir_scan_readable(&dir));
+}
+
+#[cfg(test)]
+#[test]
+fn cr264_4976658579_display_title_rejoins_number_hyphens() {
+    assert_eq!(
+        display_title(Path::new("07-Chapter-Twenty-Seven.md"), None),
+        "Chapter Twenty-Seven"
+    );
+    assert_eq!(
+        display_title(
+            Path::new("07-Chapter-Twenty-Seven.md"),
+            Some("title: Custom Title\n")
+        ),
+        "Custom Title"
+    );
 }

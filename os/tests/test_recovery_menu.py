@@ -158,11 +158,12 @@ class RecoveryMenu(unittest.TestCase):
         snapshots = {'repository': '/home/ada/Backups/wros', 'snapshots': [
             {'id': SNAPSHOT, 'time': '2026-11-04T21:10:00-08:00', 'path': '/home/ada/.local/share/grimoire/wros/backup/wros-backup-x/book', 'project': 'Clip',
              'restore_checked_at': '2026-11-04T21:11:00-08:00'}]}
-        runner = Runner({'list': helper_reply(snapshots), 'restore': helper_reply({'notice': 'Restore verified'})})
+        runner = Runner({'status': helper_reply({'repository': snapshots['repository']}),
+                         'list': helper_reply(snapshots), 'restore': helper_reply({'notice': 'Restore verified'})})
         self.make(['right', '3', '1'], runner=runner)
         helper = [(argv, json.loads(stdin)) for argv, stdin in self.runner.calls if argv[0] == '/usr/sbin/runuser']
-        self.assertEqual([request['operation'] for _, request in helper], ['list', 'restore'])
-        argv, request = helper[1]
+        self.assertEqual([request['operation'] for _, request in helper], ['status', 'list', 'restore'])
+        argv, request = helper[-1]
         self.assertEqual(argv[:4], ['/usr/sbin/runuser', '-u', 'ada', '--'])
         self.assertIn('HOME=/home/ada', argv)
         self.assertEqual(request['snapshot'], SNAPSHOT)
@@ -176,20 +177,58 @@ class RecoveryMenu(unittest.TestCase):
             {'id': SNAPSHOT, 'time': '2026-11-04T21:10:00-08:00', 'path': '/home/ada/.local/share/grimoire/wros/backup/wros-backup-x/book', 'project': 'Clip',
              'restore_checked_at': '', 'has_profile': True}]}
         for answer, wanted in (('y', True), ('n', False)):
-            runner = Runner({'list': helper_reply(snapshots), 'restore': helper_reply({'notice': 'Restored'})})
+            runner = Runner({'status': helper_reply({'repository': snapshots['repository']}),
+                             'list': helper_reply(snapshots), 'restore': helper_reply({'notice': 'Restored'})})
             self.make(['right', '3', '1', answer], runner=runner)
             request = json.loads(self.runner.calls[-1][1])
             self.assertEqual(request['operation'], 'restore')
             self.assertEqual(request.get('settings', False), wanted)
         self.assertIn('Restore your settings too', self.console.text())
 
+    def test_drive_restore_lists_only_after_consent(self):
+        cached = {'repository': 'drive:WrOS-Backups', 'key': 'private-key',
+                  'snapshots': [{'id': 'stale', 'project': 'Old draft'}]}
+        fresh = {'snapshots': [{'id': SNAPSHOT, 'project': 'Fresh', 'path': '/book',
+                                'time': '2026-11-04T21:10:00-08:00'}]}
+        for consent, code, expected in [
+            ('n', 0, ['status']),
+            ('y', 1, ['status', 'start']),
+            ('y', 0, ['status', 'start', 'list', 'restore']),
+        ]:
+            calls = []
+
+            def runner(argv, *, stdin=None):
+                if argv[0] == '/usr/bin/systemctl':
+                    self.assertEqual(argv[1:], ['start', 'NetworkManager.service'])
+                    calls.append('start')
+                    return code, ''
+                request = json.loads(stdin)
+                operation = request['operation']
+                calls.append(operation)
+                if operation == 'status':
+                    return helper_reply(cached)
+                if operation == 'list':
+                    if 'start' not in calls or code:
+                        return 1, ''
+                    return helper_reply(fresh)
+                self.assertEqual(request['snapshot'], SNAPSHOT)
+                return helper_reply({'notice': 'Restore verified'})
+
+            self.make(['right', '3', consent, '1'] if len(expected) == 4
+                      else ['right', '3', consent], runner=runner)
+            self.assertEqual(calls, expected)
+            self.assertNotIn('private-key', self.console.text())
+            self.assertNotIn('Old draft', self.console.text())
+
     def test_a_drive_backup_asks_before_starting_the_network(self):
         snapshots = {'repository': 'drive:WrOS-Backups', 'snapshots': []}
-        runner = Runner({'list': helper_reply(snapshots)})
+        runner = Runner({'status': helper_reply({'repository': snapshots['repository']}),
+                         'list': helper_reply(snapshots)})
         self.make(['right', '3', 'n'], runner=runner)
         self.assertNotIn(['/usr/bin/systemctl', 'start', 'NetworkManager.service'], self.commands())
         self.assertIn('Google Drive', self.console.text())
-        self.make(['right', '3', 'y'], runner=Runner({'list': helper_reply(snapshots)}))
+        self.assertEqual([json.loads(data)['operation'] for _, data in runner.calls], ['status'])
+        self.make(['right', '3', 'y'], runner=Runner(runner.replies))
         self.assertIn(['/usr/bin/systemctl', 'start', 'NetworkManager.service'], self.commands())
 
     def test_show_what_happened_reads_the_update_status_and_the_failed_boots_errors(self):

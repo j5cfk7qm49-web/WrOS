@@ -141,6 +141,32 @@ class SessionLock(unittest.TestCase):
             self.assertEqual(lock.main(['--suspend']), 1)
             waiter.sendall.assert_not_called()
 
+    def test_desk_sleep_reports_coverage_then_waits_for_the_unlock(self):
+        for answer, expected in ((b'U', 0), (b'F', 1), (b'', 1)):
+            with self.subTest(answer=answer):
+                sleep, unlock = mock.MagicMock(), mock.MagicMock()
+                unlock.__enter__.return_value = unlock
+                sleep.recv.return_value = b'L'
+                unlock.recv.return_value = answer
+                order = mock.Mock()
+                order.attach_mock(sleep.sendall, 'sleep')
+                order.attach_mock(unlock.sendall, 'unlock')
+                order.attach_mock(unlock.recv, 'unlocked')
+                with mock.patch.dict(lock.os.environ, {'XDG_RUNTIME_DIR': str(self.path.parent)}), \
+                        mock.patch.object(lock.os, 'geteuid', return_value=1000), \
+                        mock.patch.object(Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40700, st_uid=1000)), \
+                        mock.patch.object(lock, 'is_live_session', return_value=False), \
+                        mock.patch.object(lock, 'compositor', return_value=(
+                            200, self.pidfd, '1', self.path, mock.Mock(), mock.Mock())), \
+                        mock.patch.object(lock, 'peer', return_value=(200, 1000)), \
+                        mock.patch.object(lock.os, 'write') as write, \
+                        mock.patch.object(lock, 'connect', side_effect=[sleep, unlock]):
+                    order.attach_mock(write, 'report')
+                    self.assertEqual(lock.main(['--sleep-from-desk']), expected)
+                self.assertEqual(order.mock_calls, [
+                    mock.call.unlock(b'W'), mock.call.sleep(b'S'),
+                    mock.call.report(1, lock.COVERED), mock.call.unlocked(1)])
+
     def test_zero_exit_without_authenticated_unlock_is_a_failure(self):
         self.locker.sendall(b'L')
         self.finish()
@@ -176,8 +202,10 @@ class SessionLock(unittest.TestCase):
         command = b'[app_id="^wros[.]grimoire$"] focus'
         get_tree = struct.pack('<6sII', b'i3-ipc', 0, 4)
         focus_request = struct.pack('<6sII', b'i3-ipc', len(command), 0) + command
-        outside_pair = b'{"nodes":[{"focused":true},{"app_id":"wros.grimoire.companion","focused":false}]}'
-        companion = b'{"nodes":[{"app_id":"wros.grimoire.companion","focused":true,"fullscreen_mode":1}]}'
+        outside_pair = b'{"nodes":[{"focused":true},{"app_id":"wros.grimoire.view-1","focused":false}]}'
+        companion = b'{"nodes":[{"app_id":"wros.grimoire.view-1","focused":true,"fullscreen_mode":1}]}'
+        third_view = b'{"nodes":[{"nodes":[{"app_id":"wros.grimoire.view-3","focused":true}]}]}'
+        old_companion = b'{"nodes":[{"app_id":"wros.grimoire.companion","focused":true}]}'
         success = b'[{"success":true}]'
         restored = 'restored writing focus after unlock'
         failed = 'could not restore writing focus after unlock:'
@@ -187,6 +215,8 @@ class SessionLock(unittest.TestCase):
             (outside_pair, None, failed),
             (b'invalid JSON', success, restored),
             (companion, None, 'kept companion focus after unlock'),
+            (third_view, None, 'kept companion focus after unlock'),
+            (old_companion, None, 'kept companion focus after unlock'),
         ):
             with self.subTest(tree=tree, reply=reply), \
                     mock.patch.object(lock.ctypes, 'CDLL') as native, \
@@ -208,7 +238,7 @@ class SessionLock(unittest.TestCase):
                         sway.sendall(struct.pack('<6sII', b'i3-ipc', len(reply), 0) + reply)
 
                     def finish_unlock(_waiters):
-                        request = get_tree if tree == companion else get_tree + focus_request
+                        request = get_tree if tree in (companion, third_view, old_companion) else get_tree + focus_request
                         with sway.makefile('rb') as stream:
                             self.assertEqual(stream.read(len(request)), request)
                             sway.setblocking(False)
@@ -269,6 +299,6 @@ class SessionLock(unittest.TestCase):
     def test_live_session_refuses_every_trigger(self):
         with mock.patch.object(lock, 'is_live_session', return_value=True), \
              mock.patch.object(lock, 'compositor') as connect:
-            for args in ([], ['--suspend'], ['--suspend-from-desk']):
+            for args in ([], ['--suspend'], ['--suspend-from-desk'], ['--sleep-from-desk']):
                 self.assertEqual(lock.main(args), 1)
         connect.assert_not_called()

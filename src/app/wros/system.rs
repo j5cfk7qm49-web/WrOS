@@ -108,6 +108,13 @@ impl Deck {
         self.fetch_progress = wros_sys::FetchProgress::read(path);
     }
 
+    /// Hold on to a finished request's answer, if there is one, until the desk deals with it.
+    pub(in crate::app) fn take_reply(&mut self) {
+        if self.late_reply.is_none() {
+            self.late_reply = self.worker.as_ref().and_then(|w| w.rx.try_recv().ok());
+        }
+    }
+
     #[expect(
         clippy::unwrap_used,
         reason = "the system worker is initialized before dispatch"
@@ -211,6 +218,7 @@ impl App {
         }
         self.tick_update_chain();
         self.tick_power_wait();
+        self.tick_lock_wait();
         self.deck.tick_fetch_progress();
         self.tick_productivity();
         self.tick_online_updates();
@@ -221,8 +229,8 @@ impl App {
             self.tick_commonplace_backup();
             self.tick_auto_backup();
         }
-        let result = self.deck.worker.as_ref().and_then(|w| w.rx.try_recv().ok());
-        if let Some((request, result)) = result {
+        self.deck.take_reply();
+        if let Some((request, result)) = self.deck.late_reply.take() {
             self.deck.busy = false;
             self.deck.running = None;
             self.deck.fetch_progress = None;

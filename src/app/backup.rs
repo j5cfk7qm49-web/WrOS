@@ -1,4 +1,4 @@
-//! Native setup, encrypted snapshots and restore-to-new-folder controls.
+//! Native setup, encrypted snapshots and project recovery controls.
 use super::*;
 use crate::backup_service::{self as service, QueuedBackup, Request, Secret, Status};
 use crate::sync_service::{self, Reply as SyncReply, Request as Sync};
@@ -43,8 +43,8 @@ impl Form {
             FormKind::NewLocal => "New encrypted backup on a local drive",
             FormKind::NewDrive => "New encrypted backup on Google Drive",
             FormKind::Connect => "Connect an existing encrypted repository",
-            FormKind::Restore => "Restore snapshot into a NEW folder",
-            FormKind::RestoreWithSettings => "Restore snapshot and your settings into a NEW folder",
+            FormKind::Restore => "Restore snapshot",
+            FormKind::RestoreWithSettings => "Restore snapshot and your settings",
             FormKind::RestoreCommonplace => "Restore Commonplace into a new isolated folder",
             FormKind::ExportKey => "Export recovery key to a safe separate place",
             FormKind::Google => "Connect Google Drive from a trusted computer",
@@ -103,9 +103,10 @@ impl Form {
                 "Repository (absolute path or drive:Folder)",
                 "Recovery key file",
             ],
-            FormKind::Restore | FormKind::RestoreWithSettings | FormKind::RestoreCommonplace => {
-                &["New folder (absolute path)"]
+            FormKind::Restore | FormKind::RestoreWithSettings => {
+                &["This project or a new folder (absolute path)"]
             }
+            FormKind::RestoreCommonplace => &["New folder (absolute path)"],
             FormKind::ExportKey => &["New recovery key file (absolute path)"],
             FormKind::Google => &["Paste authorization JSON (hidden)"],
             FormKind::GoogleFile => &["Authorization file (absolute path)"],
@@ -151,7 +152,8 @@ impl Form {
                 "Open the isolated copy to review its notes before bringing them back.".into(),
             );
         } else if matches!(self.kind, FormKind::Restore | FormKind::RestoreWithSettings) {
-            rows.push("Existing folders are refused. Every restored file is hash checked.".into());
+            rows.push("This project keeps its text. Older scenes go to history or Trash.".into());
+            rows.push("A new folder gets the full verified copy with Drive sync off.".into());
             if self.kind == FormKind::RestoreWithSettings {
                 rows.push("Your current settings are kept in a dated folder first.".into());
             }
@@ -201,6 +203,20 @@ pub enum Finished {
     DriveList,
 }
 
+/// The name a backup of this folder is given, as in `project_label` of `wros-backup`.
+fn backup_label(folder: &str) -> String {
+    let label: String = folder
+        .chars()
+        .filter(|c| !c.is_control() && (*c == ' ' || !c.is_whitespace()))
+        .take(80)
+        .collect();
+    if label.is_empty() {
+        "Book".into()
+    } else {
+        label
+    }
+}
+
 /// When an automatic backup of the open book is due. Times are passed in, so the rules are
 /// testable without a clock: after saved changes not yet in a verified backup, once the
 /// writer has paused for `AUTO_PAUSE`, at most once per `AUTO_EVERY`, never with unsaved
@@ -221,6 +237,10 @@ pub struct AutoBackup {
     pub failure_noticed: bool,
 }
 pub const AUTO_PAUSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How long the manuscript rests before Commonplace may tidy its saved edits.
+const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long after a checkpoint fails before the next try, which reads the library again.
+const CHECKPOINT_RETRY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 pub const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const AUTO_RETRY: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(15 * 60),
@@ -719,6 +739,21 @@ impl App {
                 .to_string_lossy()
                 .into_owned(),
             FormKind::NewDrive => "drive:WrOS-Backups".into(),
+            FormKind::Restore | FormKind::RestoreWithSettings
+                if self.deck.shell.backup.status.snapshots.iter().any(|s| {
+                    // A shared name isn't enough when the backup is known to be of another
+                    // project that is still here.
+                    let from = Path::new(&s._path);
+                    s.id == snapshot
+                        && (from == self.project.root
+                            || (!from.join("manuscript").is_dir()
+                                && self.project.root.file_name().is_some_and(|name| {
+                                    backup_label(&name.to_string_lossy()) == s.project
+                                })))
+                }) =>
+            {
+                self.project.root.to_string_lossy().into_owned()
+            }
             FormKind::Restore | FormKind::RestoreWithSettings => self
                 .project
                 .root
@@ -929,7 +964,7 @@ impl App {
     }
 
     /// Collect replies and start any queued final pass. True if a reply was handled.
-    fn poll_sync(&mut self, enabled: bool) -> bool {
+    pub(crate) fn poll_sync(&mut self, enabled: bool) -> bool {
         let dirty = enabled && self.project.dirty_count() > 0;
         if enabled {
             self.deck
@@ -961,7 +996,12 @@ impl App {
                     sync.next = Some(std::time::Instant::now() + SYNC_EVERY);
                     if let Ok(reply) = &result {
                         sync.pending = reply.pending.clone();
-                        if reply.downloaded + reply.deleted > 0 || !reply.pending.is_empty() {
+                        // One that stopped early can have kept a copy that isn't ready to merge.
+                        if reply.downloaded + reply.deleted > 0
+                            || !reply.changed.is_empty()
+                            || !reply.pending.is_empty()
+                            || reply.status == "refused"
+                        {
                             self.tree_stale = true;
                         }
                         if let Some(timeline) = &self.timeline {
@@ -975,6 +1015,10 @@ impl App {
                                 timeline.upload();
                             }
                         }
+                    }
+                    if result.is_err() {
+                        // One that was stopped can have changed scenes before that, and can't say.
+                        self.tree_stale = true;
                     }
                     let synced = matches!(&result, Ok(reply) if reply.status == "synced");
                     let sync = &mut self.deck.shell.backup.sync;
@@ -1133,14 +1177,50 @@ impl App {
         }
     }
 
+    /// Someone is at the keyboard, whether or not it changes the manuscript.
+    pub(crate) fn note_input(&mut self) {
+        self.commonplace.last_input = Some(std::time::Instant::now());
+    }
+
+    /// Nothing is being typed anywhere, and no recent try has failed.
+    fn may_checkpoint(&self, now: std::time::Instant) -> bool {
+        let rested = |last: Option<std::time::Instant>, pause| {
+            last.is_none_or(|last| now.duration_since(last) >= pause)
+        };
+        !self.commonplace.is_exporting()
+            && rested(self.last_edit, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.last_input, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.checkpoint_failed, CHECKPOINT_RETRY)
+    }
+
     pub(crate) fn tick_commonplace_backup(&mut self) {
         if let Some(error) = self.commonplace.next_copy_error() {
             self.msg = format!("Could not refresh readable Commonplace copies · {error}");
         }
+        let now = std::time::Instant::now();
+        // A checkpoint failed and the library didn't open again after it. Without this, backups
+        // would stop until someone opened Commonplace.
+        if self.commonplace.backed_up_version().is_none()
+            && self
+                .commonplace
+                .checkpoint_failed
+                .is_some_and(|failed| now.duration_since(failed) >= CHECKPOINT_RETRY)
+            // Opening it waits for a backup that is reading it.
+            && self.deck.shell.backup.job.is_none()
+            // Reading it again can take a moment.
+            && self
+                .commonplace
+                .last_input
+                .is_none_or(|input| now.duration_since(input) >= CHECKPOINT_PAUSE)
+        {
+            self.commonplace.checkpoint_failed = Some(now);
+            if let Err(error) = self.commonplace.reopen_store() {
+                self.msg = format!("Could not open Commonplace · {error}");
+            }
+        }
         let Some(revision) = self.commonplace.backed_up_version() else {
             return;
         };
-        let now = std::time::Instant::now();
         let library = self.commonplace_backup_path();
         let observed = self
             .commonplace
@@ -1149,11 +1229,33 @@ impl App {
         if observed.0 != revision {
             *observed = (revision.clone(), now);
         }
+        let unchanged_for = now.duration_since(observed.1);
+        if unchanged_for >= AUTO_PAUSE
+            && self.may_checkpoint(now)
+            && self.deck.shell.backup.job.is_none()
+        {
+            // Before the backup, so the copy it takes is the tidied one.
+            match self
+                .commonplace
+                .idle_checkpoint(grimoire_brain::bounded_store::IDLE_CHECKPOINT_EDITS)
+            {
+                Ok(_) => self.commonplace.checkpoint_failed = None,
+                Err(error) => {
+                    self.msg = format!("Could not tidy Commonplace's saved edits · {error}");
+                    self.commonplace.checkpoint_failed = Some(now);
+                    // The backup matters more than the tidying, as long as the same library opened
+                    // again.
+                    if self.commonplace.backed_up_version().as_ref() != Some(&revision) {
+                        return;
+                    }
+                }
+            }
+        }
         let backup = &mut self.deck.shell.backup;
         if !backup.status.configured
             || backup.job.is_some()
             || backup.status.brain_revisions.get(&library) == Some(&revision)
-            || now.duration_since(observed.1) < AUTO_PAUSE
+            || unchanged_for < AUTO_PAUSE
             || self
                 .commonplace
                 .backup_attempted
@@ -1385,7 +1487,7 @@ mod sync_timing_tests {
 
 #[cfg(test)]
 mod auto_backup_tests {
-    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup};
+    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup, backup_label};
     use std::time::{Duration, Instant, SystemTime};
 
     const MIN: Duration = Duration::from_secs(60);
@@ -1396,6 +1498,15 @@ mod auto_backup_tests {
         auto.observe(t0, true);
         auto.observe(t0, false);
         auto
+    }
+
+    #[test]
+    fn a_backup_label_is_the_one_the_helper_writes() {
+        // `test_project_labels` in test_backup.py has the same ones.
+        assert_eq!(backup_label("My Novel"), "My Novel");
+        assert_eq!(backup_label("My\u{a0}No\tvel"), "MyNovel");
+        assert_eq!(backup_label(&"é".repeat(90)), "é".repeat(80));
+        assert_eq!(backup_label("\u{7}"), "Book");
     }
 
     #[test]

@@ -71,6 +71,68 @@ class KeyboardSafety(unittest.TestCase):
         self.assertEqual(self.last_loaded_map(), str(self.maps / "qwerty.map"))
         self.assertEqual(self.manager.saved()["layout"], "qwerty")
 
+    def test_confirm_warns_when_boot_copy_stays_old(self):
+        import errno
+        from unittest.mock import patch
+        boot = self.root / "boot/wros-boot"
+        self.manager.boot_sync = boot
+        target = boot / "keyboard.json"
+        module.atomic_json(target, module.INITIAL)
+        replace = module.os.replace
+
+        def no_room(src, dst, **kwargs):
+            if dst == target:
+                raise OSError(errno.ENOSPC, "full")
+            replace(src, dst, **kwargs)
+
+        with patch.object(Path, "is_mount", return_value=True):
+            token = self.preview("colemak")
+            with patch.object(module.os, "replace", no_room):
+                reply = self.manager.command("confirm", token)
+            self.assertEqual(reply["status"], "committed")
+            self.assertTrue(reply.get("boot_sync_warning"))
+            self.assertEqual(self.manager.saved()["generation"], token)
+            self.assertFalse(self.manager.pending.exists())
+            self.assertEqual(json.loads(target.read_text())["layout"], "qwerty")
+            self.assertTrue(self.manager.sync_boot(self.manager.saved()))
+            self.assertEqual(json.loads(target.read_text()), self.manager.saved())
+
+    def test_a_confirmation_that_fails_leaves_the_saved_layout(self):
+        from unittest.mock import patch
+        token = self.preview("colemak")
+        with patch.object(module.os, "chmod", side_effect=PermissionError()):
+            with self.assertRaises(OSError):
+                self.manager.command("confirm", token)
+        self.assertEqual(self.manager.saved()["layout"], "qwerty")
+
+    def test_boot_sync_verifies_the_file_on_the_mounted_volume(self):
+        from unittest.mock import patch
+        self.assertTrue(self.manager.sync_boot(module.INITIAL))
+        boot = self.root / "boot/wros-boot"
+        self.manager.boot_sync = boot
+        self.assertFalse(self.manager.sync_boot(module.INITIAL))
+        self.assertFalse(boot.exists())
+        with patch.object(Path, "is_mount", return_value=True):
+            with patch.object(module, "atomic_json", side_effect=PermissionError()):
+                self.assertFalse(self.manager.sync_boot(module.INITIAL))
+            with patch.object(module.os, "chmod", side_effect=PermissionError()):
+                self.assertTrue(self.manager.sync_boot(module.INITIAL))
+            # Right when read back isn't enough if it may not be on the disk.
+            fsync = module.os.fsync
+
+            def folder_fails(fd):
+                if module.stat.S_ISDIR(module.os.fstat(fd).st_mode):
+                    raise OSError(5, "Input/output error")
+                fsync(fd)
+
+            with patch.object(module.os, "fsync", folder_fails):
+                self.assertFalse(self.manager.sync_boot(module.INITIAL))
+            target = boot / "keyboard.json"
+            target.unlink()
+            target.symlink_to(self.manager.config)
+            self.assertFalse(self.manager.sync_boot(module.INITIAL))
+            self.assertTrue(target.is_symlink())
+
     def test_confirmation_is_durable_and_token_is_not_reusable(self):
         token = self.preview()
         self.manager.command("confirm", token)

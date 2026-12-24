@@ -18,7 +18,10 @@ Drive state:
 
 Hidden files and folders (.grimoire, .git) and parked copies never sync.
 """
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -32,15 +35,23 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import uuid
 
+AT_FDCWD = -100
+RENAME_NOREPLACE, RENAME_EXCHANGE = 1, 2  # linux/fs.h
 REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
+ASIDE = '.wros-sync-'
+FREE_AFTER = 256 * 1024**2  # what a sync leaves free for the writer's own saves
+LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+OLD_JSON = 64 * 1024**2  # an older WrOS had no limit when it wrote one
 DELETE_LIMIT = 5
 TEXT_SUFFIXES = ('.md', '.markdown', '.txt', '.toml', '.yaml', '.yml')
 TEXT_LIMIT = 8 * 1024**2
@@ -71,25 +82,140 @@ def write_private(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temp, path)
+    sync_directory(path.parent)
 
 
-def read_json(path, default):
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def rename_with(source, target, flags):
+    """renameat2(2). False when this drive has no such operation."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), flags) == 0:
+        return True
+    error = ctypes.get_errno()
+    if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+        return False
+    raise OSError(error, os.strerror(error), str(target))
+
+
+@contextmanager
+def swap_turn(directory):
+    """Held while a scene in this folder is swapped, and swapped back if it has to be. The editor
+    takes the same lock (`swap_turn` in sync.rs). After a second this goes on without it. The app
+    locks the project's own folder for a sprint, so for files in that, `.grimoire` is locked."""
+    inner = Path(directory) / '.grimoire'
+    directory = inner if inner.is_dir() else directory
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        yield  # the folder was moved, and the swap itself will find that out
+        return
+    try:
+        for _ in range(20):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+            except OSError:
+                break  # a drive without locks
+        yield
+    finally:
+        os.close(fd)
+
+
+# The ending rclone gives a file while it downloads it.
+PARTIAL = re.compile('[.][0-9a-z]{8}[.]partial$')
+
+
+def aside(directory, name):
+    """A hidden name that still says which file it stands in for, if there is room for that and
+    for the ending rclone adds while it downloads. rclone reads some look-alike characters in a
+    path as the ones they stand for, so a name with one of those is left out. So is one that ends
+    like a half download, so that only half downloads ever do."""
+    hidden = ASIDE + secrets.token_hex(8)
+    long = f'{hidden}-{name}'
+    plain = not any(0x2400 <= ord(c) <= 0x2426 or ord(c) in (0x201b, 0xff0e, 0xff0f) for c in name)
+    plain = plain and not PARTIAL.search(name)
+    return directory / (long if plain and len(os.fsencode(long)) <= 220 else hidden)
+
+
+def state_bytes(name, value, held=0):
+    """The record as it is saved. One that was already larger than the limit may stay or shrink, or
+    settling its conflicts and moving files out could never bring it back under."""
+    data = json.dumps(value, sort_keys=name == 'base.json').encode()
+    require(len(data) <= max(MAX_JSON, held), f'Sync stopped: {name} would exceed the 2 MiB sync limit.')
+    return data
+
+
+def read_json(path, default, limit=MAX_JSON):
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JSON:
-            return default
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return default
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= limit,
+            f'Sync stopped: {path.name} is not a regular file within the {limit // 1024**2} MiB limit.')
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError:
+        raise ValueError(f'Sync stopped: unreadable {path.name}.') from None
+    require(isinstance(value, list if isinstance(default, list) else dict),
+            f'Sync stopped: invalid {path.name}.')
+    return value
+
+
+@contextmanager
+def open_regular(path):
+    """Open an ordinary file. Something else can take its name after any check made before, and a
+    link would lead elsewhere, or a pipe wait for ever."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(errno.EINVAL, 'Not an ordinary file', str(path))
+        yield stream
 
 
 def digests(path):
     md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
-    with open(path, 'rb') as stream:
+    with open_regular(path) as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             md5.update(chunk)
             sha.update(chunk)
     return md5.hexdigest(), sha.hexdigest()
+
+
+def held(path):
+    """Which file is at a path, and its checksum. Another program can save the very same words as a
+    file of its own, and that is still the newer save."""
+    with open_regular(path) as stream:
+        info = os.fstat(stream.fileno())
+        md5 = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
+    return info.st_dev, info.st_ino, md5
+
+
+def blocked(root, path, arriving):
+    """Is there a folder here with this file's name, or a file with the name of a folder it is in? That
+    file can be one of those `arriving`, too."""
+    return os.path.isdir(root / path) or any(
+        above.as_posix() in arriving or os.path.lexists(root / above) and not os.path.isdir(root / above)
+        for above in Path(path).parents)
+
+
+def in_use(path):
+    """Does another program of this writer's have this very file open? It could still write to it."""
+    info = os.stat(path, follow_symlinks=False)
+    for process in Path('/proc').glob('[0-9]*'):
+        with suppress(OSError):  # it has ended, or isn't this writer's
+            for descriptor in (process / 'fd').iterdir():
+                with suppress(OSError):
+                    if os.path.samestat(os.stat(descriptor), info):
+                        return True
+    return False
 
 
 def is_parked(name):
@@ -99,6 +225,18 @@ def is_parked(name):
 def safe_relative(path):
     return (isinstance(path, str) and '\\' not in path and '\x00' not in path
             and all(part not in ('', '.', '..') for part in path.split('/')))
+
+
+def room_for_copy(relative):
+    """Is there room in this file's name to mark a copy of it from Drive?"""
+    path = Path(relative)
+    return len(os.fsencode(f'{path.stem} (from Drive, 2026-01-01 00-00) 9999{path.suffix}')) <= 255
+
+
+def usable_name(relative):
+    """Can this laptop keep a file under this name, and list it on one line?"""
+    return (all(len(os.fsencode(part)) <= 255 for part in relative.split('/'))
+            and not any(ord(c) < 32 or ord(c) == 127 for c in relative))
 
 
 def synced_name(relative):
@@ -114,7 +252,10 @@ def is_text(relative, size):
 def scan_local(root):
     """{relative path: md5} of the book's synced files. Symlinks and special files are refused."""
     files, total = {}, 0
-    for directory, folders, names in os.walk(root):
+    def failed(error):
+        raise error
+
+    for directory, folders, names in os.walk(root, onerror=failed):
         here = Path(directory)
         folders[:] = sorted(f for f in folders if not f.startswith('.'))
         for name in sorted(names):
@@ -159,8 +300,39 @@ def plan(base, local, remote, first):
     return actions
 
 
+def mergeable(root, entry, base):
+    """The app settles the conflicts it is given, so one waits until the base knows the Drive version
+    that was kept. Settled before that, it would come back. Until then the base still has what both
+    sides last agreed on, or nothing."""
+    known = base.get(entry['path'])
+    try:
+        if entry.get('merge_base'):
+            return digests(entry['merge_base'])[0] != known
+    except OSError:
+        pass
+    # Nothing to tell that by, and nothing to merge with either, so it only has to be the version kept.
+    try:
+        return digests(root / entry['parked'])[0] == known
+    except OSError:
+        return False
+
+
 class Offline(Exception):
     pass
+
+
+class NoRoom(ValueError):
+    """There is no room for the copy of a large file that sending it takes."""
+
+
+class Stopped(BaseException):
+    """Told to stop. Not an OSError, or whatever carries on after one would carry on after this."""
+
+
+def explain(error):
+    if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError):
+        return str(error)
+    return 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
 
 
 class Service:
@@ -170,6 +342,12 @@ class Service:
         self.config = Path(backup_state) / 'rclone.conf'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('RCLONE_')}
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
+        self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
+        self.sizes = {}  # path -> bytes on Drive, from the last full listing
+        self.busy = []  # copies holding the newest save of a scene that something keeps saving
+        self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
+        self.no_room = []  # files too large to send until this laptop has more room
+        self.replaced = False  # whether the file at hand was changed on this laptop
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -181,43 +359,92 @@ class Service:
                                 capture_output=True, timeout=900)
         if check and result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
-            if any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')):
-                raise ValueError('Google Drive authorization expired or was revoked. Reauthorize Google Drive '
-                                 'in Settings › Accounts › Backups.')
+            self.require_authorized(text)
             if any(n in text for n in ('ratelimitexceeded', 'rate_limit_exceeded', 'rate limit exceeded', 'quota exceeded')):
                 raise Offline('Google is limiting requests right now; the sync tries again in a few minutes. '
                               'Nothing changed for the files not yet done.')
             raise Offline('Google Drive could not be reached; nothing changed for the files not yet done.')
         return result
 
-    def scan_remote(self, folder):
-        result = self.rclone('lsjson', '-R', '--hash', '--files-only', '--no-mimetype',
+    @staticmethod
+    def require_authorized(text):
+        require(not any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')),
+                'Google Drive authorization expired or was revoked. Reauthorize Google Drive '
+                'in Settings › Accounts › Backups.')
+
+    def scan_remote(self, folder, *, recursive=True):
+        flags = ['-R'] if recursive else []
+        result = self.rclone('lsjson', *flags, '--hash', '--files-only', '--no-mimetype',
                              REMOTE + f'{LIVE}/{folder}', check=False)
         if result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
-            if 'directory not found' in text:
+            if result.returncode == 3 and 'directory not found' in text:
                 return {}
             self.rclone('lsjson', REMOTE + LIVE)  # raises Offline or an authorization error
             raise Offline('Google Drive could not be listed; nothing changed.')
         rows = json.loads(result.stdout or b'[]')
-        remote = {}
+        remote, sizes, count, total = {}, {}, 0, 0
         for row in rows:
             path = row.get('Path', '')
             require(safe_relative(path), 'Google Drive returned an unsafe file path; sync stopped.')
             if synced_name(path):
+                # The same limits as on the laptop, for the same files, so nothing put on Drive
+                # can fill it.
+                size = row.get('Size')
+                size = size if isinstance(size, int) and size > 0 else 0
+                count, total = count + 1, total + size
+                require(count <= MAX_FILES and total <= MAX_BYTES,
+                        'The Drive folder is larger than the supported 5 GiB / 100,000 files; nothing changed.')
+                sizes[path] = size
                 # Drive permits multiple files with the same name. rclone's
                 # path cannot identify which one a later copy would use.
-                remote[path] = (None if path in remote else
+                # A name this laptop can't keep is there, and is skipped like one without a checksum.
+                remote[path] = (None if path in remote or not usable_name(path) else
                                 (row.get('Hashes') or {}).get('md5') or (row.get('Hashes') or {}).get('MD5'))
+        if recursive:
+            self.sizes = sizes
         return remote
+
+    def remote_unchanged(self, folder, relative, expected, *, fresh=False):
+        path = Path(relative)
+        # Only a listing shows two Drive files sharing a name. One for each folder now and then is
+        # enough for that, so a big sync doesn't list the folder again for every file in it.
+        parent = (Path(folder) / path.parent).as_posix()
+        listed, listing = self.listings.get(parent, (0, None))
+        if fresh or listing is None or time.monotonic() - listed > LISTING_FRESH:
+            listing = self.scan_remote(parent, recursive=False)
+            self.listings[parent] = (time.monotonic(), listing)
+        if path.name in listing and listing[path.name] is None:
+            return False
+        return self.remote_digest(REMOTE + f'{LIVE}/{folder}/{relative}') == expected
+
+    def remote_digest(self, path):
+        """This one file's checksum on Drive now, or None if it isn't there."""
+        result = self.rclone('lsjson', '--stat', '--hash', '--files-only', '--no-mimetype',
+                             path, check=False)
+        if result.returncode != 0:
+            text = result.stderr.decode('utf-8', 'replace').lower()
+            if result.returncode in (3, 4) and any(reason in text for reason in
+                                                   ('directory not found', 'object not found')):
+                return None
+            self.require_authorized(text)
+            raise Offline('Google Drive could not be checked; nothing changed for the files not yet done.')
+        row = json.loads(result.stdout or b'null')
+        if row is None:
+            return None
+        hashes = row.get('Hashes') or {}
+        # A file without a checksum is there and can't be compared, so it never matches.
+        return hashes.get('md5') or hashes.get('MD5') or ''
 
     # ------------------------------------------------------------- identity
 
-    def identity(self, root):
-        value = read_json(root / '.grimoire/sync.json', None)
+    def identity(self, root, name='sync.json'):
+        value = read_json(root / '.grimoire' / name, None)
         if value is None:
             return None
-        valid = isinstance(value, dict) and value.get('version') == 1
+        # Version 2 is a restored copy with its own sync state. An older WrOS would take its
+        # draft for a new edit and upload it, so it has to find a link it doesn't accept.
+        valid = isinstance(value, dict) and value.get('version') == (2 if 'restore_id' in value else 1)
         project_id = value.get('project_id') if valid else None
         folder = value.get('drive_folder') if valid else None
         try:
@@ -231,11 +458,17 @@ class Service:
     def marker(self, folder):
         result = self.rclone('cat', REMOTE + f'{LIVE}/{folder}/{MARKER}', check=False)
         if result.returncode != 0:
-            return None
+            text = result.stderr.decode('utf-8', 'replace').lower()
+            if result.returncode in (3, 4) and any(reason in text for reason in
+                                                   ('directory not found', 'object not found')):
+                return None
+            raise Offline('Could not check which book owns this Google Drive folder.')
         try:
-            return json.loads(result.stdout).get('project_id')
+            owner = json.loads(result.stdout).get('project_id')
         except (ValueError, AttributeError):
-            return 'unreadable'
+            owner = None
+        require(isinstance(owner, str) and owner.strip(), 'Unreadable Google Drive book marker.')
+        return owner
 
     def write_marker(self, folder, project_id):
         self.rclone('rcat', REMOTE + f'{LIVE}/{folder}/{MARKER}',
@@ -250,6 +483,8 @@ class Service:
     def enable(self, project):
         root = self.book(project)
         existing = self.identity(root)
+        restored = None if existing else self.identity(root, 'restore-sync.json')
+        existing = existing or restored
         project_id = existing['project_id'] if existing else str(uuid.uuid4())
         folder = existing['drive_folder'] if existing else None
         if folder is None:
@@ -261,13 +496,31 @@ class Service:
                     folder = candidate
                     break
             require(folder is not None, 'Too many Drive folders already have this book\'s name.')
+        else:
+            require(self.marker(folder) in (None, project_id),
+                    f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
         self.write_marker(folder, project_id)
         identity = {'version': 1, 'project_id': project_id, 'drive_folder': folder}
+        if restored:
+            # The original project's last agreement with Drive does not
+            # describe this restored copy, even on the original laptop.
+            identity['restore_id'] = secrets.token_hex(16)
+        elif existing and 'restore_id' in existing:
+            identity['restore_id'] = existing['restore_id']
+        if 'restore_id' in identity:
+            identity['version'] = 2
         target = root / '.grimoire/sync.json'
         target.parent.mkdir(exist_ok=True)
         temp = target.with_name('.sync.json-' + secrets.token_hex(6))
-        temp.write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+        with temp.open('w', encoding='utf-8') as stream:
+            stream.write(json.dumps(identity, indent=2) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())  # on disk before the hint below goes
         os.replace(temp, target)
+        sync_directory(target.parent)
+        # Also clears a hint left by a crash after the link above was saved.
+        # A leftover would stop a later backup of this project restoring.
+        target.with_name('restore-sync.json').unlink(missing_ok=True)
         return {'status': 'enabled', 'drive_folder': folder, 'message': f'Syncing with Google Drive › {LIVE}/{folder}.'}
 
     def disable(self, project):
@@ -352,7 +605,7 @@ class Service:
                 path.parent.mkdir(exist_ok=True)
                 self.rclone('copyto', f'{location}/{machine}/{name}', str(path))
                 fetched.append({'machine': machine, 'number': number, 'path': str(path)})
-        except Exception:
+        except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         return {'bundles': fetched}
@@ -361,28 +614,121 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
+        self.listings, self.busy, self.landed, self.no_room = {}, [], [], []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
-        home = self.state / project_id
+        restore_id = identity.get('restore_id')
+        if 'restore_id' in identity:
+            require(isinstance(restore_id, str) and re.fullmatch('[0-9a-f]{32}', restore_id),
+                    'Invalid restore identity.')
+        home = self.state / (f'{project_id}-{restore_id}' if restore_id else project_id)
         home.mkdir(exist_ok=True, mode=0o700)
-        base = read_json(home / 'base.json', {})
-        pending = [p for p in read_json(home / 'pending.json', []) if (root / p['parked']).exists()]
+        held = {}
+
+        def saved(name, default):
+            value = read_json(home / name, default, OLD_JSON)
+            held[name] = (home / name).stat().st_size if (home / name).exists() else 0
+            return value
+
+        def check(name, value):
+            return state_bytes(name, value, held[name])
+
+        def record(name, value):
+            write_private(home / name, check(name, value))
+
+        # path -> [restored draft held back, Drive version kept in History]. No kept version: it is
+        # still being saved. No draft: the writer has moved on, and the version is the new base.
+        protected = saved('restored.json', {}) if restore_id else {}
+        held.setdefault('restored.json', 0)
+        require(all(safe_relative(path) and isinstance(pair, list) and len(pair) == 2
+                    and all(v is None or isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
+                    for path, pair in protected.items()), 'Invalid restored scene record.')
+        base = saved('base.json', {})
+        require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
+                    for k, v in base.items()), 'Sync stopped: invalid base.json.')
+        # Finish what a stopped run had already decided, before comparing anything with it.
+        decided = [path for path, (draft, _) in protected.items() if draft is None]
+        for path in decided:
+            version = protected.pop(path)[1]
+            if version is None:
+                base.pop(path, None)
+            else:
+                base[path] = version
+        if decided:
+            record('base.json', base)
+            record('restored.json', protected)
+        pending = []
+        for entry in saved('pending.json', []):
+            require(isinstance(entry, dict) and safe_relative(entry.get('path'))
+                    and safe_relative(entry.get('parked')), 'Sync stopped: invalid pending.json.')
+            try:
+                (root / entry['parked']).lstat()
+            except FileNotFoundError:
+                continue
+            pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
-                   'deletes': 0, 'pending': pending, 'changed': [], 'message': ''}
+                   'deletes': 0, 'pending': [e for e in pending if mergeable(root, e, base)], 'changed': [], 'message': ''}
         try:
             progress('Comparing with Google Drive')
             owner = self.marker(folder)
             if owner not in (None, project_id):
                 return summary | {'status': 'refused',
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
-            if owner is None:
-                self.write_marker(folder, project_id)
             local = scan_local(root)
             remote = self.scan_remote(folder)
+            self.rescue_aside(root, folder, local, remote, base, summary['changed'])
+            if summary['changed']:
+                local = scan_local(root)
+            # Power can go between saving a kept Drive version and noting it in the base. Without
+            # the note, the writer's next edit would look like a second conflict and never upload.
+            for path, (_, kept) in protected.items():
+                if kept is not None:
+                    base[path] = kept
+            # A run can also stop between listing a conflict and noting the Drive version it kept.
+            # Without the note, the writer's decision would bring that version back as a new one.
+            noted = [entry['path'] for entry in pending if remote.get(entry['path'])
+                     and base.get(entry['path']) != remote[entry['path']]
+                     and self.unchanged(root / entry['parked'], remote[entry['path']])]
+            for entry in pending:
+                path = entry['path']
+                if path in noted:
+                    self.remember(home, base, path, remote[path], root / entry['parked'])
+            if noted:
+                # As when a draft is let go: the decision first, so an older kept version can't
+                # take the base back if this stops too.
+                held_back = [path for path in noted if path in protected]
+                if held_back:
+                    protected |= {path: [None, remote[path]] for path in held_back}
+                    record('restored.json', protected)
+                record('base.json', base)
+                summary['pending'] = [e for e in pending if mergeable(root, e, base)]
+                if held_back:
+                    for path in held_back:
+                        protected.pop(path, None)
+                    record('restored.json', protected)
             paused = {p['path'] for p in pending}
-            actions = [(path, action) for path, action in plan(base, local, remote, first=not base)
-                       if path not in paused]
+            # A restored scene and a newer Drive scene can intentionally differ.
+            # Keep both until the writer actually edits the recovered draft.
+            actions = []
+            for path, action in plan(base, local, remote, first=not base):
+                if path in paused:
+                    continue
+                if restore_id and path.lower().endswith('.md'):
+                    pair = protected.get(path)
+                    if pair and pair[1] is not None and local.get(path) == pair[0]:
+                        if remote.get(path) in (None, pair[1]):
+                            continue
+                        if local[path] != remote[path]:
+                            action = 'history'
+                    elif action == 'park' and path not in base and (not base or path in protected):
+                        # From before the first sync ended. Made on both sides since then, it is a
+                        # conflict like any other.
+                        action = 'history'
+                if action == 'park' and not room_for_copy(path):
+                    # Shortened, the copy's name would seem to be some other scene's.
+                    action = 'unverifiable'
+                actions.append((path, action))
             deletes = sum(action in ('delete_local', 'delete_remote') for _, action in actions)
             emptied = bool(base) and (not local or not remote)
             if deletes and (deletes > DELETE_LIMIT or emptied) and not allow_deletes:
@@ -390,14 +736,92 @@ class Service:
                                   'message': f'Stopped: this sync would delete {deletes} files.'}
             unverifiable = [p for p, a in actions if a == 'unverifiable']
             summary['skipped'].extend(unverifiable)
-            work = [(p, a) for p, a in actions if a not in ('none', 'unverifiable')]
+            # Files gone from both sides come first: that makes room in a full record for new ones.
+            work = sorted(((p, a) for p, a in actions if a not in ('none', 'unverifiable')),
+                          key=lambda item: item[1] != 'forget')
+            # Allow for every addition even if a planned deletion has to be skipped.
+            projected = base.copy()
+            for path, action in work:
+                if action in ('upload', 'adopt'):
+                    projected[path] = local[path]
+                elif action in ('download', 'park', 'history'):
+                    projected[path] = remote[path]
+                elif action == 'forget':
+                    projected.pop(path, None)
+            check('base.json', projected)
+            downloads = {path for path, action in work if action == 'download'}
+
+            def beside(path, action):
+                """What the copy to merge with takes, beside the state: new text, or the last agreed one."""
+                if action == 'park':
+                    with suppress(OSError):
+                        return (home / 'base' / path).stat().st_size
+                size = self.sizes.get(path, 0)
+                return size if action == 'download' and is_text(path, size) else 0
+
+            arriving = sum(self.sizes.get(path, 0) + beside(path, action)
+                           for path, action in work
+                           if action in ('park', 'history')
+                           or action == 'download' and not blocked(root, path, downloads))
+            require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
+                    'Not enough free space for the files on Google Drive; nothing changed.')
+            # Before any version is copied into History, so a record that can't grow leaves nothing.
+            check('restored.json', protected | {
+                path: [local[path], remote[path]] for path, action in work if action == 'history'})
+            check('pending.json', pending + [
+                {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 999999999999',
+                 'merge_base': str(home / 'merge-base' / path)} for path, action in work if action == 'park'])
+            # Which drafts were restored has to be known before anything stops this run. An edit
+            # made before the next one is the writer's, and must reach Drive.
+            before = len(protected)
+            protected |= {path: [local[path], None] for path, action in work
+                          if action == 'history' and path not in protected}
+            if len(protected) > before:
+                record('restored.json', protected)
+            if owner is None:
+                self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
+            unnoted = False
             for index, (path, action) in enumerate(work):
                 progress('Syncing with Google Drive', index / max(len(work), 1))
-                done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
-                                  stamp, timeline)
+                if action == 'history':
+                    if not self.save_drive_history(root, folder, path, remote[path], stamp):
+                        summary['skipped'].append(path)
+                        continue
+                    protected[path] = [protected[path][0], remote[path]]
+                    record('restored.json', protected)
+                    base[path] = remote[path]
+                    record('base.json', base)
+                    if local[path] != protected[path][0]:
+                        summary['skipped'].append(path)  # edited since: the next sync sends it
+                    continue
+                landed, self.replaced = len(self.landed), False
+                try:
+                    done = self.apply(root, folder, home, base, path, action, local.get(path),
+                                      remote.get(path), stamp, timeline)
+                except BaseException as exc:
+                    if self.replaced or len(self.landed) > landed:
+                        summary['changed'].append(path)
+                        landed = len(self.landed)
+                    # Moved or deleted since the laptop's files were listed: the next sync sees that.
+                    moved = (isinstance(exc, FileNotFoundError) and path in local
+                             and not os.path.lexists(root / path))
+                    # Drive allows a file and a folder with one name. That one can't be kept here,
+                    # and mustn't stop the rest.
+                    if isinstance(exc, NoRoom):
+                        self.no_room.append(path)
+                    elif not moved and not (isinstance(exc, OSError) and exc.errno in (
+                            errno.ENAMETOOLONG, errno.ENOTDIR, errno.EISDIR, errno.EEXIST)):
+                        if unnoted:
+                            record('base.json', base)
+                        raise
+                    done = 'skipped'
+                    if not moved and not isinstance(exc, NoRoom):
+                        unverifiable.append(path)  # syncing again won't help: one needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
+                    if self.replaced or len(self.landed) > landed:
+                        summary['changed'].append(path)
                 elif isinstance(done, dict):
                     pending.append(done)
                     summary['parked'].append(done['parked'])
@@ -405,10 +829,37 @@ class Service:
                     summary[done] += 1
                     if action in ('download', 'delete_local'):
                         summary['changed'].append(path)
-                write_private(home / 'base.json', json.dumps(base, sort_keys=True).encode())
-                write_private(home / 'pending.json', json.dumps(pending).encode())
+                decided = path in protected and done != 'skipped'
+                # These need no network, so a run of them is noted together. The next action can fail,
+                # and what is settled has to be noted before it.
+                settles = ('adopt', 'forget')
+                if (not decided and action in settles and index + 1 < len(work)
+                        and work[index + 1][1] in settles):
+                    unnoted = True
+                    continue
+                unnoted = False
+                # A crash may leave an older base, but never an unprotected conflict.
+                record('pending.json', pending)
+                if isinstance(done, dict):
+                    self.remember(home, base, path, remote[path], root / done['parked'])
+                if decided:
+                    # One write lets go of the draft and says what the base becomes, so stopping
+                    # anywhere here can't send this version over a newer one on Drive.
+                    protected[path] = [None, base.get(path)]
+                    record('restored.json', protected)
+                record('base.json', base)
+                if isinstance(done, dict):
+                    summary['pending'].append(done)  # the base knows about it now
+                if decided:
+                    del protected[path]
+                    record('restored.json', protected)
         except Offline as exc:
-            return summary | {'status': 'offline', 'message': str(exc)}
+            return summary | {'status': 'offline', 'message': str(exc) + self.busy_note()}
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            if not (summary['changed'] or summary['parked'] or self.busy or self.landed):
+                raise
+            # The app has to hear of the files that did change, or it would go on showing the old ones.
+            return summary | {'status': 'refused', 'message': explain(exc) + self.busy_note()}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():
@@ -418,16 +869,77 @@ class Service:
         summary['synced_at'] = datetime.now(timezone.utc).isoformat()
         summary['message'] = (f"Synced: {summary['uploaded']} up, {summary['downloaded']} down, "
                               f"{summary['deleted']} deleted" + (f", {len(pending)} to merge" if pending else '') + '.')
+        kept = sum(version is not None for _, version in protected.values())
+        if kept:
+            summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
-            summary['message'] += f' Skipped {len(unverifiable)} without a Google Drive checksum.'
+            summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name that's used twice or this laptop can't use."
+        summary['message'] += self.busy_note()
+        changed = len(summary['skipped']) - len(unverifiable) - len(self.no_room)
+        if changed:
+            summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
         return summary
+
+    def busy_note(self):
+        return ''.join(
+            [f' Another program keeps saving a scene. Its newest version is in {name}.' for name in self.busy]
+            + [f' {name} has the version from Drive now. A newer save of it is in {aside}.'
+               for name, aside in self.landed]
+            + [f' Not enough free space on this laptop to send {name}.' for name in self.no_room[:3]]
+            + [f' Nor to send {len(self.no_room) - 3} more.' for _ in self.no_room[3:4]])
 
     # ------------------------------------------------------------- actions
 
     def history(self, folder, relative, side, stamp):
+        """A free name in Drive's history. The clock can go back, and nothing there is replaced."""
         path = Path(relative)
-        name = f'{path.stem} ({stamp:%H-%M-%S} from {side}){path.suffix}'
-        return REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
+        for n in range(1, 1000):
+            count = '' if n == 1 else f' {n}'
+            name = f'{path.stem} ({stamp:%H-%M-%S} from {side}{count}){path.suffix}'
+            kept = REMOTE + f'{HISTORY}/{folder}/{stamp:%Y-%m-%d}/' + (path.parent / name).as_posix()
+            if self.remote_digest(kept) is None:
+                return kept
+        raise ValueError(f'Too many versions of {path.name} from one moment are in WrOS-History on Drive.')
+
+    @contextmanager
+    def private_copy(self, home, local, link=False):
+        """This file as it is now, under a name rclone can't misread. A link takes no room, but a
+        program that writes into the file changes it too."""
+        with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
+            snapshot = Path(staging) / 'upload'
+            if link:
+                try:
+                    os.link(local, snapshot, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise
+                except OSError:
+                    pass  # another drive, or one without links
+                else:
+                    require(stat.S_ISREG(snapshot.lstat().st_mode),
+                            f'Only ordinary files sync; refusing {local.name}.')
+                    yield snapshot
+                    return
+            fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as source:
+                info = os.fstat(source.fileno())
+                require(stat.S_ISREG(info.st_mode), f'Only ordinary files sync; refusing {local.name}.')
+                # A scene is small enough to send even from a full laptop.
+                if info.st_size > TEXT_LIMIT and shutil.disk_usage(home).free - info.st_size < FREE_AFTER:
+                    raise NoRoom(f'Not enough free space to send {local.name} to Google Drive.')
+                with snapshot.open('xb') as destination:
+                    shutil.copyfileobj(source, destination)
+            yield snapshot
+
+    def keep_in_history(self, home, local, expected, folder, relative, stamp):
+        """Copy the laptop's version to Drive's history before it goes. False if it changed."""
+        with self.private_copy(home, local, link=True) as snapshot:
+            if digests(snapshot)[0] != expected:
+                return False
+            kept = self.history(folder, relative, 'WrOS', stamp)
+            self.rclone('copyto', str(snapshot), kept)
+            # What arrived is what counts: a program can have written into the file meanwhile, and
+            # even put it back.
+            return self.remote_digest(kept) == expected
 
     def remember(self, home, base, relative, md5, source=None):
         base[relative] = md5
@@ -435,7 +947,7 @@ class Service:
         if source is not None and is_text(relative, source.stat().st_size):
             # A live local file can change after the scan or a download. Only
             # keep text that actually matches the agreed version's hash.
-            with source.open('rb') as stream:
+            with open_regular(source) as stream:
                 data = stream.read(TEXT_LIMIT + 1)
             if is_text(relative, len(data)) and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
                 write_private(copy, data)
@@ -445,8 +957,12 @@ class Service:
     def download_to(self, folder, relative, directory):
         """Drive's file into a hidden temporary sibling; returns its path."""
         directory.mkdir(parents=True, exist_ok=True)
-        temp = directory / ('.wros-sync-' + secrets.token_hex(8))
-        self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp))
+        temp = aside(directory, Path(relative).name)
+        # The file can have grown since it was listed.
+        room = shutil.disk_usage(directory).free - FREE_AFTER
+        require(room > 0, 'Not enough free space for the files on Google Drive.')
+        self.rclone('copyto', REMOTE + f'{LIVE}/{folder}/{relative}', str(temp),
+                    '--max-transfer', f'{min(MAX_BYTES, room)}b', '--cutoff-mode', 'hard')
         return temp
 
     def unchanged(self, path, expected):
@@ -454,6 +970,245 @@ class Service:
         if expected is None:
             return not os.path.lexists(path)
         return path.is_file() and not path.is_symlink() and digests(path)[0] == expected
+
+    def replace_local(self, temp, local, expected, known):
+        """Put Drive's file `temp` at `local`, but only over the version this run read.
+
+        The editor can save between the check and the replacement, so the check is made again
+        on what came out. Its newer words go straight back. False means nothing was replaced.
+        `known` is what the caller may discard afterwards: nothing, once the files have swapped."""
+        if not self.unchanged(local, expected):
+            return False
+        # Its contents have to be on disk before its name is, or a power cut could leave the scene
+        # cut short, and the next sync would take that for the writer's edit.
+        with temp.open('rb') as stream:
+            os.fsync(stream.fileno())
+        fresh = held(temp)  # taken now: after the swap either name may hold a newer save
+        with swap_turn(local.parent):
+            try:
+                if expected is None:
+                    if not rename_with(temp, local, RENAME_NOREPLACE):
+                        if not self.unchanged(local, expected):
+                            return False
+                        os.replace(temp, local)
+                    return True
+                if not rename_with(temp, local, RENAME_EXCHANGE):
+                    # This drive can't swap. Look once more, as late as possible.
+                    if not self.unchanged(local, expected):
+                        return False
+                    os.replace(temp, local)
+                    return True
+            except (FileExistsError, FileNotFoundError):
+                return False
+            self.replaced = True  # until it is put back, whatever stops this
+            known.clear()
+            try:
+                replaced = self.unchanged(temp, expected)
+            except BaseException:
+                self.replaced = not self.put_back(temp, local, fresh)
+                raise
+            if replaced:
+                return True
+            self.replaced = not self.put_back(temp, local, fresh)
+            return False
+
+    def put_back(self, temp, local, fresh):
+        """Return a newer save that came out of `local`, where Drive's file, which was `fresh`,
+        now is. The editor can save again meanwhile. Its newest save stays the scene, and
+        what is left in `temp` is kept beside it. That goes for Drive's file too: it was the scene
+        for an instant, and a program that opened it then may still write to it. Returns whether the
+        newest save is the scene."""
+        def holds():
+            try:
+                return held(temp)
+            except OSError:
+                return None
+
+        placed, settled = fresh, False
+        for _ in range(8):  # each round but the first is one more save within an instant
+            putting = holds()
+            try:
+                swapped = rename_with(temp, local, RENAME_EXCHANGE)
+            except OSError:
+                swapped = False
+            if not swapped:
+                # It could not go back over the scene, so it takes the free name or one beside it.
+                aside = self.return_name(temp, local)
+                try:
+                    still = held(local) == fresh
+                except OSError:
+                    still = True  # as far as anyone can tell
+                if aside and still:
+                    self.landed.append((local.name, aside.name))
+                return not aside
+            out = holds()
+            if out is not None and out == placed:
+                settled = True
+                break
+            placed = putting
+        left = holds()
+        kept = self.keep_beside(temp, local, 'Drive' if left and left[2] == fresh[2] else 'WrOS')
+        if not settled:
+            self.busy.append(kept.name)
+        return settled
+
+    def discard(self, temp, known):
+        """Remove a temporary sibling, but only one holding a version that is kept elsewhere: it
+        can hold the editor's newest save if that could not be given a name. The next run finds it,
+        and one that a program still has open, which could get more words."""
+        with suppress(OSError):
+            seen = held(temp)
+            if seen[2] in known and not in_use(temp) and held(temp) == seen:
+                temp.unlink()
+
+    def rescue_aside(self, root, folder, local, remote, base, rescued):
+        """Give back what an interrupted run left under a hidden name. What the same file holds here
+        or on Drive is kept there. What it held when they last agreed is the version that run was
+        replacing, but only if the replacement is in place. Both sides are looked at again, as they
+        can have been saved since they were listed. Another
+        file that once held the same words proves nothing: they may be gone from it. One that a
+        program still has open waits, as more words can come. Anything else
+        is a save. It gets its own name back if that is free and was synced. The files that came back
+        are added to `rescued`."""
+        settled = {}
+        for path, md5 in local.items():
+            if remote.get(path) == md5:
+                settled.setdefault(md5, []).append(path)
+        for directory, folders, names in os.walk(root):
+            folders[:] = [f for f in folders if not f.startswith('.')]
+            for name in names:
+                if not re.match(re.escape(ASIDE) + '[0-9a-f]{16}(-|$|[.][0-9a-z]{8}[.]partial$)', name):
+                    continue
+                temp = Path(directory) / name
+                if not stat.S_ISREG(temp.lstat().st_mode):
+                    continue
+                # rclone's own half of a download is never a save.
+                if PARTIAL.search(name):
+                    temp.unlink(missing_ok=True)
+                    continue
+                own = name[len(ASIDE) + 17:]
+                original = temp.with_name(own) if own else None
+                path = original.relative_to(root).as_posix() if own else None
+                seen = held(temp)
+                digest = seen[2]
+                def here():
+                    """Does this laptop have these words elsewhere, or newer ones from both sides?"""
+                    if not own:
+                        return any(self.unchanged(root / p, digest) for p in settled.get(digest, ()))
+                    return ((digest == local.get(path) or local.get(path) == remote.get(path)
+                             and digest == base.get(path)) and self.unchanged(original, local.get(path)))
+
+                on_drive = (not here() and own and digest == remote.get(path)
+                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest)
+                if on_drive or here():
+                    with swap_turn(temp.parent):
+                        if in_use(temp):
+                            continue
+                        # Nobody has it open, so it stays like this. The editor can have saved over the
+                        # other one since. Drive keeps earlier versions itself.
+                        if held(temp) == seen and (on_drive or here()):
+                            temp.unlink()
+                            continue
+                if path in base:
+                    back = self.return_name(temp, original) or original
+                else:
+                    back = self.keep_beside(temp, original)
+                rescued.append(back.relative_to(root).as_posix())
+
+    def keep_beside(self, temp, local=None, source='WrOS'):
+        """Move `temp` to a new visible name next to `local`, and return it. Without a scene, or
+        with one whose name has no room for more, it gets a name of its own: a shortened one could
+        be taken for a copy of some other scene. `source` says whose words it holds."""
+        when = f'{datetime.now():%Y-%m-%d %H-%M}'
+        for n in range(1, 1000):
+            count = '' if n == 1 else f' {n}'
+            name = local and f'{local.stem} (from {source}, {when}){count}{local.suffix}'
+            if not name or len(os.fsencode(name)) > 255:
+                suffix = (local or temp).suffix or '.md'
+                if len(os.fsencode(suffix)) > 100:
+                    suffix = ''  # most of a long name can be after its last dot
+                name = f'Recovered from an interrupted sync {when}{count}{suffix}'
+            kept = temp.with_name(name)
+            try:
+                # A USB stick has no hard links, but it can rename without replacing.
+                if not rename_with(temp, kept, RENAME_NOREPLACE):
+                    os.link(temp, kept)
+                    temp.unlink()
+                return kept
+            except FileExistsError:
+                continue
+        raise ValueError('Too many copies of this scene are waiting to be merged.')
+
+    def delete_local(self, local, expected):
+        """Remove the version this run read. A save that lands meanwhile stays, and so does a file that
+        a program still has open. The next run tries again."""
+        if not self.unchanged(local, expected):
+            return False
+        temp = aside(local.parent, local.name)
+        with swap_turn(local.parent):
+            try:
+                os.rename(local, temp)
+            except FileNotFoundError:
+                return False  # moved or deleted since the check
+            self.replaced = True  # until it has its name back, whatever stops this
+            try:
+                gone = not in_use(temp) and self.unchanged(temp, expected)
+                if gone:
+                    temp.unlink()
+            except BaseException:
+                if os.path.lexists(temp):
+                    self.replaced = self.return_name(temp, local) is not None
+                raise
+            if gone:
+                # On disk before the record says so. Or after a power cut the scene could be back,
+                # look new, and go to Drive again.
+                sync_directory(local.parent)
+                return True
+            self.replaced = self.return_name(temp, local) is not None
+            return False
+
+    def return_name(self, temp, local):
+        """Give a file moved aside its name back, or a name beside it if something else has that.
+        Returns the name beside it."""
+        aside = None
+        try:
+            if not rename_with(temp, local, RENAME_NOREPLACE):
+                os.link(temp, local)
+        except FileExistsError:
+            aside = self.keep_beside(temp, local)
+        temp.unlink(missing_ok=True)
+        return aside
+
+    def save_drive_history(self, root, folder, relative, expected, stamp):
+        scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')
+        directory = root
+        for name in ('.grimoire', 'history', *scene.parts):
+            directory /= name
+            directory.mkdir(mode=0o700, exist_ok=True)
+            require(stat.S_ISDIR(directory.lstat().st_mode), 'Unsafe scene history folder.')
+            sync_directory(directory.parent)  # a stopped run may have made it and not got this far
+        temp = self.download_to(folder, relative, directory)
+        try:
+            digest, sha = digests(temp)
+            if digest != expected:
+                return False
+            target = directory / f'{stamp:%Y-%m-%d_%H%M%S}-from-drive-{sha}.md'
+            # An interrupted run may have saved this very version and not recorded it.
+            for saved in directory.glob(f'*-from-drive-{sha}.md'):
+                if stat.S_ISREG(saved.lstat().st_mode) and digests(saved)[1] == sha:
+                    sync_directory(directory)  # it may have stopped before this
+                    return True
+            with temp.open('rb') as stream:
+                os.fsync(stream.fileno())
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                require(stat.S_ISREG(target.lstat().st_mode) and digests(target)[1] == sha,
+                        'Existing Drive history copy differs.')
+            sync_directory(directory)
+            return True
+        finally:
+            temp.unlink(missing_ok=True)
 
     def apply(self, root, folder, home, base, relative, action, local_md5, remote_md5, stamp, timeline):
         local = root / relative
@@ -468,20 +1223,18 @@ class Service:
         if action == 'upload':
             # Upload and remember the same private snapshot. The writer can
             # save again while rclone runs without changing either version.
-            with tempfile.TemporaryDirectory(prefix='.upload-', dir=home) as staging:
-                snapshot = Path(staging) / local.name
-                fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, 'rb') as source:
-                    require(stat.S_ISREG(os.fstat(source.fileno()).st_mode),
-                            f'Only ordinary files sync; refusing {relative}.')
-                    with snapshot.open('xb') as destination:
-                        shutil.copyfileobj(source, destination)
+            with self.private_copy(home, local) as snapshot:
                 if digests(snapshot)[0] != local_md5:
+                    return 'skipped'
+                if not self.remote_unchanged(folder, relative, remote_md5):
                     return 'skipped'
                 self.rclone('copyto', str(snapshot), live)
                 self.remember(home, base, relative, local_md5, snapshot)
                 return 'uploaded'
         if action == 'delete_remote':
+            # Deletes are few, and one must never land on another file with the same name.
+            if not self.remote_unchanged(folder, relative, remote_md5, fresh=True):
+                return 'skipped'
             if timeline:
                 self.rclone('deletefile', live, '--drive-use-trash=true')
             else:
@@ -489,41 +1242,62 @@ class Service:
             base.pop(relative, None)
             return 'deleted'
         if action == 'delete_local':
-            if not timeline:
-                self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
+            # Looked at again below. This only saves sending it to History every time until then.
+            if in_use(local):
+                return 'skipped'
+            if not timeline and not self.keep_in_history(home, local, local_md5, folder, relative, stamp):
+                return 'skipped'
             if self.before_replace:
                 self.before_replace(local)
-            if not self.unchanged(local, local_md5):
+            if not self.delete_local(local, local_md5):
                 return 'skipped'
-            local.unlink()
             base.pop(relative, None)
             return 'deleted'
         if action == 'download':
+            if local.is_dir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), relative)
             temp = self.download_to(folder, relative, local.parent)
+            known = set()
             try:
-                if digests(temp)[0] != remote_md5 and remote_md5:
+                known.add(digests(temp)[0])
+                if remote_md5 and remote_md5 not in known:
                     return 'skipped'
-                if local_md5 is not None and not timeline:
-                    self.rclone('copyto', str(local), self.history(folder, relative, 'WrOS', stamp))
+                if (local_md5 is not None and not timeline
+                        and not self.keep_in_history(home, local, local_md5, folder, relative, stamp)):
+                    return 'skipped'
                 if self.before_replace:
                     self.before_replace(local)
-                if not self.unchanged(local, local_md5):
+                if not self.replace_local(temp, local, local_md5, known):
                     return 'skipped'
-                os.replace(temp, local)
+                self.replaced = True
+                known.add(local_md5)  # what came out is the version Drive's has replaced
+                sync_directory(local.parent)
             finally:
-                if temp.exists():
-                    temp.unlink()
+                self.discard(temp, known)
             self.remember(home, base, relative, remote_md5, local)
             return 'downloaded'
         if action == 'park':
-            temp = self.download_to(folder, relative, local.parent)
             path = Path(relative)
-            parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){path.suffix}')
-            n = 2
-            while (root / parked).exists():
-                parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')
-                n += 1
-            os.replace(temp, root / parked)
+            temp = self.download_to(folder, relative, local.parent)
+            try:
+                if digests(temp)[0] != remote_md5:
+                    return 'skipped'
+                with temp.open('rb') as stream:
+                    os.fsync(stream.fileno())
+                n, parked = 0, None
+                while parked is None:
+                    n += 1
+                    count = '' if n == 1 else f' {n}'
+                    name = path.with_name(
+                        f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){count}{path.suffix}')
+                    # Another program can have made a file with this name, even just now.
+                    with suppress(FileExistsError):
+                        if not rename_with(temp, root / name, RENAME_NOREPLACE):
+                            os.link(temp, root / name)
+                        parked = name
+            finally:
+                temp.unlink(missing_ok=True)  # Drive still has it
+            sync_directory(local.parent)
             entry = {'path': relative, 'parked': parked.as_posix(), 'merge_base': None}
             previous = home / 'base' / relative
             if is_text(relative, (root / parked).stat().st_size) and previous.exists():
@@ -534,8 +1308,6 @@ class Service:
                     merge_base = home / 'merge-base' / relative
                     write_private(merge_base, data)
                     entry['merge_base'] = str(merge_base)
-            # Drive's version becomes the base: once settled, the writer's result uploads.
-            self.remember(home, base, relative, remote_md5, root / parked)
             return entry
         raise ValueError(f'unknown sync action {action}')
 
@@ -543,7 +1315,7 @@ class Service:
 def main():
     require(os.geteuid() != 0, 'Run sync as your normal writing account, never root.')
     def interrupted(signum, frame):
-        raise InterruptedError('Sync interrupted')
+        raise Stopped('Sync interrupted')
     signal.signal(signal.SIGTERM, interrupted)
     request = json.loads(sys.stdin.buffer.read(65537))
     data_home = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
@@ -582,8 +1354,6 @@ if __name__ == '__main__':
     except BlockingIOError:
         print(json.dumps({'ok': False, 'error': 'A sync is already running.'}), flush=True)
         sys.exit(1)
-    except Exception as error:
-        message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) \
-            else 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
-        print(json.dumps({'ok': False, 'error': message}), flush=True)
+    except (Exception, Stopped) as error:
+        print(json.dumps({'ok': False, 'error': explain(error)}), flush=True)
         sys.exit(1)

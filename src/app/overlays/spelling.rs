@@ -182,15 +182,27 @@ impl App {
                 }
             }
             Key::Char('f') | Key::Char('F') => {
-                if let Some(d) = drifts.get(*sel).cloned() {
-                    drifts.remove(*sel);
+                let Some(d) = drifts.get(*sel).cloned() else {
+                    return;
+                };
+                let row = *sel;
+                // A cancelled fix keeps its row, so the writer can try again
+                // once the problem is cleared; the message says what stopped it.
+                if !self.fix_name(&d.variant, &d.name.name) {
+                    return;
+                }
+                let mut emptied = false;
+                if let Overlay::Names { drifts, sel } = &mut self.overlay {
+                    if row < drifts.len() {
+                        drifts.remove(row);
+                    }
                     if *sel >= drifts.len() {
                         *sel = drifts.len().saturating_sub(1);
                     }
-                    if drifts.is_empty() {
-                        self.overlay = Overlay::None;
-                    }
-                    self.fix_name(&d.variant, &d.name.name);
+                    emptied = drifts.is_empty();
+                }
+                if emptied {
+                    self.overlay = Overlay::None;
                 }
             }
             Key::Esc => self.overlay = Overlay::None,

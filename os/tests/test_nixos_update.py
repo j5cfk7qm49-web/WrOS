@@ -1,8 +1,10 @@
 """Unit tests for the NixOS generation-based update engine (nixos/scripts/wros-update-engine.py)."""
 import base64
+import contextlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+import fcntl
 import hashlib
 import http.server
 import io
@@ -477,6 +479,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 os.umask(previous)
 
         return invoke, asked, commands, packages, boot
+
+    def test_a_healthy_start_clears_the_downloads_it_was_told_about(self):
+        with mock.patch.object(self.engine, 'report_health') as report:
+            self.engine.launcher_main('healthy', ['ready'], '1000', euid=0,
+                                      download_cache=Path('elsewhere'), state_dir=Path('state'))
+        self.assertEqual(report.call_args.kwargs['download_cache'], Path('elsewhere'))
 
     def test_a_stick_package_matching_the_table_is_added(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
@@ -1365,9 +1373,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
             cache = root / 'cache'
             cache.mkdir()
             (cache / 'progress.json').write_text('{"step": "download"}')
-            with open(cache / self.engine.FETCH_LOCK_NAME, 'w') as held:
+            with open(cache / self.engine.FETCH_LOCK_NAME, 'w',
+                      opener=lambda path, flags: os.open(path, flags, 0o600)) as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
-                with self.assertRaisesRegex(ValueError, 'already running'):
+                with self.assertRaisesRegex(ValueError, 'already being downloaded'):
                     self.engine.fetch_online(**{**paths, 'base_url': url + '/', 'cache': cache})
             self.assertEqual(asked, [], 'nothing was downloaded')
             self.assertTrue((cache / 'progress.json').exists(), "the running fetch's progress stays")
@@ -1572,6 +1581,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     version_file=ver_file, current_system=cur_sys, store_dir=store_dir)
 
     def test_nar_hash_checked_before_import_and_stage_apply_rollback_gc(self):
+        self._two_signed_versions(expired=False)
+
+    def test_signed_fallback_after_expiry(self):
+        self._two_signed_versions(expired=True)
+
+    def _two_signed_versions(self, *, expired):
         with tempfile.TemporaryDirectory(prefix='wros-nixos-upd-') as tmp:
             root = Path(tmp)
             bad_root = root / 'bad'
@@ -1670,6 +1685,71 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(os.readlink(gcroots / 'previous'), top1)
             self.assertFalse((state_dir / 'previous/cache').exists())
 
+            if expired:
+                when = t2 + timedelta(days=35)
+                args = dict(keyring=kr, signers=sig, state_dir=state_dir, trigger_path=trigger,
+                            version_file=ver_file, current_system=cur_sys, store_dir=store_dir,
+                            gcroots_dir=gcroots, profile=profile)
+                store = self.engine.Store(state_dir)
+                floor = store.last_applied()
+                self.engine.stage_rollback(**args, now=when)
+                with self.assertRaisesRegex(ValueError, 'older than 30'):
+                    self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when + timedelta(days=31))
+                self.engine.stage_rollback(**args, now=when)
+                prev = store.previous / 'manifest.json'
+                original = prev.read_bytes()
+                self.engine.json_write(prev, json.loads(original) | {'transaction_id': 'f' * 32})
+                with self.assertRaises(ValueError):
+                    self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
+                prev.write_bytes(original)
+                self.engine.stage_rollback(**args, now=when)
+                atomic_write, said = self.engine.atomic_write, io.StringIO()
+
+                def full(path, *rest, **kwargs):
+                    if path == store.installed / 'manifest.json':
+                        raise OSError(28, 'No space left on device')
+                    return atomic_write(path, *rest, **kwargs)
+
+                with mock.patch.object(self.engine, 'atomic_write', full), contextlib.redirect_stderr(said):
+                    result = self.engine.apply_staged_transaction(**args, runner=fake_runner, now=when)
+                self.assertIn(self.engine.ORIGINAL_MANIFEST, said.getvalue())
+                self.assertEqual(result['toplevel'], top1)
+                self.assertEqual(store.last_applied(), floor)
+                # Stopped before its own manifest was back: the next start sees to that.
+                self.assertNotEqual((store.installed / 'manifest.json').read_bytes(), original)
+                self.engine.reconcile(**args, runner=fake_runner, now=when)
+                self.assertFalse((store.installed / self.engine.ORIGINAL_MANIFEST).exists())
+                self.assertEqual((store.installed / 'manifest.json').read_bytes(), original)
+
+                # After another update it can be gone back to again.
+                ver_file.write_text('0.1.0~rc13\n', encoding='utf-8')
+                v3_root = root / 'v3'
+                v3_root.mkdir()
+                t3 = when + timedelta(days=1)
+                b3, kr3, sig3, _ = self._make_signed_bundle(
+                    v3_root, version='0.1.0~rc15', moment=t3,
+                    toplevel='/nix/store/2123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc15')
+                signed = args | dict(keyring=kr3, signers=sig3)
+                review = self.engine.review_bundle(b3, **{k: v for k, v in signed.items() if k in (
+                    'keyring', 'signers', 'state_dir', 'version_file', 'current_system', 'store_dir')},
+                    now=t3 + timedelta(minutes=1))
+                self.engine.stage_update(
+                    b3, review['review_id'], allowed_prefixes=(str(root),), now=t3 + timedelta(minutes=2),
+                    **{k: v for k, v in signed.items() if k != 'profile'})
+                self.engine.apply_staged_transaction(**signed, runner=fake_runner, now=t3 + timedelta(minutes=5))
+                ver_file.write_text('0.1.0~rc15\n', encoding='utf-8')
+                self.assertEqual((store.previous / 'manifest.json').read_bytes(), original)
+                # Even if it was never put back before that update.
+                (store.previous / self.engine.ORIGINAL_MANIFEST).write_bytes(original)
+                self.engine.json_write(prev, json.loads(original) | {
+                    'rollback': True, 'transaction_id': 'e' * 32, 'recorded_at_utc': when.isoformat()})
+                self.engine.stage_rollback(**args, now=t3 + timedelta(minutes=6))
+                self.assertEqual(prev.read_bytes(), original)
+                result = self.engine.apply_staged_transaction(
+                    **args, runner=fake_runner, now=t3 + timedelta(minutes=7))
+                self.assertEqual(result['toplevel'], top1)
+                return
+
             # Stage rollback to v1 (signed with kr/sig)
             rb = self.engine.stage_rollback(
                 keyring=kr, signers=sig, state_dir=state_dir, trigger_path=trigger,
@@ -1677,6 +1757,519 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 current_system=cur_sys, store_dir=store_dir, gcroots_dir=gcroots, profile=profile)
             self.assertTrue(rb['rollback'])
             self.assertEqual(rb['toplevel'], top1)
+
+    def _rc36_generations(self, root):
+        profile = root / 'system'
+        tops = {}
+        for number in (1, 2):
+            top = f'/nix/store/{number}123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-rc{number}'
+            tops[number] = top
+            etc = root / 'store' / Path(top).name / 'etc/wros'
+            etc.mkdir(parents=True)
+            (etc / 'version').write_text(f'0.1.0~rc{number}\n')
+            (root / f'system-{number}-link').symlink_to(top)
+        profile.symlink_to('system-2-link')
+        (root / 'version').write_text('0.1.0~rc2\n')
+        (root / 'current').symlink_to(tops[2])
+        args = dict(profile=profile, trigger_path=root / 'trigger', state_dir=root / 'state',
+                    current_system=root / 'current', store_dir=root / 'store',
+                    version_file=root / 'version', gcroots_dir=root / 'roots')
+        store = self.engine.Store(args['state_dir'])
+        with store.exclusive():
+            self.engine.start_probation(store, 'a' * 32)
+        return args, store, tops
+
+    def test_rc36_maj_d_001(self):
+        for stop in ('mkdir', 'trigger', 'publish', 'foreign'):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args, store, _ = self._rc36_generations(root)
+                trigger = args['trigger_path']
+                self.engine.json_write(store.probation_path, self.engine.read_probation(store) |
+                                       {'failed_logins': 1, 'started_boot': 'earlier'})
+                mkdir, symlink = Path.mkdir, os.symlink
+
+                def make_dir(path, *a, **kw):
+                    if path.name.endswith('.partial'):
+                        raise OSError(28, 'full')
+                    return mkdir(path, *a, **kw)
+
+                def make_link(source, dest, *a, **kw):
+                    if Path(dest) == trigger:
+                        raise OSError(28, 'full')
+                    return symlink(source, dest, *a, **kw)
+
+                if stop == 'foreign':
+                    trigger.symlink_to(root / 'foreign')
+                    with self.assertRaises(ValueError):
+                        self.engine.reconcile(**args)
+                    self.assertEqual(trigger.readlink(), root / 'foreign')
+                    trigger.unlink()
+                else:
+                    failure = {'mkdir': mock.patch.object(Path, 'mkdir', make_dir),
+                               'trigger': mock.patch.object(os, 'symlink', make_link),
+                               'publish': mock.patch.object(type(store), 'publish', side_effect=OSError('full'))}
+                    with failure[stop], self.assertRaises(OSError):
+                        self.engine.reconcile(**args)
+                self.assertEqual(self.engine.read_probation(store)['failed_logins'], 2)
+                self.assertEqual(self.engine.reconcile(**args)['status'], 'going-back')
+                self.assertFalse(self.engine.read_public_status(store.dir)['probation'])
+                self.assertTrue(self.engine.owned_trigger(trigger, store.staged))
+                self.assertIsNone(self.engine.read_probation(store))
+                with mock.patch.object(self.engine, 'clear_or_report') as clear:
+                    self.engine.reconcile(**args)
+                clear.assert_not_called()  # the version that failed can be tried again offline
+                self.assertTrue(self.engine.going_back_by_itself(store))
+                self.assertIsNotNone(self.engine.version_on_probation(store, '0.1.0~rc2'))
+                self.assertEqual(sum(r['state'] == 'staged' for r in store.records()), 1)
+
+    def test_rc36_maj_d_002(self):
+        for fail_repair in (False, True):
+            with self.subTest(fail_repair=fail_repair), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args, store, tops = self._rc36_generations(root)
+                self.engine.stage_rollback(**args)
+                profile, grub = args['profile'], root / 'grub.cfg'
+                commands = []
+
+                def run(cmd):
+                    commands.append(cmd)
+                    if '--switch-generation' in cmd:
+                        profile.unlink()
+                        profile.symlink_to(f'system-{cmd[-1]}-link')
+                    elif cmd[-1] == 'boot':
+                        if cmd[0].startswith(tops[1]):
+                            return subprocess.CompletedProcess(cmd, 1, '', 'boot failed')
+                        grub.write_text('broken' if fail_repair else tops[2])
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                with self.assertRaisesRegex(ValueError, 'boot'):
+                    self.engine.apply_staged_transaction(**args, runner=run, grub_cfg=grub)
+                self.assertEqual(self.engine.system_generations(profile), (tops, 2))
+                self.assertFalse(any('--delete-generations' in cmd for cmd in commands))
+                failure = store.records()[-1]
+                self.assertEqual(failure['state'], 'failed')
+                if fail_repair:
+                    self.assertTrue(failure.get('cleanup_errors'))
+                else:
+                    self.assertIn(tops[2], grub.read_text())
+                    self.assertTrue(self.engine.stage_rollback(**args)['rollback'])
+
+    def test_installed_downloads_are_cleared_once_the_version_is_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args, store, tops = self._rc36_generations(root)
+            cache = root / 'online'
+            cache.mkdir()
+
+            def download(name, version):
+                folder = cache / name
+                (folder / 'cache').mkdir(parents=True)
+                if version:
+                    (folder / 'closure-manifest.json').write_text(json.dumps({'version': version}))
+                return folder
+
+            older = download('a' * 16, '0.1.0~rc1')
+            running = download('b' * 16, '0.1.0~rc2')
+            damaged = download('c' * 16, None)
+            waiting = download('d' * 16, '0.1.0~rc3')
+            partial = download('.partial-' + 'e' * 16, None)
+            other = download('keep-me', None)
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'file').write_text('safe')
+            link = cache / ('f' * 16)
+            link.symlink_to(outside)
+            shared = download('9' * 16, '0.1.0~rc1')
+            shared.chmod(0o777)  # anyone could have put anything in it
+
+            def ready(what='ready'):
+                with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
+                    return self.engine.report_health(what, download_cache=cache, state_dir=store.dir,
+                        profile=args['profile'], version_file=args['version_file'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'],
+                        runner=lambda cmd: subprocess.CompletedProcess(cmd, 0, '', ''))
+
+            ready('started')
+            self.assertTrue(running.exists())  # not proved yet
+            lock = self.engine.open_fetch_lock(cache)
+            self.engine.clear_installed_downloads(cache=cache, version_file=args['version_file'],
+                                                  current_system=args['current_system'])
+            self.assertTrue(older.exists())  # a download is running
+            os.close(lock)
+            self.assertEqual(ready()['status'], 'ready')
+            for gone in (older, running, damaged):
+                self.assertFalse(gone.exists(), gone)
+            for kept in (waiting, partial, other, link, shared, outside / 'file'):
+                self.assertTrue(kept.exists(), kept)
+
+            # One that couldn't be cleared then goes at the next start, but not while a version is
+            # still proving itself.
+            missed = download('b' * 16, '0.1.0~rc2')
+
+            def start():
+                return self.engine.reconcile(
+                    state_dir=store.dir, trigger_path=args['trigger_path'], profile=args['profile'],
+                    version_file=args['version_file'], current_system=args['current_system'],
+                    gcroots_dir=args['gcroots_dir'], download_cache=cache,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 0, '', ''))
+
+            with mock.patch.object(self.engine, 'read_probation', return_value={'failed_logins': 0}):
+                start()
+            self.assertTrue(missed.exists())
+            store.probation_path.unlink(missing_ok=True)
+            self.assertEqual(start()['status'], 'idle')
+            self.assertFalse(missed.exists())
+            self.assertTrue(waiting.exists())
+
+    def test_a_new_fetch_clears_the_downloads_it_replaces(self):
+        with tempfile.TemporaryDirectory(prefix='wros-firmware-fetch-') as tmp:
+            got, paths, online, cache, *_ = self._firmware_update(Path(tmp))
+            replaced = cache / ('0' * 16)
+            replaced.mkdir()
+            unrelated = cache / 'keep-me'
+            unrelated.mkdir()
+            again = self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(again['path'], got['path'])
+            self.assertTrue(Path(got['path']).is_dir())
+            self.assertFalse(replaced.exists())
+            self.assertTrue(unrelated.exists())
+
+            # One newer than what the channel offers now isn't replaced by it.
+            newer = cache / ('1' * 16)
+            newer.mkdir()
+            (newer / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+            self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertTrue(newer.exists())
+            shutil.rmtree(newer)
+
+            # An earlier update that isn't installed stays until this one is ready.
+            def waiting():
+                replaced.mkdir()
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc13'}))
+
+            # The installed one's goes at once, but not while that version is still proving itself.
+            state = Path(tmp) / 'probation-state'
+            state.mkdir()
+            running = Path(tmp) / 'running-version'
+            running.write_text('0.1.0~rc1')
+            for proving in (True, False):
+                (state / 'probation.json').write_text('{}') if proving else (state / 'probation.json').unlink()
+                replaced.mkdir(exist_ok=True)
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc1'}))
+                with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \
+                        self.assertRaises(OSError):
+                    self.engine.fetch_online(
+                        cache=cache, **online, **{**paths, 'state_dir': state, 'version_file': running})
+                self.assertEqual(replaced.exists(), proving)
+            # That is the installed one, whichever the writer has started.
+            store = self.engine.Store(state)
+            (state / 'probation.json').write_text('{}')
+            self.assertEqual(self.engine.version_on_probation(store, '0.1.0~rc1'), '0.1.0~rc1')
+            store.installed.mkdir()
+            (store.installed / 'manifest.json').write_text(json.dumps({'wros_version': '0.1.0~rc2'}))
+            self.assertEqual(self.engine.version_on_probation(store, '0.1.0~rc1'), '0.1.0~rc2')
+            shutil.rmtree(store.installed)
+            (state / 'probation.json').unlink()
+            self.assertIsNone(self.engine.version_on_probation(store, '0.1.0~rc1'))
+            # Not even to make room.
+            (state / 'probation.json').write_text('{}')
+            replaced.mkdir(exist_ok=True)
+            (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc1'}))
+            for proving in ('0.1.0~rc1', None):
+                with mock.patch.object(self.engine, 'require_free_space', side_effect=ValueError('full')), \
+                        mock.patch.object(self.engine.os, 'statvfs',
+                                          return_value=mock.Mock(f_bavail=1 << 40, f_frsize=1)), \
+                        self.assertRaisesRegex(ValueError, 'full'):
+                    self.engine.make_room(cache, 1, '0.1.0~rc2', Path(got['path']), proving)
+                self.assertEqual(replaced.exists(), proving is not None)
+            # Nor does a newer one that arrives meanwhile clear it.
+            for proving in (True, False):
+                (state / 'probation.json').write_text('{}') if proving else (state / 'probation.json').unlink()
+                replaced.mkdir(exist_ok=True)
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '0.1.0~rc1'}))
+                self.engine.fetch_online(
+                    cache=cache, **online, **{**paths, 'state_dir': state, 'version_file': running})
+                self.assertEqual(replaced.exists(), proving)
+
+            waiting()
+            with mock.patch.object(self.engine, '_fetch_files', side_effect=OSError('no network')), \
+                    self.assertRaises(OSError):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertTrue(replaced.exists())
+            self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['path'], got['path'])
+            self.assertFalse(replaced.exists())
+
+            # Without room for both, it goes before the download rather than blocking every update.
+            waiting()
+            real, room = self.engine.require_free_space, []
+
+            def tight(target, needed):
+                room.append(replaced.exists())
+                if replaced.exists():
+                    self.engine.fail('not enough free disk space')
+                return real(target, needed)
+
+            with mock.patch.object(self.engine, 'require_free_space', tight):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(room, [True, False])
+            waiting()
+            (replaced / 'closure-manifest.json').write_text(json.dumps({'version': '99.0.0'}))
+            room.clear()
+            with mock.patch.object(self.engine, 'require_free_space', tight):
+                self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual(room, [True, True, False])
+            # Neither goes if that wouldn't be enough.
+            for version in ('0.1.0~rc13', '99.0.0'):
+                waiting()
+                (replaced / 'closure-manifest.json').write_text(json.dumps({'version': version}))
+                full = mock.Mock(f_bavail=0, f_frsize=4096)
+                with mock.patch.object(self.engine.os, 'statvfs', return_value=full), \
+                        self.assertRaisesRegex(ValueError, 'not enough free disk space'):
+                    self.engine.fetch_online(cache=cache, **online, **paths)
+                self.assertTrue(replaced.exists())
+                shutil.rmtree(replaced)
+            # One that can't be removed doesn't stop the update.
+            waiting()
+            real_rmtree = shutil.rmtree
+
+            def stubborn(path, *args, **kwargs):
+                if Path(path) == replaced:
+                    raise OSError(5, 'Input/output error')
+                return real_rmtree(path, *args, **kwargs)
+
+            with mock.patch.object(self.engine.shutil, 'rmtree', stubborn):
+                again = self.engine.fetch_online(cache=cache, **online, **paths)
+            self.assertEqual((again['status'], replaced.exists()), ('fetched', True))
+            shutil.rmtree(replaced)
+
+            # Nothing is taken from under staging, and no fetch starts.
+            waiting()
+            paths['version_file'].write_text('0.1.0~rc13\n')  # so that it could be cleared
+            with self.engine.bundle_in_use(got['path'], cache):
+                with self.assertRaisesRegex(ValueError, 'being downloaded or installed'):
+                    self.engine.fetch_online(cache=cache, **online, **paths)
+                self.engine.clear_installed_downloads(
+                    cache=cache, version_file=paths['version_file'], current_system=paths['current_system'])
+                self.assertTrue(replaced.exists())
+                self.assertTrue(Path(got['path'], 'closure-manifest.json').is_file())
+                # Staging doesn't wait for ever either, and one from a stick needs no lock.
+                with mock.patch.object(self.engine, 'BUNDLE_WAIT', 1), \
+                        self.assertRaisesRegex(ValueError, 'being downloaded right now'), \
+                        self.engine.bundle_in_use(replaced, cache):
+                    pass
+                with self.engine.bundle_in_use(Path(tmp) / 'stick/update', cache):
+                    pass
+            self.engine.clear_installed_downloads(
+                cache=cache, version_file=paths['version_file'], current_system=paths['current_system'])
+            self.assertFalse(replaced.exists())
+
+            # Nobody else can hold the lock, or needs to let go of the one an older WrOS made.
+            self.assertEqual((cache / self.engine.FETCH_LOCK_NAME).stat().st_mode & 0o777, 0o600)
+            old = os.open(cache / '.fetch.lock', os.O_RDWR | os.O_CREAT, 0o644)
+            self.addCleanup(os.close, old)
+            fcntl.flock(old, fcntl.LOCK_EX)
+            self.assertEqual(self.engine.fetch_online(cache=cache, **online, **paths)['status'], 'fetched')
+
+    def test_a_version_file_that_says_nothing_never_lets_an_older_update_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version, system = Path(tmp) / 'version', Path(tmp) / 'system'
+            read = lambda: self.engine.current_installed_version(version_file=version, current_system=system)
+            self.assertIsNone(read())
+            cache = Path(tmp) / 'cache'
+            cache.mkdir()
+            for empty in (b'', b'\n', b'\xff'):
+                version.write_bytes(empty)
+                with self.assertRaisesRegex(ValueError, 'can not be read'):
+                    read()
+                # Clearing up after a healthy start stops there, and nothing else does.
+                self.engine.clear_installed_downloads(
+                    cache=cache, version_file=version, current_system=system)
+            newer = cache / ('0' * 16)
+            newer.mkdir(mode=0o755)
+            (newer / 'closure-manifest.json').write_text('{"version": "99.0.0"}')
+            version.write_text('bad:1\n')
+            self.engine.clear_installed_downloads(
+                cache=cache, version_file=version, current_system=system)
+            self.assertTrue(newer.exists())
+            version.write_bytes(b'')
+            (system / 'etc/wros').mkdir(parents=True)
+            (system / 'etc/wros/version').write_text('0.1.0~rc36\n')
+            self.assertEqual(read(), '0.1.0~rc36')
+
+    def test_rc36_i186(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args, store, tops = self._rc36_generations(root)
+            calls = []
+
+            def run(cmd):
+                calls.append(cmd)
+                status = int('prune' in cmd and sum('prune' in c for c in calls) == 1)
+                return subprocess.CompletedProcess(cmd, status, '', '')
+
+            def ready():
+                with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
+                    return self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'], runner=run)
+
+            self.assertEqual(ready()['status'], 'ready')
+            args['trigger_path'].symlink_to(store.staged)
+            ready()
+            self.assertEqual(sum('prune' in c for c in calls), 1)
+            args['trigger_path'].unlink()
+            ready()
+            ready()
+            self.assertEqual(sum('prune' in c for c in calls), 2)
+            self.assertEqual(sum('--delete-generations' in c for c in calls), 1)
+
+    def test_the_cleanup_waits_for_another_request(self):
+        for busy, removed in ((2, 1), (99, 0)):
+            with self.subTest(busy=busy), tempfile.TemporaryDirectory() as tmp:
+                args, store, tops = self._rc36_generations(Path(tmp))
+                calls, waits, held = [], [], contextlib.ExitStack()
+
+                def run(cmd):
+                    calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                def ended(store):
+                    end(store)
+                    # The lock is free again once this returns, and then someone else has it.
+                    waits.append('held')
+
+                def wait(seconds):
+                    waits.append(seconds)
+                    if len(waits) > busy:
+                        held.close()
+
+                end, prune = self.engine._base.end_probation, self.engine.prune_old_generations_and_gc
+
+                def cleanup(store, **kwargs):
+                    if waits == ['held']:
+                        held.enter_context(store.exclusive())
+                    prune(store, **kwargs)
+
+                with mock.patch.object(self.engine._base, 'end_probation', ended),                         mock.patch.object(self.engine, 'prune_old_generations_and_gc', cleanup),                         mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]),                         mock.patch.object(self.engine.time, 'sleep', wait):
+                    status = self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'], runner=run)['status']
+                held.close()
+                self.assertEqual(status, 'ready')
+                self.assertIsNone(self.engine.read_probation(store))
+                self.assertEqual(sum('--delete-generations' in c for c in calls), removed)
+                self.assertLess(len(waits), self.engine.CLEANUP_WAIT + 1)
+
+    def test_a_failed_firmware_prune_is_tried_again_at_the_next_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args, store, tops = self._rc36_generations(Path(tmp))
+            replies = [1, 1, 0]
+            calls = []
+
+            def run(cmd):
+                if 'prune' not in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, replies.pop(0), '', '')
+
+            pending = store.dir / 'firmware-prune.json'
+            with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]):
+                self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                    current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                    trigger_path=args['trigger_path'], runner=run)
+                self.assertTrue(pending.exists())
+                for left in (True, False, False):
+                    self.assertEqual(self.engine.reconcile(**args, runner=run)['status'], 'idle')
+                    self.assertEqual(pending.exists(), left)
+            self.assertEqual(len(calls), 3)
+
+    def test_a_full_disk_does_not_stop_the_cleanup_that_makes_room(self):
+        for lasting in (False, True):
+            with self.subTest(lasting=lasting), tempfile.TemporaryDirectory() as tmp:
+                args, store, tops = self._rc36_generations(Path(tmp))
+                pending, calls, write = store.dir / 'firmware-prune.json', [], self.engine.json_write
+
+                def run(cmd):
+                    calls.append(cmd[0].rsplit('/', 1)[-1])
+                    return subprocess.CompletedProcess(cmd, int('prune' in cmd), '', '')
+
+                def full(path, value, *rest):
+                    if path == pending and (lasting or 'nix-collect-garbage' not in calls):
+                        raise OSError(28, 'No space left on device')
+                    return write(path, value, *rest)
+
+                def ready():
+                    return self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'], runner=run)
+
+                with mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]), \
+                        mock.patch.object(self.engine, 'json_write', full), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(ready()['status'], 'ready')
+                self.assertIn('nix-collect-garbage', calls)
+                self.assertEqual(pending.exists(), not lasting)
+
+                # A public status left from before is put right when the app asks again.
+                status = json.loads(store.status_path.read_text())
+                self.assertFalse(status['probation'])
+                store.status_path.write_text(json.dumps(status | {'probation': True}))
+                self.assertEqual(ready()['status'], 'none')
+                self.assertFalse(json.loads(store.status_path.read_text())['probation'])
+
+    def test_interrupted_boot_switch_keeps_probation(self):
+        for stop in ('keep_installed', 'start_probation', 'old', 'mismatch', 'ready'):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args, store, tops = self._rc36_generations(root)
+                self.engine.end_probation(store)
+                profile = args['profile']
+                profile.unlink()
+                profile.symlink_to('system-1-link')
+                args['version_file'].write_text('0.1.0~rc1\n')
+                bundle, kr, sig, now = self._make_signed_bundle(root, version='0.1.0~rc2', toplevel=tops[2])
+                args.update(keyring=kr, signers=sig, now=now + timedelta(minutes=3))
+                review = self.engine.review_bundle(bundle, **{k: v for k, v in args.items()
+                    if k not in ('profile', 'trigger_path', 'gcroots_dir')})
+                self.engine.stage_update(bundle, review['review_id'], allowed_prefixes=(str(root),), **args)
+
+                def run(cmd):
+                    if '--set' in cmd:
+                        profile.unlink()
+                        profile.symlink_to('system-2-link')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                cut = 'keep_installed' if stop == 'keep_installed' else 'start_probation'
+                with mock.patch.object(self.engine, cut, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    self.engine.apply_staged_transaction(**args, runner=run)
+                args['version_file'].write_text('0.1.0~rc2\n')
+                if stop == 'mismatch':
+                    path = store.installed / 'manifest.json'
+                    self.engine.json_write(path, json.loads(path.read_bytes()) | {'transaction_id': 'b' * 32})
+                booted = root / 'booted'
+                booted.symlink_to(tops[1 if stop == 'old' else 2])
+                args['booted_system'] = booted
+                with mock.patch.object(self.engine, 'current_toplevel',
+                                       side_effect=lambda p: os.readlink(p)):
+                    self.engine.reconcile(**args)
+                    self.engine.reconcile(**args)
+                if stop in ('old', 'mismatch'):
+                    self.assertIsNone(self.engine.read_probation(store))
+                    continue
+                self.assertEqual(self.engine.read_probation(store)['failed_logins'], 0)
+                if stop == 'ready':
+                    self.engine._base.report_health('ready', state_dir=store.dir, trigger_path=args['trigger_path'])
+                    self.assertIsNone(self.engine.read_probation(store))
+                    continue
+                for boot in ('one', 'two'):
+                    with mock.patch.object(self.engine._base, 'read_boot_id', return_value=boot):
+                        self.engine.report_health('started', state_dir=store.dir, trigger_path=args['trigger_path'])
+                    with mock.patch.object(self.engine, 'read_boot_id', return_value=boot + '-next'):
+                        result = self.engine.reconcile(**args)
+                self.assertEqual(result['status'], 'going-back')
+                self.assertEqual(sum(bool(r.get('automatic')) for r in store.records()), 1)
 
     def test_going_back_uses_previous_system_generation(self):
         """NixOS keeps the previous generation, so even the first update can go back, by
@@ -2602,6 +3195,42 @@ class StickFirmwareMountlessTests(unittest.TestCase):
             ),
             ('/dev/sdb1', 'vfat'),
         )
+
+    def test_stick_scratch_reserve(self):
+        mib = 1024 * 1024
+        base = '0123456789abcdfghijklmnpqrsvwxyz-firmware'
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            stale = cache / 'wros-stick-abcdefgh'
+            stale.mkdir()
+            (stale / 'nix-store.squashfs').write_bytes(b'partial')
+            package = stale / 'package/lib'
+            package.mkdir(parents=True)
+            (package / 'example.bin').write_bytes(b'firmware')
+            (package / 'elsewhere').symlink_to(REPO)
+            for folder in (package, package.parent, stale):
+                folder.chmod(0o555)
+            link = cache / 'wros-stick-ijklmnop'
+            link.symlink_to(stale)
+            seen = []
+
+            def copy(fstype, path, limit):
+                seen.append(limit)
+                if limit < 1024 * mib:
+                    raise self.reader.ReaderError('image too large')
+
+            with mock.patch.dict(os.environ, CACHE_DIRECTORY=tmp), \
+                    mock.patch.object(self.reader.resource, 'setrlimit'), \
+                    mock.patch.object(self.reader.os, 'umask'), \
+                    mock.patch.object(self.reader.os, 'statvfs', return_value=mock.Mock(f_bavail=800, f_frsize=mib)), \
+                    mock.patch.object(self.reader, 'extract_squashfs_from_fd0', side_effect=copy), \
+                    mock.patch.object(self.reader, 'inspect_squashfs_entries', return_value=['missing']):
+                with self.assertRaisesRegex(self.reader.ReaderError, 'image too large'):
+                    self.reader.main(['--fstype', 'vfat', '--spec', f'fw={base}:{10 * mib}'])
+            self.assertGreater(seen[0], 10 * mib)
+            self.assertLessEqual(seen[0], (800 - 512 - 10) * mib)
+            self.assertFalse(stale.exists())
+            self.assertTrue(link.is_symlink())
 
     def test_open_stick_device_refuses_symlinks_regular_files_and_invalid_paths(self):
         with self.assertRaisesRegex(ValueError, 'invalid WrOS USB stick device path'):

@@ -28,6 +28,7 @@ pub enum Scenery {
     /// Lost Forest, the house theme, and any custom palette.
     Forest,
     Tower,
+    Courtyard,
     Farm,
     Peaks,
     Castle,
@@ -53,6 +54,7 @@ impl Scenery {
     pub fn for_theme(name: &str) -> Scenery {
         match name {
             "Grimoire" => Scenery::Tower,
+            "Daylight Slate" => Scenery::Courtyard,
             "Gruvbox Dark" => Scenery::Farm,
             "Nord" => Scenery::Peaks,
             "Dracula" => Scenery::Castle,
@@ -75,9 +77,10 @@ impl Scenery {
     }
 
     #[cfg(test)]
-    pub const ALL: [Scenery; 19] = [
+    pub const ALL: [Scenery; 20] = [
         Scenery::Forest,
         Scenery::Tower,
+        Scenery::Courtyard,
         Scenery::Farm,
         Scenery::Peaks,
         Scenery::Castle,
@@ -124,6 +127,7 @@ impl Scenery {
         match self {
             Scenery::Forest => forest(g, m),
             Scenery::Tower => tower(g, m),
+            Scenery::Courtyard => courtyard(g, m),
             Scenery::Farm => farm(g, m),
             Scenery::Peaks => peaks(g, m),
             Scenery::Castle => castle(g, m),
@@ -1264,6 +1268,42 @@ fn rainbow(g: &mut [Vec<Cell>], m: &Moment) {
         }
     }
     ground(g, '▔', Ink::Ground);
+}
+
+// ── Daylight Slate: a quiet stone courtyard and garden hedge ──────────
+
+fn courtyard(g: &mut [Vec<Cell>], m: &Moment) {
+    // Low slate wall and archway in the middle, trimmed garden hedges on both sides.
+    let arch = [
+        "   ╭──────╮   ",
+        "   │  ╭╮  │   ",
+        "╭──┴──┤├──┴──╮",
+        "│     ││     │",
+    ];
+    art(g, 7, 3, &arch, |c| match c {
+        ' ' => None,
+        _ => Some(Ink::Stone),
+    });
+    // Trimmed hedges along the wall.
+    for x in 1..7 {
+        g[6][x] = ('♣', Ink::Tree);
+    }
+    for x in 21..27 {
+        g[6][x] = ('♣', Ink::Tree);
+    }
+    // Stone terrace floor with a gentle sunlit glint or night lantern.
+    for x in 0..W {
+        g[7][x] = (if x % 3 == 0 { '╌' } else { '─' }, Ink::Ground);
+        g[8][x] = (if (x + 1) % 4 == 0 { '·' } else { ' ' }, Ink::Dim);
+    }
+    if m.night {
+        let glow = if m.frame % 6 < 3 { '✦' } else { '·' };
+        g[5][13] = (glow, Ink::Light);
+        g[5][14] = (glow, Ink::Light);
+    } else {
+        let drift = ((m.frame / 8) % (W as u64)) as i32;
+        draw(g, drift - 2, 2, "☁", Ink::Dim);
+    }
 }
 
 #[cfg(test)]

@@ -1059,11 +1059,8 @@
       ]
     },
     "file:/usr/share/wros/foot.ini": {
-      "disposition": "ported",
-      "evidence": "os/config/foot.ini",
-      "where": [
-        "nixos/pkgs/helpers.nix"
-      ]
+      "disposition": "retired",
+      "note": "Foot writing session dropped in rc36; the graphical desk runs directly on Wayland under sway."
     },
     "file:/usr/share/wros/initramfs/askpass": {
       "disposition": "retired",
@@ -1180,11 +1177,8 @@
       ]
     },
     "package:foot": {
-      "disposition": "native",
-      "evidence": "pkgs.foot",
-      "where": [
-        "nixos/modules/base.nix"
-      ]
+      "disposition": "retired",
+      "note": "Foot writing session dropped in rc36; pkgs.foot is removed from installed systemPackages and kept only in nixos/pkgs/app-tests.nix for the headless sway test."
     },
     "package:git": {
       "disposition": "native",
@@ -1734,11 +1728,8 @@
       ]
     },
     "path:/usr/bin/foot": {
-      "disposition": "ported",
-      "evidence": "\"/usr/bin/foot\"",
-      "where": [
-        "crates/wros-sys/src/paths.rs"
-      ]
+      "disposition": "retired",
+      "note": "Foot writing session dropped in rc36; WROS_PATH_FOOT and wros_sys::paths::FOOT removed."
     },
     "path:/usr/bin/grimoire": {
       "disposition": "ported",

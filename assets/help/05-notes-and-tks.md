@@ -1,5 +1,7 @@
 # Notes & TKs
 
+Each TK preview shows up to 256 characters around the mark. Jump to the mark to read the full paragraph.
+
 Leave yourself notes in the middle of the prose. They stay in the scene's file but **stay out of exports**.
 
 - Anything between `%%` marks is a note: `%% check the date of the siege %%`. A note can run across several lines.

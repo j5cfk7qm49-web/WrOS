@@ -19,7 +19,9 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 ## A copy of the project as one file
 
-*Project › This project › Save a copy (one file)* makes a ZIP of the project. You can also choose *Save a copy of this project* in `Ctrl-K` or run `grimoire copy [folder]`. The copy goes in `~/Documents/Copies` and is named for the project and the date, like `The Long Night 2026-11-16.zip`. More copies from the same day get numbers. If an edit is waiting to be saved, WrOS keeps the words for recovery and asks you to wait before making the copy.
+*Project › This project › Save a copy (one file)* makes a ZIP of the project. You can also choose *Save a copy of this project* in `Ctrl-K` or run `grimoire copy [folder]`. The copy goes in `~/Documents/Copies` and is named for the project and the date, like `The Long Night 2026-11-16.zip`. More copies from the same day get numbers. If an edit is waiting to be saved, WrOS keeps the words for recovery and asks you to wait before making the copy. WrOS refuses to save a copy while a linked file or folder that would go into the copy is inside the project, regardless of file extension (it may still appear in the outline until you remove the link or replace it with a real file), or when the unpacked project is over 4 GiB. WrOS also refuses to save a copy into the project's own folder or a folder inside it. Only move the project outside `~/Documents/Copies` if saving there would land inside it; a project at `~/Documents/Copies/Novel` can save to its parent folder without moving.
+
+A copy can hold up to 100,000 files and folders. Past that, WrOS won't save it or open it.
 
 To open one, choose *File › Open another project…*, then *Open a copy…* and enter the ZIP's path. From a terminal, run `grimoire "The Long Night 2026-11-16.zip"`. WrOS unpacks the archive into the projects folder and opens it as a project of its own. The ZIP stays intact and WrOS adds a number if the folder name is taken. The opened project starts local, with its own Google Drive setup. You can also unpack it by hand and open the resulting folder.
 
@@ -27,7 +29,7 @@ To open one, choose *File › Open another project…*, then *Open a copy…* an
 
 *File › New project…* (or type *new project* in `Ctrl-K`).
 
-Type a name and press `Enter`. That's all. `Tab` first picks what it starts as:
+Type a name and press `Enter`. Choose a folder outside any other project. `Tab` first picks what it starts as:
 
 - **Novel**: three parts of nine chapters, three scenes in each, aiming for 80,000 words.
 - **Short story**: three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words.
@@ -36,7 +38,7 @@ Type a name and press `Enter`. That's all. `Tab` first picks what it starts as:
 
 You can add, rename and delete draft items later. WrOS saves the open project before switching. Novel, Short story and Essay include a **Project Format** guide.
 
-A plain name goes in your projects folder. *The Long Night* becomes `~/Documents/The Long Night`. The box shows exactly where before you press `Enter`, and a path (like `~/Writing/The Long Night`) puts it anywhere you like.
+A plain name goes in your projects folder. *The Long Night* becomes `~/Documents/The Long Night`. The box shows exactly where before you press `Enter`, and a path (like `~/Writing/The Long Night`) puts it anywhere you like. If a folder in the path doesn't exist yet, WrOS makes it, but `..` can't come after one that doesn't.
 
 If there's already a project by that name, `Enter` opens it instead of making a second one. A folder that already has other things in it is left alone, so try another name.
 
@@ -58,19 +60,37 @@ Here's how it's split up:
 - *Italics* and **bold** come across.
 - Anything before the first chapter, like a title page, is kept in **Notes**, so it doesn't turn into a chapter.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
+- A draft with more than 64 MB of text, or more than 10,000 chapters or scenes, is left alone. So is a text file larger than 64 MB, or a Word file with a part that large inside. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.
 
 The draft itself is never changed. When you import from the shelf, the new project goes in *~/Documents*, named after the draft file, and opens straight away. If that folder name is taken, WrOS adds a number. It tells you how many chapters, scenes and words came across, and every word lands somewhere.
 
 ## Switching projects
 
-Use the **read** tile or Super+2 to find the editions and EPUB attachments
-kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If your
-pair has an open editor in another view, finish that edit first. See
+Use the **read** tile or Super+2 to find the editions and EPUB or PDF attachments
+kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If you
+have an open editor in another view, finish that edit first. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
-Use View to pair two views on the graphical desk. Each project remembers
-its own arrangement on this laptop. See *Side-by-side views*.
+Use **File › Review drops…** for PDFs, audio and EPUBs in Library Drop.
+See *Read a PDF* for filing a copy, taking notes and citing a page.
+Use View to open up to four views on the graphical desk. Each project
+remembers its arrangement on this laptop for each screen setup. If you close
+down to one view, that view opens the next time you return to the project on
+that setup. If WrOS can't apply the close, it tries to bring back the views
+you had open. Switching to a view on its own keeps your saved arrangement.
+See *The graphical desk*.
 
-*File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.
+If you switch views while an **Open beside** or **Open below** command is
+checking your screens, the switch takes precedence. Clicking or typing in
+another view also cancels the waiting split. View shows the split directions
+that fit the layout. If you close several
+views while they are opening, WrOS closes each one that finishes opening.
+If the screens change while WrOS checks, it opens the connected setup's
+arrangement. To close a view, ask again there. **Open beside** and
+**Open below** carry across when the source view is still open. Otherwise,
+choose a view in the connected arrangement and open the split again.
+If a box opens while a layout edit waits, finish the box and try again.
+
+*File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off. If an open EPUB or PDF reading place can't be saved, WrOS refuses to switch projects or open a copy and keeps your current project open until the save works.
 
 - *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too.
 - *Open a copy…* opens a project from a ZIP archive.
@@ -82,6 +102,8 @@ Your music keeps playing, the Pomodoro keeps counting, and the theme stays just 
 ## Deleting a project
 
 In *Open another project…*, move to a project and press `x`. A box names the project and its folder. Choose *Delete it* with the arrow keys and press `Enter`; `Esc` or *Keep it* leaves it alone. For a project of your own you also type its folder's name, so it can't happen by accident. A tutorial demo project needs only *Delete it*.
+
+If another project is inside the folder, WrOS leaves both alone. Move the inner project out first.
 
 Deleting removes the project's folder and everything in it from this laptop, and it can't be undone here. Backups of it, and any copy on Google Drive, are kept. The project you have open can't be deleted: open another one first.
 

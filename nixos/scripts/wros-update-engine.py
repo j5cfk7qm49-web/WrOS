@@ -192,7 +192,6 @@ read_public_status = _base.read_public_status
 clear_partials = _base.clear_partials
 remove_staged = _base.remove_staged
 keep_installed = _base.keep_installed
-keep_gone_back = _base.keep_gone_back
 start_probation = _base.start_probation
 end_probation = _base.end_probation
 read_probation = _base.read_probation
@@ -341,14 +340,22 @@ def compare_versions(left, relation, right):
 
 
 def current_installed_version(version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM):
+    """None if nothing says, as on a system that isn't WrOS. A record that is there and says nothing
+    stops what needs it: without a version, an older update would pass for a newer one."""
+    unreadable = None
     for candidate in (Path(version_file), Path(current_system) / 'etc/wros/version'):
         try:
             if candidate.exists():
-                text = candidate.read_text(encoding='utf-8').splitlines()[0].strip()
+                text = candidate.read_text(encoding='utf-8').partition('\n')[0].strip()
                 if text:
                     return text
+                unreadable = candidate
+        except UnicodeDecodeError:
+            unreadable = candidate
         except OSError:
             pass
+    if unreadable is not None:
+        fail(f'the installed WrOS version can not be read from {unreadable}')
     return None
 
 
@@ -977,7 +984,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
     when = clock(now)
     run = runner or _base.default_runner
     firmware_missing = []
-    with store.exclusive(), UpdateProgress(store.public_dir / 'stage-progress.json') as progress:
+    with (bundle_in_use(bundle_dir, download_cache), store.exclusive(),
+          UpdateProgress(store.public_dir / 'stage-progress.json') as progress):
         if os.path.lexists(trigger_path):
             fail('another offline update is already pending; original preserved')
         clear_partials(store)
@@ -1137,7 +1145,20 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
     fingerprint, release_text = verify_signed_metadata(meta, keyring=keyring, signers=signers)
     if fingerprint != manifest.get('signer_fingerprint'):
         fail('retained signature signer differs from the staged signer')
-    release = parse_release(release_text, now=stage_time, suites=suites)
+    signed_at = stage_time
+    if mode == 'apply' and manifest.get('rollback'):
+        # A new rollback has its own age limit. Only the exact retained
+        # release may use the date on which it originally passed validation.
+        previous = staged.parent / 'previous'
+        original = revalidate_staged_nixos(previous, keyring=keyring, signers=signers,
+                                            now=reference, mode='rollback', suites=suites,
+                                            store_dir=store_dir)['manifest']
+        if (original['transaction_id'] != manifest.get('rollback_source')
+                or any(original.get(key) != manifest.get(key) for key in
+                       ('metadata', 'review_id', 'toplevel', 'wros_version', 'signer_fingerprint'))):
+            fail('staged rollback no longer matches the previous update')
+        signed_at = parse_iso(original['recorded_at_utc'], 'original staging')
+    release = parse_release(release_text, now=signed_at, suites=suites)
     going_back = mode == 'rollback' or bool(manifest.get('rollback'))
     if mode == 'apply' and not going_back and last_applied is not None and release['date'] <= last_applied:
         fail('staged update is not newer than the last applied update (replay refused)')
@@ -1146,6 +1167,8 @@ def revalidate_staged_nixos(staged_dir, *, keyring=DEFAULT_KEYRING, signers=DEFA
     if hashlib.sha256(closure_raw).hexdigest() != expected_sha or len(closure_raw) != expected_size:
         fail('retained closure-manifest.json does not match retained signed Release')
     closure = parse_closure_manifest(closure_raw)
+    if manifest.get('toplevel') != closure['toplevel'] or manifest.get('wros_version') != closure['version']:
+        fail('staged target does not match the signed closure')
     if not going_back and not store_has_path(closure['toplevel'], store_dir=store_dir):
         verify_closure_archives(staged, closure, store_dir=store_dir, allow_skipped_present=True)
     return {
@@ -1648,6 +1671,28 @@ def cleanup_failed_generation(*, profile, before_gens, before_current, failed_to
     }
 
 
+def restore_rollback_profile(profile, before_gens, before_current, manifest, grub_cfg, run):
+    """Restore only the selection made by this rollback. Never remove a generation."""
+    generations, current = system_generations(profile)
+    prior = before_gens.get(before_current)
+    if not prior or generations.get(before_current) != prior:
+        fail('cannot verify the prior profile generation after failed rollback')
+    if current != before_current:
+        if (generations.get(current) != manifest['toplevel']
+                or current != manifest.get('generation', current)
+                or ('generation' not in manifest and current in before_gens)):
+            fail('profile changed independently during rollback')
+        result = run(['nix-env', '-p', str(profile), '--switch-generation', str(before_current)])
+        generations, current = system_generations(profile)
+        if result.returncode or current != before_current or generations.get(current) != prior:
+            fail('could not restore the prior profile after failed rollback')
+    repair = run([str(Path(prior) / 'bin/switch-to-configuration'), 'boot'])
+    generations, current = system_generations(profile)
+    if (repair.returncode or current != before_current or generations.get(current) != prior
+            or not Path(grub_cfg).is_file() or not _grub_references_system(grub_cfg, prior)):
+        fail('could not verify the prior boot menu after failed rollback')
+
+
 def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                              keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                              store_dir=Path('/nix/store'), profile=DEFAULT_PROFILE,
@@ -1655,6 +1700,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                              booted_system=DEFAULT_BOOTED_SYSTEM,
                              booted_file=DEFAULT_BOOTED_GENERATIONS,
                              gcroots_dir=DEFAULT_GCROOTS_DIR,
+                             grub_cfg=Path('/boot/grub/grub.cfg'),
                              runner=None, now=None, live=False, **_unused):
     store = Store(state_dir)
     trigger_path = Path(trigger_path)
@@ -1683,7 +1729,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
         if live and not manifest.get('live_apply'):
             fail('staged update requires a system restart')
         labels = [f'wros {manifest["wros_version"]}']
-        store.append('applying', tx_id, when, packages=labels, toplevel=manifest['toplevel'],
+        store.append('applying', tx_id, when, packages=labels, toplevel=manifest['toplevel'], live=live,
                      rollback=bool(manifest.get('rollback')), automatic=bool(manifest.get('automatic')))
         unlink_trigger(trigger_path)
         before_gens, before_current = system_generations(profile)
@@ -1698,7 +1744,12 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                                      generation=manifest.get('generation'))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             cleanup = {'cleaned_generations': [], 'errors': []}
-            if not details['rollback']:
+            if details['rollback']:
+                try:
+                    restore_rollback_profile(profile, before_gens, before_current, manifest, grub_cfg, run)
+                except (OSError, ValueError, subprocess.SubprocessError) as recovery_error:
+                    cleanup['errors'].append(str(recovery_error))
+            else:
                 try:
                     cleanup = cleanup_failed_generation(
                         profile=profile, before_gens=before_gens, before_current=before_current,
@@ -1714,8 +1765,13 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                 extra['cleaned_generations'] = cleanup['cleaned_generations']
             if cleanup.get('errors'):
                 extra['cleanup_errors'] = cleanup['errors']
-            store.append('failed', tx_id, when, packages=labels, error=str(exc), **extra)
+            error = str(exc)
+            if details['rollback'] and cleanup['errors']:
+                error += f". Boot recovery failed: {cleanup['errors'][0]}"
+            store.append('failed', tx_id, when, packages=labels, error=error, **extra)
             store.publish(trigger_path)
+            if error != str(exc):
+                raise ValueError(error) from exc
             raise
         # Once the closure is in /nix/store, remove staged/cache/ so installed/ and previous/
         # never retain duplicate NAR copies on the 32 GB eMMC (U4).
@@ -1738,6 +1794,29 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
             'toplevel': manifest['toplevel'],
             'version': manifest['wros_version'],
         }
+
+
+ORIGINAL_MANIFEST = 'original-manifest.json'
+
+
+def restore_original(tree):
+    """A version gone back to is the one that was kept, so it keeps the name and the date it was
+    verified under. With those of the one transaction, it could be gone back to only once. The
+    copy lies beside the manifest from staging on, so a stop anywhere is made good later."""
+    path = tree / ORIGINAL_MANIFEST
+    try:
+        if os.path.lexists(path):
+            atomic_write(tree / 'manifest.json', read_regular_bytes(path, 262144), 0o600, 0o700)
+            path.unlink()
+            fsync_dir(tree)
+    except (OSError, ValueError) as error:
+        # The version itself is in place, so this stops nothing. The next start tries again.
+        print(f'Could not put back the record of the kept version from {path}: {error}', file=sys.stderr)
+
+
+def keep_gone_back(store):
+    _base.keep_gone_back(store)
+    restore_original(store.installed)
 
 
 def staged_format(staged_dir):
@@ -1781,32 +1860,96 @@ def apply_staged_now(**kwargs):
 
 
 def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
-                                 current_system=DEFAULT_CURRENT_SYSTEM, trigger_path=DEFAULT_TRIGGER, run=None):
+                                 current_system=DEFAULT_CURRENT_SYSTEM, trigger_path=DEFAULT_TRIGGER, run=None,
+                                 retry_only=False):
     """Delete older system generations and collect unreferenced store paths once healthy (U4)."""
     run = run or _base.default_runner
     with store.exclusive():
         if os.path.lexists(trigger_path):
             return  # the staged firmware set is not in the profile until apply
+        pending = store.dir / 'firmware-prune.json'
+        if retry_only:
+            if not pending.exists() or os.path.lexists(store.probation_path) or store.staged.exists():
+                return
+            saved = json.loads(read_regular_bytes(pending, 4096))
+            generations, number = system_generations(profile)
+            top = current_toplevel(current_system)
+            if (not top or generations.get(number) != top or saved != {'generation': number, 'toplevel': top}):
+                return
+            if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
+                pending.unlink()
+                fsync_dir(store.dir)
+            return
         update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
         # Keep the current generation and at most 1 previous generation in the system profile.
         deleted = run(['nix-env', '-p', str(profile), '--delete-generations', '+2'])
         if deleted.returncode == 0:
-            run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)])
-        run(['nix-collect-garbage'])
+            generations, number = system_generations(profile)
+            top = current_toplevel(current_system)
+            record = {'generation': number, 'toplevel': top}
+            noted = not top or generations.get(number) != top
+            if not noted:
+                # A full disk must not stop the cleanup that makes room on it.
+                with suppress(OSError):
+                    json_write(pending, record)
+                    noted = True
+            if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
+                noted = True
+                with suppress(OSError):
+                    pending.unlink(missing_ok=True)
+                    fsync_dir(store.dir)
+            run(['nix-collect-garbage'])
+            if not noted:
+                json_write(pending, record)
+        else:
+            run(['nix-collect-garbage'])
 
 
-def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
+# How many seconds the cleanup after an update waits for another request to finish. The app gives all of
+# it READY_TIMEOUT_SECS (crates/wros-sys/src/linux/invocation.rs).
+CLEANUP_WAIT = 30
+
+
+def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                  state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                   profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
                   current_system=DEFAULT_CURRENT_SYSTEM, runner=None):
     res = _base.report_health(what, state_dir=state_dir, trigger_path=trigger_path)
-    if what == 'ready' and res.get('status') == 'ready':
-        try:
-            prune_old_generations_and_gc(
-                Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
-                current_system=current_system, trigger_path=trigger_path, run=runner)
-        except Exception:
-            pass
+    if what == 'ready' and res.get('status') in ('ready', 'none'):
+        for left in reversed(range(CLEANUP_WAIT)):
+            try:
+                prune_old_generations_and_gc(
+                    Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
+                    current_system=current_system, trigger_path=trigger_path, run=runner,
+                    retry_only=res['status'] == 'none')
+            except StateBusy as error:
+                # Another request took the state just after probation ended. Skipped now, the old
+                # versions would stay until the next update.
+                if left:
+                    time.sleep(1)
+                    continue
+                print(f'Could not remove old versions; the next update does: {error}', file=sys.stderr)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # A failed firmware prune must not change the healthy boot result.
+                print(f'Could not remove old versions; WrOS tries again later: {error}', file=sys.stderr)
+            break
+        if res['status'] == 'none':
+            # The app only asks while the public status says a version is still proving itself. That
+            # can be left from a time when the status couldn't be written.
+            store = Store(state_dir)
+            with suppress(OSError, StateBusy), store.exclusive():
+                store.publish(Path(trigger_path))
+        if res['status'] == 'ready':
+            clear_or_report(cache=download_cache, version_file=version_file, current_system=current_system)
     return res
+
+
+def clear_or_report(**where):
+    """A download that can't be cleared must not change a healthy result. The next start tries again."""
+    try:
+        clear_installed_downloads(**where)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Could not clear the finished update download: {error}', file=sys.stderr)
 
 
 def stage_rollback(*, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS, state_dir=DEFAULT_STATE_DIR,
@@ -1825,7 +1968,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
                           trigger_path=DEFAULT_TRIGGER, when=None,
                           version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
                           store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
-                          automatic=False, profile=DEFAULT_PROFILE):
+                          automatic=False, profile=DEFAULT_PROFILE, probation_id=None):
     when = clock(when)
     if os.path.lexists(trigger_path):
         fail('another offline update is already pending; original preserved')
@@ -1840,9 +1983,10 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
     if target is not None:
         return stage_generation_rollback(
             store, target, trigger_path=Path(trigger_path), when=when, version_file=version_file,
-            current_system=current_system, gcroots_dir=gcroots_dir, automatic=automatic)
+            current_system=current_system, gcroots_dir=gcroots_dir, automatic=automatic, probation_id=probation_id)
     if not store.previous.is_dir() or store.previous.is_symlink():
         fail('there is no previous version to go back to')
+    restore_original(store.previous)
     try:
         current = json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144).decode('utf-8'))
         installed_target = current['wros_version']
@@ -1865,6 +2009,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
     try:
         shutil.copytree(store.previous, partial, symlinks=True)
         manifest = prev_manifest | {
+            'rollback_source': prev_manifest['transaction_id'],
             'transaction_id': tx_id,
             'recorded_at_utc': when.isoformat(),
             'rollback': True,
@@ -1872,6 +2017,9 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
             'rollback_from': [f'wros {installed_target}'],
             'live_apply': False,
         }
+        if not os.path.lexists(partial / ORIGINAL_MANIFEST):  # one that couldn't be put back is the original
+            atomic_write(partial / ORIGINAL_MANIFEST, read_regular_bytes(store.previous / 'manifest.json', 262144),
+                         0o600, 0o700)
         json_write(partial / 'manifest.json', manifest)
         if os.path.lexists(store.staged):
             remove_staged(store)
@@ -1882,7 +2030,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
         raise
     labels = [f'wros {prev_ver}']
     store.append('staged', tx_id, when, packages=labels, review_id=manifest['review_id'],
-                 rollback=True, automatic=automatic, signer=details['fingerprint'],
+                 rollback=True, automatic=automatic, probation_id=probation_id, signer=details['fingerprint'],
                  suite=details['release']['suite'], date=details['release']['date'].isoformat(),
                  toplevel=prev_top)
     os.symlink(str(store.staged), trigger_path)
@@ -1901,7 +2049,7 @@ def stage_rollback_locked(store, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIG
 
 
 def stage_generation_rollback(store, target, *, trigger_path, when, version_file, current_system,
-                              gcroots_dir, automatic):
+                              gcroots_dir, automatic, probation_id=None):
     """Stage going back to an existing system generation; applied in the same offline boot as an
     update (so cancel, probation and the recovery menu work unchanged), by
     nix-env --switch-generation."""
@@ -1938,7 +2086,7 @@ def stage_generation_rollback(store, target, *, trigger_path, when, version_file
         shutil.rmtree(partial, ignore_errors=True)
         raise
     store.append('staged', tx_id, when, packages=[f'wros {prev_ver}'], review_id=review_id,
-                 rollback=True, automatic=automatic, toplevel=prev_top, generation=number)
+                 rollback=True, automatic=automatic, probation_id=probation_id, toplevel=prev_top, generation=number)
     os.symlink(str(store.staged), trigger_path)
     fsync_dir(Path(trigger_path).parent)
     update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
@@ -2017,11 +2165,41 @@ def repair_updates(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
         return {'status': 'failed', 'message': str(exc)}
 
 
+def recover_boot_probation(store, latest, *, profile, current_system, booted_system,
+                           keyring, signers, store_dir, when):
+    target = latest.get('toplevel')
+    if (latest.get('rollback') or latest.get('live') or not target
+            or os.path.lexists(store.probation_path)
+            or current_toplevel(booted_system) != target or current_toplevel(current_system) != target):
+        return
+    generations, current = system_generations(profile)
+    if generations.get(current) != target:
+        return
+    # A crash may leave the verified transaction on either side of keep_installed.
+    candidates = [tree for tree in (store.staged, store.installed)
+                  if _manifest_toplevel(tree / 'manifest.json') == target]
+    if len(candidates) != 1:
+        return
+    try:
+        details = revalidate_staged_nixos(candidates[0], keyring=keyring, signers=signers,
+                                          now=when, mode='recovery', store_dir=store_dir)
+    except (ValueError, KeyError, TypeError):
+        return
+    if (details['rollback'] or details['tx_id'] != latest['transaction_id']
+            or details['closure']['toplevel'] != target):
+        return
+    floor = store.last_applied()
+    if floor and floor > details['release']['date']:
+        return
+    start_probation(store, latest['transaction_id'])
+
+
 def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
               keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
               version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
               store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
-              profile=DEFAULT_PROFILE, runner=None, now=None, **_unused):
+              profile=DEFAULT_PROFILE, runner=None, now=None, booted_system=DEFAULT_BOOTED_SYSTEM,
+              download_cache=None, **_unused):
     store = Store(state_dir)
     if not os.path.lexists(store.dir):
         return {'status': 'idle', 'message': 'No update state.'}
@@ -2031,8 +2209,13 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
             clear_partials(store)
             records = store.records()
             finish_keeping(store, records, Path(trigger_path))
+            for tree in (store.installed, store.previous):
+                restore_original(tree)
             latest = records[-1] if records else None
             if latest is not None and latest['state'] == 'applying':
+                recover_boot_probation(store, latest, profile=profile, current_system=current_system,
+                                       booted_system=booted_system, keyring=keyring, signers=signers,
+                                       store_dir=store_dir, when=when)
                 store.append('interrupted', latest['transaction_id'], when,
                              error='update switch was interrupted before completion')
             probation = read_probation(store)
@@ -2043,19 +2226,62 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                 can_go_back = (previous_generation(profile, store_dir=store_dir) is not None
                                or store.previous.is_dir())
                 if probation['failed_logins'] >= PROBATION_FAILED_LOGINS and can_go_back:
+                    # A full disk or a crash between journal commit and symlink
+                    # creation must leave enough evidence to resume exactly once.
+                    json_write(store.probation_path, probation)
+                    trigger = Path(trigger_path)
+                    parent_id = probation.get('transaction_id')
+                    if (latest and latest['state'] == 'staged' and latest.get('automatic')
+                            and latest.get('rollback') and parent_id and latest.get('probation_id') == parent_id):
+                        if staged_format(store.staged) == GENERATION_FORMAT:
+                            checked = revalidate_generation_rollback(store.staged, profile=profile,
+                                                                     store_dir=store_dir)
+                            target = previous_generation(profile, store_dir=store_dir)
+                            if not target or target[:2] != (checked['manifest']['generation'], latest['toplevel']):
+                                fail('the automatic rollback generation changed')
+                        else:
+                            checked = revalidate_staged_nixos(store.staged, keyring=keyring, signers=signers,
+                                                              now=when, store_dir=store_dir)
+                        manifest = checked['manifest']
+                        if (not manifest.get('automatic') or not checked['rollback']
+                                or checked['tx_id'] != latest['transaction_id']
+                                or manifest.get('toplevel') != latest.get('toplevel')):
+                            fail('automatic rollback does not match the recorded transaction')
+                        if not os.path.lexists(trigger):
+                            os.symlink(str(store.staged), trigger)
+                        if not owned_trigger(trigger, store.staged):
+                            fail('another offline update is already pending; original preserved')
+                        fsync_dir(trigger.parent)
+                        update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
+                        store.publish(trigger)
+                    else:
+                        stage_rollback_locked(
+                            store, keyring=keyring, signers=signers, trigger_path=trigger,
+                            when=when, version_file=version_file, current_system=current_system,
+                            store_dir=store_dir, gcroots_dir=gcroots_dir, automatic=True, profile=profile,
+                            probation_id=parent_id)
                     end_probation(store)
-                    stage_rollback_locked(
-                        store, keyring=keyring, signers=signers, trigger_path=Path(trigger_path),
-                        when=when, version_file=version_file, current_system=current_system,
-                        store_dir=store_dir, gcroots_dir=gcroots_dir, automatic=True, profile=profile)
+                    store.publish(trigger)  # staging published while probation was still on
                     return {'status': 'going-back',
                             'message': 'The new version did not start twice; going back to the previous one.'}
                 json_write(store.probation_path, probation)
             update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
             store.publish(trigger_path)
-            return {'status': 'idle', 'message': 'Update state is consistent.'}
     except StateBusy:
         return {'status': 'busy', 'message': 'An update operation owns the state; nothing to reconcile.'}
+    # The app stops reporting once a version is confirmed, so a firmware prune that failed then
+    # gets its next try here, at the start of every session.
+    try:
+        prune_old_generations_and_gc(store, profile=profile, gcroots_dir=gcroots_dir,
+                                     current_system=current_system, trigger_path=trigger_path,
+                                     run=runner, retry_only=True)
+    except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
+        pass  # it stays recorded for the next start
+    # The same goes for its download, once the version has proved itself.
+    if probation is None and not going_back_by_itself(store):
+        clear_or_report(cache=download_cache or ONLINE_CACHE, version_file=version_file,
+                        current_system=current_system)
+    return {'status': 'idle', 'message': 'Update state is consistent.'}
 
 
 def inspect_recovery(mountinfo_text=None, state_dir=DEFAULT_STATE_DIR,
@@ -2150,7 +2376,7 @@ FETCH_WORKERS = 4
 FETCH_TRIES = 4
 RETRY_PAUSE = 5  # seconds, doubled after each failed try
 FETCH_KEPT = 'Downloaded files are kept so the next try can continue.'
-FETCH_LOCK_NAME = '.fetch.lock'
+FETCH_LOCK_NAME = '.fetch-private.lock'  # an older WrOS's .fetch.lock could be opened by anyone
 
 
 class IncompleteDownload(ValueError):
@@ -2484,12 +2710,165 @@ def _fetch_files(files, partial, base_url, mirror, opener, progress):
             stop()
 
 
+def open_fetch_lock(cache):
+    """Held while downloads are fetched, cleared or staged from. None if something else has it.
+    Anyone who can open the file could hold the lock, so nobody else can."""
+    lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        return None
+    return lock
+
+
+def finished_downloads(cache):
+    """Complete online downloads, as fetch_online names them. Never a link, and never anything
+    else that happens to be in the folder. The caller holds the fetch lock."""
+    for entry in sorted(cache.iterdir()):
+        if re.fullmatch('[0-9a-f]{16}', entry.name):
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == TRUSTED_UID and not info.st_mode & 0o022:
+                yield entry
+
+
+BUNDLE_WAIT = 10  # seconds; clearing downloads takes far less
+
+
+@contextmanager
+def bundle_in_use(bundle, cache=ONLINE_CACHE):
+    """Staging reads its bundle for minutes. Nothing is fetched into the cache or cleared from it
+    meanwhile. A bundle from anywhere else needs no lock."""
+    cache = Path(cache)
+    if Path(bundle).parent != cache or not cache.is_dir() or cache.is_symlink():
+        yield
+        return
+    for attempt in range(BUNDLE_WAIT * 10):
+        lock = open_fetch_lock(cache)
+        if lock is not None:
+            break
+        time.sleep(0.1)
+    else:
+        fail('another WrOS update is being downloaded right now; try again when that has finished')
+    try:
+        yield
+    finally:
+        os.close(lock)
+
+
+def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                              current_system=DEFAULT_CURRENT_SYSTEM):
+    """The running version has proved itself: its own download, and any older one, is finished
+    with. Going back uses the generation kept in the system profile, never these files. A newer
+    download is an update still to be installed, so it stays."""
+    cache = Path(cache)
+    if not cache.is_dir() or cache.is_symlink():
+        return
+    try:
+        installed = current_installed_version(version_file=version_file, current_system=current_system)
+        if installed is not None:
+            compare_versions(installed, 'eq', installed)  # one that makes no sense is newer than nothing
+    except ValueError as error:
+        print(f'Could not clear old update downloads: {error}', file=sys.stderr)
+        return
+    if installed is None:
+        return
+    _make_fetch_dir(cache)
+    lock = open_fetch_lock(cache)
+    if lock is None:
+        return  # a download is running; the next update clears them
+    try:
+        remove_installed_downloads(cache, installed)
+    finally:
+        os.close(lock)
+
+
+def newer_download(entry, version):
+    """Is this finished download of a later version? One that can't be read never is."""
+    try:
+        manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
+        return compare_versions(manifest['version'], 'gt', version)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def remove_download(entry):
+    """Clearing up must not stop an update. What can't be removed is tried again next time."""
+    try:
+        shutil.rmtree(entry)
+    except OSError as error:
+        print(f'Could not remove an old update download: {error}', file=sys.stderr)
+
+
+def going_back_by_itself(store):
+    """Has the installed version failed to start, with the one before it waiting for a restart? Its
+    probation is over then, but it has not proved itself."""
+    try:
+        staged = json.loads(read_regular_bytes(store.staged / 'manifest.json', 262144))
+        return staged.get('automatic') is True and staged.get('rollback') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def version_on_probation(store, running):
+    """The version that hasn't proved itself, if any. The writer can have started the one before it."""
+    if not os.path.lexists(store.probation_path) and not going_back_by_itself(store):
+        return None
+    try:
+        return json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144))['wros_version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return running
+
+
+def download_version(entry):
+    try:
+        return json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))['version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove_installed_downloads(cache, installed, keep=None, proving=None):
+    """Remove the finished downloads that are no newer than this version, other than `keep` and the
+    one of the version that is still `proving` itself."""
+    for entry in finished_downloads(cache):
+        if (entry != keep and not newer_download(entry, installed)
+                and not (proving and download_version(entry) == proving)):
+            remove_download(entry)
+
+
+def make_room(cache, needed, version, target, proving=None):
+    """An earlier download can still be installed without a network, so it stays until the new one
+    is ready, unless there isn't room for both. Then it goes, or no update could ever arrive. One
+    newer than what the channel offers goes last, the one of a version still `proving` itself never
+    does, and nothing goes unless it makes enough room."""
+    try:
+        return require_free_space(cache, needed)
+    except ValueError as error:
+        short = error
+    others = [entry for entry in finished_downloads(cache)
+              if entry != target and not (proving and download_version(entry) == proving)]
+    older = [entry for entry in others if not newer_download(entry, version)]
+    for chosen in (older, others):
+        chosen = [entry for entry in chosen if entry.exists()]  # the first round can have cleared some
+        space = os.statvfs(cache)
+        held = sum(item.lstat().st_blocks * 512 for entry in chosen for item in entry.rglob('*'))
+        if space.f_bavail * space.f_frsize + held < needed + MIN_FREE_BYTES:
+            continue
+        for entry in chosen:
+            remove_download(entry)
+        try:
+            return require_free_space(cache, needed)
+        except ValueError as error:
+            short = error
+    raise short
+
+
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                  keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                  version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
                  store_dir=Path("/nix/store"), package_keyring=None, opener=None,
                  upstream_file=DEFAULT_UPSTREAM_FILE, firmware_sets_dir=FIRMWARE_SETS,
-                 runner=None, **_unused):
+                 runner=None, state_dir=DEFAULT_STATE_DIR, **_unused):
     previous = os.umask(0o022)
     keyring = resolve_trust_anchor(keyring)
     signers = resolve_trust_anchor(signers)
@@ -2498,13 +2877,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
     try:
         # One fetch at a time: every attempt for a release shares one partial folder (#179).
         _make_fetch_dir(cache, parents=True)
-        lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(lock)
-            lock = None
-            fail('Another WrOS update download is already running.')
+        lock = open_fetch_lock(cache)
+        if lock is None:
+            fail('Another WrOS update is already being downloaded or installed.')
         UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)  # a killed fetch may have left one
         inrelease, manifest_raw, closure = read_online_manifest(
             base_url, now, keyring, signers, package_keyring, opener)
@@ -2516,7 +2891,13 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         partial = cache / ('.partial-' + target.name)
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
-                shutil.rmtree(old)
+                remove_download(old)
+        # Until the installed version has proved itself, its own download stays: after going back, it
+        # can be tried again without a network.
+        proving = version_on_probation(Store(state_dir), installed)
+        if installed is not None and not proving:
+            remove_installed_downloads(cache, installed)
+
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
         if prefix:
@@ -2555,7 +2936,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 done += _saved_download_size(part, size, sha256, allow_short=True)
                 to_download.append(item)
 
-        require_free_space(cache, total - done)
+        make_room(cache, total - done, closure['version'], target, proving)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
@@ -2572,6 +2953,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         if target.exists():
             shutil.rmtree(target)
         os.replace(partial, target)
+        # Staging copies what it needs, so an update already waiting for its restart does not read
+        # from here.
+        remove_installed_downloads(cache, closure['version'], keep=target, proving=proving)
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:
@@ -2832,7 +3216,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
         else:
             directory.chmod(0o755)
     total_nar = sum(entry['nar_size'] for _, _, entry in wanted)
-    require_free_space(sets_dir, 3 * total_nar)
+    require_free_space(sets_dir, 3 * total_nar + 4096 * len(wanted))
 
     # Root opens the removable block device read-only (O_NOFOLLOW) and passes only that fd
     # into the unprivileged sandboxed reader. Root never mounts or traverses the stick.
@@ -2855,6 +3239,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
         if result.returncode != 0:
             fail(f'could not read firmware from the WrOS USB stick: {_tail(result)}')
 
+        require_free_space(sets_dir, 2 * total_nar + 4096 * len(wanted))
         nar_bundle.seek(0)
         # A bounded anonymous file holds the exact bytes verified, so import neither rereads the
         # removable medium nor leaves a staging file behind if this process is interrupted.
@@ -2865,6 +3250,7 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
                 fail('firmware on the WrOS USB stick failed SHA-256 or size check: trailing data')
             export_stream.write(struct.pack('<Q', 0))  # end of export stream
             export_stream.seek(0)
+            require_free_space(sets_dir, total_nar)
             imported = run(['nix-store', '--import'], stdin=export_stream)
             forget_valid_store_paths()
             if imported.returncode != 0:
@@ -3005,7 +3391,8 @@ def launcher_main(verb, argv, pkexec_uid, *, euid=None, runner=None, **paths):
             fail('usage: wros-update-healthy started|ready')
         return report_health(argv[0], runner=runner, **{
             k: v for k, v in paths.items()
-            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system')
+            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system', 'version_file',
+                     'download_cache')
         })
     if verb == 'fetch':
         if argv:

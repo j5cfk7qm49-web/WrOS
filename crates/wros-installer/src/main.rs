@@ -106,6 +106,50 @@ mod linux {
         Console(CrosstermBackend<io::Stdout>),
     }
 
+    const LAYOUT_FAILED: &str = "WrOS could not switch the keyboard to that layout. \
+        Press Enter to try again, or choose another one. Nothing on the disk has changed.";
+
+    // Require a single successful raw IPC reply for each fixed command.
+    fn layout_accepted(ok: bool, output: &[u8]) -> bool {
+        let Ok(mut rest) = std::str::from_utf8(output) else {
+            return false;
+        };
+        for token in ["[", "{", "\"success\"", ":", "true", "}", "]"] {
+            let Some(tail) = rest.trim_start().strip_prefix(token) else {
+                return false;
+            };
+            rest = tail;
+        }
+        ok && rest.trim().is_empty()
+    }
+
+    fn set_layout(variant: &str) -> Result<()> {
+        use std::process::{Command, Stdio};
+        let variant = if variant.is_empty() { "\"\"" } else { variant };
+        for (key, value) in [("xkb_layout", "us"), ("xkb_variant", variant)] {
+            let reply = Command::new("/run/current-system/sw/bin/timeout")
+                .args([
+                    "-s",
+                    "KILL",
+                    "3",
+                    "/run/current-system/sw/bin/swaymsg",
+                    "-r",
+                    "input",
+                    "type:keyboard",
+                    key,
+                    value,
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|_| "Could not switch keyboard layout")?;
+            if !layout_accepted(reply.status.success(), &reply.stdout) {
+                return Err("Installer keyboard layout was not confirmed");
+            }
+        }
+        Ok(())
+    }
+
     impl InstallerBackend {
         fn init_wayland() -> Result<Self> {
             let presenter = wros_wayland::Presenter::connect_toplevel(
@@ -542,6 +586,31 @@ mod linux {
                 }
                 KeyCode::Enter => {
                     scroll = 0;
+                    if let InstallerBackend::Wayland {
+                        presenter, queued, ..
+                    } = terminal.backend_mut()
+                        && let Some(variant) = session.keyboard_variant()?
+                    {
+                        if set_layout(variant).is_err() {
+                            // Stay here and say so. Nothing is typed or erased until a layout
+                            // is confirmed.
+                            if let Some(question) = session.active_mut() {
+                                question.detail = LAYOUT_FAILED.into();
+                            }
+                            dirty = true;
+                            continue;
+                        }
+                        // Consume the new keymap and discard typeahead from the old layout.
+                        queued.clear();
+                        let events = presenter
+                            .poll_events_allow_empty_read(Duration::from_millis(100))
+                            .map_err(|_| "Could not refresh keyboard layout")?;
+                        if events.iter().any(|event| {
+                            matches!(event, wros_wayland::WindowEvent::CloseRequested { .. })
+                        }) {
+                            return Err("Installer cancelled");
+                        }
+                    }
                     session.advance()
                 }
                 KeyCode::Esc => {
@@ -585,6 +654,16 @@ mod linux {
             fs::{PermissionsExt, symlink},
             net::UnixListener,
         };
+
+        #[test]
+        fn installer_requires_successful_layout_reply() {
+            let ok = br#"[ { "success": true } ]"#;
+            assert!(layout_accepted(true, ok));
+            assert!(!layout_accepted(false, ok));
+            for bad in [b"".as_slice(), b"[]", br#"[{"success":false}]"#, b"bad"] {
+                assert!(!layout_accepted(true, bad));
+            }
+        }
 
         #[test]
         fn frontend_socket_accepts_expected_peer_uid_and_refuses_wrong_uid() {

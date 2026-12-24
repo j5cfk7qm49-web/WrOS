@@ -7,6 +7,7 @@ impl App {
         let Overlay::History {
             scene,
             versions,
+            older,
             sel,
             scroll,
             ..
@@ -26,6 +27,14 @@ impl App {
             }
             *sel = next;
             *scroll = 0;
+            // The last row asks for the next page of saved copies.
+            if next + 1 == versions.len()
+                && let Some(last) = older.take()
+            {
+                let (copies, next_older) = saved_copies(&self.project.root, scene, Some(&last));
+                versions.extend(copies);
+                *older = next_older;
+            }
             return;
         }
         match key {
@@ -53,6 +62,7 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         scene,
         title,
         versions,
+        older,
         timeline,
         sel,
         scroll,
@@ -71,9 +81,14 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         .filter(|item| matches!(item, HistoryItem::Version { .. }))
         .count();
     let head = format!(
-        "HISTORY · {} · {count} version{}",
+        "HISTORY · {} · {count}{} version{}",
         title.to_uppercase(),
-        if count == 1 { "" } else { "s" }
+        if older.is_some() { "+" } else { "" },
+        if count == 1 && older.is_none() {
+            ""
+        } else {
+            "s"
+        }
     );
     let block = pane_block(&head, true, t);
     let inner = block.inner(box_area);
@@ -126,13 +141,8 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         f.render_widget(Paragraph::new(lines), inner);
         return;
     };
-    let current = app
-        .project
-        .nodes
-        .iter()
-        .find(|n| &n.path == scene)
-        .map(|n| n.body.clone())
-        .unwrap_or_default();
+    let live_node = app.project.nodes.iter().find(|n| &n.path == scene);
+    let current = live_node.map(|n| n.body.clone()).unwrap_or_default();
     let now_words = grimoire_core::notes::count_words(&current) as i64;
 
     // The versions, newest first.
@@ -159,7 +169,7 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             } => (when, label, text, *from_timeline),
         };
         let on = i == *sel;
-        let (time, detail) = if from_timeline {
+        let (time, detail) = if from_timeline || label.is_some() {
             let time = format!("{}  ", when.format("%d %b %H:%M"));
             let room = (list_area.width as usize).saturating_sub(3 + time.len());
             (time, truncate(label.as_deref().unwrap_or_default(), room))
@@ -191,7 +201,10 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(left), list_area);
 
     // What changed between that version and now.
-    let old = project::split_frontmatter(text).1;
+    let (old_front, old) = project::split_frontmatter(text);
+    let is_sources = *scene == app.project.root.join(grimoire_core::sources::FILENAME);
+    let front_differs =
+        !is_sources && live_node.is_some_and(|n| old_front.as_deref() != n.front.as_deref());
     let words = grimoire_core::notes::count_words(&old);
     let pieces = grimoire_core::history::diff(&old, &current);
     let width = diff_area.width.saturating_sub(1) as usize;
@@ -206,6 +219,16 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             dim,
         ),
     ])];
+    if front_differs {
+        header.extend(
+            wrap_words(
+                "Warning: restoring also replaces scene details (front matter).",
+                width,
+            )
+            .into_iter()
+            .map(|row| Line::styled(row, Style::default().fg(t.warn))),
+        );
+    }
     if let Some(label) = label {
         header.extend(
             wrap_words(label, width)
@@ -236,14 +259,25 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let top = first_change.saturating_sub(2) + *scroll;
     let top = top.min(body.len().saturating_sub(1));
     let mut lines = header;
-    if pieces
+    let body_same = pieces
         .iter()
-        .all(|p| matches!(p, grimoire_core::history::Piece::Same(_)))
-    {
-        lines.push(Line::from(Span::styled(
-            "identical to the scene as it is now",
-            dim,
-        )));
+        .all(|p| matches!(p, grimoire_core::history::Piece::Same(_)));
+    if body_same {
+        if front_differs {
+            lines.extend(
+                wrap_words(
+                    "body matches now, but scene details (front matter) differ",
+                    width,
+                )
+                .into_iter()
+                .map(|row| Line::styled(row, Style::default().fg(t.warn))),
+            );
+        } else {
+            lines.push(Line::from(Span::styled(
+                "identical to the scene as it is now",
+                dim,
+            )));
+        }
     } else {
         lines.extend(body.drain(..).skip(top).take(room));
     }
@@ -282,6 +316,182 @@ pub(super) fn length_vs_now(delta: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render_history_diff_80x24(app: &mut App, from_timeline: bool) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::draw(frame, app, None);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let diff_x: u16 = if from_timeline { 47 } else { 41 };
+        let mut out = String::new();
+        for y in 2..22u16 {
+            for x in diff_x..77u16 {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn history_warns_on_metadata_only_restore() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.kind == grimoire_core::project::Kind::Scene)
+            .unwrap();
+        let scene = app.project.nodes[idx].path.clone();
+        let title = app.project.nodes[idx].title.clone();
+        app.project.nodes[idx].front =
+            Some("title: Opening\nsynopsis: Updated synopsis\ncompile: true\n".into());
+        app.project.nodes[idx].body = "The rain tapped on the glass.\n".into();
+        let now = chrono::Local::now();
+
+        // 1. Equal body, different synopsis (plain version).
+        app.overlay = Overlay::History {
+            scene: scene.clone(),
+            title: title.clone(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: None,
+                text: "---\ntitle: Opening\nsynopsis: Old synopsis\ncompile: true\n---\n\nThe rain tapped on the glass.\n".into(),
+                from_timeline: false,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Off,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, false);
+        assert!(
+            screen.contains("Warning: restoring also replaces scene details"),
+            "expected metadata warning, got: {screen}"
+        );
+        assert!(
+            !screen.contains("identical to the scene as it is now"),
+            "must not claim identical when front matter differs: {screen}"
+        );
+
+        // 2. Equal body, missing header (plain version).
+        app.overlay = Overlay::History {
+            scene: scene.clone(),
+            title: title.clone(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: None,
+                text: "The rain tapped on the glass.\n".into(),
+                from_timeline: false,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Off,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, false);
+        assert!(
+            screen.contains("Warning: restoring also replaces scene details"),
+            "expected warning when header is missing: {screen}"
+        );
+        assert!(!screen.contains("identical to the scene as it is now"));
+
+        // 3. Equal body, compile flag changed (timeline version with long label).
+        let long_label = "Long timeline label ".repeat(8);
+        app.overlay = Overlay::History {
+            scene: scene.clone(),
+            title: title.clone(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: Some(long_label),
+                text: "---\ntitle: Opening\nsynopsis: Updated synopsis\ncompile: false\n---\n\nThe rain tapped on the glass.\n".into(),
+                from_timeline: true,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Ready,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, true);
+        assert!(
+            screen.contains("Warning: restoring also replaces scene details"),
+            "warning must remain visible on timeline version with long label: {screen}"
+        );
+        assert!(!screen.contains("identical to the scene as it is now"));
+
+        // 4. Equal body and equal header: identical, no warning.
+        app.overlay = Overlay::History {
+            scene: scene.clone(),
+            title: title.clone(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: None,
+                text: "---\ntitle: Opening\nsynopsis: Updated synopsis\ncompile: true\n---\n\nThe rain tapped on the glass.\n".into(),
+                from_timeline: false,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Off,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, false);
+        assert!(
+            screen.contains("identical to the scene as it is now"),
+            "identical header and body should say identical: {screen}"
+        );
+        assert!(!screen.contains("Warning: restoring also replaces scene details"));
+
+        // 5. Body and header both changed: persistent warning plus body diff.
+        app.overlay = Overlay::History {
+            scene: scene.clone(),
+            title: title.clone(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: None,
+                text: "---\ntitle: Opening\nsynopsis: Old synopsis\ncompile: false\n---\n\nThe wind shook the door.\n".into(),
+                from_timeline: false,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Off,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, false);
+        assert!(
+            screen.contains("Warning: restoring also replaces scene details"),
+            "body-plus-header change must still show persistent warning: {screen}"
+        );
+        assert!(!screen.contains("identical to the scene as it is now"));
+
+        // 6. Missing scene renders cleanly without warning.
+        app.overlay = Overlay::History {
+            scene: proj_dir.join("manuscript/99-Missing.md"),
+            title: "Missing".into(),
+            versions: vec![HistoryItem::Version {
+                when: now,
+                label: None,
+                text: "---\ntitle: Missing\n---\n\nOld words.\n".into(),
+                from_timeline: false,
+            }],
+            older: None,
+            timeline: HistoryTimeline::Off,
+            sel: 0,
+            scroll: 0,
+        };
+        let screen = render_history_diff_80x24(&mut app, false);
+        assert!(!screen.contains("Warning: restoring also replaces scene details"));
+    }
 
     #[test]
     fn a_version_says_how_its_length_compares_with_now() {

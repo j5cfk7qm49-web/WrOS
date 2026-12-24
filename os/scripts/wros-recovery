@@ -174,15 +174,19 @@ class Recovery:
         self.console.say(result.get('message') or f"Repair finished: {result.get('status', 'done')}.")
 
     def restore(self):
-        listing = self.helper({'operation': 'list'})
-        repository = str(listing.get('repository') or '')
+        # Status reads local configuration only. Never display its key or
+        # offer a snapshot from the cached selection.
+        repository = str(self.helper({'operation': 'status'}).get('repository') or '')
         if repository.startswith('drive:'):
             self.console.say('Your backups are on Google Drive, which needs the network.')
             if not self.yes('Start the network and connect to saved Wi-Fi?'):
                 return
-            self.run([SYSTEMCTL, 'start', 'NetworkManager.service'])
+            code, _ = self.run([SYSTEMCTL, 'start', 'NetworkManager.service'])
+            if code:
+                self.console.say('Could not start the network. Nothing was restored.')
+                return
             self.sleep(10)
-            listing = self.helper({'operation': 'list'})
+        listing = self.helper({'operation': 'list'})
         snapshots = sorted((s for s in listing.get('snapshots', []) if isinstance(s, dict)),
                            key=lambda s: str(s.get('time', '')), reverse=True)[:20]
         if not snapshots:

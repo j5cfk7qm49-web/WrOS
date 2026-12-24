@@ -232,6 +232,10 @@ pub struct Theme {
     /// The shaded highlight row's background.
     pub sel: Color,
     pub warn: Color,
+    /// Optional panel/surface background for day/light themes.
+    pub surface: Option<Color>,
+    /// Optional text colour on accent badges/highlights.
+    pub on_accent: Option<Color>,
 }
 /// Project the exact Grimoire palette onto the common system widgets.
 impl From<&grimoire_theme::Theme> for Theme {
@@ -243,6 +247,8 @@ impl From<&grimoire_theme::Theme> for Theme {
             border: theme.border,
             sel: theme.sel,
             warn: theme.warn,
+            surface: theme.surface,
+            on_accent: theme.on_accent,
         }
     }
 }
@@ -629,6 +635,8 @@ mod tests {
                             border: Color::Blue,
                             sel: Color::DarkGray,
                             warn: Color::Red,
+                            surface: None,
+                            on_accent: None,
                         },
                     )
                 })

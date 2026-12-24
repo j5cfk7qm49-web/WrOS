@@ -13,10 +13,26 @@ backups, Drive sync and update checks can use the network in the background.
 Create encrypted backup saves both buffers and refuses source conflicts. It
 stages a consistent saved project, creates an encrypted snapshot, restores it,
 and compares every file name, size and SHA-256 before reporting success. Select
-a snapshot to restore into a NEW folder; existing destinations are refused.
+a snapshot for this project to keep your current writing and put different scene
+versions in History and missing scenes in Trash. The project keeps its Drive link. WrOS goes by the
+project's folder name, so if you have two projects with the same name, check
+the backup is from this one.
+To recover the full snapshot, including other files, choose a new folder.
+The restored copy starts with sync off. When you reconnect it to Drive,
+different Drive scenes go into History. Editing a restored scene lets it
+sync again. If Drive sync wasn't on yet when the backup was made, the copy
+doesn't know its Drive folder. WrOS then takes the project's name, or that name with
+a number, like *Project (2)*: the first one that no WrOS project has used, even one
+that no longer syncs. If Drive already has an ordinary folder with that name, WrOS
+uses it and compares what's in it, so look there before you turn sync on. Scenes that
+differ are kept side by side, like any other conflict. The copy isn't compared with
+the project's old folder.
+Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
+Choose **Older snapshots** or **Newer snapshots** to browse up to 50 project
+and 50 Commonplace snapshots per page. Refresh returns to the newest page.
 Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
 editing, at most hourly, with delayed retries after failures. Readable Google
@@ -30,7 +46,41 @@ Sleep locks straight away while sync runs. Offline attempts do not prevent leavi
 A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
 update the same Drive file, keeping its revision history. Google Docs round trips
 remain unavailable.
+
+If WrOS cannot check the whole project or identify its Drive folder, sync stops.
+If a file changes before WrOS can copy or delete it, sync can skip that file.
+Sync again to compare the versions.
+Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
+that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
+If there isn't enough, sync tells you which file has to wait and sends the rest.
+Drive can hold two files with the same name, or a name this laptop can't use, like
+one that's too long. Sync skips those files, says how many, and carries on with the
+rest. Rename them on Drive and sync again. If a scene with a very long name changed on
+both sides, sync skips it too, because there's no room in the name to mark a copy. Give it
+a shorter name here and sync again.
+
+If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS
+can find words it can't safely put back. It keeps them beside the scene as
+*Scene (from WrOS, date)*, or *Recovered from an interrupted sync date* if it
+can't tell which scene they're from or that scene's name is very long. Read that copy before you delete it.
+If another program saves a scene in the same instant as WrOS or sync, you can find an
+extra copy beside it. It can hold your own words, that program's, or the version from
+Drive. Its name says *from Drive*, *from WrOS* or *from* this computer's name, and the
+date. WrOS keeps it in case that program is still writing to it. Once that program is
+done and you've read the copy, you can delete it.
+
+Each sync record for the project (the file
+list and the list of unresolved copies) must fit within 2 MiB. If either is
+too large, keep both copies and make an encrypted backup before reorganizing.
+If an older WrOS already made one larger than that, sync carries on as long as it
+doesn't grow. Settling copies and deleting files you don't need makes it smaller.
+Sync can't read a record over 64 MiB, and stops.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
+
+A queued backup that passes its restore check on retry is kept as the latest
+verified copy. In Library, **Review drops…** returns to the first page if the
+Drive inbox changes between pages. WrOS needs a Drive checksum to check each
+file. If one is missing, wait for the upload to finish and refresh.
 
 ## Projects on Google Drive
 
@@ -60,7 +110,9 @@ While there are any, the status bar says `⚠ 1 conflict`.
 - `2` **keep the scene**: the copy goes to the Trash;
 - `3` **keep both**: the copy becomes a scene of its own, right after the original.
 
-A copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph changed on only one side is kept as it is. Where both sides changed the same paragraph, you see both versions with the words that differ marked. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
+A copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
+
+Merging writes the result straight to the scene and moves the untouched Drive copy to the Trash. If either file changed on disk or saving fails, both files stay as they were. If moving the Drive copy to Trash fails, WrOS tries to restore the scene to its earlier text without overwriting a newer outside edit, and keeps the merged text in a copy beside the scene. It then leaves that merge alone until the scene or the Drive copy changes, or you settle it in Conflicts, so copies don't pile up. If rollback cannot run, the scene may keep the merge. If another change arrives at the same moment, WrOS keeps that edit beside the scene and tells you where to find it. Always check the reported message instead of assuming both files stayed unchanged.
 
 One `Ctrl-Z` takes it back. Nothing is ever deleted.
 

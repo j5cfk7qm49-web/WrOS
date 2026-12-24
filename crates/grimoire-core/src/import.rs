@@ -91,15 +91,25 @@ impl DraftText {
         self.notes.extend(notes);
     }
 
-    fn take(&mut self, footnotes: &WordFootnotes) -> String {
+    /// This scene's text and its footnotes. A note is written again in every scene that has it, so
+    /// one long note could fill the laptop: `written` counts everything written so far.
+    fn take(&mut self, footnotes: &WordFootnotes, written: &mut u64) -> Result<String> {
         let mut text = self.paragraphs.join("\n\n");
         self.paragraphs.clear();
+        within_limit(written, text.len())?;
         for id in std::mem::take(&mut self.notes) {
-            let mut lines = footnotes[&id].lines();
-            text.push_str(&format!(
-                "\n\n[^docx-{id}]: {}",
-                lines.next().unwrap_or_default()
-            ));
+            let note = &footnotes[&id];
+            let label = format!("\n\n[^docx-{id}]: ");
+            let mut lines = note.lines();
+            let first = lines.next().unwrap_or_default();
+            // A line after the first gains a break, and four spaces unless it's empty.
+            let rest: usize = lines
+                .clone()
+                .map(|line| line.len() + if line.is_empty() { 1 } else { 5 })
+                .sum();
+            within_limit(written, label.len() + first.len() + rest)?;
+            text.push_str(&label);
+            text.push_str(first);
             for line in lines {
                 text.push('\n');
                 if !line.is_empty() {
@@ -108,8 +118,39 @@ impl DraftText {
                 }
             }
         }
-        text
+        Ok(text)
     }
+}
+
+// A draft can come from anyone, and a Word file is a zip: a small one can unpack to more than the
+// laptop holds. These are far past any real draft.
+const MAX_DRAFT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SCENES: usize = 10_000;
+const MAX_WORD_NODES: u32 = 4_000_000;
+const MAX_WORD_DEPTH: usize = 128;
+const MAX_WORD_ATTRIBUTES: usize = 1_000;
+
+/// All of `from`, or an error once it passes the limit, however long it claimed to be.
+fn read_limited(from: impl Read, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(MAX_DRAFT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_DRAFT_BYTES,
+        "this draft's file is larger than 64 MB inside, too much to bring in as one project"
+    );
+    Ok(bytes)
+}
+
+/// Add to a running total of the draft's text, or an error once there is too much.
+fn within_limit(total: &mut u64, bytes: usize) -> Result<()> {
+    *total += bytes as u64;
+    ensure!(
+        *total <= MAX_DRAFT_BYTES,
+        "this draft has more than 64 MB of text, too much to bring in as one project"
+    );
+    Ok(())
 }
 
 /// Read the draft at `path`.
@@ -125,7 +166,9 @@ pub fn read(path: &Path) -> Result<Draft> {
             (blocks, None, footnotes)
         }
         "md" | "markdown" | "txt" | "text" => {
-            let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let file =
+                std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+            let raw = read_limited(file, path)?;
             let text = decode(&raw).replace("\r\n", "\n");
             let (front, body) = split_frontmatter(&text);
             (
@@ -164,10 +207,16 @@ pub fn read(path: &Path) -> Result<Draft> {
             }
         })
         .unwrap_or_else(|| "Untitled".into());
-    let draft = build(blocks, front_title, fallback, &footnotes);
+    let draft = build(blocks, front_title, fallback, &footnotes)?;
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
     }
+    let chapters: usize = draft.shape.parts.iter().map(|p| p.chapters.len()).sum();
+    ensure!(
+        draft.scenes() <= MAX_SCENES && chapters <= MAX_SCENES,
+        "{} splits into more than 10,000 chapters or scenes, too many for one project",
+        path.display()
+    );
     Ok(draft)
 }
 
@@ -492,7 +541,7 @@ fn build(
     front_title: Option<String>,
     fallback: String,
     footnotes: &WordFootnotes,
-) -> Draft {
+) -> Result<Draft> {
     let marked = blocks.iter().any(|b| matches!(b, Block::Heading(..)));
     // With no headings marked, lines that read as headings count as them.
     if !marked {
@@ -577,17 +626,19 @@ fn build(
     let mut chapter: Option<ShapeChapter> = None;
     let mut scene_title: Option<String> = None;
     let mut body = DraftText::default();
+    let mut written = 0;
 
     fn close_scene(
         chapter: &mut Option<ShapeChapter>,
         title: &mut Option<String>,
         body: &mut DraftText,
         footnotes: &WordFootnotes,
-    ) {
-        let text = body.take(footnotes);
+        written: &mut u64,
+    ) -> Result<()> {
+        let text = body.take(footnotes, written)?;
         let titled = title.take();
         if text.trim().is_empty() && titled.is_none() {
-            return;
+            return Ok(());
         }
         let ch = chapter.get_or_insert_with(|| ShapeChapter {
             title: "Opening".into(),
@@ -600,6 +651,7 @@ fn build(
             target: None,
             body: text,
         });
+        Ok(())
     }
     fn close_chapter(chapters: &mut Vec<ShapeChapter>, chapter: &mut Option<ShapeChapter>) {
         if let Some(c) = chapter.take() {
@@ -629,7 +681,13 @@ fn build(
             Block::Title(t) if Some(&t) == title.as_ref() => {}
             Block::Title(t) => body.paragraphs.push(t),
             Block::Heading(_, t) if is_part(&t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 close_chapter(&mut chapters, &mut chapter);
                 let earlier = std::mem::take(&mut chapters);
                 match part.take() {
@@ -651,7 +709,13 @@ fn build(
                 });
             }
             Block::Heading(l, t) if heads_chapter(l, &t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 close_chapter(&mut chapters, &mut chapter);
                 // "1" alone isn't a name anyone could find in the outline.
                 let title = if t.chars().all(|c| c.is_ascii_digit() || c == '.') && !t.is_empty() {
@@ -665,10 +729,22 @@ fn build(
                 });
             }
             Block::Heading(_, t) => {
-                close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+                close_scene(
+                    &mut chapter,
+                    &mut scene_title,
+                    &mut body,
+                    footnotes,
+                    &mut written,
+                )?;
                 scene_title = Some(t);
             }
-            Block::Break => close_scene(&mut chapter, &mut scene_title, &mut body, footnotes),
+            Block::Break => close_scene(
+                &mut chapter,
+                &mut scene_title,
+                &mut body,
+                footnotes,
+                &mut written,
+            )?,
             Block::Para(t) => body.paragraphs.push(t),
             Block::Footnoted(t, notes) => body.footnoted(t, notes),
         }
@@ -683,7 +759,13 @@ fn build(
     }) {
         body.paragraphs.pop();
     }
-    close_scene(&mut chapter, &mut scene_title, &mut body, footnotes);
+    close_scene(
+        &mut chapter,
+        &mut scene_title,
+        &mut body,
+        footnotes,
+        &mut written,
+    )?;
     close_chapter(&mut chapters, &mut chapter);
     match part.take() {
         Some(mut p) => {
@@ -704,7 +786,7 @@ fn build(
         }
     }
     parts.retain(|p| !p.chapters.is_empty());
-    Draft {
+    Ok(Draft {
         title: title.unwrap_or(fallback),
         shape: Shape {
             // A draft already past 80,000 aims for the next ten thousand.
@@ -720,8 +802,8 @@ fn build(
             daily_target: 1_000,
             parts,
         },
-        before: before.take(footnotes),
-    }
+        before: before.take(footnotes, &mut written)?,
+    })
 }
 
 // ---- Word ----------------------------------------------------------------
@@ -732,12 +814,75 @@ fn docx_part(path: &Path, name: &str) -> Result<Option<String>> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file)
         .with_context(|| format!("{} isn't a Word file Grimoire can open", path.display()))?;
-    let Ok(mut entry) = zip.by_name(name) else {
+    let Ok(entry) = zip.by_name(name) else {
         return Ok(None);
     };
-    let mut xml = String::new();
-    entry.read_to_string(&mut xml)?;
+    let xml = String::from_utf8(read_limited(entry, path)?)
+        .with_context(|| format!("reading {}", path.display()))?;
     Ok(Some(xml))
+}
+
+/// How deep the tags in `xml` go, and the most attributes on one. The parser works its way down with
+/// the program's own stack, and compares each attribute with the others on its tag, so both have to
+/// be known before it starts.
+fn xml_shape(xml: &str) -> (usize, usize) {
+    let (mut rest, mut depth, mut deepest, mut most) = (xml, 0usize, 0, 0);
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            let Some(end) = rest[open.len()..].find(close) else {
+                break;
+            };
+            rest = &rest[open.len() + end + close.len()..];
+            continue;
+        }
+        // A `>` inside quotes (0x27 is the single one) doesn't end the tag.
+        let (mut quote, mut values) = (None, 0);
+        let end = rest.bytes().position(|c| match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                    values += 1;
+                }
+                false
+            }
+            None => {
+                if c == b'"' || c == 0x27 {
+                    quote = Some(c);
+                }
+                c == b'>'
+            }
+        });
+        most = most.max(values);
+        let Some(end) = end else { break };
+        let tag = &rest[..end];
+        if tag.starts_with("</") {
+            depth = depth.saturating_sub(1);
+        } else if !tag.ends_with('/') && !tag.starts_with("<!") {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+        rest = &rest[end + 1..];
+    }
+    (deepest, most)
+}
+
+/// Parse one part of a Word file, refusing one built to be slow or huge.
+fn parse_word<'a>(xml: &'a str, what: &'static str) -> Result<roxmltree::Document<'a>> {
+    let (depth, attributes) = xml_shape(xml);
+    ensure!(depth <= MAX_WORD_DEPTH, "{what}: it is nested too deeply");
+    ensure!(
+        attributes <= MAX_WORD_ATTRIBUTES,
+        "{what}: a tag in it has too many attributes"
+    );
+    let options = roxmltree::ParsingOptions {
+        nodes_limit: MAX_WORD_NODES,
+        ..Default::default()
+    };
+    roxmltree::Document::parse_with_options(xml, options).context(what)
 }
 
 /// What the draft's styles mean, from styles.xml.
@@ -756,7 +901,7 @@ fn read_styles(path: &Path) -> Result<Styles> {
     let Some(xml) = docx_part(path, "word/styles.xml")? else {
         return Ok(out);
     };
-    let doc = roxmltree::Document::parse(&xml).context("reading the Word file's styles")?;
+    let doc = parse_word(&xml, "reading the Word file's styles")?;
     for style in doc.descendants().filter(|n| n.has_tag_name((W, "style"))) {
         let Some(id) = style.attribute((W, "styleId")) else {
             continue;
@@ -803,6 +948,13 @@ fn docx_paragraph(
     styles: &Styles,
     inline_notes: bool,
 ) -> Result<(String, Vec<i64>)> {
+    // A text box holds paragraphs inside a paragraph, and each is read again with every one around it.
+    const MAX_AROUND: usize = 4;
+    let around = p.ancestors().skip(1).filter(|a| a.has_tag_name((W, "p")));
+    ensure!(
+        around.take(MAX_AROUND + 1).count() <= MAX_AROUND,
+        "the Word file has text boxes nested too deeply"
+    );
     let mut out = String::new();
     let mut notes = Vec::new();
     let mut open: (bool, bool) = (false, false);
@@ -891,8 +1043,10 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
     let Some(xml) = docx_part(path, "word/document.xml")? else {
         bail!("{} has no document inside it", path.display());
     };
-    let doc = roxmltree::Document::parse(&xml).context("reading the Word file")?;
+    let doc = parse_word(&xml, "reading the Word file")?;
     let mut out = Vec::new();
+    // A text box is read with the paragraph around it, so the text can grow past the file.
+    let mut stored = 0;
     for p in doc.descendants().filter(|n| n.has_tag_name((W, "p"))) {
         let style = p
             .children()
@@ -907,6 +1061,13 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
+        // A heading's references are written out below it. Any others are in the text already.
+        let each = if style.is_some() {
+            "[^docx-1] ".len()
+        } else {
+            0
+        };
+        within_limit(&mut stored, text.len() + notes.len() * each)?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
@@ -936,7 +1097,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
     {
         let xml = docx_part(path, "word/footnotes.xml")?
             .context("the Word file has footnote references but no footnote part")?;
-        let doc = roxmltree::Document::parse(&xml).context("reading the Word file's footnotes")?;
+        let doc = parse_word(&xml, "reading the Word file's footnotes")?;
         for note in doc
             .root_element()
             .children()
@@ -949,6 +1110,7 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
             let mut paragraphs = Vec::new();
             for p in note.descendants().filter(|n| n.has_tag_name((W, "p"))) {
                 let (text, nested) = docx_paragraph(p, &styles, false)?;
+                within_limit(&mut stored, text.len())?;
                 ensure!(
                     nested.is_empty(),
                     "a Word footnote contains another footnote reference"
@@ -985,6 +1147,15 @@ fn builtin_heading(id: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(
+        blocks: Vec<Block>,
+        title: Option<String>,
+        fallback: String,
+        footnotes: &WordFootnotes,
+    ) -> Draft {
+        super::build(blocks, title, fallback, footnotes).unwrap()
+    }
 
     fn words(s: &str) -> usize {
         s.split_whitespace().count()
@@ -1171,6 +1342,134 @@ mod tests {
         assert_eq!(paras[2], "It was *very* late.");
         assert_eq!(paras[4], "**Morning.**");
         assert_eq!(builtin_heading("Heading2"), Some(2));
+    }
+
+    #[test]
+    fn tag_depth_is_counted_before_parsing() {
+        for (xml, depth) in [
+            ("", 0),
+            ("<a/>", 0),
+            ("<a><b/><b></b></a>", 2),
+            (
+                "<?xml version='1.0'?><!-- <x><x><x> --><a><![CDATA[<x><x>]]></a>",
+                1,
+            ),
+            (r#"<a t="/>"><b t='</a>'><c/></b></a>"#, 2),
+            ("<a><b", 1),
+            ("</a></a><a>", 1),
+        ] {
+            assert_eq!(xml_shape(xml).0, depth, "{xml}");
+        }
+        let nested = |n| "<a>".repeat(n) + &"</a>".repeat(n);
+        assert!(parse_word(&nested(MAX_WORD_DEPTH), "test").is_ok());
+        assert!(parse_word(&nested(MAX_WORD_DEPTH + 1), "test").is_err());
+        let wide = |n: usize| {
+            let all: String = (0..n).map(|i| format!(" a{i}='>'")).collect();
+            format!("<a{all}/>")
+        };
+        assert!(parse_word(&wide(MAX_WORD_ATTRIBUTES), "test").is_ok());
+        assert!(parse_word(&wide(MAX_WORD_ATTRIBUTES + 1), "test").is_err());
+    }
+
+    #[test]
+    fn a_draft_built_to_fill_the_laptop_is_refused() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("grimoire-huge-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let word = |document: &str, footnotes: &str| {
+            let path = dir.join("draft.docx");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, body, tag) in [
+                ("word/document.xml", document, "document"),
+                ("word/footnotes.xml", footnotes, "footnotes"),
+            ] {
+                zip.start_file(name, options).unwrap();
+                write!(zip, r#"<w:{tag} xmlns:w="{W}">{body}</w:{tag}>"#).unwrap();
+            }
+            zip.finish().unwrap();
+            read(&path).map(|_| ()).map_err(|e| format!("{e:#}"))
+        };
+        let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+
+        // A file that claims little and unpacks to a lot.
+        let path = dir.join("bomb.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::copy(
+            &mut std::io::repeat(b' ').take(MAX_DRAFT_BYTES + 1),
+            &mut zip,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert!(path.metadata().unwrap().len() < 1024 * 1024);
+        assert!(format!("{:#}", read(&path).unwrap_err()).contains("64 MB"));
+
+        // Text boxes in text boxes are read once for each one around them.
+        let boxes = |n: usize| "<w:p>".repeat(n) + &para("Text.") + &"</w:p>".repeat(n);
+        assert_eq!(word(&boxes(4), ""), Ok(()));
+        assert!(word(&boxes(5), "").unwrap_err().contains("nested"));
+        let note = |body: &str| format!(r#"<w:footnote w:id="1">{body}</w:footnote>"#);
+        let noted = r#"<w:p><w:r><w:t>A</w:t><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+        assert_eq!(word(noted, &note(&boxes(4))), Ok(()));
+        assert!(
+            word(noted, &note(&boxes(5)))
+                .unwrap_err()
+                .contains("nested")
+        );
+
+        // Tags inside tags, without end.
+        let deep = "<w:p>".repeat(50_000) + &"</w:p>".repeat(50_000);
+        assert!(word(&deep, "").unwrap_err().contains("nested"));
+
+        // One long footnote is written once for a scene, however often the scene has it, and
+        // again for every other scene.
+        let note = "word ".repeat(20_000);
+        let used = r#"<w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let uses = (used.to_owned() + &para("***")).repeat(1_000);
+        let notes = format!(r#"<w:footnote w:id="7">{}</w:footnote>"#, para(&note));
+        assert!(word(&uses, &notes).unwrap_err().contains("64 MB"));
+        assert_eq!(word(&used.repeat(1_000), &notes), Ok(()));
+        // The same with chapters that only their wording gives away.
+        let chapters: String = (1..=1_000)
+            .map(|n| para(&format!("Chapter {n}")) + used)
+            .collect();
+        assert!(word(&chapters, &notes).unwrap_err().contains("64 MB"));
+        // Only what is written counts: 500 of these make 48 MiB.
+        let short = format!(
+            r#"<w:footnote w:id="7">{}</w:footnote>"#,
+            para("word").repeat(10_000)
+        );
+        let scenes = (used.to_owned() + &para("***")).repeat(500);
+        assert_eq!(word(&scenes, &short), Ok(()));
+        // The text and the notes count together.
+        let long = para(&"word ".repeat(8 * 1024 * 1024));
+        let some = (used.to_owned() + &para("***")).repeat(400);
+        assert_eq!(word(&some, &notes), Ok(()));
+        assert!(word(&(long + &some), &notes).unwrap_err().contains("64 MB"));
+
+        // Thousands of tiny scenes, each one a file.
+        let text = dir.join("scenes.txt");
+        std::fs::write(&text, "x\n\n***\n\n".repeat(MAX_SCENES + 1)).unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 chapters or scenes"));
+        // Thousands of chapters with nothing in them, each one a folder.
+        let text = dir.join("chapters.md");
+        std::fs::write(&text, "## A\n\n".repeat(MAX_SCENES + 1) + "One word.").unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("10,000 chapters or scenes"));
+
+        // A text file longer than any draft.
+        std::fs::File::create(&text)
+            .unwrap()
+            .set_len(MAX_DRAFT_BYTES + 1)
+            .unwrap();
+        assert!(format!("{:#}", read(&text).unwrap_err()).contains("64 MB"));
+
+        assert_eq!(word(&para("An ordinary draft."), ""), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

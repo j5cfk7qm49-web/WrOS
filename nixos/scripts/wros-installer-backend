@@ -35,7 +35,7 @@ INSTALLER_CONSOLE = '/dev/tty7'
 # instead of failing after the erase confirmation (#139).
 USERNAME_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}$')
 HOSTNAME_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
-RESERVED_USERNAMES = ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd')
+RESERVED_USERNAMES = ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd', 'wros-keys')
 STEP_PREFIX = 'wros-step '
 REASON_LIMIT = 400
 
@@ -109,8 +109,7 @@ def password_problem(value):
 
 def apply_live_layout(layout, run=subprocess.run):
     """Switch the installer's own keyboard to the chosen layout at once, so the passwords typed
-    next are the ones the unlock screen will expect (#133). Best effort: the install goes on
-    with the old layout if the keymap cannot be loaded."""
+    next are the ones the unlock screen will expect (#133)."""
     path = KEYMAPS_DIR / f'{layout}.map'
     if not path.is_file():
         return False
@@ -175,8 +174,13 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             )
             if ans is None:
                 continue
+            if (ans not in ('qwerty', 'colemak', 'colemak-dh-ansi', 'colemak-dh-iso')
+                    or not (layout_runner or apply_live_layout)(ans)):
+                reason = ('Could not apply the keyboard layout. Installation stopped before erase, '
+                          'so the disk is unchanged.')
+                show_failure(channel, reason)
+                raise RuntimeError(reason)
             answers['keyboard_layout'] = ans
-            (layout_runner or apply_live_layout)(ans)
             idx += 1
         elif step == 'hostname':
             log_step('asking step hostname')
@@ -294,16 +298,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
         reason = redact(str(exc), secrets)
         log_step(f'installation failed: {reason}')
         reason = reason if len(reason) <= REASON_LIMIT else reason[:REASON_LIMIT] + '…'
-        try:
-            # Shown before the failure marker is written: the session closes the screens as
-            # soon as it sees the marker (#135).
-            channel.send('PROGRESS STOP')
-            channel.ask('wros/failed', 'note', 'WrOS was not installed',
-                        f'{reason}\n\nThe live session will return, and you can try again.')
-        except Exception:
-            pass  # the screens are gone; the marker still carries the reason to the session
-        finally:
-            FAILED_OUT.write_text(reason + '\n', encoding='utf-8')
+        show_failure(channel, reason, started=True)
         raise RuntimeError(reason) from None
     log_step('installation complete')
     channel.send('PROGRESS SET 100')
@@ -314,6 +309,21 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
         'Remove the installation media after the appliance returns to the live session and reboot.',
     )
     return proof
+
+
+def show_failure(channel, reason, started=False):
+    """Say what went wrong and wait for the writer to read it, then hand it to the session."""
+    try:
+        # Shown before the failure marker is written: the session closes the screens as
+        # soon as it sees the marker (#135).
+        if started:
+            channel.send('PROGRESS STOP')
+        channel.ask('wros/failed', 'note', 'WrOS was not installed',
+                    f'{reason}\n\nThe live session will return, and you can try again.')
+    except Exception:
+        pass  # the screens are gone; the marker still carries the reason to the session
+    finally:
+        FAILED_OUT.write_text(reason + '\n', encoding='utf-8')
 
 
 def show_step(channel, percent, text):

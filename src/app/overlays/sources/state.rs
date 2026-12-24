@@ -195,6 +195,11 @@ impl SourceDialog {
         matches!(self.page, Page::Quote(_))
     }
 
+    /// A quote or cite preview taken from a PDF page.
+    pub(in crate::app) fn is_pdf_quote(&self) -> bool {
+        matches!(&self.page, Page::Quote(quote) if quote.is_pdf())
+    }
+
     pub(super) fn picker_catalogue(&self) -> Option<&CatalogueSearch> {
         self.catalogue.as_ref().filter(|_| {
             matches!(

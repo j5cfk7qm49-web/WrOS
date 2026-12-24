@@ -35,21 +35,6 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: Some(0xb4c7_3378_3975_2dc5),
     },
-    // `pair::tests::with_isolated_data_dir`: explanatory comment inside the child-process helper.
-    ReviewedSite {
-        path: "src/app/pair.rs",
-        line: "// paths::set_data_dir is process-wide. Give each persistence test its",
-        count: 1,
-        fn_hash: None,
-    },
-    // `pair::tests::with_isolated_data_dir`: runs only inside the `GRIMOIRE_PAIR_TEST_DIR`
-    // child process with its own temporary data folder.
-    ReviewedSite {
-        path: "src/app/pair.rs",
-        line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
-        count: 1,
-        fn_hash: Some(0x9578_f5f7_a773_3e75),
-    },
     // `timeline::tests::with_book`: explanatory comment inside the child-process helper.
     ReviewedSite {
         path: "src/app/timeline.rs",
@@ -87,21 +72,29 @@ const REVIEWED: &[ReviewedSite] = &[
 const DEFINITION_PATH: &str = "crates/grimoire-core/src/paths.rs";
 const DEFINITION_LINE: &str = "pub fn set_data_dir(dir: PathBuf) {";
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+fn collect_rs_entries<I>(dir: &Path, entries: I, out: &mut Vec<PathBuf>) -> Result<(), String>
+where
+    I: IntoIterator<Item = std::io::Result<PathBuf>>,
+{
+    for entry in entries {
+        let path =
+            entry.map_err(|err| format!("failed to read entry in {}: {err}", dir.display()))?;
         if path.is_dir() {
             if path.file_name().is_some_and(|n| n == "target") {
                 continue;
             }
-            collect_rs_files(&path, out);
+            collect_rs_files(&path, out)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             out.push(path);
         }
     }
+    Ok(())
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("failed to read directory {}: {err}", dir.display()))?;
+    collect_rs_entries(dir, entries.map(|res| res.map(|entry| entry.path())), out)
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -280,7 +273,13 @@ fn set_data_dir_occurrences_are_all_reviewed() {
 
     let mut paths = Vec::new();
     for sub in ["src", "crates", "tests"] {
-        collect_rs_files(&root.join(sub), &mut paths);
+        let dir = root.join(sub);
+        collect_rs_files(&dir, &mut paths).unwrap_or_else(|err| {
+            panic!(
+                "failed to enumerate Rust sources under {}: {err}",
+                dir.display()
+            )
+        });
     }
     paths.sort();
 
@@ -455,4 +454,28 @@ fn dup() {
     assert_eq!(extra.len(), 1, "expected 1 extra error, got {extra:?}");
     assert!(extra[0].contains("src/example.rs:3:"));
     assert!(extra[0].contains("unexpected extra occurrence"));
+}
+
+#[test]
+fn rc36_cr214_058() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing_subdir");
+    let mut out = Vec::new();
+    let err = collect_rs_files(&missing, &mut out).unwrap_err();
+    assert!(err.contains(&missing.display().to_string()), "got: {err}");
+
+    let err = collect_rs_entries(
+        tmp.path(),
+        [Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated entry error",
+        ))],
+        &mut out,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains(&tmp.path().display().to_string()),
+        "got: {err}"
+    );
+    assert!(err.contains("simulated entry error"), "got: {err}");
 }

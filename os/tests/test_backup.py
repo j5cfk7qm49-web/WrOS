@@ -1,4 +1,6 @@
 """Real Restic encrypted repositories and verified restore, with zero network."""
+import errno
+import fcntl
 import importlib.machinery
 import hashlib
 import json
@@ -28,6 +30,12 @@ class DriveBooks(unittest.TestCase):
                              f'[wros-google]\ntype = alias\nremote = {self.remote}\n'.encode(),
                              exclusive=True)
         self.project_id = '12345678-1234-4234-8234-123456789abc'
+
+    def test_project_labels(self):
+        # `a_backup_label_is_the_one_the_helper_writes` in backup.rs has the same ones.
+        for name, label in (('My Novel', 'My Novel'), ('My\u00a0No\tvel', 'MyNovel'),
+                            ('é' * 90, 'é' * 80), ('\x07', 'Book')):
+            self.assertEqual(module.project_label(Path('/books') / name), label)
 
     def test_lists_only_visible_child_folders_and_inspects_books_and_markers(self):
         top = self.remote / 'WrOS'
@@ -475,6 +483,150 @@ class EncryptedBackup(unittest.TestCase):
         self.assertTrue(result['snapshots'][0]['restore_checked_at'])
         self.assertFalse((restored/module.MANIFEST).exists())
 
+    def test_rc36_snapshot_pages_preserve_all_manual_backups(self):
+        self.initialize()
+        rows = [{'id': f'{i:064x}', 'time': f'2026-01-01T00:00:00.{i:06}Z',
+                 'paths': ['/saved'], 'tags': [module.TAG]} for i in range(1001)]
+
+        def catalogue(args, **kwargs):
+            self.assertEqual(args[:2], ['snapshots', '--tag'])
+            return json.dumps(rows if args[2] == module.TAG else [])
+
+        with mock.patch.object(self.service, 'restic', side_effect=catalogue):
+            ids = []
+            for page in range(21):
+                reply = module.dispatch(self.service, {'operation': 'snapshot-page', 'page': page})
+                self.assertEqual(reply['snapshot_page'], page)
+                self.assertEqual(reply['more_snapshots'], page < 20)
+                self.assertEqual(reply['newest_snapshot'], rows[-1]['time'])
+                self.assertLessEqual(len(reply['snapshots']), 50)
+                ids.extend(row['id'] for row in reply['snapshots'])
+            self.assertEqual(ids, [row['id'] for row in reversed(rows)])
+            with self.assertRaisesRegex(ValueError, 'exact snapshot'):
+                self.service.restore(ids[-1][:8], str(self.base/'copy'))
+
+    def test_rc36_restore_keeps_current_scenes_and_drive_identity(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        scene = self.project / 'manuscript/01-scène.md'
+        old = scene.read_bytes()
+        missing = self.project / 'manuscript/gone.md'
+        missing.write_text('deleted')
+        same = self.project / 'manuscript/unchanged.md'
+        same.write_text('unchanged')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        scene.write_text('newer')
+        missing.unlink()
+        local = self.project / 'manuscript/local.md'
+        local.write_text('only here')
+        request = {'operation': 'restore', 'snapshot': snapshot['id'],
+                   'project': str(self.project), 'destination': str(self.project)}
+        before = link.read_bytes()
+        for _ in range(2):
+            result = module.dispatch(self.service, request)
+            self.assertIn('history', result['notice'])
+            self.assertIn('Trash', result['notice'])
+        self.assertEqual(link.read_bytes(), before)
+        self.assertEqual(scene.read_text(), 'newer')
+        self.assertEqual(local.read_text(), 'only here')
+        self.assertEqual(same.read_text(), 'unchanged')
+        self.assertFalse(missing.exists())
+        history = list((self.project / '.grimoire/history').rglob('*.md'))
+        self.assertEqual([file.read_bytes() for file in history], [old])
+        self.assertIn('from-backup', history[0].name)
+        trash = self.project / '.grimoire/trash'
+        saved = list(trash.glob('*from-backup*.md'))
+        self.assertEqual([file.read_text() for file in saved], ['deleted'])
+        self.assertIn(saved[0].name + '\tmanuscript/gone.md', (trash / '.origins').read_text())
+
+    def test_a_scene_in_trash_keeps_its_origin_when_the_restore_stops(self):
+        self.initialize()
+        missing = self.project / 'manuscript/gone.md'
+        missing.write_text('deleted')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        missing.unlink()
+        trash = self.project / '.grimoire/trash'
+        trash.mkdir(parents=True, exist_ok=True)
+        (trash / '.origins').write_text('cut short')
+        request = {'operation': 'restore', 'snapshot': snapshot['id'],
+                   'project': str(self.project), 'destination': str(self.project)}
+        real = module.place_copy
+
+        def cut(source, name, fd):
+            # Until the copy is in place, the app can't drop its record.
+            other = os.open(trash, os.O_RDONLY)
+            self.addCleanup(os.close, other)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            real(source, name, fd)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(module, 'place_copy', cut), self.assertRaises(KeyboardInterrupt):
+            module.dispatch(self.service, request)
+        missing.write_text('written again')
+        module.dispatch(self.service, request)
+        saved = list(trash.glob('*from-backup*.md'))
+        self.assertEqual([file.read_text() for file in saved], ['deleted'])
+        self.assertEqual((trash / '.origins').read_text(),
+                         'cut short\n' + saved[0].name + '\tmanuscript/gone.md\n')
+        self.assertEqual(missing.read_text(), 'written again')
+
+    def test_restore_into_a_project_on_its_own_drive(self):
+        self.initialize()
+        scene = self.project / 'manuscript/01-scène.md'
+        old = scene.read_bytes()
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        scene.write_text('newer')
+        link = os.link
+
+        def another_drive(source, *args, **kwargs):
+            if 'src_dir_fd' not in kwargs:
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return link(source, *args, **kwargs)
+
+        for _ in range(2):
+            with mock.patch.object(module.os, 'link', another_drive):
+                self.service.restore(snapshot['id'], str(self.project), project=str(self.project))
+        kept = [p for p in (self.project / '.grimoire/history').rglob('*') if p.is_file()]
+        self.assertEqual([p.read_bytes() for p in kept], [old])
+        self.assertEqual(scene.read_text(), 'newer')
+
+    def test_a_backup_of_another_project_with_the_same_name_is_refused(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        identity = '{"version":1,"project_id":"%s","drive_folder":"Book"}'
+        link.write_text(identity % '11111111-1111-1111-1111-111111111111')
+        scene = self.project / 'manuscript/01-scène.md'
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        link.write_text(identity % '22222222-2222-2222-2222-222222222222')
+        scene.write_text('newer')
+        with self.assertRaisesRegex(ValueError, 'another project with the same name'):
+            self.service.restore(snapshot['id'], str(self.project), project=str(self.project))
+        self.assertFalse((self.project / '.grimoire/history').exists())
+        self.assertEqual(list(self.project.parent.glob('.wros-restore-incomplete-*')), [])
+
+    def test_a_backup_taken_while_reconnecting_still_restores(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        link.with_name('restore-sync.json').write_text('{"older":true}')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        restored = self.base / 'restored'
+        self.service.restore(snapshot['id'], str(restored))
+        self.assertFalse((restored / '.grimoire/sync.json').exists())
+        self.assertEqual((restored / '.grimoire/restore-sync.json').read_bytes(), link.read_bytes())
+
+    def test_rc36_isolated_restore_does_not_start_drive_sync(self):
+        self.initialize()
+        link = self.project / '.grimoire/sync.json'
+        link.write_text('{"version":1,"project_id":"11111111-1111-1111-1111-111111111111","drive_folder":"Book"}')
+        snapshot = self.service.backup(str(self.project))['snapshots'][0]
+        restored = self.base / 'restored'
+        self.service.restore(snapshot['id'], str(restored))
+        self.assertFalse((restored / '.grimoire/sync.json').exists())
+        self.assertEqual((restored / '.grimoire/restore-sync.json').read_bytes(), link.read_bytes())
+
     def test_existing_restore_destination_and_repository_overlap_never_overwrite(self):
         self.initialize()
         result = self.service.backup(str(self.project))
@@ -786,6 +938,24 @@ class EncryptedBackup(unittest.TestCase):
         self.assertEqual(completed['queued_backups'], [])
         self.assertIn(snap_id, reloaded.current['verified'])
 
+        # Years of checks never outgrow the configuration, and a project's latest stays.
+        latest = next(iter(reloaded.latest().values()))['id']
+        kept = reloaded.current['verified']
+        with mock.patch.object(module, 'VERIFIED_LIMIT', 3):
+            reloaded.current['verified'] = {latest: '2020-01-01'} | {
+                f'{n:064x}': f'2026-01-0{n}' for n in range(1, 6)}
+            reloaded.save()
+            self.assertEqual(set(module.read_json(reloaded.config)['verified']),
+                             {latest} | {f'{n:064x}' for n in (3, 4, 5)})
+            # The newest check counts as that even if the clock has gone back since the others.
+            with mock.patch.object(module, 'now', return_value='2019-01-01'):
+                reloaded.mark_verified('f' * 64)
+                reloaded.mark_verified(f'{3:064x}')
+            self.assertEqual(set(module.read_json(reloaded.config)['verified']),
+                             {latest, 'f' * 64} | {f'{n:064x}' for n in (3, 5)})
+        reloaded.current['verified'] = kept
+        reloaded.save()
+
         # Clear queue removes pending items without touching verified receipts.
         reloaded.queue_backup(str(self.project))
         self.assertEqual(len(reloaded.queue), 1)
@@ -799,6 +969,27 @@ class EncryptedBackup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown backup queue'):
             module.Service(self.service.state)
         self.assertEqual(self.service.queue_path.read_bytes(), future_queue)
+
+    def test_recovered_auto_is_protected_from_unverified_successor(self):
+        self.initialize()
+        with mock.patch.object(self.service, 'restore_into', side_effect=InterruptedError()), self.assertRaises(InterruptedError):
+            self.service.backup(str(self.project), automatic=True)
+        candidate = self.service.snapshots()[0]['id']
+        with mock.patch.object(self.service, 'record_latest', side_effect=OSError()), self.assertRaises(ValueError):
+            self.service.run_queue()
+        pending = module.Service(self.service.state)
+        self.assertEqual(len(pending.queue), 1)
+        pending.run_queue()
+        reopened = module.Service(self.service.state)
+        self.assertEqual(reopened.latest()[str(self.project.resolve())]['id'], candidate)
+        self.assertEqual([s['id'] for s in reopened.snapshots()], [candidate])
+        rows = [{'id': candidate, 'time': '2026-12-01T10:00:00Z', 'paths': ['/book'], 'tags': ['auto']},
+                {'id': 'a' * 64, 'time': '2026-12-01T11:00:00Z', 'paths': ['/book'], 'tags': ['auto']}]
+        when = module.datetime(2026, 12, 9, tzinfo=module.timezone.utc)
+        self.assertIn(candidate, module.retention_forget(rows, when))
+        with mock.patch.object(reopened, 'restic', return_value=json.dumps(rows)) as restic:
+            self.assertNotIn(candidate, reopened.prune(now=when))
+            self.assertFalse(any(candidate in call.args[0] for call in restic.call_args_list))
 
     def test_real_interrupted_upload_is_reverified_without_duplicate_snapshot(self):
         self.initialize()

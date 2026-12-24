@@ -17,7 +17,7 @@ use ratatui::{
     layout::{Position, Size},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, Read},
     os::fd::{AsFd, AsRawFd, FromRawFd},
@@ -227,10 +227,6 @@ struct LiveWindow {
 }
 
 impl LiveWindow {
-    fn is_layer(&self) -> bool {
-        matches!(self.role, LiveRole::Layer(_))
-    }
-
     fn destroy(self) {
         if let Some(pool) = self.pool {
             pool.destroy();
@@ -504,11 +500,14 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
+    seat_name: Option<u32>,
+    /// Every seat there is, by name, with its version.
+    seats: BTreeMap<u32, u32>,
     output_proxies: HashMap<u32, wl_output::WlOutput>,
     output_table: OutputTable,
     layer_shell: Option<(ZwlrLayerShellV1, u32)>,
     layers: LayerBook,
-    output_scale: i32,
+    before_detach: Vec<WindowEvent>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
     repeat_info: Option<(i32, i32)>,
@@ -558,11 +557,13 @@ impl Default for ClientState {
             shm: None,
             wm_base: None,
             seat: None,
+            seat_name: None,
+            seats: BTreeMap::new(),
             output_proxies: HashMap::new(),
             output_table: OutputTable::default(),
             layer_shell: None,
             layers: LayerBook::default(),
-            output_scale: 1,
+            before_detach: Vec::new(),
             keyboard: None,
             pointer: None,
             repeat_info: None,
@@ -650,11 +651,8 @@ impl WaylandPresenter {
         };
         let qh = self.queue.handle();
         let surface = compositor.create_surface(&qh, ());
-        let scale = self.state.output_scale.max(1);
-        surface.set_buffer_scale(scale);
-        if let Some(slot) = self.state.table.window_mut(id) {
-            slot.set_scale(u32::try_from(scale).unwrap_or(1));
-        }
+        // Raster and input both use logical pixels. The default surface scale
+        // is one, including on mixed-scale outputs, just as it is for bars.
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
         let xdg_toplevel = xdg_surface.get_toplevel(&qh, id);
         xdg_toplevel.set_app_id(config.app_id);
@@ -858,6 +856,15 @@ impl WaylandPresenter {
         self.connection
             .flush()
             .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
+        self.state.before_detach.retain(|event| {
+            !matches!(
+                event,
+                WindowEvent::Key { .. }
+                    | WindowEvent::PointerMove { .. }
+                    | WindowEvent::PointerButton { .. }
+                    | WindowEvent::PointerScroll { .. }
+            )
+        });
         self.state.table.drain_input();
         Ok(())
     }
@@ -975,7 +982,13 @@ impl WaylandPresenter {
             allow_empty_read,
         )?;
         self.present_pending()?;
-        Ok(self.state.table.drain_events())
+        let mut events = self.state.table.drain_events();
+        if !self.state.before_detach.is_empty() {
+            let mut first = std::mem::take(&mut self.state.before_detach);
+            first.append(&mut events);
+            return Ok(first);
+        }
+        Ok(events)
     }
 
     fn present_pending(&mut self) -> io::Result<()> {
@@ -1130,6 +1143,18 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 if state.output_proxies.contains_key(&name) {
                     state.remove_output(name);
                 }
+                state.seats.remove(&name);
+                if state.seat_name == Some(name)
+                    && let Some(seat) = state.seat.clone()
+                {
+                    state.set_devices(&seat, wl_seat::Capability::empty(), qh);
+                    state.seat = None;
+                    state.seat_name = None;
+                    if seat.version() >= 5 {
+                        seat.release();
+                    }
+                    state.take_seat(registry, qh);
+                }
                 return;
             }
             _ => return,
@@ -1145,7 +1170,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 state.wm_base = Some(registry.bind(name, version.min(5), qh, ()));
             }
             "wl_seat" => {
-                state.seat = Some(registry.bind(name, version.min(7), qh, ()));
+                // One writer, one seat. Taking another would leave the devices of the first.
+                state.seats.insert(name, version);
+                state.take_seat(registry, qh);
             }
             "wl_output" => {
                 state.output_table.add(OutputId(name));
@@ -1178,15 +1205,6 @@ impl Dispatch<wl_output::WlOutput, u32> for ClientState {
             wl_output::Event::Scale { factor } => {
                 let scale = factor.max(1);
                 state.output_table.set_scale(output, scale);
-                state.output_scale = scale;
-                let scale_u32 = u32::try_from(scale).unwrap_or(1);
-                // Layer surfaces keep a scale-1 buffer; the compositor scales them.
-                for (id, live) in state.live.iter().filter(|(_, live)| !live.is_layer()) {
-                    live.surface.set_buffer_scale(scale);
-                    if let Some(slot) = state.table.window_mut(*id) {
-                        slot.set_scale(scale_u32);
-                    }
-                }
             }
             _ => {}
         }
@@ -1338,11 +1356,72 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
         else {
             return;
         };
-        if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
-            state.keyboard = Some(seat.get_keyboard(qh, ()));
+        if state.seat.as_ref() != Some(seat) {
+            return;
         }
-        if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+        state.set_devices(seat, caps, qh);
+    }
+}
+
+impl ClientState {
+    /// Bind a seat if there is one and none is bound. They are only announced once.
+    fn take_seat(&mut self, registry: &wl_registry::WlRegistry, qh: &QueueHandle<Self>) {
+        if self.seat.is_none()
+            && let Some((&name, &version)) = self.seats.first_key_value()
+        {
+            self.seat = Some(registry.bind(name, version.min(7), qh, ()));
+            self.seat_name = Some(name);
+        }
+    }
+
+    fn set_devices(
+        &mut self,
+        seat: &wl_seat::WlSeat,
+        caps: wl_seat::Capability,
+        qh: &QueueHandle<Self>,
+    ) {
+        let state = self;
+        let keys = caps.contains(wl_seat::Capability::Keyboard);
+        let pointer = caps.contains(wl_seat::Capability::Pointer);
+        if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
+            // Preserve unrelated input and lifecycle events in delivery order.
+            state.before_detach.extend(state.table.drain_events());
+            state.before_detach.retain(|event| match event {
+                WindowEvent::Key { .. } => keys,
+                WindowEvent::PointerMove { .. }
+                | WindowEvent::PointerButton { .. }
+                | WindowEvent::PointerScroll { .. } => pointer,
+                _ => true,
+            });
+        }
+        if keys {
+            state
+                .keyboard
+                .get_or_insert_with(|| seat.get_keyboard(qh, ()));
+        } else if let Some(old) = state.keyboard.take() {
+            state.repeat_info = None;
+            state.xkb.forget_keymap();
+            if let Some(id) = state.table.keyboard_focus() {
+                state.table.handle_keyboard_leave(id);
+            }
+            if old.version() >= 3 {
+                old.release();
+            }
+        }
+        if pointer {
+            state
+                .pointer
+                .get_or_insert_with(|| seat.get_pointer(qh, ()));
+        } else if let Some(old) = state.pointer.take() {
+            if let Some(id) = state.table.pointer_focus() {
+                state.table.handle_pointer_leave(id);
+                if let Some(slot) = state.table.window_mut(id) {
+                    slot.pointer_cell = crate::CellPos { column: 0, row: 0 };
+                }
+            }
+            if old.version() >= 3 {
+                old.release();
+            }
         }
     }
 }
@@ -1350,12 +1429,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &wl_keyboard::WlKeyboard,
+        device: &wl_keyboard::WlKeyboard,
         event: wl_keyboard::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if state.keyboard.as_ref() != Some(device) {
+            return;
+        }
         match event {
             wl_keyboard::Event::Keymap {
                 format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
@@ -1417,12 +1499,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
 impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &wl_pointer::WlPointer,
+        device: &wl_pointer::WlPointer,
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if state.pointer.as_ref() != Some(device) {
+            return;
+        }
         match event {
             wl_pointer::Event::Enter {
                 surface,
@@ -1589,6 +1674,169 @@ mod tests {
             primary_window: None,
         };
         Ok((presenter, wire))
+    }
+
+    #[test]
+    fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::io::Read;
+        let (mut p, mut wire) = layer_presenter(&[10, 11], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        p.state.wm_base = Some(registry.bind(4, 5, &qh, ()));
+        let mut windows = Vec::new();
+        for (name, factor, width) in [(10, 1, 960), (11, 2, 961)] {
+            let output = p.state.output_proxies[&name].clone();
+            <ClientState as Dispatch<wl_output::WlOutput, u32>>::event(
+                &mut p.state,
+                &output,
+                wl_output::Event::Scale { factor },
+                &name,
+                &p.connection,
+                &qh,
+            );
+            let size = PixelSize {
+                width,
+                height: width - 420,
+            };
+            let id = p.open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+            p.state.table.handle_configure(id, size);
+            p.state.live.get_mut(&id).unwrap().configured = true;
+            assert!(p.present(id)?);
+            let slot = p.window(id).unwrap();
+            let cells = slot.cell_size;
+            p.state.table.handle_pointer_enter(
+                id,
+                f64::from(width - 1),
+                f64::from(size.height - 1),
+            );
+            let pos = p.window(id).unwrap().pointer_cell;
+            assert_eq!((pos.column + 1, pos.row + 1), (cells.columns, cells.rows));
+            windows.push((id, size));
+        }
+        assert!(p.outputs().iter().any(|output| output.scale == 2));
+        p.state.remove_output(11);
+        p.connection.flush()?;
+        wire.set_nonblocking(true)?;
+        let mut bytes = Vec::new();
+        let err = wire.read_to_end(&mut bytes).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let words = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_ne_bytes)
+            .collect::<Vec<_>>();
+        for (id, size) in windows {
+            let live = &p.state.live[&id];
+            let mut scale = 1;
+            let mut attached = None;
+            let mut at = 0;
+            while at < words.len() {
+                let header = words[at + 1];
+                if words[at] == live.surface.id().protocol_id() {
+                    match header & 0xffff {
+                        8 => scale = words[at + 2],
+                        1 => attached = Some(words[at + 2]),
+                        _ => {}
+                    }
+                }
+                assert!(header >> 16 >= 8);
+                at += (header >> 16) as usize / 4;
+            }
+            let pool = live.pool.as_ref().unwrap();
+            assert!(attached.is_some());
+            assert_eq!(pool.size.width, size.width * scale);
+            assert_eq!(pool.size.height, size.height * scale);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rc36_i244_rebind_only_the_removed_device() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        p.state.seat = Some(seat.clone());
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let caps = |state: &mut ClientState, value| {
+            <ClientState as Dispatch<wl_seat::WlSeat, ()>>::event(
+                state,
+                &seat,
+                wl_seat::Event::Capabilities {
+                    capabilities: WEnum::Value(value),
+                },
+                &(),
+                &p.connection,
+                &qh,
+            );
+        };
+        let k = wl_seat::Capability::Keyboard;
+        let m = wl_seat::Capability::Pointer;
+        caps(&mut p.state, k | m);
+        let old = p.state.keyboard.clone().unwrap();
+        let pointer = p.state.pointer.clone().unwrap();
+        p.state.table.handle_keyboard_enter(id);
+        p.state.table.handle_pointer_enter(id, 30.0, 30.0);
+        p.state.repeat_info = Some((20, 300));
+        caps(&mut p.state, m);
+        assert!(p.state.keyboard.is_none() && p.state.repeat_info.is_none());
+        assert_eq!(p.state.table.keyboard_focus(), None);
+        assert_eq!(p.state.table.pointer_focus(), Some(id));
+        caps(&mut p.state, k | m);
+        let new = p.state.keyboard.clone().unwrap();
+        assert_ne!(old, new);
+        assert_eq!(p.state.pointer.as_ref(), Some(&pointer));
+        <ClientState as Dispatch<wl_keyboard::WlKeyboard, ()>>::event(
+            &mut p.state,
+            &old,
+            wl_keyboard::Event::RepeatInfo {
+                rate: 10,
+                delay: 100,
+            },
+            &(),
+            &p.connection,
+            &qh,
+        );
+        assert!(p.state.repeat_info.is_none());
+        caps(&mut p.state, k);
+        assert!(p.state.pointer.is_none());
+        assert_eq!(p.state.table.pointer_focus(), None);
+        caps(&mut p.state, k | m);
+        assert_ne!(p.state.pointer.as_ref(), Some(&pointer));
+        assert_eq!(p.state.keyboard.as_ref(), Some(&new));
+
+        // A second seat changes nothing. Once the first has gone, the second is taken.
+        p.state.seat_name = Some(5);
+        p.state.seats.insert(5, 7);
+        let registry_event = |state: &mut ClientState, event| {
+            <ClientState as Dispatch<wl_registry::WlRegistry, ()>>::event(
+                state,
+                &registry,
+                event,
+                &(),
+                &p.connection,
+                &qh,
+            );
+        };
+        let second = || wl_registry::Event::Global {
+            name: 6,
+            interface: "wl_seat".into(),
+            version: 7,
+        };
+        registry_event(&mut p.state, second());
+        assert_eq!(p.state.seat.as_ref(), Some(&seat));
+        registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 5 });
+        assert!(p.state.keyboard.is_none() && p.state.pointer.is_none());
+        assert!(p.state.seat.is_some() && p.state.seat.as_ref() != Some(&seat));
+        registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 6 });
+        assert!(p.state.seat.is_none());
+        Ok(())
     }
 
     #[test]

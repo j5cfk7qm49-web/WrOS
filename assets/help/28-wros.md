@@ -46,7 +46,7 @@ Workspaces save both documents, each cursor/selection/scroll position, the activ
 
 Press `F11` to show or hide the independent editor. The first press opens Choose secondary document: type a scene, character, note or research title and press Enter. To replace its document safely, use Ctrl-K or *View › Choose second document…*. Both panes are fully editable, each with its own undo/redo, cursor, selection and scroll. Clipboard, find/replace and spelling commands target the focused buffer; the clipboard and dictionary are shared. Tab or a click changes the focused editor; commands act on that buffer. Hiding never discards it. At 80×24 the two editors stack; wider writing areas put them side by side.
 
-Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view. To show a different desk view alongside Write, see *Side-by-side views*.
+Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view. To show a different desk view alongside Write, see *The graphical desk*.
 
 ## Sticky-note pins
 
@@ -100,6 +100,10 @@ update bundle by path** for an offline NixOS update bundle. Settings shows how
 much has downloaded and when WrOS is checking the files. WrOS retries temporary
 connection problems during a download. If the download still stops partway,
 choose **Check for WrOS updates** again to carry on where it stopped.
+WrOS clears downloads by itself. Once a new version has started properly, its
+download goes. An older one you haven't installed goes when a newer one has finished
+downloading, or before that if there isn't room for both. An update that's already
+staged for a restart isn't affected.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is
@@ -116,6 +120,8 @@ you can restart offline.
 If the staged update lists missing firmware, those devices may stop working.
 WrOS waits for you to choose whether to restart or cancel. An update that lacks
 firmware this laptop needs early in startup can't be staged.
+After sign-in, WrOS checks locally that a new version has started. If the
+system is busy, WrOS retries in the background. You can keep writing offline.
 Each installed version keeps its own firmware. **Go back to** `<version>` starts
 the previous version with the firmware it had before. If WrOS can't rebuild an
 older version's startup firmware, the boot menu can still use the copy it already
@@ -137,7 +143,7 @@ If WrOS asks you to update first, the system update brings the firmware.
 If you started an older version from the boot menu, start the default version
 before adding firmware.
 
-Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO. WrOS uses your saved layout at disk unlock, at sign-in and on the maintenance console. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
+Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO. WrOS normally uses your saved layout at disk unlock, sign-in and on the maintenance console. If WrOS warns that disk unlock may still use your previous layout or QWERTY, your choice is saved for sign-in and the maintenance console. At sign-in press Escape to leave the warning. Try saving the layout again before restarting. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
 
 Low-power mode reduces redraws and disables the visualizer; requesting an OS power profile can fail independently.
 
@@ -177,8 +183,15 @@ typing your password after the laptop wakes. In the console session, a separate
 text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
-minutes WrOS locks it too. Press a key to wake the display. If a system task
-is still running when you ask to lock, wait a moment and try again.
+minutes WrOS locks it too. Press a key to wake the display. You can lock while
+a system task is running. WrOS gives the task a moment to finish first.
+
+If the lid is set to lock and sleep, closing it on a locked laptop puts it to
+sleep too. If something else wakes it while the lid is closed, it goes back to
+sleep after a minute. At another screen with the lid closed, you can lock and
+unlock it as usual and it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+None of this goes for the plain-text console. Locked, it stays awake until you
+unlock it.
 
 ## Interactive tutorial
 
@@ -186,7 +199,9 @@ Choose **Help › Interactive tutorial…** to see all 50 lessons. Press `d` to 
 
 ## Safety and maintenance
 
-The writing application runs as the writer. Ctrl+Alt+F2 opens the authenticated maintenance console. The NixOS installer creates an encrypted installation and a writer account; root stays locked. Screen locking, guarded suspend, signed generation updates, rollback and phone linking are implemented. VM tests establish their tested behavior, not physical suspend/resume or general hardware qualification.
+The writing application runs as the writer. Ctrl+Alt+F2 opens the authenticated maintenance console. The installer applies your chosen keyboard layout before asking for passwords. If it cannot switch, it stops before erasing the disk. Choose a login name other than the reserved `wros-keys`. The NixOS installer creates an encrypted installation and a writer account; root stays locked. Screen locking, guarded suspend, signed generation updates, rollback and phone linking are implemented. VM tests establish their tested behavior, not physical suspend/resume or general hardware qualification.
+
+For rescue from a USB stick, disconnect other encrypted disks first. Going back needs the boot partition on the same disk. If rescue says the disk may remain unlocked, stay with the laptop until it is powered off.
 
 When you install from a WrOS USB stick, WrOS checks the firmware this laptop
 needs before erasing the selected disk, then copies it from the stick.
@@ -200,14 +215,20 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
 (Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. On the graphical desk, WrOS drops stray keys
+Lock saves and locks right away. If WrOS is in the middle of a system request, it
+waits up to three seconds first. On the graphical desk, WrOS drops stray keys
 typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair
 keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. After a yes to Sleep, you wake and unlock straight back
-into your writing. If sleep has to wait or can't happen, you stay in Settings,
-which says why. On a live USB, Power also offers Install WrOS to disk….
+into your writing. If a backup or a system task is running, WrOS locks after a
+few seconds and sleeps when it's done. Unlock before that and it stays awake.
+The plain-text console waits unlocked instead, and gives up after ten minutes.
+If you lock it meanwhile, WrOS only looks again once you unlock, and the ten
+minutes go on counting. It can still go to sleep after that. `Esc` cancels it.
+If sleep can't happen, you stay in Settings, which says why. If the laptop won't sleep once it's locked, it stays locked.
+On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
 
