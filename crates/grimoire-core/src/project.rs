@@ -2637,35 +2637,53 @@ impl TrashLock {
 /// Remember that `went` (at the top of the Trash) came from `from`, so
 /// Restore can put it back there.
 pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
-    if let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) {
-        let line = format!("{}\t{}\n", went.to_string_lossy(), rel.to_string_lossy());
-        let trash = trash_dir(root);
-        let lock = TrashLock::take(&trash);
-        let Origins {
-            mut text,
-            waiting,
-            whole,
-            ..
-        } = read_origins(&trash);
-        if lock.may_rewrite() && whole {
-            text.push_str(&line);
-            write_origins(&trash, &text, &waiting);
-        } else {
-            // The writer goes on. This one waits in a file of its own, which counts from now on
-            // and joins the record when something next has the lock.
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let waiting = trash.join(format!(
-                "{ORIGINS}-{:020}-{}-{}",
-                now.as_nanos(),
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = crate::atomic::write_text(&waiting, &line);
-        }
+    note_origin(root, went, from, &|file| fs::remove_file(file));
+}
+
+/// `clear` removes a line that has joined the record; tests use it to be a power cut.
+fn note_origin(
+    root: &Path,
+    went: &Path,
+    from: &Path,
+    clear: &dyn Fn(&Path) -> std::io::Result<()>,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) else {
+        return;
+    };
+    let line = format!(
+        "{}	{}
+",
+        went.to_string_lossy(),
+        rel.to_string_lossy()
+    );
+    let trash = trash_dir(root);
+    let lock = TrashLock::take(&trash);
+    // It waits in a file of its own first, behind any others, and counts from then on. The last line
+    // about a name is the one that holds. If the power goes while they join the record, those still
+    // waiting are read again after it, and this one is still the last.
+    let last = read_origins(&trash).waiting.pop().and_then(|file| {
+        let name = file.file_name()?.to_str()?.strip_prefix(".origins-")?;
+        name.split('-').next()?.parse::<u128>().ok()
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let place = now
+        .as_nanos()
+        .max(last.map_or(0, |last| last.saturating_add(1)));
+    let own = trash.join(format!(
+        "{ORIGINS}-{place:020}-{}-{:06}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = crate::atomic::write_text(&own, &line);
+    // If something else has the lock, the writer goes on. The next change that has it takes the
+    // line into the record.
+    let origins = read_origins(&trash);
+    if lock.may_rewrite() && origins.whole {
+        write_origins(&trash, &origins.text, &origins.waiting, clear);
     }
 }
 
@@ -2752,11 +2770,20 @@ fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
 }
 
 /// Replace the record with `text`, which has the lines of `waiting` in it. The caller holds the
-/// lock.
-fn write_origins(trash: &Path, text: &str, waiting: &[PathBuf]) {
+/// lock. They go oldest first, and if one can't, those after it stay too: read again on its own, it
+/// would seem to be the newest.
+fn write_origins(
+    trash: &Path,
+    text: &str,
+    waiting: &[PathBuf],
+    clear: &dyn Fn(&Path) -> std::io::Result<()>,
+) {
     if crate::atomic::write_text(&trash.join(ORIGINS), text).is_ok() {
         for file in waiting {
-            let _ = fs::remove_file(file);
+            match clear(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => break,
+                _ => {}
+            }
         }
     }
 }
@@ -2959,7 +2986,9 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         ..
     } = read_origins(&trash);
     if lock.may_rewrite() && whole && !text.is_empty() {
-        write_origins(&trash, &without_lines(&text, ours), &waiting);
+        write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
+            fs::remove_file(file)
+        });
     }
     Ok((target, note))
 }
@@ -4158,6 +4187,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_newest_line_about_a_name_in_the_trash_holds_after_a_power_cut() {
+        let root =
+            std::env::temp_dir().join(format!("grimoire-trash-power-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let trash = trash_dir(&root);
+        fs::create_dir_all(&trash).unwrap();
+        let (dust, older, newer) = (
+            trash.join("1-Dust.md"),
+            root.join("notes/Dust.md"),
+            root.join("research/Dust.md"),
+        );
+        let lines = || fs::read_dir(&trash).unwrap().count();
+        // An older line still waits, even one from before the clock was set back.
+        let waiting = trash.join(format!(".origins-{:020}-1-0", u64::MAX));
+        fs::write(
+            &waiting,
+            "1-Dust.md	notes/Dust.md
+",
+        )
+        .unwrap();
+        assert_eq!(trashed_from(&root, &dust), Some(older));
+        // The power goes once both are in the record, before either file is gone, and then again
+        // once the older one is.
+        for left in [0, 1] {
+            let cleared = std::cell::Cell::new(0);
+            note_origin(&root, &dust, &newer, &|file| {
+                if cleared.replace(cleared.get() + 1) == left {
+                    return Err(std::io::Error::other("no power"));
+                }
+                fs::remove_file(file)
+            });
+            assert!(lines() > 1);
+            assert_eq!(trashed_from(&root, &dust), Some(newer.clone()));
+        }
+        // The next change tidies up, and nothing about it is different.
+        note_trash_origin(&root, &trash.join("2-Ash.md"), &root.join("notes/Ash.md"));
+        assert_eq!(lines(), 1);
+        assert_eq!(trashed_from(&root, &dust), Some(newer));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_trash_record_waits_for_a_restore_that_is_adding_to_it() {
@@ -4206,7 +4277,9 @@ mod tests {
         fs::write(trash.join(".origins-1"), "joining.md\tnotes/joining.md\n").unwrap();
         let merged = read_origins_once(&trash, &|| {
             let origins = read_origins(&trash);
-            write_origins(&trash, &origins.text, &origins.waiting);
+            write_origins(&trash, &origins.text, &origins.waiting, &|file| {
+                fs::remove_file(file)
+            });
         });
         assert!(merged.is_none());
         assert!(
