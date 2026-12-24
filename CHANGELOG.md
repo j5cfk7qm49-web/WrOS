@@ -6,6 +6,9 @@
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
   cause.
+- **Menus keep up with the pointer** (#297). WrOS redrew the screen for every small movement in
+  turn, so the highlight trailed behind on slower laptops. It goes straight to where the pointer
+  is now.
 
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 

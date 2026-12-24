@@ -255,12 +255,25 @@ impl WaylandEvents {
                         .as_mut()
                         .is_none_or(|lock| lock.accepts(&event))
                     {
-                        self.queued.push_back(event);
+                        self.push(event);
                     }
                 }
             }
         }
         frame_done
+    }
+
+    /// Only where the pointer is now matters, so a move takes the place of a move still waiting
+    /// just before it. Everything else keeps its order: a click stays where it was made.
+    fn push(&mut self, event: WindowEvent) {
+        if let WindowEvent::PointerMove { window, .. } = &event
+            && let Some(last) = self.queued.back_mut()
+            && matches!(last, WindowEvent::PointerMove { window: waiting, .. } if waiting == window)
+        {
+            *last = event;
+        } else {
+            self.queued.push_back(event);
+        }
     }
 
     fn confirm_unlock(
@@ -659,6 +672,57 @@ impl ratatui::backend::Backend for Backend {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// One pass of the loop takes one event and redraws, so a queue of old positions leaves a
+    /// menu's highlight trailing behind the pointer (#297).
+    #[test]
+    fn waiting_pointer_moves_become_the_latest_one() {
+        use wros_wayland::{PixelSize, PointerButton, WindowConfig, surface::SurfaceTable};
+
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let mut table = SurfaceTable::new();
+        let first = table
+            .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+            .unwrap();
+        let second = table
+            .open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)
+            .unwrap();
+        table.handle_pointer_enter(first, 0.0, 0.0);
+        table.drain_events();
+        let mut events = WaylandEvents::default();
+
+        // Two reads of the socket, with a click between moves in the first.
+        for y in 1..=20 {
+            table.handle_pointer_motion(8.0, f64::from(y));
+        }
+        table.handle_pointer_button(PointerButton::Left, true);
+        for y in 21..=40 {
+            table.handle_pointer_motion(8.0, f64::from(y));
+        }
+        events.queue(first, table.drain_events());
+        for y in 41..=60 {
+            table.handle_pointer_motion(8.0, f64::from(y));
+        }
+        events.queue(first, table.drain_events());
+        // Another window's moves are its own.
+        table.handle_pointer_enter(second, 3.0, 5.0);
+        table.handle_pointer_motion(3.0, 7.0);
+        events.queue(first, table.drain_events());
+
+        let seen: Vec<_> = events
+            .queued
+            .iter()
+            .filter_map(|event| match event {
+                WindowEvent::PointerMove { window, pixel, .. } => Some((*window, pixel.1)),
+                WindowEvent::PointerButton { window, .. } => Some((*window, -1)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, [(first, 20), (first, -1), (first, 60), (second, 7)]);
+    }
 
     #[test]
     fn wayland_handoff_keeps_keys_sent_with_restored_focus() {
