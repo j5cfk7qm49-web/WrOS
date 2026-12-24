@@ -1,7 +1,7 @@
 # WrOS continuous integration
 
 WrOS's software workflow is [Nix CI](../.github/workflows/nix-ci.yml).
-It evaluates every package and check, runs the Rust workspace tests in both audio configurations, the driven app tests (terminal and an OpenGL window under headless sway), the full Python app suite and the repository gates
+It evaluates every package and check, runs the Rust workspace tests in both audio configurations, the driven app tests (in a terminal, and in the Wayland writing window under headless sway), the full Python app suite and the repository gates
 (`tools/nix-gates.sh`), and builds the WrOS packages and installed system from the
 pinned flake. Each test run is a flake check (`rust-suite`, `rust-suite-no-audio`,
 `rust-driven-suite`, `app-suite`, `python-suite`), so `nix build` runs the same thing

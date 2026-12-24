@@ -179,7 +179,7 @@ let
         (src + "/os/tests/wlr-gamma-control-unstable-v1.xml")
         (src + "/os/tests/wayland-gamma-server.c")
         (src + "/os/tests/gamma-frozen-parent.py")
-        # The driven OpenGL test's virtual keyboard client.
+        # The driven Wayland test's virtual keyboard client.
         (src + "/os/tests/protocols")
         (src + "/os/tests/wayland-keys.c")
       ];
