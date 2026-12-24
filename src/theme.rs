@@ -15,7 +15,7 @@ pub fn load() -> Theme {
 }
 
 pub fn load_from(path: &std::path::Path) -> Theme {
-    std::fs::read_to_string(path).map_or_else(|_| default_theme(), |s| from_config(&s))
+    std::fs::read_to_string(path).map_or_else(|_| default_theme(), |s| from_config_for_app(&s))
 }
 
 pub fn save(t: &Theme) -> std::io::Result<()> {
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn every_preset_is_named_and_distinct() {
         let p = presets();
-        assert_eq!(p.len(), 19);
+        assert_eq!(p.len(), 20);
         assert!(p.iter().all(|t| !t.name.is_empty()));
         for i in 0..p.len() {
             for j in i + 1..p.len() {
@@ -279,5 +279,86 @@ mod tests {
             t.set_role(i, c);
             assert_eq!(t.role(i), c, "role {} ({}) did not round-trip", i, ROLES[i]);
         }
+    }
+
+    #[test]
+    fn lost_forest_dim_meets_wcag_aa_on_dark_background() {
+        let t = presets()
+            .into_iter()
+            .find(|t| t.name == "Lost Forest")
+            .expect("Lost Forest missing");
+        assert_eq!(hex_of(t.dim), "#7c9980");
+        let dark_bg = parse_hex("#0e1511").unwrap();
+        let c = contrast(t.dim, dark_bg).expect("truecolor contrast");
+        assert!(c >= 4.5, "Lost Forest dim on #0e1511 is {c:.2}:1 (< 4.5:1)");
+        let black = parse_hex("#000000").unwrap();
+        let c_black = contrast(t.dim, black).expect("truecolor contrast");
+        assert!(
+            c_black >= 4.5,
+            "Lost Forest dim on #000000 is {c_black:.2}:1 (< 4.5:1)"
+        );
+    }
+
+    #[test]
+    fn daylight_slate_meets_wcag_aa_for_every_text_pair() {
+        let t = presets()
+            .into_iter()
+            .find(|t| t.name == "Daylight Slate")
+            .expect("Daylight Slate missing");
+        assert!(t.is_light());
+        let canvas = t.bg.expect("Daylight Slate canvas bg");
+        let surface = t.surface.expect("Daylight Slate surface bg");
+        let on_accent = t.on_accent.expect("Daylight Slate on_accent");
+        assert_eq!(hex_of(canvas), "#f2f5f3");
+        assert_eq!(hex_of(surface), "#e6ece8");
+        assert_eq!(hex_of(t.sel), "#cfe2d4");
+        assert_eq!(hex_of(on_accent), "#f2f5f3");
+
+        for (bg_name, bg) in [("canvas", canvas), ("surface", surface), ("sel", t.sel)] {
+            for (fg_name, fg) in [
+                ("text", t.text),
+                ("accent", t.accent),
+                ("dim", t.dim),
+                ("warn", t.warn),
+                ("sun", t.sun),
+                ("moon", t.moon),
+                ("foliage", t.foliage),
+                ("bark", t.bark),
+                ("bloom", t.bloom),
+                ("turf", t.turf),
+            ] {
+                let c = contrast(fg, bg).expect("truecolor contrast");
+                assert!(
+                    c >= 4.5,
+                    "Daylight Slate {fg_name} ({}) on {bg_name} ({}) is {c:.2}:1 (< 4.5:1)",
+                    hex_of(fg),
+                    hex_of(bg),
+                );
+            }
+        }
+        let badge = contrast(on_accent, t.accent).expect("truecolor contrast");
+        assert!(
+            badge >= 4.5,
+            "Daylight Slate on_accent on accent is {badge:.2}:1 (< 4.5:1)"
+        );
+    }
+
+    #[test]
+    fn daylight_slate_round_trips_for_app_but_stays_dark_for_boot_and_lock() {
+        let path = scratch("daylight-slate");
+        let day = presets()
+            .into_iter()
+            .find(|t| t.name == "Daylight Slate")
+            .expect("Daylight Slate missing");
+        save_to(&path, &day).unwrap();
+        let app_loaded = load_from(&path);
+        assert_eq!(app_loaded, day);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let system_loaded = from_config(&raw);
+        assert!(
+            !system_loaded.is_light(),
+            "boot, sign-in and lock must stay dark when Daylight Slate is saved"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

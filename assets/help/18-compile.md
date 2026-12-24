@@ -32,9 +32,14 @@ keep when both this desk and Google Drive changed the same source.
 Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
-address or type it and press Enter. Use `↑` and `↓` to select a row, or press
-`→` on a catalogue book to see its editions. Press Enter to pick the source.
-You can also search from the top of **Add a source** to fill in the form.
+address or type it and press Enter. If the address has a user name or
+password before the @ (`https://name:secret@…`), take that part out first.
+WrOS won't send it, and says so. That check only covers the part before the
+@. A user name or password later in the address, such as
+`?username=…&password=…`, is sent as typed, so take those out too. Use `↑`
+and `↓` to select a row, or press `→` on a catalogue book to see its
+editions. Press Enter to pick the source. You can also search from the top
+of **Add a source** to fill in the form.
 
 The page step shows the source's Works Cited entry under its key. Press `e`
 to edit the source details. Saving takes you back to the page step, where you
@@ -66,8 +71,9 @@ such as `[@baron, p. 194]`.
 - `↑` `↓` move between rows. `Space` or `Enter` ticks a format or a part.
 - **Formats**: Word manuscript, PDF, Paperback, EPUB and Markdown.
 - **Include**: which parts go in.
-- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. The title page still gives the whole project's word count.
+- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. While the suggested number is untouched, the first character you type replaces it. Once you've changed it, even with `Backspace`, what you type goes on the end. The title page still gives the whole project's word count.
 - **Look…** and **Author details…** (below).
+- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway. To find them, press `Esc` to close the box, then `Ctrl-T` on the writing desk.
 - `p` reviews the loaded source selected by these formats, parts and sample.
   It checks footnotes, public TK/TODO/FIXME markers, links, local assets, covers,
   unclosed %% notes, continuity and revision notes. It does not write export
@@ -85,7 +91,7 @@ The manuscript's format, also in *Settings › Writing › Manuscript › Manusc
 
 ## Author details…
 
-Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so.
+Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so. If saving would alter unrelated settings or hits an ambiguous header-like line inside a multiline string, WrOS refuses and leaves the file unchanged.
 
 ## PDF
 

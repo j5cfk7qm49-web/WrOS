@@ -7,8 +7,48 @@ use crate::model::{Builtin, FieldId, NodeId, OpId};
 
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 pub mod epub;
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub mod filing;
+
+/// Take a library's staging lock, or say that a file is `busy` being added. A helper program that
+/// starts elsewhere in WrOS holds a copy of every open lock until it becomes that program, so a
+/// lock just let go can look taken for a moment.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+fn take_staging_lock(lock: &std::fs::File, busy: &str) -> std::io::Result<()> {
+    use std::fs::TryLockError;
+    let mut tries = 0;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if tries < 10 => tries += 1,
+            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other(busy.to_owned())),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(all(test, feature = "runtime", target_os = "linux"))]
+#[test]
+fn a_staging_lock_waits_out_a_moment_but_not_a_real_import() {
+    use std::time::{Duration, Instant};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let held = file.reopen().unwrap();
+    held.lock().unwrap();
+    let start = Instant::now();
+    let refused = take_staging_lock(file.as_file(), "busy").unwrap_err();
+    assert_eq!(refused.to_string(), "busy");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        drop(held);
+    });
+    take_staging_lock(file.as_file(), "busy").unwrap();
+    release.join().unwrap();
+}
 
 pub const EPUB_FILING_FIELD: &str = "x-wros-epub-filing-v1";
+pub const MEDIA_FILING_FIELD: &str = "x-wros-media-filing-v1";
 
 pub const SOURCE_TAGS: [Builtin; 6] = [
     Builtin::Book,
@@ -144,6 +184,7 @@ impl Edition {
     pub fn source_bibliography(&self) -> Bibliography {
         let mut record = self.bibliography.clone();
         record.remove(EPUB_FILING_FIELD);
+        record.remove(MEDIA_FILING_FIELD);
         if let Some(authors) = record.get_mut("author").and_then(Value::as_array_mut) {
             for author in authors.iter_mut().filter_map(Value::as_object_mut) {
                 author.remove("x-wros-sort-name");
@@ -328,13 +369,25 @@ pub fn import_media(
 #[cfg(feature = "runtime")]
 fn hash_media(
     source: &mut impl std::io::Read,
+    destination: impl std::io::Write,
+) -> std::io::Result<(String, u64)> {
+    hash_media_until(source, destination, || false)
+}
+
+#[cfg(feature = "runtime")]
+fn hash_media_until(
+    source: &mut impl std::io::Read,
     mut destination: impl std::io::Write,
+    cancelled: impl Fn() -> bool,
 ) -> std::io::Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     let mut size = 0;
     loop {
+        if cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -344,6 +397,117 @@ fn hash_media(
         size += count as u64;
     }
     Ok((format!("{:x}", hasher.finalize()), size))
+}
+
+/// Open the hash-stored copy and verify the same descriptor the reader will use.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn open_hashed_media(
+    library: &std::path::Path,
+    media: &Media,
+    max_bytes: u64,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<std::fs::File> {
+    open_media_for_read(library, media, None, max_bytes, cancelled)
+}
+
+/// Verify the exact descriptor handed to the reader. A fallback opened by
+/// preflight may have changed in place before the worker starts.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn open_media_for_read(
+    library: &std::path::Path,
+    media: &Media,
+    fallback: Option<std::fs::File>,
+    max_bytes: u64,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<std::fs::File> {
+    use std::ffi::OsStr;
+    use std::io::{self, Read, Seek};
+    use std::os::unix::fs::MetadataExt;
+
+    if !media.is_valid() || media.size > max_bytes {
+        return Err("The attachment exceeds the reader limit or has an invalid fingerprint".into());
+    }
+    // Keep a stable input across helper retries even if another writer
+    // changes the surviving file in place after verification.
+    let mut snapshot = fallback
+        .as_ref()
+        .map(|_| tempfile::tempfile())
+        .transpose()?;
+    let mut file = if let Some(mut file) = fallback {
+        if !file.metadata()?.is_file() {
+            return Err("Choose a regular file".into());
+        }
+        file.rewind()?;
+        file
+    } else {
+        let root = epub::Directory::open(library)?;
+        let files = root.child(OsStr::new("files"), false)?;
+        files.open_file(OsStr::new(&media.sha256))?
+    };
+    let before = file.metadata()?;
+    let differs = "The stored attachment differs from its fingerprint";
+    if before.len() != media.size {
+        return Err(differs.into());
+    }
+    let mut sink = io::sink();
+    let destination: &mut dyn io::Write = match &mut snapshot {
+        Some(copy) => copy,
+        None => &mut sink,
+    };
+    let (digest, size) = hash_media_until(
+        &mut (&mut file).take(media.size.saturating_add(1)),
+        destination,
+        cancelled,
+    )?;
+    let after = file.metadata()?;
+    if digest != media.sha256
+        || size != media.size
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(differs.into());
+    }
+    if let Some(copy) = snapshot {
+        use std::os::fd::AsRawFd;
+        return Ok(std::fs::File::open(format!(
+            "/proc/self/fd/{}",
+            copy.as_raw_fd()
+        ))?);
+    }
+    file.rewind()?;
+    Ok(file)
+}
+
+/// Whether a separate readable copy (`Books/...` or `Audio/...` relative to the
+/// Library) holds exactly the attachment's bytes. Never follows a link, reads at
+/// most one byte past the expected size, and stops when `cancelled` says so, so
+/// it belongs in background work rather than on the desk thread.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn readable_copy_matches(
+    library: &std::path::Path,
+    path: &str,
+    media: &Media,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<bool> {
+    use std::ffi::OsStr;
+    use std::io::Read;
+
+    let (folders, name) = path.rsplit_once('/').ok_or("Invalid readable copy path")?;
+    if !matches!(folders.split('/').next(), Some("Books" | "Audio")) {
+        return Err("Invalid readable copy path".into());
+    }
+    let root = epub::Directory::open(library)?;
+    let folder = root.walk(std::path::Path::new(folders))?;
+    let mut file = folder.open_file(OsStr::new(name))?;
+    if file.metadata()?.len() != media.size {
+        return Ok(false);
+    }
+    let (digest, size) = hash_media_until(
+        &mut (&mut file).take(media.size.saturating_add(1)),
+        std::io::sink(),
+        cancelled,
+    )?;
+    Ok(digest == media.sha256 && size == media.size)
 }
 
 #[cfg(feature = "runtime")]

@@ -224,6 +224,45 @@ class RealListener(unittest.TestCase):
         finally:
             server.close()
 
+    def test_half_a_request_is_never_taken(self):
+        import socket
+        server = link.Listener('127.0.0.1')
+        self.addCleanup(server.close)
+        state = link.challenge('v' * 64)
+        client = socket.create_connection(server.address, timeout=5)
+        self.addCleanup(client.close)
+        client.sendall(f'GET /linked?code=4%2F0AVG-code&state={state} HTTP/1.1\r\nHost: x\r\n'.encode())
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(server.wait(2, state), (None, None))
+
+    def test_a_slow_stranger_cannot_hold_up_linking(self):
+        import socket
+        import threading
+        import time
+        from unittest import mock
+        server, stop = link.Listener('127.0.0.1'), threading.Event()
+        self.addCleanup(server.close)
+        client = socket.create_connection(server.address, timeout=5)
+        self.addCleanup(client.close)
+
+        def drip():
+            try:
+                while not stop.wait(0.05):
+                    client.sendall(b'G')
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=drip)
+        thread.start()
+        try:
+            started = time.monotonic()
+            with mock.patch.object(link, 'REQUEST_SECONDS', 0.5):
+                self.assertEqual(server.wait(2, 'state'), (None, None))
+            self.assertLess(time.monotonic() - started, 3)
+        finally:
+            stop.set()
+            thread.join()
+
 
 import urllib.parse  # noqa: E402  (used by the Google fake)
 

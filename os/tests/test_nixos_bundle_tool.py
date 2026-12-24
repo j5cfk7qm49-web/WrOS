@@ -297,6 +297,50 @@ class Firmware(unittest.TestCase):
             self.staging, TOP, '0.1.0~rc33', {TOP, OLD, NEW, GONE, self.SEED},
             self.PACKAGES, baseline=baseline, baseline_toplevel=baseline_toplevel)
 
+    def test_publish_requires_complete_firmware(self):
+        spec = importlib.util.spec_from_file_location('publish', ROOT / 'tools/publish-nixos-updates.py')
+        publish = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(publish)
+        keys = ROOT / 'nixos/tests/keys'
+        pin = keys / 'update-signers'
+        fingerprint = pin.read_text().strip()
+        home = self.root / 'gnupg'
+        home.mkdir(mode=0o700)
+        subprocess.run(['gpg', '--batch', '--homedir', str(home), '--import',
+                        str(keys / 'test-signer.sec.asc')], check=True, capture_output=True)
+        (self.staging / 'closure-manifest.json').write_text(json.dumps(self.collect()))
+        for prefix in ('firmware/', ''):
+            output = self.root / ('modern' if prefix else 'legacy')
+            args = tool.parse_args([str(self.staging), '--out', str(output), '--gnupg-home', str(home),
+                                    '--key-id', fingerprint, '--expect-fingerprint', fingerprint,
+                                    '--date', datetime.now(timezone.utc).isoformat()])
+            # Also sign the earlier in-cache layout, with the same optional package.
+            separate = tool.separate_firmware_cache if prefix else lambda *_: None
+            with mock.patch.dict(tool.ENV, PATH=os.environ['PATH']), mock.patch.object(
+                    tool, 'separate_firmware_cache', separate):
+                tool.build(args)
+            files = sorted(prefix + name for name in self.driver_files)
+            for index, omitted in enumerate([[], [files[0]], [files[1]], files]):
+                site = self.root / f'site-{output.name}-{index}'
+                tar = self.root / 'bundle.tar'
+                with tarfile.open(tar, 'w') as archive:
+                    for path in output.rglob('*'):
+                        rel = path.relative_to(output).as_posix()
+                        if path.is_file() and rel not in omitted:
+                            archive.add(path, arcname=rel)
+
+                def check():
+                    return publish.check_bundle(tar, site, '0.1.0~rc33',
+                                                keyring=keys / 'wros-archive-keyring.gpg', pin=pin)
+
+                with self.subTest(prefix=prefix, omitted=omitted):
+                    if omitted:
+                        with self.assertRaises(ValueError) as caught:
+                            check()
+                        self.assertTrue(any(name in str(caught.exception) for name in omitted))
+                    else:
+                        self.assertEqual(check()['version'], '0.1.0~rc33')
+
     def test_the_bundle_lists_every_firmware_package_with_its_files(self):
         manifest = self.collect()
         by_path = {entry['path']: entry for entry in manifest['cache_files']}

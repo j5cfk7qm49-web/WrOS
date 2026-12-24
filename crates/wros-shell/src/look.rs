@@ -23,9 +23,12 @@ pub fn highlight(t: Theme) -> Style {
 
 /// A pane or box: the theme's border, accent when it has focus, and a bold title.
 pub fn pane_block(title: &str, focused: bool, t: Theme) -> Block<'_> {
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(if focused { t.accent } else { t.border }));
+    if let Some(surface) = t.surface {
+        block = block.style(Style::default().bg(surface));
+    }
     if title.is_empty() {
         return block;
     }
@@ -123,6 +126,8 @@ mod tests {
             border: Color::Blue,
             sel: Color::DarkGray,
             warn: Color::Red,
+            surface: None,
+            on_accent: None,
         }
     }
 

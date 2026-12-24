@@ -25,6 +25,8 @@ mod motion;
 mod music;
 mod music_view;
 mod palette;
+#[cfg(target_os = "linux")]
+mod pdf_reader;
 mod scene;
 mod scenery;
 mod session;
@@ -40,7 +42,10 @@ mod voice;
 mod wifi;
 #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
 mod window;
+#[cfg(target_os = "linux")]
+mod worker_pipe;
 mod wros_cli;
+mod wros_cli_bundle;
 
 #[cfg(test)]
 mod shots;
@@ -118,7 +123,18 @@ fn main() -> Result<()> {
     }
     #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
     if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
-        return compositor_warmth::reset_gamma();
+        // Said in the journal either way, so a sign-in screen that still shows a colour table
+        // left in the hardware can be told apart from one where this never ran.
+        return match compositor_warmth::reset_gamma() {
+            Ok(outputs) => {
+                eprintln!("wros-reset-gamma: standard colours sent to {outputs} output(s)");
+                Ok(())
+            }
+            Err(error) => {
+                eprintln!("wros-reset-gamma: not done: {error:#}");
+                Err(error)
+            }
+        };
     }
 
     if let Some(want @ ("compile" | "index")) = first.as_deref() {
@@ -320,7 +336,9 @@ fn main() -> Result<()> {
         // No folder named: in the books folder, never over a book there.
         let dir =
             dir.unwrap_or_else(|| grimoire_core::shelf::unique(&books::documents(), "New Project"));
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        grimoire_core::projects_shelf::check_project_destination(&dir)?;
+        // The scaffold makes the folder itself, after its own check. An empty folder made here
+        // first can look like another project's manuscript.
         shape.scaffold(&dir, None)?;
         println!("Started a manuscript in {}", pretty(&dir));
         println!("Open it with:  grimoire {}", pretty(&dir));
@@ -887,15 +905,30 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             if let Some(driver) = driver.as_mut() {
                 driver.publish_lock_handoff();
             }
-            if let Err(error) = console_lock::handoff(
-                terminal,
-                &mut events,
-                suspend,
-                animate.then_some(&app.theme),
-            ) {
+            let theme = animate.then(|| app.theme.clone());
+            app.about_to_lock(suspend, console_lock::slept_so_far());
+            let mut locked = || {
+                let Some(watch) = &power_watch else {
+                    return;
+                };
+                let lid = watch.lid_closed.load(std::sync::atomic::Ordering::Relaxed);
+                let battery = watch.battery.lock().map(|r| *r).unwrap_or_default();
+                let slept = console_lock::slept_so_far();
+                let now = Instant::now();
+                if app.sleep_while_locked(lid, battery, now, slept, &mut handled_sleep) {
+                    console_lock::sleep_behind_lock();
+                }
+            };
+            if let Err(error) =
+                console_lock::handoff(terminal, &mut events, suspend, theme.as_ref(), &mut locked)
+            {
                 save_or_rescue(app);
                 return Err(error);
             }
+            // Unlocked with the lid closed: it stands at another screen, and stays awake.
+            handled_sleep |= power_watch
+                .as_ref()
+                .is_some_and(|w| w.lid_closed.load(std::sync::atomic::Ordering::Relaxed));
             #[cfg(feature = "test-driver")]
             {
                 driver = driver.and_then(test_driver::Driver::reopen_after_lock);
@@ -934,6 +967,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.tick_lexicon();
         app.tick_prose_dashboard();
         app.tick_pdf();
+        app.tick_wros_bundle_export();
         app.tick_import();
         app.tick_deck();
         app.tick_project_names();
@@ -1023,9 +1057,13 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
         }
 
+        #[cfg(target_os = "linux")]
+        let checking_screens = desk.checking_screens();
+        #[cfg(not(target_os = "linux"))]
+        let checking_screens = false;
         let tick = if let Some(wait) = splash_wait {
             wait
-        } else if app::read::epub_picture_pending(app) || app.pair.pending {
+        } else if app::read::epub_picture_pending(app) || app.pair.pending || checking_screens {
             FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
@@ -1097,6 +1135,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
     }
 
     if let Event::Paste(text) = &ev {
+        app.note_input();
         if app.overlay == Overlay::Deck(app::wros::Page::Settings)
             && app.deck.shell.nav.current() == app::shell::Route::BackupForm
         {
@@ -1244,13 +1283,45 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
 /// then the focused pane. True when it means leave (everything is saved by
 /// then, or the second Ctrl-Q said to go anyway).
 fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
+    app.note_input();
     let leave = route_key(app, k, confirm_quit);
     app.capture_productivity();
     leave
 }
+fn desk_layout_shortcut(app: &App, key: KeyEvent) -> Option<app::pair::Command> {
+    if app.pair.mode == app::pair::Mode::Solo
+        || app.pair_modal()
+        || !app
+            .pair
+            .saved
+            .as_ref()
+            .is_some_and(app::pair::Layout::is_multi)
+    {
+        return None;
+    }
+    let command = app::pair::Command::from_key(key)?;
+    app.deck
+        .shortcuts
+        .find(command.text().1)
+        .is_none()
+        .then_some(command)
+}
+
 fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     use app::wros::Page;
     use grimoire_core::tutorial::Event as LessonEvent;
+    #[cfg(target_os = "linux")]
+    if app.pair.mode != app::pair::Mode::Solo
+        && app.pair_modal()
+        && ui::narrow_desk_tile(app.screen.0, app.screen.1)
+        && k.modifiers == KeyModifiers::CONTROL
+        && k.code == KeyCode::Char('d')
+    {
+        if app.pair.mode == app::pair::Mode::Pair {
+            app.toggle_focus_mode();
+        }
+        return false;
+    }
     // A tap of Super on its own (the native session reports it): Find anything,
     // under the lit menu bar. A second tap closes it.
     // Only where Ctrl-K would open it, so a brushed Super never throws away a
@@ -1350,13 +1421,6 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             app.toggle_focus_mode();
             return false;
         }
-        if app.pair.saved.is_some()
-            && !app.pair_modal()
-            && let Some(command) = app::pair::Command::from_key(k)
-        {
-            app.pair_command(command);
-            return false;
-        }
         let chord = match k.code {
             KeyCode::F(n @ 10..=12) if k.modifiers.is_empty() => Some(format!("F{n}")),
             KeyCode::Char(c)
@@ -1370,6 +1434,10 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         };
         if let Some(action) = chord.and_then(|c| app.deck.shortcuts.find(&c)) {
             app.deck_shortcut(action);
+            return false;
+        }
+        if let Some(command) = desk_layout_shortcut(app, k) {
+            app.pair_command(command);
             return false;
         }
     }

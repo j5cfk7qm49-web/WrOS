@@ -2,6 +2,146 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
+
+- Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. If the backup was made before Drive sync was on, WrOS takes the project's name on Drive, or that name with a number, like Project (2): the first that no WrOS project has used. If there's already an ordinary folder there, WrOS uses it, compares what's in it and keeps scenes that differ side by side. The copy isn't compared with the project's old folder. If you go back to rc35, it leaves a reconnected copy alone and says its sync link isn't valid. Drive sync for that copy works again on rc36. Don't switch sync off and on again for that copy in rc35. That makes a new link rc35 accepts, without the protection for newer Drive scenes.
+
+- After Sleep, WrOS waits for your password before it says the session is unlocked or shows your writing again behind the lock screen.
+
+- Scene history opens with a long scene's newest saved copies and reads older ones as you reach them, so opening it no longer loads years of copies at once. Nothing is removed.
+
+- Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
+- If another window closed badly and left recovered words for a scene, saving that scene no longer removes them. WrOS offers them the next time you open the project.
+
+- If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you. If it can't be moved there yet, it stays where it is and WrOS tries again the next time.
+
+- Lock now locks even if WrOS is busy with a system request, like downloading an update. Before, it said it was waiting and never locked. Closing the lid does the same if you've set it to lock.
+
+- On the graphical desk, if you choose Sleep or close the lid while a backup or a system request is running, WrOS locks after about three seconds and sleeps when it's done. Before, the laptop stayed unlocked until then. The plain-text console still waits unlocked.
+
+- Closing the lid of a laptop you've locked now puts it to sleep, if that's what the lid is set to. So does closing it again after it wakes, and a nearly empty battery. Before, it stayed awake until you unlocked it.
+
+- If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
+
+- If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
+
+- Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 chapters or scenes, so a file built to be enormous can't use up the laptop's memory.
+
+- Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone gives each connection over Wi-Fi five seconds, so a slow or stuck one can't hold it up for long. Linking through Drive works either way.
+
+- Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size before reading them, and notes and history that look too big for the memory that's free. Attachments are read a piece at a time, so a large one is fine.
+
+- A book with an editor and no author now shows its title when you tick **Author named in my sentence**. Before, the citation lost it.
+
+- Pasting page numbers from two lines into a page box no longer joins them into one number. WrOS asks for one page or range. The quote box also shows a long page label in full before you press Enter.
+
+- If a study card can't be saved, pressing Enter again works once the problem is gone.
+
+- Markdown export leaves your last good export alone if its new folder is moved while it finishes, and keeps a file of yours that an interrupted export left in its folder.
+
+- If something else is using the updater when a new version proves itself, WrOS now tries for up to half a minute to remove old versions. Before, it didn't wait, and they stayed until the next update.
+
+- Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
+
+- WrOS deletes an update's download once the new version has started properly, and clears older ones once the next has finished downloading. If there isn't room for both, the older one goes first. Going back doesn't use them.
+
+- Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps the number of saved files down over the years. An encrypted backup still holds up to 5 GiB, notes and media together.
+
+- WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
+
+- Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.
+
+- Commonplace checks that a bundle's Outline can be read before restoring it. If the restored copy is already in place when a final check fails, WrOS tells you which folder to inspect.
+
+- Sticky-note pins (`pins.json`) now allow up to 64 MiB and drop the 256 card count cap. WrOS rc35 cannot open `pins.json` once it grows past rc35's 1 MiB or 256-card limits.
+
+- WrOS warns you when it saves a keyboard layout for sign-in but cannot verify that disk unlock will use it.
+
+- Backup retries protect the last verified copy, and large verified Commonplace backups restore at the record limit. Library Drop checks Drive copies before filing them, restarts changed listings and reports when to reconnect.
+
+- Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.
+
+- Captured quotes stay out of Study after Outline edits. Saving an EPUB capture again restores a missing Library link. WrOS asks you to choose again if a card's position or saved version has changed.
+
+- Story Spark (`spark/state.json`) now allows up to 64 MiB, drops the 256 export receipt count cap, and checks both the Save and Scene targets before starting a scene export. WrOS rc35 cannot open `spark/state.json` once it grows past rc35's 1 MiB or 256-receipt limits.
+
+- USB rescue refuses ambiguous disks, checks the boot partition before going back, and warns if it cannot lock the disk again.
+
+- Productivity settings (`productivity.json`) now allow up to 64 MiB and no longer cap sprint history at 128 or prior calendars at 120. WrOS rc35 cannot open `productivity.json` once it grows past rc35's 1 MiB, 128-sprint, or 120-calendar limits.
+
+- WrOS stops opening or exporting Commonplace when it cannot verify the saves needed to recover a checkpoint. This keeps missing notes from passing unnoticed into a new backup.
+
+- Commonplace Markdown exports show the source of PDF and EPUB quotes without repeating the quote or printing the internal record. WrOS checks the destination again before writing.
+
+- Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
+
+- Installation uses the selected keyboard layout for password entry and asks again if you choose the reserved login name `wros-keys`.
+
+- Commonplace bundle exports leave a newly occupied destination alone and say when a published copy still needs checking.
+
+- Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold). Only one copy of WrOS folds at a time, a fold that can't finish keeps every file and says the ledger is incomplete, and `grimoire wros check-config PROJECT` only reads the ledger. Close rc35 before you open the same project in rc36: running both at once isn't supported, because an rc35 save that lands during a fold can be counted twice or left out of the totals.
+
+- After sign-in, WrOS retries a busy startup check so a working update can be confirmed offline.
+
+- A word sprint keeps the words you wrote while history was catching up, even if WrOS closes before it can count them. It counts the edits saved by the sprint window the next time history is complete. Edits saved by another window do not add to that recovered count. If settings cannot be saved, rc36 can leave an empty marker in `.grimoire/writingdeck/` named `interrupted-sprint-v1-…` to flag the affected interval. If only part of the edit ledger saves, retry in the same window. Closing before the retry succeeds can leave the sprint incomplete even if the saved words reached the target. Before going back to rc35, close other windows and reopen the project in rc36 with complete history. In Sprints, pause a running timer with `p` or stop it with `x`. If the save fails, stay on rc36. Restore write access if needed and press `r` to reload. Reloading does not repeat a refused command. Check the current timer. If it is still running, press `p` to pause or `x` to stop again. Pressing `p` on a paused timer resumes it. Confirm the timer is paused or finished and the save succeeded before closing rc36 normally. Just before going back to rc35, check the project's saved `.grimoire/writingdeck/productivity.json`. Stay on rc36 if you can't check it or if it still contains `held_unsettled` or `held_gain`. rc35 can't open `productivity.json` while a sprint checkpoint is pending.
+
+- Going back to rc35 after this release saved bigger files: rc35 can't read productivity settings over 1 MiB, more than 256 pins, or more than 256 Scratchpad notes. Those files stay as they are, and rc36 opens them again.
+
+- Read PDFs offline, zoom in on the original page or fit the words beside
+  your draft. Find a passage, bookmark it, save a highlight or note to Brain,
+  or quote and cite it in Write. Review PDFs, audio and EPUBs from Library
+  Drop on this laptop or Drive. Check details before filing a local copy.
+  Going back to rc35 keeps attachment bytes and ordinary note text. It
+  cannot open PDF pages or interpret the source record at the end of a
+  PDF note. Leave that record in place to reopen the source in rc36.
+
+- Give an Outline note more than one place. Place an existing note somewhere
+  else, see every place it sits with `I`, take it out of one place with
+  `Delete`, or delete it everywhere with `Shift-Delete`. Notes with no place
+  wait in **Unfiled**, and `Ctrl-Z` puts the last change back. Tab, Shift-Tab
+  and Shift-Up or Shift-Down still indent and reorder. Going back to rc35
+  keeps your notes and their words in the same order. A note you placed a
+  second time shows only in its first place there.
+
+- Connect Outline notes and give them structure. `C` lists a note's links and
+  relationships both ways, and **Add relationship…** records how two notes
+  relate, like *supports*, with a reason. **Add type…** and **Types and
+  fields** give a note types and fields; **Incomplete items** finds notes
+  still missing an essential value, and **Conflicts** picks between values two
+  devices changed at once. Limiting a field to permitted values shows every
+  note it touches first and keeps values that don't fit. **Edit query…** runs
+  a query that joins fields and relationships, and `Esc` stops it with its
+  words kept. Going back to rc35 keeps your notes, their words and their old
+  links. It doesn't show relationships, types or fields made here, and it
+  leaves them in place for rc36.
+
+- Save an EPUB highlight or a note about your place to Brain from Ctrl-K.
+  In Outline, Shift-O opens the saved passage again at any pane size. If
+  the words fit more than one place or the EPUB is a different file, WrOS
+  shows the saved quote and lets you choose a new target. It never moves
+  the note on its own. Older releases show these notes as ordinary text
+  with a source record at the end. Leave that record in place.
+
+- See your EPUB highlights and notes in the book. Saved words are
+  underlined with a bar in the margin, on the text console too. Press `m`
+  for **Brain marks**, and `o` to open a mark's note in Outline. Deleting
+  the note hides its mark, and restoring it brings the mark back. A mark
+  whose words no longer fit exactly one place is left unmarked, and the
+  list shows its saved quote. In Outline, Shift-E edits an EPUB note's
+  labels without moving it, and Shift-R opens the passage to choose a new
+  target, kept only when you press Enter. A selection that can't be saved
+  is refused. Nothing changes in the saved record, so rc35 reads it as
+  before.
+
+- A quote saved from a PDF never makes study cards, even when it looks like
+  card syntax, as for EPUB.
+
+- Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
+
+- The Foot writing session is dropped; writers whose saved session was `foot`
+  start on the graphical desk at the next sign-in, while the text console
+  stays available as a fallback.
+
 - Open and read long EPUB sections on the HP Stream. End goes to the last
   screen of the current section even if the pane resizes during the jump.
   Scroll and selection keys apply in order as text loads, and closing during a
@@ -16,6 +156,11 @@
   name. Repair uses the saved filename when it is free. Adding the same EPUB
   to its own edition opens it. Blank reflowable files are refused, and blank
   fixed-layout pages still open.
+  If an EPUB, PDF or audio rename is cut short, or opening an EPUB is
+  interrupted while WrOS restores its readable name, make
+  sure the Library opens successfully in rc36 before going back. An unfinished
+  move can prevent older versions from opening the Library. rc36 finishes or
+  undoes the move when it opens.
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
   laptop. The text console shows captions and image descriptions. Older EPUB 2
@@ -42,14 +187,64 @@
   label from a citation's private note. Rc35 still reads the ordinary
   citation and Works Cited. Export checks the public text for citations after
   removing private notes in one pass.
-- Pair Write, read, Outline or Study on the graphical desk. Swap the views,
-  change orientation, or drag the divider. Each project remembers its pair,
-  and Ctrl-D expands the active view and brings the pair back.
-- Keep the keyboard in the current view when opening a pair, and restore the
-  project's last focused view when returning to its pair.
-- Keep the current pair if another view can't open. Closing a catalogue
-  search gives the other view its controls back. Typewriter scrolling works
-  when Write fills the screen from a pair.
+- Arrange up to four views (Write, read, Outline and Study) on the graphical
+  desk, side by side or stacked up to one nesting level deep. Move focus with
+  Ctrl-Alt-Arrows or Ctrl-Alt-Tab. Move dividers with Ctrl-Alt-Shift-Arrows
+  or drag the divider when exactly two views are open. Swap in layout order
+  with Ctrl-Alt-S, equalise with Ctrl-Alt-E, and expand
+  or restore the layout with Ctrl-D. Your own shortcuts take precedence
+  over Ctrl-Alt-E and Ctrl-Alt-S. Both commands stay in the View menu. Moving a divider
+  keeps the other dividers in place and stops when the tiles run out of room.
+  Clicking a divider grip leaves it in place, including on an older split.
+  A narrow view pauses editing and offers Ctrl-D for room. Esc closes a box
+  that needs more room.
+- Each project remembers its graphical desk layout per screen setup under
+  `desk-layouts/`. It loads the layout for the connected screens and
+  migrates earlier two-view pairs when the new record is missing, after
+  their first successful restore.
+  Closing down to one view remembers the view that stayed open. If the close
+  fails, WrOS tries to restore the previous arrangement. When the
+  layout file fills up, WrOS makes room by dropping layouts it saved least
+  recently.
+  Going back to rc35 ignores the new layout file cleanly.
+- Group the graphical desk's View menu rows into two submenus — **Open a view**
+  and **Arrange views** — so View stays within its twelve-row cap with up to
+  four views open, while directional focus and divider moves stay on their keys
+  and in Find anything (`Ctrl-K`).
+- Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. View offers
+  split directions that fit. A view switch, click or key that moves focus
+  cancels a split that is still checking the screens. Close requests
+  for several opening views are handled together once the tiles appear.
+  Two quick Ctrl-Alt-Tab presses advance two views, and closing a blank
+  window while a view opens closes the opening view. If Study can't open
+  from a saved layout, the current view stays open.
+- Remember the open EPUB per screen setup, including when read is the only
+  saved view. Opening or closing a book keeps that view in place. Closing
+  the book with Esc keeps it closed even if WrOS has to bring back the pair.
+  Closing the book or the read view keeps your reading place.
+  WrOS rechecks the connected screens and retries a failed EPUB layout save
+  without rearranging the desk.
+- Keep a newly connected screen's layout if a queued close came from another
+  setup or a queued split's source view is missing. Try the edit again from
+  the connected desk. Existing tiles keep their views while new ones open.
+- Ask you to retry a layout edit such as Equalise if the connected screens
+  change while WrOS applies it.
+- Keep reader boxes, EPUB file choices, repair prompts, import reviews and
+  corrections open through screen changes. Retry the screen check if it
+  fails after the box closes. If the
+  original screens are back, remember any divider changes already applied.
+- Find *The graphical desk* in help by searching for *side-by-side views*.
+- Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
+  tile with a box open keeps the insertion point. Writing time pauses when
+  a narrow Write tile loses focus.
+- Keep the keyboard with an open box when you click another view. The text
+  console shows one view and leaves out the graphical desk commands.
+- Open a split beside the view on screen and keep its keyboard focus.
+  When a split cannot open, WrOS
+  tries the last arrangement it applied. If that also fails, one view stays
+  open. Closing a catalogue search gives
+  the other views their controls back.
+  Typewriter scrolling works when Write fills the screen from a multi-view desk.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
@@ -84,7 +279,8 @@
   locked, you can still unlock from the laptop screen.
 - WrOS keeps your writing session open if you ask to lock just as an idle lock
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
-  before requesting sleep.
+  before requesting sleep. After Sleep you wake straight back on your writing,
+  and both views of a pair answer their keys again.
 - Unlocking returns the keyboard to the writing desk, even after a display
   change. Grimoire drops stray keys typed while the lock screen opens and
   keeps typing across paired views once the desk is back.
@@ -96,6 +292,15 @@
   WrOS can make room for a password box on another display.
 - WrOS fixes a display problem that could leave a monitor dark when it was
   turned back on.
+- Camera brightness starts working at once. WrOS gives wluma a starting
+  brightness for a dark, dim, normal and bright room, and your own
+  adjustments replace them. A fall to a dim level no longer jumps the screen
+  to full brightness.
+- The sign-in screen no longer turns blue at first. The console's Warm screen
+  colour table was still applied at every start-up and after each writing
+  session, before sign-in. It now applies only when you write on the text
+  console. The sign-in screen also notes in the journal when it resets the
+  colours (`wros-reset-gamma`).
 
 **Please check on your laptop**
 
@@ -124,6 +329,16 @@
 - Record lock and unlock timings and memory against the HP Stream budgets.
   Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep,
   and that your EPUB attachments still list.
+- Turn on automatic brightness with the webcam. Cover the camera, then
+  uncover it in a bright room. Check that the brightness follows within a
+  few seconds, then dim it by hand once and check that WrOS keeps your level
+  for that light. `~/.local/share/wluma/eDP-1-proxy.yaml` lists dark, dim,
+  normal and bright, and `journalctl -b | grep wluma` shows each level it learns.
+- Restart the laptop and watch the sign-in screen: it should show its normal
+  colours from the first moment, and again after you sign out. If it is still
+  blue at first, send `journalctl -b -u wros-display` and
+  `journalctl -b -t wros-reset-gamma`.
+
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

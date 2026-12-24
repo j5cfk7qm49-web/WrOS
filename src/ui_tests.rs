@@ -14,6 +14,15 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use std::fs;
 
+#[cfg(target_os = "linux")]
+mod epub_capture;
+#[cfg(target_os = "linux")]
+mod pdf;
+#[cfg(target_os = "linux")]
+mod pdf_capture;
+#[cfg(target_os = "linux")]
+mod pdf_review;
+
 struct Desk {
     app: App,
     term: Terminal<TestBackend>,
@@ -1398,6 +1407,67 @@ fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn closing_the_focused_view_of_two_shows_the_one_that_stays() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-close-survivor", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    desk.app.pair_command(Command::Close);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_k_in_the_read_view_opens_the_palette_and_opens_a_third_view() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-read-palette", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::OpenBeside(DeskView::Read));
+    // Move to read the way the writer does, with Ctrl+Alt+Right.
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(
+        matches!(desk.app.overlay, Overlay::Palette { .. }),
+        "Ctrl-K in read opened {:?}",
+        desk.app.overlay
+    );
+    for c in "Open Outline below".chars() {
+        desk.key(KeyCode::Char(c));
+    }
+    desk.key(KeyCode::Enter);
+    let layout = desk.app.pair.saved.as_ref().unwrap();
+    assert_eq!(
+        layout.views(),
+        vec![DeskView::Write, DeskView::Read, DeskView::Outline],
+        "msg: {}",
+        desk.app.msg
+    );
+}
+
+#[test]
 fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     use crate::app::outline::DeskView;
     use crate::app::pair::{Command, Mode, Orientation};
@@ -1410,23 +1480,64 @@ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     );
     desk.app.pair.available = true;
     desk.app.pair_command(Command::PairWith(DeskView::Outline));
-    let modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    desk.press(KeyEvent::new(KeyCode::Right, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
-    desk.press(KeyEvent::new(KeyCode::Down, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
-    desk.press(KeyEvent::new(KeyCode::Char('s'), modifiers));
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
+    // Ctrl+Alt+Arrows move focus directionally.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt));
     assert_eq!(
-        desk.app.pair.saved.as_ref().unwrap().views,
-        [DeskView::Outline, DeskView::Write]
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
+    desk.press(KeyEvent::new(KeyCode::Left, ctrl_alt));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+    // Ctrl+Alt+Shift+Arrows move the divider.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt_shift));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
+    // Ctrl+Alt+E equalises.
+    desk.press(KeyEvent::new(KeyCode::Char('e'), ctrl_alt));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(500)
+    );
+    // Ctrl+Alt+S swaps views.
+    desk.press(KeyEvent::new(KeyCode::Char('s'), ctrl_alt));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        vec![DeskView::Outline, DeskView::Write]
     );
     desk.app.pair_command(Command::Split(Orientation::Vertical));
-    desk.press(KeyEvent::new(KeyCode::Up, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 500);
+    desk.press(KeyEvent::new(KeyCode::Down, ctrl_alt_shift));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Focus);
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Pair);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn narrow_desk_tile_draws_too_narrow_notice_instead_of_breaking() {
+    let mut desk = Desk::open(book("narrow-tile", true), 80, 24);
+    let mut term = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    term.draw(|frame| ui::draw_desk_tile(frame, &mut desk.app, None, None, true, false))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(
+        text.contains("Too narrow"),
+        "expected narrow notice, got: {text}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1519,7 +1630,8 @@ impl Desk {
             settings: Settings::default(),
             background: false,
         };
-        let app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, &root);
         let mut d = Desk {
             app,
             term: Terminal::new(TestBackend::new(w, h)).unwrap(),
@@ -1661,6 +1773,15 @@ impl Desk {
         }
         panic!("no {label} row:\n{}", self.rows().join("\n"));
     }
+}
+
+fn isolate_desk_storage(app: &mut App, root: &Path) {
+    let fixture = root.join(".grimoire/desk-fixture");
+    app.commonplace
+        .set_paths(fixture.join("library"), fixture.join("cache"));
+    #[cfg(target_os = "linux")]
+    app.commonplace.set_epub_data_dir(fixture.join("profile"));
+    app.pair.set_record_dir(fixture.join("profile"));
 }
 
 impl Drop for Desk {
@@ -1873,16 +1994,30 @@ fn palette_lock_enter_requests_lock_and_respects_busy() {
     d.key(KeyCode::Enter);
     assert!(
         !d.app.deck.lock_requested,
-        "pending system request (deck.busy) must block lock"
+        "a pending system request gets a moment to finish"
     );
     assert!(
-        d.app.msg.contains("a system request is pending")
-            && d.app.msg.contains("Try again in a moment"),
-        "refused busy lock must tell the writer why; msg={:?}",
+        d.app.msg.contains("Locking in a moment"),
+        "a lock that waits must say so; msg={:?}",
         d.app.msg
     );
-
     assert_eq!(d.app.overlay, Overlay::None);
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested);
+    // It locks by itself once the request has finished,
+    d.app.deck.busy = false;
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested, "once");
+    // and doesn't wait for one that takes long.
+    d.app.deck.busy = true;
+    d.app.request_console_lock();
+    assert!(!d.app.deck.lock_requested);
+    d.app.deck.lock_since =
+        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(4));
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
     d.app.deck.busy = false;
     d.ctrl('k');
     d.typed("lock");
@@ -3115,6 +3250,45 @@ fn name_fixes_can_be_undone_across_open_and_closed_scenes() {
 }
 
 #[test]
+fn cr264_4974106422_a_cancelled_name_fix_keeps_its_row() {
+    use grimoire_core::search::{Drift, Name};
+    let root = book("name-fix-cancelled", true);
+    let first = first_scene(&root);
+    let second = first.with_file_name("02-Second.md");
+    fs::write(&first, "Wrenn's coat was wet.").unwrap();
+    fs::write(&second, "Wrenn left before dawn.").unwrap();
+    // A file where the second scene's history folder goes stops the fix.
+    let blocker = root
+        .join(".grimoire/history")
+        .join(second.strip_prefix(&root).unwrap().with_extension(""));
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    fs::write(&blocker, "blocker").unwrap();
+    let mut d = Desk::open(root, 120, 35);
+    d.app.focus = Focus::Editor;
+    d.app.overlay = Overlay::Names {
+        drifts: vec![Drift {
+            variant: "Wrenn".into(),
+            name: Name {
+                name: "Wren".into(),
+                section: "Characters".into(),
+            },
+            hits: vec![],
+        }],
+        sel: 0,
+    };
+    d.key(KeyCode::Char('f'));
+    assert!(d.app.msg.contains("replace cancelled"), "{}", d.app.msg);
+    let Overlay::Names { drifts, sel } = &d.app.overlay else {
+        panic!("Check names closed after a cancelled fix");
+    };
+    assert_eq!((drifts.len(), *sel), (1, 0));
+    assert_eq!(
+        fs::read_to_string(&second).unwrap().trim(),
+        "Wrenn left before dawn."
+    );
+}
+
+#[test]
 fn name_and_session_lists_keep_a_far_selection_on_screen() {
     use grimoire_core::search::{Drift, Name};
     use grimoire_core::sessions::{Change, ChangeKind, Session};
@@ -3296,6 +3470,195 @@ fn deciding_later_keeps_the_recovered_words() {
     assert_eq!(d.app.overlay, Overlay::None);
     let project = Project::load(&root).unwrap();
     assert_eq!(recovery::pending(&project).len(), 1);
+}
+
+#[test]
+fn recovered_words_left_for_later_outlive_an_edit_to_that_scene() {
+    let root = book("recover-later-edit", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "---\ntitle: Scene One\n---\nLater words.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    d.app.focus = d.app.editor_focus();
+    for c in "Typo fixed. ".chars() {
+        d.key(KeyCode::Char(c));
+    }
+    assert!(d.app.commit_saves());
+    let saved = fs::read_to_string(&scene).unwrap();
+    assert!(saved.contains("Typo fixed."));
+
+    // Next time they're offered again, and restoring them settles the matter.
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 1));
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Later words."));
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
+#[test]
+fn restoring_two_recovered_copies_keeps_the_older_one_in_history() {
+    let root = book("recover-two", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 2));
+    d.key(KeyCode::Enter);
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap()
+            .contains("Second crash.")
+    );
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text.contains("First crash."))
+    );
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
+#[test]
+fn older_recovered_words_outlive_a_scene_that_goes_while_they_are_offered() {
+    let root = book("recover-scene-gone", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    // The one under the scene's own name, which a save of the scene clears, is the older.
+    let project = Project::load(&root).unwrap();
+    let listed = recovery::pending(&project);
+    let own = listed.iter().find(|item| !item.set_aside).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&own.file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    fs::remove_file(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    let mut words: Vec<_> = grimoire_core::history::versions(&root, &scene)
+        .into_iter()
+        .map(|v| v.text)
+        .collect();
+    words.extend(fs::read_to_string(&scene));
+    if let Ok(project) = Project::load(&root) {
+        words.extend(recovery::pending(&project).into_iter().map(|i| i.text));
+    }
+    let words = words.join("\n");
+    assert!(words.contains("First crash."), "{words}");
+    assert!(words.contains("Second crash."), "{words}");
+}
+
+#[test]
+fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
+    let root = book("recover-no-history", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // A plain file where the history folder goes: nothing can be kept there.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
+    d.key(KeyCode::Enter);
+
+    // Neither can the saved version, so nothing replaces it, and both copies wait.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
+    let left = recovery::pending(&Project::load(&root).unwrap());
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["Second crash.", "First crash."]);
+    assert!(left.iter().all(|item| item.set_aside));
+    assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
+}
+
+#[test]
+fn restoring_words_keeps_those_another_window_kept_since() {
+    let root = book("recover-unlisted", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Listed.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    recovery::keep(&root, &scene, "From another window.\n").unwrap();
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Listed."));
+    let left = recovery::pending(&Project::load(&root).unwrap());
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["From another window."]);
+    assert!(left[0].set_aside);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_that_was_cut_off_is_mentioned_when_the_project_opens_where_it_was_left() {
+    let root = book("cut-off-save", true);
+    let scene = first_scene(&root);
+    let record = grimoire_core::resume::Resume {
+        scene: grimoire_core::resume::relative(&root, &scene),
+        line: 0,
+        column: 0,
+        machine: "elsewhere".into(),
+        when: chrono::Local::now(),
+    };
+    grimoire_core::resume::write(&root, &record, "Scene One", "").unwrap();
+    let name = scene.file_name().unwrap().to_str().unwrap();
+    let left = scene.with_file_name(format!(".~lock.{name}.4999991.tmp"));
+    fs::write(&left, "What the crash left.").unwrap();
+    let d = Desk::open(root.clone(), 120, 35);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("resuming"), "{}", d.app.msg);
+    assert!(!left.exists());
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text == "What the crash left.")
+    );
+
+    // A warning about another scene doesn't take its place.
+    fs::write(&left, "What the next crash left.").unwrap();
+    let locked = scene.with_file_name("09-Locked.md");
+    fs::write(&locked, "Not readable.").unwrap();
+    let lock = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o000);
+    let d = Desk::open(root.clone(), 120, 35);
+    lock(0o644);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(
+        d.app.msg.contains("can't be read right now"),
+        "{}",
+        d.app.msg
+    );
+}
+
+#[test]
+fn words_that_can_neither_come_back_nor_be_set_aside_come_with_a_warning() {
+    let root = book("recover-stuck", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Unsaved.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // Plain files where the history goes, and where words wait to be decided about.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    fs::write(root.join(".grimoire/recovery/.set-aside"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
+    assert_eq!(
+        recovery::pending(&Project::load(&root).unwrap())[0].text,
+        "Unsaved.\n"
+    );
+    assert!(d.app.msg.contains("nothing was restored"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("before you edit"), "{}", d.app.msg);
 }
 
 // ---- lists ------------------------------------------------------------------
@@ -4208,6 +4571,322 @@ fn deleting_a_scene_takes_its_copies_to_the_trash_and_undo_brings_all_back() {
     assert!(scene.exists() && copy.exists(), "one undo brings both back");
 }
 
+#[test]
+fn merge_preserves_both_inputs_through_undo() {
+    let root = book("merge-undo", true);
+    let scene = first_scene(&root);
+    let base = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dawn.\n";
+    let mine = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dusk, under rain.\n";
+    let theirs = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at noon, from Drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+
+    let pending = || crate::sync_service::Pending {
+        path: scene
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        parked: copy
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        merge_base: Some(base_path.to_string_lossy().into_owned()),
+    };
+
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    assert!(d.app.beside.as_ref().is_some_and(|b| b.path == copy));
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    d.key(KeyCode::Char('1')); // choose Yours
+
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(!copy.exists(), "unchanged Drive copy moved to Trash");
+    assert!(
+        in_trash(&root, "from Drive"),
+        "Trash holds the unchanged Drive copy"
+    );
+    assert!(d.app.beside.is_none(), "secondary pane closes after merge");
+    assert!(d.app.deck.shell.backup.sync.pending.is_empty());
+
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(copy.exists(), "undo brings the Drive copy back");
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        theirs,
+        "undo must restore the exact original Drive paragraph"
+    );
+
+    // Stale copy changed on disk while the merge overlay is open.
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    let changed_theirs =
+        "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at midnight, revised on Drive.\n";
+    fs::write(&copy, changed_theirs).unwrap();
+    d.key(KeyCode::Char('1'));
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), changed_theirs);
+    assert!(
+        !d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed merge must keep pending state"
+    );
+    assert!(
+        d.app.msg.contains("left both as they were"),
+        "unexpected message: {}",
+        d.app.msg
+    );
+
+    // Automatic merge: failed Trash move rolls back scene, retains pending, and retries cleanly.
+    let auto_root = book("merge-auto-fail", true);
+    let auto_scene = first_scene(&auto_root);
+    let auto_base = "First.\n\nSecond.\n";
+    let auto_mine = "First local.\n\nSecond.\n";
+    let auto_theirs = "First.\n\nSecond drive.\n";
+    let auto_merged = "First local.\n\nSecond drive.\n";
+    fs::write(&auto_scene, auto_mine).unwrap();
+    let auto_copy = auto_scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&auto_copy, auto_theirs).unwrap();
+    let auto_base_path = auto_root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(auto_base_path.parent().unwrap()).unwrap();
+    fs::write(&auto_base_path, auto_base).unwrap();
+
+    let trash_path = auto_root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+
+    let mut auto_d = Desk::open(auto_root.clone(), 140, 42);
+    auto_d
+        .app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: auto_scene
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: auto_copy
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(auto_base_path.to_string_lossy().into_owned()),
+        });
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    if fs::read_to_string(&auto_scene).unwrap() != auto_mine {
+        // Without atomic exchange the merge stays in the scene, the Drive copy
+        // stays where it was, and Undo puts the scene back.
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+        assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+        auto_d.ctrl('z');
+        assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+        return;
+    }
+    assert_eq!(
+        fs::read_to_string(&auto_scene).unwrap(),
+        auto_mine,
+        "failed Trash move must roll back the scene"
+    );
+    assert_eq!(
+        fs::read_to_string(&auto_copy).unwrap(),
+        auto_theirs,
+        "failed Trash move must leave the Drive copy intact"
+    );
+    assert!(
+        !auto_d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed automatic merge must keep pending for retry"
+    );
+    assert!(
+        auto_d.app.msg.contains("kept the merged text at"),
+        "unexpected message: {}",
+        auto_d.app.msg
+    );
+    // The exchanged-out merge is kept under a conflict-copy name, never deleted.
+    let kept_merge = fs::read_dir(auto_scene.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path != &auto_scene && fs::read_to_string(path).ok().as_deref() == Some(auto_merged)
+        });
+    let kept_merge = kept_merge.expect("the merged text is kept beside the scene");
+    fs::remove_file(&kept_merge).unwrap();
+
+    fs::remove_file(&trash_path).unwrap();
+    // The same versions aren't merged automatically again; settling the copy
+    // by hand still works.
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), false);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+    assert!(!auto_copy.exists() && in_trash(&auto_root, "Second drive."));
+    assert!(auto_d.app.deck.shell.backup.sync.pending.is_empty());
+    auto_d.ctrl('z');
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+
+    // Merge practice still works without touching project files.
+    auto_d.app.open_merge_practice();
+    assert!(matches!(
+        auto_d.app.overlay,
+        Overlay::Merge { copy: None, .. }
+    ));
+    auto_d.key(KeyCode::Char('1'));
+    assert!(auto_d.app.msg.contains("Practice result:"));
+}
+
+#[test]
+fn cr264_4986407927_redo_of_keep_both_survives_a_renumbered_link() {
+    let root = book("keep-both-redo-link", true);
+    let scene = first_scene(&root);
+    let dir = scene.parent().unwrap().to_path_buf();
+    let next = dir.join("02-Next.md");
+    fs::write(&next, "Next.\n").unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(
+        &copy,
+        "---\ntitle: \"Scene One\"\n---\n\nDrive version. See [[02-Next]].\n",
+    )
+    .unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .settle_copy(copy.clone(), grimoire_core::project::Settle::KeepBoth);
+    let moved = dir.join("03-Next.md");
+    assert!(moved.is_file() && !copy.exists(), "{}", d.app.msg);
+    d.ctrl('z');
+    assert!(next.is_file() && copy.is_file(), "{}", d.app.msg);
+    d.ctrl('y');
+    assert!(
+        moved.is_file() && !copy.exists(),
+        "redo settles it again: {}",
+        d.app.msg
+    );
+}
+
+#[test]
+fn cr264_4986194906_a_reload_keeps_the_title_of_unsaved_front_matter() {
+    let root = book("reload-kept-front", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 140, 42);
+    let at = |d: &Desk| {
+        d.app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap()
+    };
+    let i = at(&d);
+    let n = &mut d.app.project.nodes[i];
+    n.front = Some("title: \"Kept Title\"\n".into());
+    n.dirty = true;
+    let _ = d.app.reload_tree();
+    let i = at(&d);
+    assert_eq!(d.app.project.nodes[i].title, "Kept Title");
+}
+
+#[test]
+fn cr264_4985956292_a_rolled_back_automatic_merge_is_not_retried_every_tick() {
+    let root = book("merge-auto-held", true);
+    let scene = first_scene(&root);
+    let base = "First.\n\nSecond.\n";
+    let mine = "First local.\n\nSecond.\n";
+    let theirs = "First.\n\nSecond drive.\n";
+    let merged = "First local.\n\nSecond drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+    let trash_path = root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: scene
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: copy
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(base_path.to_string_lossy().into_owned()),
+        });
+    let kept = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path != &scene && fs::read_to_string(path).ok().as_deref() == Some(merged)
+            })
+            .count()
+    };
+    let dir = scene.parent().unwrap().to_path_buf();
+    d.app.tick_sync();
+    if fs::read_to_string(&scene).unwrap() != mine {
+        return; // no atomic exchange here: the merge stays in the scene
+    }
+    assert_eq!(kept(&dir), 1, "{}", d.app.msg);
+    for _ in 0..3 {
+        d.app.tick_sync();
+    }
+    assert_eq!(
+        kept(&dir),
+        1,
+        "the same merge isn't tried again on every tick"
+    );
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    // Writing the scene again, even with the same words, ends the hold, and
+    // with Trash back the merge goes through.
+    // That holds even when the modified time is put back afterwards, as a
+    // sync client might.
+    fs::remove_file(&trash_path).unwrap();
+    let modified = fs::metadata(&scene).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&scene, "First changed.\n\nSecond.\n").unwrap();
+    fs::write(&scene, mine).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&scene)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(fs::metadata(&scene).unwrap().modified().unwrap(), modified);
+    d.app.tick_sync();
+    assert_eq!(fs::read_to_string(&scene).unwrap(), merged, "{}", d.app.msg);
+    assert!(!copy.exists());
+}
+
 // ---- files a sync client hasn't delivered -----------------------------------
 
 #[cfg(unix)]
@@ -4668,6 +5347,7 @@ fn music_desk_at(root: PathBuf) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>)
         background: false,
     };
     let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+    isolate_desk_storage(&mut app, &root);
     let rx = app.music.catch_commands();
     let mut d = Desk {
         app,
@@ -4736,6 +5416,18 @@ fn each_place_opens_the_help_on_its_own_topic() {
     d.app.pane_mode = scene::Mode::Music;
     d.key(KeyCode::Char('?'));
     assert_eq!(help_topic(&d), Some("music"));
+    d.key(KeyCode::Esc);
+
+    // Export Commonplace chooser opens Outline notes on F1 and returns to the chooser.
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
+    assert_eq!(open(&mut d), Some("outline-notes"));
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
 }
 
 #[test]
@@ -4934,6 +5626,45 @@ fn every_topic_fits_and_scrolls_at_80x24_and_120x35() {
 }
 
 #[test]
+fn desk_round7_help_gives_narrow_boxes_the_keys_that_work() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    assert!(
+        keys.contains(
+            "If a box is open in a narrow view, press Ctrl-D for room or Esc to close it."
+        )
+    );
+}
+
+#[test]
+fn cr261_review_credential_help_says_the_check_covers_only_the_part_before_the_at() {
+    let help = include_str!("../assets/help/18-compile.md");
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("password before the @"), "{flat}");
+    assert!(
+        flat.contains("That check only covers the part before the @."),
+        "{flat}"
+    );
+    assert!(
+        flat.contains("`?username=…&password=…`, is sent as typed"),
+        "{flat}"
+    );
+}
+
+#[test]
+fn desk_review_help_uses_current_layout_path_and_topic() {
+    for topic in crate::help::TOPICS {
+        assert!(!topic.body.contains("desk-pairs/"), "{}", topic.name);
+        assert!(
+            !topic.body.contains("*Side-by-side views*"),
+            "{}",
+            topic.name
+        );
+    }
+    let disk = &crate::help::TOPICS[crate::help::index("on-disk")];
+    assert!(disk.body.contains("desk-layouts/"));
+}
+
+#[test]
 fn every_palette_action_is_explained_in_the_help() {
     let words: String = crate::help::TOPICS
         .iter()
@@ -5115,6 +5846,12 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Outline", "←", &["→"]),
     ("Outline", "p", &[]),
     ("Outline", "t", &["p"]),
+    ("Outline", "Shift-C", &[]),
+    ("Outline", "i", &[]),
+    ("Outline", "Delete", &[]),
+    ("Outline", "Shift-Delete", &[]),
+    ("Outline", "Ctrl-Z", &["Delete"]),
+    ("Outline", "c", &[]),
     ("Study", "Enter", &[]),
     ("Study", "Space", &[]),
     ("Study", "0", &["Enter"]),
@@ -5187,6 +5924,14 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Read aloud", "-", &[]),
     ("Read aloud", "+", &[]),
     ("Export results", "o", &[]),
+    ("Export Commonplace", "↑", &[]),
+    ("Export Commonplace", "↓", &[]),
+    ("Export Commonplace", "j", &[]),
+    ("Export Commonplace", "k", &[]),
+    ("Export Commonplace", "Enter", &[]),
+    ("Export Commonplace", "Esc", &[]),
+    ("Export Markdown", "Enter", &[]),
+    ("Export Markdown", "Esc", &[]),
     ("Taught words", "d", &[]),
     ("The Pomodoro pane", "Enter", &[]),
     ("The Pomodoro pane", "Space", &[]),
@@ -5252,6 +5997,14 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
         let two = one.with_file_name("02-Scene-Two.md");
         fs::write(&two, "---\ntitle: \"Scene Two\"\n---\n\nWren again.\n").unwrap();
     }
+    let parent = (section == "Where this project is kept").then(|| tempfile::tempdir().unwrap());
+    let root = if let Some(parent) = &parent {
+        let draft = parent.path().join("Draft");
+        fs::rename(root, &draft).unwrap();
+        draft
+    } else {
+        root
+    };
     let (mut d, rx) = music_desk_at(root);
     d.app
         .commonplace
@@ -5301,10 +6054,8 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
         }
         "The corkboard" => d.key(KeyCode::Char('b')),
         "Where this project is kept" => {
-            let root = d.root.join("Draft");
-            fs::create_dir(&root).unwrap();
-            project::scaffold(&root).unwrap();
-            assert!(d.app.open_book(&root));
+            // The project and its copy destination must be siblings.
+            d.root = parent.unwrap().keep();
             d.app.books_home = d.root.join("Documents");
             fs::create_dir_all(d.app.books_home.join("Copies")).unwrap();
             d.app.open_kept();
@@ -5315,6 +6066,29 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
             d.typed("Ada opened the door.");
             d.app.start_reading();
             assert!(matches!(d.app.overlay, Overlay::Reading));
+        }
+        "Export Commonplace" => {
+            d.press(key_named("Super+3"));
+            d.menu(&["File", "Export Commonplace…"]);
+            assert!(
+                d.shows("Markdown files") && d.shows("WrOS library bundle"),
+                "{}",
+                d.rows().join("\n")
+            );
+        }
+        "Export Markdown" => {
+            d.press(key_named("Super+3"));
+            d.key(KeyCode::Char('n'));
+            d.typed("A note to export");
+            d.key(KeyCode::Enter);
+            d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            d.typed("Export Markdown");
+            d.key(KeyCode::Enter);
+            // Point the box at a folder inside this test's own space.
+            d.press(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+            d.key(KeyCode::Backspace);
+            d.typed(&d.root.join("markdown-out").display().to_string());
+            assert!(d.shows("Export Markdown"), "{}", d.rows().join("\n"));
         }
         "Export results" => {
             d.app.open_export();
@@ -5805,7 +6579,23 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     assert_eq!(log[0]["folder"], "drive:WrOS");
     assert_eq!(log[1]["operation"], "drive-materialize");
     assert_eq!(log[1]["remote"], "drive:WrOS/Clip says Hello World.");
-    assert_eq!(log[1]["destination"], dest.to_string_lossy().as_ref());
+    // Drive books are materialized in a private staging folder beside the
+    // destination, then renamed into place.
+    let staged = std::path::PathBuf::from(log[1]["destination"].as_str().unwrap());
+    let stage_dir = staged.parent().unwrap();
+    assert_eq!(
+        stage_dir.parent(),
+        Some(crate::books::documents().as_path())
+    );
+    assert!(
+        stage_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".wros-import-drive-")
+    );
+    assert_eq!(staged.file_name(), dest.file_name());
+    assert!(!stage_dir.exists(), "the staging folder must be removed");
     assert_eq!(
         log[2],
         serde_json::json!({
@@ -7444,7 +8234,9 @@ fn ctrl_b_and_ctrl_i_mark_the_word_at_the_cursor() {
 fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     let root = book("restore", true);
     let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Words to decide about later.").unwrap();
     let mut d = Desk::open(root.clone(), 150, 40);
+    d.key(KeyCode::Esc);
     // Delete Scene One (the tree starts on it after Project Format).
     for _ in 0..30 {
         if d.app
@@ -7473,6 +8265,11 @@ fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     d.key(KeyCode::Char('u'));
     assert!(scene.exists(), "back where it was: {}", d.status());
     assert!(d.status().contains("restored"), "{}", d.status());
+    // The words left for later went with it and came back with it.
+    let waiting = recovery::pending(&Project::load(&root).unwrap());
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].scene, scene);
+    assert_eq!(waiting[0].text, "Words to decide about later.");
 }
 
 #[test]
@@ -7798,6 +8595,186 @@ fn wros_workspaces_restore_document_cursor_and_width() {
     assert_eq!((d.app.editor.cy, d.app.editor.cx), old_pos);
     assert_eq!(d.app.rect_tree.width + 2, 30);
     assert!(d.app.editor.text().contains("Original words."));
+}
+
+#[test]
+fn desk_round4_equalise_keeps_the_hidden_layout_hidden() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    let mut desk = Desk::open(book("hidden-desk-equalise", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app
+        .commonplace
+        .set_paths(fixture.path().join("library"), fixture.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    desk.app.pair.drag(600);
+    desk.app.switch_desk_view(DeskView::Study);
+    desk.press(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.mode, Mode::Solo);
+    assert_eq!(desk.app.desk_view, DeskView::Study);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(600)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_notice_explains_how_to_get_help() {
+    let mut desk = Desk::open(book("narrow-help", true), 30, 10);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    assert!(desk.shows("Ctrl-D then F1"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_find_keeps_its_insertion_point() {
+    let mut desk = Desk::open(book("narrow-find-caret", true), 100, 30);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        desk.app.desk_view,
+    );
+    desk.ctrl('f');
+    desk.typed("tde");
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Left);
+    assert_eq!(desk.app.caret, Some(1));
+    let mut narrow = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    narrow
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    on_key(
+        &mut desk.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut desk.armed,
+    );
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, false, true))
+        .unwrap();
+    desk.key(KeyCode::Char('i'));
+    assert!(matches!(&desk.app.overlay, Overlay::Find { query, .. } if query == "tide"));
+}
+
+#[test]
+fn desk_review_writer_shortcut_takes_precedence_over_equalise() {
+    use wros_sys::shortcuts::Action;
+
+    let mut d = Desk::open(book("desk-equalise-alias", true), 100, 30);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.pair.drag(600);
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+E".into(),
+            action: Action::Save,
+        });
+    let equalise = KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(600));
+    assert!(d.app.msg.contains("saved"), "{}", d.app.msg);
+    d.app.deck.shortcuts.bindings.clear();
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(500));
+
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+S".into(),
+            action: Action::Save,
+        });
+    let layout = d.app.pair.saved.clone();
+    d.press(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(d.app.pair.saved, layout);
+}
+
+#[test]
+fn desk_review_refused_split_does_not_prepare_outline() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let library = fixture.path().join("Commonplace");
+    let mut d = Desk::open(book("desk-outline-preflight", true), 100, 30);
+    d.app
+        .commonplace
+        .set_paths(library.clone(), fixture.path().join("cache"));
+    d.app.pair.available = true;
+    d.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    d.app
+        .pair
+        .command(Command::OpenBelow(DeskView::Study), DeskView::Read);
+    d.app.activate_paired_view(DeskView::Read);
+    let before = d.app.pair.saved.clone();
+    d.app.pair_command(Command::OpenBeside(DeskView::Outline));
+    assert!(d.app.msg.contains("nested at most one level"));
+    assert!(d.app.project.meta.outline_tag.is_none());
+    assert!(!library.exists());
+    assert_eq!(d.app.pair.saved, before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_review_narrow_confirmation_exposes_escape_and_widen() {
+    let mut d = Desk::open(book("desk-narrow-confirm", true), 30, 10);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.overlay = Overlay::Confirm {
+        path: first_scene(&d.root),
+        name: "Draft".into(),
+        noun: "scene".into(),
+        words: 0,
+        permanent: false,
+        trash_entries: None,
+    };
+    d.term
+        .draw(|f| ui::draw_desk_tile(f, &mut d.app, None, None, true, false))
+        .unwrap();
+    assert!(d.shows("Esc"));
+    assert!(d.shows("Ctrl-D"));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.pair.mode, app::pair::Mode::Focus);
+    assert!(matches!(d.app.overlay, Overlay::Confirm { .. }));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.overlay, Overlay::None);
 }
 
 #[test]
@@ -12235,9 +13212,23 @@ fn wros_productivity_invalid_target_or_date_keeps_original_settings_and_field() 
 }
 #[test]
 fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscript_work() {
+    check_measured_daily_completion(true);
+    check_measured_daily_completion(false);
+}
+
+fn check_measured_daily_completion(milestones: bool) {
     use grimoire_core::challenges::{Evidence, Status};
-    let mut d = metric_writer("metrics-challenge", 120, 40);
+    let mut d = metric_writer(&format!("metrics-challenge-{milestones}"), 120, 40);
     metric_clock(&mut d);
+    if !milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.achievements = false;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.app.run_action(palette::Action::DailyChallenges);
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].record_id,
@@ -12258,10 +13249,48 @@ fn wros_productivity_measured_daily_completion_needs_accepted_subsequent_manuscr
     d.app.paste(&"word ".repeat(50));
     d.ctrl('s');
     d.app.run_action(palette::Action::DailyChallenges);
+    if !milestones {
+        grimoire_core::productivity::Settings::load(&d.root)
+            .unwrap()
+            .update(|s| {
+                s.notifications = !s.notifications;
+                Ok(())
+            })
+            .unwrap();
+    }
     d.key(KeyCode::Char('c'));
     let a = &d.app.productivity.day.as_ref().unwrap().value.assignments[0];
     assert_eq!(a.status, Status::Completed, "{}", d.app.msg);
     assert_eq!(a.evidence, Some(Evidence::Measured));
+    assert_eq!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .any(|a| a.id.starts_with("challenge-")),
+        milestones
+    );
+    if milestones {
+        d.app
+            .productivity
+            .update(|s| {
+                s.awards.retain(|a| !a.id.starts_with("challenge-"));
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity.unrecorded.added = 1;
+        d.key(KeyCode::Char('c'));
+        assert!(
+            d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
+        );
+        d.app.productivity.unrecorded = Default::default();
+    }
     let awards = d.app.productivity.config.awards.len();
     d.key(KeyCode::Char('c'));
     assert_eq!(d.app.productivity.config.awards.len(), awards);
@@ -12314,10 +13343,44 @@ fn wros_productivity_creative_completion_stays_explicitly_self_reported() {
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
         Status::Accepted
     );
+    #[cfg(unix)]
+    {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        d.key(KeyCode::Char('x'));
+        assert_eq!(
+            d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+            Status::Completed
+        );
+        assert!(
+            d.app.msg.contains("Milestone not confirmed"),
+            "{}",
+            d.app.msg
+        );
+        assert!(
+            !d.app
+                .productivity
+                .config
+                .awards
+                .iter()
+                .any(|a| a.id.starts_with("challenge-"))
+        );
+    }
+    d.key(KeyCode::Char('x'));
     d.key(KeyCode::Char('x'));
     assert_eq!(
         d.app.productivity.day.as_ref().unwrap().value.assignments[0].evidence,
         Some(Evidence::SelfReported)
+    );
+    assert_eq!(
+        d.app
+            .productivity
+            .config
+            .awards
+            .iter()
+            .filter(|award| award.id.starts_with("challenge-"))
+            .count(),
+        1
     );
     assert_eq!(
         metric_value(&d, grimoire_core::productivity::Metric::InputAdded),
@@ -12331,7 +13394,9 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
     d.app.run_action(palette::Action::DailyChallenges);
     d.key(KeyCode::Char('a'));
     let old = d.app.productivity.day.as_ref().unwrap().value.assignments[0].clone();
+    d.app.productivity.unrecorded.added = 1;
     d.key(KeyCode::Char('R'));
+    d.app.productivity.unrecorded = Default::default();
     let day = &d.app.productivity.day.as_ref().unwrap().value;
     assert_ne!(day.assignments[0].record_id, old.record_id);
     assert_eq!(day.rerolls[0].old_assignment, old);
@@ -12350,6 +13415,91 @@ fn wros_productivity_reroll_is_explicit_preserves_acceptance_and_pasted_commands
         count
     );
 }
+#[test]
+fn challenge_checks_the_saved_flag_when_a_running_timer_conflicts() {
+    let mut d = metric_writer("challenge-timer-conflict", 100, 30);
+    let clock = metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let mut other = grimoire_core::productivity::Settings::load(&d.root).unwrap();
+    other
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    clock.0.lock().unwrap().mono_ms += 2000;
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    d.key(KeyCode::Char('R'));
+    assert!(d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    other
+        .update(|s| {
+            s.challenges = true;
+            s.notifications = !s.notifications;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('a'));
+    assert!(
+        d.app.productivity.warning.contains("Sprint checkpoint"),
+        "{}",
+        d.app.productivity.warning
+    );
+    assert_eq!(
+        d.app.productivity.day.as_ref().unwrap().value.assignments[0].status,
+        grimoire_core::challenges::Status::Accepted
+    );
+}
+
+#[test]
+fn challenge_actions_recheck_recovery_before_mutating_the_day() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer("challenge-handoff", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app.run_action(palette::Action::DailyChallenges);
+    let at = d.app.productivity.clock.now();
+    let mut settings = SprintSettings::load(&d.root).unwrap();
+    settings
+        .update(|s| {
+            let sprint = s.sprint.as_mut().unwrap();
+            sprint.resume(&at, Some(0))?;
+            sprint.advance_reading(&at, Reading::Held);
+            Ok(())
+        })
+        .unwrap();
+    let mut recovered = crate::app::productivity::Productivity::load(&d.root);
+    recovered.day = d.app.productivity.day.take();
+    std::mem::swap(&mut recovered.clock, &mut d.app.productivity.clock);
+    d.app.productivity = recovered;
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&path).unwrap();
+    let before = d.app.productivity.day.as_ref().unwrap().value.clone();
+    fs::write(&path, b"invalid").unwrap();
+    for command in ['a', 'R', 'c', 'x'] {
+        d.key(KeyCode::Char(command));
+        assert!(
+            d.app.msg.contains("challenge setting unreadable"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+    }
+    fs::write(path, saved).unwrap();
+    settings
+        .update(|s| {
+            s.challenges = false;
+            Ok(())
+        })
+        .unwrap();
+    d.key(KeyCode::Char('R'));
+    assert!(!d.app.productivity.config.challenges);
+    assert_eq!(d.app.productivity.day.as_ref().unwrap().value, before);
+}
+
 #[test]
 fn wros_productivity_filter_draft_cancellation_and_explicit_save_do_not_regenerate_today() {
     let mut d = metric_writer("metrics-filters", 100, 30);
@@ -13002,6 +14152,25 @@ fn wros_productivity_empty_collection_and_subjective_challenge_do_not_complete_l
 #[path = "spark_ui_tests.rs"]
 mod spark_ui_tests;
 
+#[path = "outline_bundle_ui_tests.rs"]
+mod outline_bundle_ui_tests;
+#[path = "outline_placement_ui_tests.rs"]
+mod outline_placement_ui_tests;
+#[path = "study_ui_tests.rs"]
+mod study_ui_tests;
+
+#[path = "outline_connection_ui_tests.rs"]
+mod outline_connection_ui_tests;
+
+#[path = "outline_placement_r112_ui_tests.rs"]
+mod outline_placement_r112_ui_tests;
+
+#[path = "outline_markdown_export_ui_tests.rs"]
+mod outline_markdown_export_ui_tests;
+
+#[path = "outline_locations_r126_ui_tests.rs"]
+mod outline_locations_r126_ui_tests;
+
 #[path = "shell_ui_tests.rs"]
 mod shell_ui_tests;
 
@@ -13274,7 +14443,61 @@ fn the_trash_empties_after_asking_and_nothing_starts_in_it() {
     // Esc keeps everything.
     d.key(KeyCode::Esc);
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 2);
+    // A restore from backup puts another file at the same path before the answer.
     d.key(KeyCode::Char('d'));
+    let item = fs::read_dir(&trash)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .unwrap();
+    let restored = trash.join(".restored");
+    fs::write(&restored, "Restored just now.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(fs::read_to_string(&item).unwrap(), "Restored just now.");
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
+    let on = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(on.unwrap());
+    d.key(KeyCode::Char('d'));
+    fs::write(&restored, "Restored again.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert!(item.exists());
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
+    // Another window saves a scene inside a folder that is there, however deep.
+    let deep = trash.join("1-act/chapter");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("01.md"), "Before.").unwrap();
+    let _ = d.app.reload_tree();
+    let onto_trash = |d: &mut Desk| {
+        d.app.sel = d
+            .app
+            .visible
+            .iter()
+            .position(|&i| d.app.project.nodes[i].path == trash)
+            .unwrap();
+        d.key(KeyCode::Char('d'));
+    };
+    onto_trash(&mut d);
+    fs::write(deep.join("new"), "Saved just now.").unwrap();
+    fs::rename(deep.join("new"), deep.join("01.md")).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(
+        fs::read_to_string(deep.join("01.md")).unwrap(),
+        "Saved just now."
+    );
+    // An edit here that wasn't saved yet doesn't count as a change.
+    let item = trash.join("2-edited.md");
+    fs::write(&item, "Saved.").unwrap();
+    let _ = d.app.reload_tree();
+    let i = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(i.unwrap());
+    d.app.project.nodes[i.unwrap()].body = "Typed.".into();
+    d.app.project.nodes[i.unwrap()].dirty = true;
+    d.key(KeyCode::Char('d'));
+    d.key(KeyCode::Char('y'));
+    assert!(!item.exists(), "{}", d.app.msg);
+    onto_trash(&mut d);
     d.key(KeyCode::Char('y'));
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 0);
     assert!(trash.is_dir(), "the Trash itself stays");
@@ -13313,6 +14536,33 @@ fn empty_trash_deletes_only_what_the_prompt_named() {
         "Words parked by sync after the prompt."
     );
     assert!(d.app.msg.contains("other items remain in the Trash"));
+
+    // One of several that changes before the answer stays, and that is said.
+    let one = arrived_again(&trash_of(&root), "04-one.md", "One.");
+    let two = arrived_again(&trash_of(&root), "05-two.md", "Two.");
+    let mut d = Desk::open(root.clone(), 120, 44);
+    d.app.start_empty_trash();
+    arrived_again(&trash_of(&root), "05-two.md", "Two, once more.");
+    d.key(KeyCode::Char('y'));
+    assert!(!one.exists());
+    assert_eq!(fs::read_to_string(two).unwrap(), "Two, once more.");
+    assert!(
+        d.app.msg.contains("deleted the rest · 1 item changed"),
+        "{}",
+        d.app.msg
+    );
+}
+
+fn trash_of(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".grimoire/trash")
+}
+
+/// Another program puts a file there, as a new one.
+fn arrived_again(folder: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    let (new, file) = (folder.join(".arriving"), folder.join(name));
+    fs::write(&new, text).unwrap();
+    fs::rename(new, &file).unwrap();
+    file
 }
 
 /// The menu answers the mouse: a click on a row chooses it; and a
@@ -13865,6 +15115,16 @@ fn every_menu_row_is_in_the_menu_help() {
         d.app.commonplace.side_visible = on;
         d.app.history_in_book = on;
         d.app.cloud = on.then_some(grimoire_core::cloud::Client::Dropbox);
+        d.app.pair.available = on;
+        if on {
+            d.app.pair.command(
+                crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
+                crate::app::outline::DeskView::Write,
+            );
+        } else {
+            d.app.pair.saved = None;
+            d.app.pair.mode = crate::app::pair::Mode::Solo;
+        }
         let rows = Title::ALL
             .into_iter()
             .flat_map(|title| d.app.bar_rows(title))
@@ -14144,6 +15404,20 @@ fn open_test_epub_in_read(
     year: Option<&str>,
     wait_text: &str,
 ) {
+    stage_test_epub_in_read(desk, epub_path, title, author, year);
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(desk, wait_text);
+}
+
+#[cfg(target_os = "linux")]
+fn stage_test_epub_in_read(
+    desk: &mut Desk,
+    epub_path: &Path,
+    title: &str,
+    author: &str,
+    year: Option<&str>,
+) {
     desk.press(key_named("Super+2"));
     desk.typed(&format!("n{title}"));
     desk.key(KeyCode::Enter);
@@ -14170,9 +15444,6 @@ fn open_test_epub_in_read(
         "attach prompt missing: {:?}",
         desk.rows()
     );
-    desk.key(KeyCode::Enter);
-    desk.key(KeyCode::Enter);
-    wait_for_epub_text(desk, wait_text);
 }
 
 #[cfg(target_os = "linux")]
@@ -14185,7 +15456,485 @@ fn select_words(desk: &mut Desk, steps: usize) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn desk_round4_setup_restore_waits_for_the_epub_review() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-review-screen-change", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Tide", "Rao, Mira", None);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Write),
+        app::outline::DeskView::Read,
+    );
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces
+        .load_project(&mut desk.app, "dock:1920x1080".into())
+        .unwrap();
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Attach to the selected edition"));
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    assert!(surfaces.tick_state(&mut desk.app).is_some());
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Follow the tide.");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_singleton_read_updates_saved_epub_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-singleton-hash", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+
+    let epub_a = data.path().join("alpha.epub");
+    write_test_epub(
+        &epub_a,
+        "Alpha Book",
+        "Author, A",
+        "",
+        &[("ch.xhtml", "<p>Alpha prose.</p>")],
+    );
+    let epub_b = data.path().join("beta.epub");
+    write_test_epub(
+        &epub_b,
+        "Beta Book",
+        "Author, B",
+        "",
+        &[("ch.xhtml", "<p>Beta prose.</p>")],
+    );
+
+    stage_test_epub_in_read(&mut desk, &epub_a, "Alpha Book", "Author, A", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Alpha prose.");
+    let hash_a = desk.app.paired_epub_hash().unwrap();
+
+    // Open Write beside Read so the layout records EPUB A, then close Write leaving Read singleton.
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+    desk.app.pair.saved.as_mut().unwrap().focus = DeskView::Write;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    desk.app.pair.pending = false;
+    assert_eq!(desk.app.pair.mode, pair::Mode::Solo);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+
+    // Leave EPUB A, import and open EPUB B in the remaining singleton Read view.
+    desk.key(KeyCode::Esc);
+    stage_test_epub_in_read(&mut desk, &epub_b, "Beta Book", "Author, B", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Beta prose.");
+    let hash_b = desk.app.paired_epub_hash().unwrap();
+    assert_ne!(hash_a, hash_b);
+
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_b.as_str())
+    );
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert_eq!(reopened.saved.as_ref(), desk.app.pair.saved.as_ref());
+
+    // A temporary Solo switch over a hidden multi-view layout must not overwrite its saved book.
+    let mut hidden = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    hidden.book = Some(hash_a.clone());
+    desk.app.pair.saved = Some(hidden);
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.app.pair.pending = false;
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-correct-screen-change", true), 100, 30);
+    let library = data.path().join("library");
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Harbor", "Rao, Mira", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+
+    // Edit edition details to trigger the Correct EPUB confirmation dialog.
+    desk.key(KeyCode::Char('e'));
+    desk.typed("title=Harbor Revised");
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+    assert!(desk.shows("Harbor_Revised.epub"));
+    assert!(library.join("Books/Rao_Mira/Harbor.epub").is_file());
+    desk.key(KeyCode::Enter);
+    assert!(library.join("Books/Rao_Mira/Harbor_Revised.epub").is_file());
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_replayed_close_preserves_epub_search() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-search-screen-edit", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let layout = desk.app.pair.saved.clone().unwrap();
+    desk.app.pair.check_screens_before_edit = true;
+    desk.app.pair_command(pair::Command::Close);
+    let edit = desk.app.pair.edits_waiting_for_screens.pop().unwrap();
+    desk.ctrl('f');
+    assert!(desk.shows("Find in book"));
+
+    desk.app
+        .apply_screen_edit(edit.command, edit.view, &edit.setup);
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.typed("tidegate");
+    assert!(desk.shows("tidegate"));
+    assert!(desk.app.pair_modal());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_setup_restore_waits_for_epub_bookmark_label() {
+    check_desk_setup_waits_for_reader_panel(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_setup_restore_waits_for_epub_search() {
+    check_desk_setup_waits_for_reader_panel(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round7_reader_panels_use_distinct_projects() {
+    assert_ne!(reader_panel_project(true), reader_panel_project(false));
+}
+
+#[cfg(target_os = "linux")]
+fn reader_panel_project(bookmark: bool) -> &'static str {
+    if bookmark {
+        "epub-bookmark-screen-change"
+    } else {
+        "epub-search-screen-change"
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_desk_setup_waits_for_reader_panel(bookmark: bool) {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6(reader_panel_project(bookmark));
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let dock = pair::Layout::pair(DeskView::Write, DeskView::Study);
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "dock:1920x1080".into());
+    desk.app.pair.saved = Some(dock.clone());
+    desk.app.pair.confirmation().unwrap();
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let mut laptop = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    laptop.book = Some(hash.clone());
+    desk.app.pair.saved = Some(laptop.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.confirmation().unwrap();
+    let (panel, input) = if bookmark {
+        desk.key(KeyCode::Char('B'));
+        desk.key(KeyCode::Home);
+        ("Add bookmark", "Tidegate")
+    } else {
+        desk.ctrl('f');
+        ("Find in book", "Harbor waves")
+    };
+    desk.typed(input);
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&laptop));
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+    desk.draw();
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    desk.key(KeyCode::Enter);
+    if bookmark {
+        assert!(desk.app.msg.contains("Bookmark saved"));
+    } else {
+        // The query was submitted, and the results panel is still open.
+        assert!(desk.shows(panel));
+        desk.key(KeyCode::Esc);
+    }
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&dock));
+    assert!(desk.app.paired_epub_hash().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_clears_read_singleton_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-singleton");
+    let mut saved = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    saved.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(saved);
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+    desk.app.pair.confirmation().unwrap();
+    let hash = desk.app.paired_epub_hash().unwrap();
+
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
+    // Saving the confirmed setup records the explicit close.
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-pair");
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut saved = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    saved.book = Some(hash.clone());
+    desk.app.pair.saved = Some(saved.clone());
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&saved));
+
+    // An unavailable saved EPUB is also absent from the live reader.
+    let unavailable = "f".repeat(64);
+    desk.app.pair.saved.as_mut().unwrap().book = Some(unavailable.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.restore_paired_epub(Some(&unavailable));
+    assert!(desk.app.paired_epub_hash().is_none());
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(unavailable.as_str())
+    );
+
+    desk.app.pair.saved = Some(saved);
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.book_save_pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+}
+
+#[cfg(target_os = "linux")]
+fn open_epub_for_desk_round6(project: &str) -> (tempfile::TempDir, Desk) {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book(project, true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    (data, desk)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
+    use crate::app::{outline::DeskView, pair::Layout};
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-screen-setup", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        None,
+        "Follow the tide.",
+    );
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), None);
+    layout.book = Some(hash.clone());
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
+    use crate::app::{outline::DeskView, pair};
+
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book("epub-save-on-close", true), 100, 30);
     desk.app
@@ -14210,14 +15959,20 @@ fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
         None,
         "Follow the tide.",
     );
+    let mut layout = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    layout.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(layout.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
     desk.keys(&[KeyCode::Char('B'), KeyCode::Enter]);
     assert!(desk.app.msg.contains("Could not save reading places"));
     desk.key(KeyCode::Esc);
     assert!(desk.app.epub_book_open());
     assert!(desk.app.msg.contains("Could not save reading places"));
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
     fs::remove_file(profile).unwrap();
     desk.key(KeyCode::Esc);
     assert!(!desk.app.epub_book_open());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
     desk.key(KeyCode::Enter);
     wait_for_epub_text(&mut desk, "Follow the tide.");
     desk.key(KeyCode::Char('b'));
@@ -15230,5 +16985,1418 @@ fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
     assert!(
         desk.app.editor.text().contains("Paragraph 01"),
         "confirming a quote during a width-only reflow must still insert cleanly"
+    );
+}
+
+#[test]
+fn file_export_commonplace_offers_both_exports() {
+    let mut d = Desk::open(book("export-commonplace-both", true), 80, 24);
+    let copies = d.root.join("Copies");
+    fs::create_dir_all(&copies).unwrap();
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app.commonplace.set_bundle_copies_dir_for_test(copies);
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+
+    // Open File › Export Commonplace… and verify both choices are shown.
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(
+        matches!(d.app.overlay, Overlay::ExportCommonplace { sel: 0 }),
+        "expected ExportCommonplace chooser, got {:?}",
+        d.app.overlay
+    );
+    assert!(
+        d.shows("Markdown files") && d.shows("WrOS library bundle"),
+        "chooser should show both exports:\n{}",
+        d.rows().join("\n")
+    );
+
+    // Choosing Markdown files opens the Export Markdown destination box.
+    d.key(KeyCode::Enter);
+    assert!(
+        d.shows("Export Markdown to folder:"),
+        "choosing Markdown files should open the Export Markdown destination box:\n{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Esc);
+
+    // Choosing WrOS library bundle opens the Export WrOS library box.
+    d.menu(&["File", "Export Commonplace…"]);
+    d.key(KeyCode::Down);
+    d.key(KeyCode::Enter);
+    assert!(
+        matches!(d.app.overlay, Overlay::ExportWrosLibrary { .. }),
+        "choosing WrOS library bundle should open ExportWrosLibrary, got {:?}",
+        d.app.overlay
+    );
+    assert!(
+        d.shows("EXPORT WROS LIBRARY"),
+        "expected EXPORT WROS LIBRARY box:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+#[test]
+fn export_commonplace_esc_closes_without_exporting() {
+    let mut d = Desk::open(book("export-commonplace-esc", true), 80, 24);
+    let copies = d.root.join("Copies");
+    fs::create_dir_all(&copies).unwrap();
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app
+        .commonplace
+        .set_bundle_copies_dir_for_test(copies.clone());
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
+
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(!d.app.commonplace.is_markdown_export_running());
+    assert!(!d.app.bundle_export_running());
+    assert_eq!(
+        fs::read_dir(&copies).unwrap().count(),
+        0,
+        "Esc in Export Commonplace must not write anything"
+    );
+}
+#[test]
+fn cr262_4975348052_help_separates_a_taken_epub_name_from_a_lost_record() {
+    for help in [
+        include_str!("../assets/help/22-on-disk.md"),
+        include_str!("../assets/help/40-read-an-epub.md"),
+    ] {
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A free name is automatic only when the filing record is lost too.
+        assert!(flat.contains("lost its record of"), "{flat}");
+        // A different file at the recorded name needs Find the EPUB again….
+        assert!(
+            flat.contains("If a different file sits at the recorded name, opening says so"),
+            "{flat}"
+        );
+        assert!(flat.contains("**Find the EPUB again…** then"), "{flat}");
+        assert!(!flat.contains("If that name is taken, WrOS picks a free one"));
+        assert!(!flat.contains("opening it gives the name back, or a free one"));
+    }
+}
+
+#[test]
+fn cr261_review_key_reference_lists_home_and_end_while_selecting_in_a_pdf() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    let flat = keys.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("While you select, Home and End move the caret along its row instead."),
+        "{flat}"
+    );
+    assert!(
+        flat.contains("Home then goes back to the start of that same row"),
+        "{flat}"
+    );
+}
+fn r148_large_settings(root: &std::path::Path) -> usize {
+    let mut store = grimoire_core::productivity::Settings::load(root).unwrap();
+    store
+        .update(|s| {
+            let calendar = grimoire_core::productivity::Schedule::november(2026)?;
+            let each = serde_json::to_vec_pretty(&calendar)?.len();
+            let count = grimoire_core::statefile::MAX_BYTES / each + 1;
+            s.schedule_history
+                .extend(std::iter::repeat_n(calendar, count));
+            Ok(())
+        })
+        .unwrap();
+    store.value.schedule_history.len()
+}
+fn r148_tree(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(
+        root: &std::path::Path,
+        at: &std::path::Path,
+        out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    ) {
+        for e in fs::read_dir(at).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let p = e.path();
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(&p).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+#[test]
+fn r148_reload_reads_progress_settings_saved_past_1_mib() {
+    let mut d = metric_writer("r148-reload-large", 100, 30);
+    metric_clock(&mut d);
+    let calendars = r148_large_settings(&d.root);
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    assert!(fs::metadata(&file).unwrap().len() as usize > grimoire_core::statefile::MAX_BYTES);
+    d.app.reload_productivity();
+    assert_eq!(d.app.productivity.config.schedule_history.len(), calendars);
+    assert_eq!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+}
+#[test]
+fn r148_reload_does_not_report_success_while_history_is_incomplete() {
+    let mut d = metric_writer("r148-reload-incomplete", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    let ledger = d.root.join(".grimoire/writingdeck/ledger");
+    assert!(ledger.is_dir());
+    // Something the ledger can't account for makes history incomplete.
+    fs::write(ledger.join("stray.json"), b"{}").unwrap();
+    d.app.reload_productivity();
+    assert!(!d.app.productivity.ledger.complete);
+    assert_ne!(
+        d.app.msg,
+        "Recorded metadata explicitly reloaded/retried; prose never replaced"
+    );
+    assert_eq!(d.app.msg, d.app.productivity.ledger.warning);
+}
+#[test]
+fn r148_check_config_accepts_large_settings_and_leaves_files_unchanged() {
+    // check-config also reads the personal diagnostic profile under HOME, so run
+    // with a private HOME instead of the developer's own settings.
+    if !shelf_home("r148_check_config_accepts_large_settings_and_leaves_files_unchanged") {
+        return;
+    }
+    let mut d = metric_writer("r148-check-config", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    r148_large_settings(&d.root);
+    let day = fs::read_dir(d.root.join(".grimoire/writingdeck/ledger"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // An interrupted fold that never published its marker: the audit reads the
+    // originals in place and must not tidy it up.
+    fs::write(day.join("fold.pending"), b"").unwrap();
+    let before = r148_tree(&d.root);
+    crate::wros_cli::command(
+        vec![
+            "check-config".to_owned(),
+            d.root.to_string_lossy().into_owned(),
+        ]
+        .into_iter(),
+    )
+    .expect("check-config accepts what the app saved");
+    assert_eq!(r148_tree(&d.root), before);
+}
+#[test]
+fn r264f2_a_fold_that_fails_at_a_checkpoint_marks_history_incomplete() {
+    let mut d = metric_writer("r264f2-checkpoint-fold", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    assert!(d.app.productivity.ledger.complete);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    assert!(
+        d.app.checkpoint_productivity(true),
+        "the save itself succeeded"
+    );
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(
+        d.app.productivity.ledger.warning.contains("incomplete"),
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once the fold can finish, the next checkpoint reads history again.
+    fs::remove_file(&archive).unwrap();
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+
+/// A day's interrupted fold of two empty parts that stopped after archiving the
+/// first; `staged` says whether its replacement survived.
+fn r264f3_interrupted_fold(root: &std::path::Path, day: &str, staged: bool) -> PathBuf {
+    let day_path = root.join(format!(".grimoire/writingdeck/ledger/{day}"));
+    let archive = root.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
+    fs::create_dir_all(&day_path).unwrap();
+    fs::create_dir_all(&archive).unwrap();
+    for s in ["sx1", "sx2"] {
+        fs::write(
+            day_path.join(format!("{s}-000001.json")),
+            format!(r#"{{"version":1,"session":"{s}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    fs::write(
+        day_path.join("fold.pending"),
+        r#"{"originals":["sx1-000001.json","sx2-000001.json"],"folded":["fx-000001.json"]}"#,
+    )
+    .unwrap();
+    fs::rename(
+        day_path.join("sx1-000001.json"),
+        archive.join("sx1-000001.json"),
+    )
+    .unwrap();
+    if staged {
+        r264f3_stage_replacement(&day_path);
+    }
+    day_path
+}
+fn r264f3_stage_replacement(day_path: &std::path::Path) {
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        r#"{"version":1,"session":"fx","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+}
+#[test]
+fn r264f3_a_recovery_that_fails_while_saving_marks_history_incomplete() {
+    let mut d = metric_writer("r264f3-flush-recovery", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.snapshot.complete);
+    // The Edits overview is open while history is still complete.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Overview);
+    assert!(
+        !d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
+    );
+    // Today's fold stopped after archiving a part, and its replacement is gone.
+    let day_path = r264f3_interrupted_fold(&d.root, "2026-10-25", false);
+    let page = std::mem::replace(&mut d.app.overlay, Overlay::None);
+    d.typed("second ");
+    d.app.overlay = page;
+    assert!(
+        !d.app.checkpoint_productivity(true),
+        "the new group is not saved"
+    );
+    // The open page shows the warning at once, not the old complete rows.
+    assert!(
+        d.app
+            .productivity
+            .rows
+            .iter()
+            .any(|r| r.starts_with("History incomplete")),
+        "{:?}",
+        d.app.productivity.rows
+    );
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    assert!(!d.app.productivity.ledger.complete);
+    assert!(!d.app.productivity.snapshot.complete);
+    assert!(
+        d.app.productivity.summary.contains("unavailable"),
+        "{}",
+        d.app.productivity.summary
+    );
+    // Retrying while the replacement is still missing stays incomplete.
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.snapshot.complete);
+    // Once recovery can finish, the next checkpoint saves and rereads history.
+    r264f3_stage_replacement(&day_path);
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
+    use grimoire_core::accounting::{Ledger, Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    let mut d = metric_writer("r264f3-flush-reread", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    // A second window saves a group today after this one loaded its ledger.
+    let mut other = Ledger::load(&d.root);
+    let now = d.app.productivity.clock.now();
+    other
+        .observe(
+            &now,
+            Source {
+                path: "manuscript/other.md".into(),
+                role: Role::Manuscript,
+            },
+            Mode::Drafting,
+            Mutation {
+                origin: Origin::Typing,
+                counts: Counts {
+                    added: 7,
+                    inserted_chars: 28,
+                    operations: 1,
+                    ..Counts::default()
+                },
+            },
+            vec![],
+        )
+        .unwrap();
+    other.flush().unwrap();
+    // A fold of that window's part stopped after archiving it; its staged
+    // replacement carries the group under the fold's own ID.
+    let day_path = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
+    let archive = d
+        .root
+        .join(".grimoire/writingdeck/ledger-archive/2026-10-25");
+    fs::create_dir_all(&archive).unwrap();
+    let theirs = format!("{}-000001.json", other.session);
+    let mut part: serde_json::Value =
+        serde_json::from_slice(&fs::read(day_path.join(&theirs)).unwrap()).unwrap();
+    part["session"] = "fx".into();
+    part["entries"][0]["id"] = "fx-1".into();
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        serde_json::to_vec_pretty(&part).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("sx1-000001.json"),
+        r#"{"version":1,"session":"sx1","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("fold.pending"),
+        format!(r#"{{"originals":["sx1-000001.json","{theirs}"],"folded":["fx-000001.json"]}}"#),
+    )
+    .unwrap();
+    fs::rename(day_path.join(&theirs), archive.join(&theirs)).unwrap();
+    d.typed("second ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        !day_path.join("fold.pending").exists(),
+        "the save finished the fold"
+    );
+    assert!(
+        d.app
+            .productivity
+            .ledger
+            .known
+            .iter()
+            .any(|e| e.id == "fx-1"),
+        "the other window's group is counted"
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn another_window_saves_its_edits_without_adding_to_recovered_sprint_progress() {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer("sprint-second-window", 100, 30);
+    metric_clock(&mut d);
+    let at = d.app.productivity.clock.now();
+    assert!(d.app.productivity.sprint.is_none());
+    let mut other = SprintSettings::load(&d.root).unwrap();
+    other
+        .update(|settings| {
+            let mut sprint = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                3,
+                &at,
+                Some(0),
+                false,
+            )?;
+            sprint.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(sprint);
+            Ok(())
+        })
+        .unwrap();
+    d.app.paste("three unrelated words ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let mut back = SprintSettings::load(&d.root).unwrap();
+    back.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        assert!(s.settle_held(Reading::Complete(3), false));
+        assert_eq!(s.progress, 0);
+        assert!(!s.metrics_incomplete);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn failed_sprint_settlement_still_publishes_paused_edits_without_sprint_credit() {
+    check_failed_settlement(false);
+}
+
+#[test]
+fn reload_accepts_the_same_sprint_settlement_saved_in_another_window() {
+    check_failed_settlement(true);
+}
+
+fn check_failed_settlement(other_saved: bool) {
+    use grimoire_core::accounting::Ledger;
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer(
+        if other_saved {
+            "matching-settlement"
+        } else {
+            "sprint-settlement-retry"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let sprint = settings.sprint.as_mut().unwrap();
+        sprint.advance_reading(&at, Reading::Held);
+        sprint.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let file = d.root.join(".grimoire/writingdeck/productivity.json");
+    let saved = fs::read(&file).unwrap();
+    // A valid external change keeps the held interval on disk but prevents saving.
+    let mut changed = saved.clone();
+    changed.push(b' ');
+    fs::write(&file, &changed).unwrap();
+    assert!(!d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    assert!(
+        SprintSettings::load(&d.root)
+            .unwrap()
+            .value
+            .sprint
+            .unwrap()
+            .held_unsettled
+    );
+    d.app.paste("paused words ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let mut reopened = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(reopened.settle_held(Reading::Complete(2), false));
+    assert_eq!(reopened.progress, 0);
+    assert_eq!(fs::read(&file).unwrap(), changed);
+    if other_saved {
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|settings| {
+                assert!(
+                    settings
+                        .sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(19), false)
+                );
+                settings
+                    .sprint
+                    .as_mut()
+                    .unwrap()
+                    .stop_reading(&at, Reading::Complete(19));
+                Ok(())
+            })
+            .unwrap();
+        d.app.reload_productivity();
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().segment_start,
+            Some(19)
+        );
+        assert_eq!(
+            d.app.productivity.sprint.as_ref().unwrap().status,
+            grimoire_core::productivity::SprintStatus::Stopped
+        );
+        #[cfg(unix)]
+        fs::File::open(&d.root).unwrap().try_lock().unwrap();
+    } else {
+        fs::write(&file, saved).unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
+    assert!(!Ledger::load(&d.root).known.is_empty());
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert!(!sprint.held_unsettled && !sprint.metrics_incomplete);
+    assert_eq!(sprint.progress, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_productivity_settings_cannot_race_a_sprint_checkpoint() {
+    let mut d = metric_writer("sprint-settings-lock", 100, 30);
+    let p = &mut d.app.productivity;
+    let old = p.config.idle_seconds;
+    let owner = fs::File::open(&d.root).unwrap();
+    owner.try_lock().unwrap();
+    assert!(
+        p.update(|settings| {
+            settings.idle_seconds = 42;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(p.config.idle_seconds, old);
+    drop(owner);
+    p.update(|settings| {
+        settings.idle_seconds = 42;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(p.config.idle_seconds, 42);
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn unavailable_sprint_settings_do_not_block_a_paused_writers_ledger() {
+    check_unavailable_settings(false, false);
+    check_unavailable_settings(false, true);
+    #[cfg(unix)]
+    check_unavailable_settings(true, false);
+}
+
+fn check_unavailable_settings(follower: bool, unsupported: bool) {
+    use grimoire_core::productivity::Reading;
+    let mut d = metric_writer(
+        &format!("invalid-sprint-reload-{follower}-{unsupported}"),
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    p.update(|settings| {
+        let s = settings.sprint.as_mut().unwrap();
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let valid = fs::read(&path).unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    #[cfg(unix)]
+    if follower {
+        let owner = fs::File::open(&d.root).unwrap();
+        owner.try_lock().unwrap();
+        assert!(d.app.checkpoint_productivity(true));
+    }
+    fs::write(&path, b"invalid").unwrap();
+    d.app.paste("paused ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        !grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    if !follower {
+        d.app.paste("more paused words ");
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    }
+    let record = fs::read_dir(d.root.join(".grimoire/writingdeck"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("interrupted-sprint-v1-")
+        })
+        .map(|e| e.path());
+    fs::write(path, valid).unwrap();
+    let future = br#"{"version":999}"#;
+    if unsupported {
+        fs::write(record.as_ref().unwrap(), future).unwrap();
+    }
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    assert!(d.app.checkpoint_productivity(true));
+    assert_eq!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .metrics_incomplete,
+        !follower
+    );
+    assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 0);
+    assert!(!d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if unsupported {
+        assert_eq!(fs::read(record.unwrap()).unwrap(), future);
+    }
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+}
+
+#[test]
+fn stop_cannot_target_a_successor_adopted_during_the_command() {
+    check_sprint_successor(false);
+}
+
+#[test]
+fn a_break_prompt_cannot_target_a_successor_adopted_before_submission() {
+    check_sprint_successor(true);
+}
+
+#[test]
+fn a_break_to_pause_work_cannot_become_standalone_when_recovery_finishes() {
+    check_recovered_completion(false);
+}
+
+#[test]
+fn stop_preserves_the_completion_and_award_saved_by_recovery() {
+    check_recovered_completion(true);
+}
+
+fn check_recovered_completion(stop: bool) {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, SprintStatus};
+    let mut d = metric_writer(
+        if stop {
+            "stop-completed"
+        } else {
+            "break-completed"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    d.app.overlay = Overlay::None;
+    d.app.paste("one two three ");
+    d.app.capture_productivity();
+    let p = &mut d.app.productivity;
+    p.ledger.flush().unwrap();
+    let groups = p.ledger.known.clone();
+    p.update(|settings| {
+        settings.achievements = true;
+        let s = settings.sprint.as_mut().unwrap();
+        s.record_published(&groups);
+        s.advance_reading(&at, Reading::Held);
+        s.anchor_ms = None;
+        Ok(())
+    })
+    .unwrap();
+    let id = d.app.productivity.sprint.as_ref().unwrap().id;
+    d.app.overlay = Overlay::Productivity {
+        page: crate::app::productivity::Page::Sprints,
+        sel: 0,
+        scroll: None,
+    };
+    if stop {
+        d.key(KeyCode::Char('x'));
+        assert!(d.app.msg.contains("already finished"), "{}", d.app.msg);
+    } else {
+        d.key(KeyCode::Char('b'));
+        metric_field(&mut d, "1");
+        assert!(
+            d.app.msg.contains("Reopen the break prompt"),
+            "{}",
+            d.app.msg
+        );
+    }
+    let saved = SprintSettings::load(&d.root).unwrap().value;
+    assert_eq!(
+        saved
+            .awards
+            .iter()
+            .filter(|a| a.id == format!("sprint-{id}"))
+            .count(),
+        1
+    );
+    let sprint = saved.sprint.unwrap();
+    assert_eq!(sprint.id, id);
+    assert_eq!(sprint.status, SprintStatus::Completed);
+    assert!(sprint.break_timer.is_none());
+}
+
+#[test]
+fn a_sprint_key_cannot_act_on_a_break_or_resume_first_seen_during_recovery() {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    for (key, resumed) in [
+        ('p', false),
+        ('k', false),
+        ('x', false),
+        ('x', true),
+        ('b', true),
+    ] {
+        let mut d = metric_writer(&format!("adopt-timer-{key}-{resumed}"), 100, 30);
+        metric_clock(&mut d);
+        metric_new_sprint(&mut d, 1, "3");
+        d.key(KeyCode::Esc);
+        d.app
+            .open_productivity(crate::app::productivity::Page::Sprints);
+        let at = d.app.productivity.clock.now();
+        let mut store = SprintSettings::load(&d.root).unwrap();
+        store
+            .update(|s| {
+                let sprint = s.sprint.as_mut().unwrap();
+                sprint.resume(&at, Some(0))?;
+                sprint.advance_reading(&at, Reading::Held);
+                Ok(())
+            })
+            .unwrap();
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        if key == 'b' {
+            d.key(KeyCode::Char('b'));
+        }
+        let mut owner = SprintSettings::load(&d.root).unwrap();
+        owner
+            .update(|s| {
+                let id = s.allocate()?;
+                let sprint = s.sprint.as_mut().unwrap();
+                assert!(sprint.settle_held(Reading::Complete(0), false));
+                if resumed {
+                    sprint.resume(&at, Some(0))
+                } else {
+                    sprint.start_break(id, &at, Some(0), 1)
+                }
+            })
+            .unwrap();
+        let expected = SprintSettings::load(&d.root).unwrap().value.sprint;
+        if key == 'b' {
+            assert!(d.app.checkpoint_productivity(true));
+            metric_field(&mut d, "1");
+        } else {
+            d.key(KeyCode::Char(key));
+        }
+        assert!(
+            d.app.msg.contains("changed in another window"),
+            "{}",
+            d.app.msg
+        );
+        assert_eq!(d.app.productivity.sprint, expected);
+        assert_eq!(
+            SprintSettings::load(&d.root).unwrap().value.sprint,
+            expected
+        );
+    }
+}
+
+fn check_sprint_successor(prompt: bool) {
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings, Sprint, SprintKind};
+    let mut d = metric_writer(
+        if prompt {
+            "break-successor"
+        } else {
+            "sprint-successor"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    let at = d.app.productivity.clock.now();
+    let mut store = SprintSettings::load(&d.root).unwrap();
+    store
+        .update(|settings| {
+            let mut held = Sprint::new(
+                settings.allocate()?,
+                SprintKind::Words,
+                4,
+                &at,
+                Some(0),
+                false,
+            )?;
+            held.advance_reading(&at, Reading::Held);
+            settings.sprint = Some(held);
+            Ok(())
+        })
+        .unwrap();
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    if prompt {
+        d.key(KeyCode::Char('b'));
+    }
+    let successor = store
+        .update(|settings| {
+            let id = settings.allocate()?;
+            settings.sprint = Some(Sprint::new(id, SprintKind::Words, 5, &at, Some(0), false)?);
+            Ok(id)
+        })
+        .unwrap();
+    if prompt {
+        assert!(d.app.checkpoint_productivity(true));
+        metric_field(&mut d, "1");
+    } else {
+        d.key(KeyCode::Char('x'));
+    }
+    assert!(
+        d.app.msg.contains("changed in another window"),
+        "{}",
+        d.app.msg
+    );
+    let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    assert_eq!(sprint.id, successor);
+    assert!(sprint.break_timer.is_none());
+    assert_eq!(
+        sprint.status,
+        grimoire_core::productivity::SprintStatus::Running
+    );
+}
+
+#[test]
+fn refused_sprint_marker_still_records_edits_and_releases_ownership() {
+    let mut d = metric_writer("sprint-marker-conflict", 100, 30);
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let path = d.root.join(".grimoire/writingdeck/productivity.json");
+    let mut changed = fs::read(&path).unwrap();
+    changed.push(b' ');
+    fs::write(&path, &changed).unwrap();
+    d.app.paste("record me ");
+    assert!(!d.app.checkpoint_productivity(true));
+    assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+    assert!(
+        !grimoire_core::accounting::Ledger::load(&d.root)
+            .known
+            .is_empty()
+    );
+    assert_eq!(fs::read(path).unwrap(), changed);
+    #[cfg(unix)]
+    fs::File::open(&d.root).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn paused_sprint_cannot_claim_a_partial_ledger_flush_after_restart() {
+    check_partial_sprint_flush(true, false, false);
+}
+
+#[test]
+fn running_sprint_recovers_only_the_published_prefix_after_force_quit() {
+    check_partial_sprint_flush(false, false, false);
+}
+
+#[test]
+fn interrupted_sprint_publication_without_a_final_checkpoint_is_incomplete() {
+    check_partial_sprint_flush(false, true, false);
+}
+
+#[test]
+fn retrying_a_partial_sprint_flush_in_the_same_window_keeps_the_count_exact() {
+    check_partial_sprint_flush(false, false, true);
+}
+
+fn check_partial_sprint_flush(paused: bool, fail_settings: bool, retry: bool) {
+    use grimoire_core::accounting::{Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    use grimoire_core::productivity::{Reading, Settings as SprintSettings};
+    let mut d = metric_writer(
+        if fail_settings {
+            "failed-settings-partial-flush"
+        } else if paused {
+            "sprint-partial-flush"
+        } else if retry {
+            "retry-running-partial-flush"
+        } else {
+            "running-partial-flush"
+        },
+        100,
+        30,
+    );
+    metric_clock(&mut d);
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    let p = &mut d.app.productivity;
+    let at = p.clock.now();
+    if paused {
+        p.update(|settings| {
+            let sprint = settings.sprint.as_mut().unwrap();
+            sprint.advance_reading(&at, Reading::Held);
+            sprint.anchor_ms = None;
+            Ok(())
+        })
+        .unwrap();
+        p.ledger.complete = false;
+    }
+    for i in 0..129 {
+        p.ledger
+            .observe(
+                &at,
+                Source {
+                    path: format!("manuscript/scene-{i}.md").into(),
+                    role: Role::Manuscript,
+                },
+                Mode::Drafting,
+                Mutation {
+                    origin: Origin::Typing,
+                    counts: Counts {
+                        added: 1,
+                        inserted_chars: 4,
+                        operations: 1,
+                        ..Counts::default()
+                    },
+                },
+                vec![],
+            )
+            .unwrap();
+    }
+    let blocked = d.root.join(format!(
+        ".grimoire/writingdeck/ledger/2026-10-25/{}-000002.json",
+        p.ledger.session
+    ));
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, br#"{"version":999}"#).unwrap();
+    if fail_settings {
+        let file = d.root.join(".grimoire/writingdeck/productivity.json");
+        p.after_sprint_flush = Some(Box::new(move || {
+            let mut bytes = fs::read(&file).unwrap();
+            bytes.push(b' ');
+            fs::write(file, bytes).unwrap();
+        }));
+    }
+    assert!(!d.app.checkpoint_productivity(true));
+    if fail_settings {
+        assert!(
+            d.app
+                .productivity
+                .warning
+                .contains("sprint checkpoint not recorded")
+        );
+    }
+    assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+    if !paused && !fail_settings {
+        // A zero-group retry must put back the exact saved gain.
+        assert!(!d.app.checkpoint_productivity(true));
+        let mut exact = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(exact.settle_held(Reading::Complete(128), false));
+        assert_eq!(exact.progress, 128);
+        assert!(exact.metrics_incomplete);
+        assert_ne!(
+            exact.status,
+            grimoire_core::productivity::SprintStatus::Completed
+        );
+        if retry {
+            fs::remove_file(&blocked).unwrap();
+            assert!(
+                d.app.checkpoint_productivity(true),
+                "{}",
+                d.app.productivity.warning
+            );
+            let saved = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+            assert!(!saved.metrics_incomplete);
+            assert_eq!(saved.progress, 129);
+            assert_eq!(
+                saved.status,
+                grimoire_core::productivity::SprintStatus::Completed
+            );
+            return;
+        }
+        // A refused settings marker still permits a ledger flush if
+        // the fallback can durably flag the saved interval.
+        let settings = d.root.join(".grimoire/writingdeck/productivity.json");
+        let mut changed = fs::read(&settings).unwrap();
+        changed.push(b' ');
+        let mut other = SprintSettings::load(&d.root).unwrap();
+        other
+            .update(|s| {
+                s.sprint.as_mut().unwrap().anchor_ms = None;
+                assert!(
+                    s.sprint
+                        .as_mut()
+                        .unwrap()
+                        .settle_held(Reading::Complete(128), false)
+                );
+                Ok(())
+            })
+            .unwrap();
+        fs::remove_file(&blocked).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 1);
+        assert!(!blocked.exists());
+        fs::write(&settings, changed).unwrap();
+        assert!(!d.app.checkpoint_productivity(true));
+        assert_eq!(d.app.productivity.ledger.pending_count(), 0);
+        assert_eq!(
+            grimoire_core::accounting::Ledger::load(&d.root).known.len(),
+            129
+        );
+        d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+        assert!(d.app.checkpoint_productivity(true));
+        let sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+        assert!(sprint.metrics_incomplete);
+        assert_eq!(sprint.progress, 128);
+        return;
+    }
+    fs::remove_file(blocked).unwrap();
+    let ledger = grimoire_core::accounting::Ledger::load(&d.root);
+    assert!(ledger.complete && ledger.known.len() == 128);
+    let mut sprint = SprintSettings::load(&d.root).unwrap().value.sprint.unwrap();
+    if paused {
+        assert!(sprint.metrics_incomplete && !sprint.held_unsettled);
+    } else {
+        assert!(sprint.held_unsettled);
+        assert!(sprint.settle_held(Reading::Complete(128), false));
+    }
+    assert!(!sprint.settle_held(Reading::Complete(128), false));
+    assert_eq!(sprint.metrics_incomplete, paused || fail_settings);
+    assert_eq!(
+        sprint.progress,
+        if paused || fail_settings { 0 } else { 128 }
+    );
+}
+
+#[test]
+fn cr264_words_held_back_when_wros_closes_still_count_after_it_reopens() {
+    check_sprint_reopen(false);
+}
+
+#[test]
+fn complete_history_at_startup_settles_a_sprint_before_the_first_edit() {
+    check_sprint_reopen(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_follower_recovers_the_saved_gain_after_recording_independent_edits() {
+    check_sprint_handoff(true, true);
+}
+
+fn check_sprint_reopen(ready: bool) {
+    check_sprint_handoff(ready, false);
+}
+
+fn check_sprint_handoff(ready: bool, take_over: bool) {
+    let tag = if take_over {
+        "sprint-takeover"
+    } else if ready {
+        "sprint-ready"
+    } else {
+        "cr264-sprint-restart"
+    };
+    let mut d = metric_writer(tag, 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(d.app.productivity.sprint.as_ref().unwrap().held_unsettled);
+    if ready {
+        fs::remove_file(&archive).unwrap();
+    }
+    let open_window = |root: &std::path::Path| {
+        let setup = Setup {
+            music: music::Config::default(),
+            theme: theme::default_theme(),
+            settings: Settings::default(),
+            background: false,
+        };
+        let mut app = App::with(Project::load(root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, root);
+        app
+    };
+    #[cfg(unix)]
+    let follower = if ready {
+        let path = d.root.join(".grimoire/writingdeck/productivity.json");
+        let before = fs::read(&path).unwrap();
+        let mut second = open_window(&d.root);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        second.overlay = Overlay::None;
+        second.paste("other window ");
+        assert!(second.checkpoint_productivity(true));
+        assert_eq!(second.productivity.ledger.pending_count(), 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        second.open_productivity(crate::app::productivity::Page::Sprints);
+        std::mem::swap(&mut d.app, &mut second);
+        d.key(KeyCode::Char('x'));
+        std::mem::swap(&mut d.app, &mut second);
+        assert!(second.productivity.sprint.as_ref().unwrap().held_unsettled);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        Some(second)
+    } else {
+        None
+    };
+    // Drop the first window's ownership before simulating a restart.
+    d.app.productivity = crate::app::productivity::Productivity::load(&d.root);
+    #[cfg(unix)]
+    if take_over {
+        let mut second = follower.unwrap();
+        second.overlay = Overlay::None;
+        assert!(second.checkpoint_productivity(true));
+        let sprint = second.productivity.sprint.as_ref().unwrap();
+        assert_eq!(sprint.progress, 2);
+        assert!(!sprint.metrics_incomplete && !sprint.held_unsettled);
+        second.reload_productivity();
+        assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        return;
+    }
+    let mut stale = ready.then(|| open_window(&d.root));
+    if let Some(window) = stale.as_mut() {
+        // Simulate loading the settings before another window settled,
+        // without first observing a busy lock.
+        std::mem::swap(&mut window.productivity, &mut d.app.productivity);
+    }
+    d.app = open_window(&d.root);
+    d.app.overlay = Overlay::None;
+    let clock = metric_clock(&mut d);
+    if ready {
+        assert_eq!(d.app.productivity.sprint.as_ref().unwrap().progress, 2);
+        let mut stale = stale.unwrap();
+        stale.overlay = Overlay::None;
+        stale.paste("queued before handoff ");
+        assert!(
+            stale.checkpoint_productivity(true),
+            "{}",
+            stale.productivity.warning
+        );
+        assert_eq!(stale.productivity.ledger.pending_count(), 0);
+        assert_eq!(stale.productivity.sprint.as_ref().unwrap().progress, 2);
+        #[cfg(unix)]
+        if let Some(mut second) = follower {
+            second.overlay = Overlay::None;
+            second.paste("another edit ");
+            assert!(
+                second.checkpoint_productivity(true),
+                "{}",
+                second.productivity.warning
+            );
+            assert_eq!(second.productivity.ledger.pending_count(), 0);
+            assert_eq!(second.productivity.sprint.as_ref().unwrap().progress, 2);
+        }
+        d.app.paste("paused ");
+        assert!(d.app.checkpoint_productivity(true));
+        let s = d.app.productivity.sprint.as_ref().unwrap();
+        assert_eq!(s.progress, 2);
+        assert!(!s.metrics_incomplete && !s.held_unsettled);
+        return;
+    }
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.held_unsettled && s.progress == 0, "{s:?}");
+    // Resuming now would drop those words, so it waits.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused()
+    );
+    d.key(KeyCode::Char('b'));
+    metric_field(&mut d, "1");
+    assert!(
+        d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .break_timer
+            .is_none()
+    );
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('x'));
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // Once history is back, the two words count, and the sprint resumes.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.held_unsettled && !s.metrics_incomplete, "{s:?}");
+    assert_eq!(s.progress, 2, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    assert!(
+        !d.app
+            .productivity
+            .sprint
+            .as_ref()
+            .unwrap()
+            .effective_paused(),
+        "{}",
+        d.app.msg
+    );
+}
+#[test]
+fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
+    use grimoire_core::productivity::SprintStatus;
+    let mut d = metric_writer("r264f3-sprint-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Running);
+    assert!(
+        !s.metrics_incomplete,
+        "every edit was recorded, so the sprint only waits"
+    );
+    // Pausing now couldn't count "one two", so it waits too.
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(!s.effective_paused(), "{}", d.app.msg);
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    // So does starting a break, which pauses the work sprint.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.break_timer.is_none() && !s.metrics_incomplete,
+        "{}",
+        d.app.msg
+    );
+    assert!(d.app.msg.contains("catching up"), "{}", d.app.msg);
+    d.key(KeyCode::Esc);
+    d.app.paste("three ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    // Once the fold can finish, the words written meanwhile count.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Completed, "{s:?}");
+}
+#[test]
+fn cr264_4985956295_a_timed_sprint_pauses_and_stops_while_history_is_incomplete() {
+    let mut d = metric_writer("cr264-timed-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 0, "5");
+    d.key(KeyCode::Esc);
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    d.app
+        .open_productivity(crate::app::productivity::Page::Sprints);
+    // A break starts right away too, and doesn't count history that's only
+    // catching up as lost.
+    d.key(KeyCode::Char('b'));
+    d.key(KeyCode::Enter);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(s.break_timer.is_some(), "{}", d.app.msg);
+    assert!(!s.metrics_incomplete, "{s:?}");
+    d.key(KeyCode::Char('p'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert!(
+        s.effective_paused(),
+        "a timer pauses right away: {}",
+        d.app.msg
+    );
+    d.key(KeyCode::Char('x'));
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(
+        s.status,
+        grimoire_core::productivity::SprintStatus::Stopped,
+        "{}",
+        d.app.msg
+    );
+}
+#[test]
+fn r264f3_progress_help_gives_commands_a_writer_can_run() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    // The executable is grimoire, and the audit needs a project.
+    assert!(!help.contains("`wros "), "a bare wros command can't be run");
+    assert!(help.contains("`grimoire wros check-config PROJECT`"));
+}
+#[test]
+fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    let folding = help
+        .split("\n\n")
+        .find(|p| p.contains("ledger-archive"))
+        .expect("the folding paragraph");
+    // The same paragraph says totals stay the same, so it names the exception.
+    assert!(folding.contains("stay the same"));
+    assert!(
+        folding.contains("rc35 can show smaller totals"),
+        "{folding}"
     );
 }

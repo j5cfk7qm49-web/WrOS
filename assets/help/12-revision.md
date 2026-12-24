@@ -34,6 +34,8 @@ WrOS reads with whatever voice your computer has, and nothing leaves your comput
 
 When there's more than one, WrOS picks the most natural. *Settings › Writing › Reading voice…* chooses a different one.
 
+If a voice stops unexpectedly, WrOS stops reading and shows `the voice stopped` instead of skipping ahead. Put the cursor on the last sentence you heard and start the same reading again (*Read aloud*, *Read chapter aloud* or *Read manuscript aloud*), so you don't miss the one it was partway through. A chapter or manuscript reading picks up the scenes after this one again.
+
 ## Other passes
 
 - *Check names for near-miss spellings* finds names that have drifted (see *The notebook and names*).

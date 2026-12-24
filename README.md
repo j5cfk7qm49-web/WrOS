@@ -20,8 +20,22 @@ under a readable author and title. Open it in read to use Contents, book search,
 and bookmarks, even in long sections. Press End to go to the last screen of
 the section. The graphical desk shows pictures, and the text console
 shows captions and descriptions. WrOS remembers your place on this laptop.
-On the graphical desk, the View menu pairs any two of Write, read, Outline
-and Study. Use Ctrl-D to expand one view and restore the pair.
+
+Use **File › Review drops…** to check PDFs, EPUBs and audio in
+`~/Documents/Library Drop` or `WrOS/Library Drop` on Drive. Keep a local
+copy without moving the original. On the graphical desk, press o in a PDF
+to switch between the original page and fitted text. Find and bookmark
+passages, take notes in Brain, or quote and cite a page in Write.
+
+On the graphical desk, the View menu opens up to four views from Write,
+read, Outline and Study. Each project remembers its layout for the connected
+screens, including which view is left when you close the others. Use Ctrl-D
+to expand one view and bring back the layout. If the screens change while
+WrOS applies a layout edit, repeat the edit on the connected desk.
+Reader boxes, including EPUB file choices and repair prompts, stay open
+through a screen change. WrOS checks the connected screens again when the
+box closes. Close the book with Esc to take it out
+of the arrangement on screen and keep your reading place.
 
 ## Startup and recovery
 
@@ -54,9 +68,11 @@ The release checklist records the build, VM qualification and HP Stream checks.
 
 Use an x86_64 Linux builder with Nix and flakes enabled for the OS. Build the
 image with `nix build .#wros-iso`. For a local terminal build of the editor,
-run the following with a disposable project or demo directory.
+run the following with a disposable project or demo directory. Build the reader
+helpers alongside the editor so EPUB pictures and PDF pages work from source.
 
 ```sh
+cargo build --locked --no-default-features --bin wros-epub-picture --bin wros-pdf-reader
 cargo run --locked --no-default-features -- wros tutorial-demo /path/to/new-demo
 cargo run --locked --no-default-features -- /path/to/new-demo
 ```

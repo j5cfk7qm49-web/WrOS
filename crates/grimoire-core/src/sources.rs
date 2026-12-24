@@ -388,6 +388,8 @@ pub fn import_preview(path: &Path, existing: &Sources) -> Result<ImportPreview> 
         }
     };
     let mut staged = existing.clone();
+    // Where to go on numbering each key. Thousands of unnamed sources would try every number again.
+    let mut next = std::collections::HashMap::<String, usize>::new();
     preview.records.retain_mut(|record| {
         let old = record
             .get("id")
@@ -414,11 +416,10 @@ pub fn import_preview(path: &Path, existing: &Sources) -> Result<ImportPreview> 
             return false;
         }
         let stem = key.clone();
-        for n in 2.. {
-            if staged.get(&key).is_none() {
-                break;
-            }
+        let mut n = next.get(&stem).copied().unwrap_or(2);
+        while staged.get(&key).is_some() {
             key = format!("{stem}-{n}");
+            n += 1;
         }
         if old != key {
             preview.notes.push(format!(
@@ -432,7 +433,10 @@ pub fn import_preview(path: &Path, existing: &Sources) -> Result<ImportPreview> 
             record.insert("id".into(), json!(key));
         }
         match staged.add(record.clone()) {
-            Ok(()) => true,
+            Ok(()) => {
+                next.insert(stem, n);
+                true
+            }
             Err(e) => {
                 preview.notes.push(format!("{key}: {e}"));
                 false
@@ -572,6 +576,30 @@ fn person(person: Person) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rc36_risk_a_001_thousands_of_unnamed_sources_import_quickly() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("many.json");
+        let records: Vec<_> = (0..20_000)
+            .map(|n| json!({"type": "book", "title": format!("Book {n}")}))
+            .collect();
+        fs::write(&file, serde_json::to_string(&records).unwrap()).unwrap();
+        let start = std::time::Instant::now();
+        let preview = import_preview(&file, &Sources::default()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(preview.records.len(), 20_000);
+        assert_eq!(preview.records[0]["id"], "source");
+        assert_eq!(preview.records[1]["id"], "source-2");
+        assert_eq!(preview.records[19_999]["id"], "source-20000");
+        // One that can't be used doesn't use up a number.
+        let some =
+            r#"[{"type":"book","title":"A"},{"title":"No type"},{"type":"book","title":"B"}]"#;
+        fs::write(&file, some).unwrap();
+        let preview = import_preview(&file, &Sources::default()).unwrap();
+        assert_eq!(preview.records.len(), 2);
+        assert_eq!(preview.records[1]["id"], "source-2");
+    }
 
     #[test]
     fn round_trip_preserves_provenance_and_rejects_duplicate_keys() {

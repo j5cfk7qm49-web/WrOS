@@ -5,6 +5,8 @@ mod backend;
 pub mod desk;
 #[cfg(target_os = "linux")]
 mod sway;
+#[cfg(target_os = "linux")]
+pub(crate) use sway::move_divider_shares;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
 
 #[cfg(target_os = "linux")]
@@ -177,10 +179,21 @@ pub fn wait_for(
     terminal: &mut Terminal,
     child: &mut std::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
+    wait_with(terminal, child, &mut || {})
+}
+
+/// `wait_for`, calling `each` several times a second meanwhile.
+#[cfg(target_os = "linux")]
+pub fn wait_with(
+    terminal: &mut Terminal,
+    child: &mut std::process::Child,
+    each: &mut dyn FnMut(),
+) -> std::io::Result<std::process::ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
         terminal.backend_mut().service_locked()?;
+        each();
     }
 }

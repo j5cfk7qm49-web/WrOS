@@ -456,7 +456,7 @@ fn run_full_book_search(
                 Ok(())
             }
         };
-        let chapter = match reader.read_spine_item_checked(idx, &check) {
+        let chapter = match reader.resume_spine_item(idx, &check) {
             Ok(ch) => ch,
             Err(EpubError::LimitExceeded(LimitKind::ReadingTime)) => {
                 partial = true;
@@ -474,6 +474,7 @@ fn run_full_book_search(
             all_hits.push((idx, h));
         }
         drop(chapter);
+        reader.clear_spine_checkpoint();
         partial |= end == reading::ScanEnd::Interrupted;
         if end == reading::ScanEnd::MoreMatches {
             break;

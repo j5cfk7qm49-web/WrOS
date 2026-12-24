@@ -163,8 +163,12 @@ impl Keyboard {
                         == Some(LAYOUTS[self.selected].0) =>
             {
                 self.verified = true;
-                self.open = false;
-                self.notice = "Keyboard layout saved";
+                self.open = value["boot_sync_warning"] == true;
+                self.notice = if self.open {
+                    "Disk unlock may use the old layout or QWERTY. Escape to sign in"
+                } else {
+                    "Keyboard layout saved"
+                };
                 true
             }
             Command::Cancel(_)
@@ -484,6 +488,25 @@ mod tests {
             assert!(!keyboard.notice.contains("private error"));
         }
     }
+    #[test]
+    fn confirm_boot_warning_stays_visible() {
+        let now = Instant::now();
+        let mut keyboard = Keyboard::default();
+        keyboard.choose(1);
+        preview(&mut keyboard, now);
+        let confirm = keyboard.enter(now).unwrap();
+        keyboard.receive(
+            &confirm,
+            Ok(br#"{"status":"committed","layout":"colemak","boot_sync_warning":true}"#),
+            now,
+        );
+        assert!(keyboard.open && keyboard.verified && keyboard.preview.is_none());
+        assert!(keyboard.tick(now + Duration::from_secs(20)).is_none());
+        assert!(keyboard.notice.contains("unlock") && keyboard.notice.contains("Escape"));
+        assert!(keyboard.escape().is_none());
+        assert!(!keyboard.open);
+    }
+
     #[test]
     fn confirmation_must_match_chosen_layout_and_never_reuses_token() {
         let now = Instant::now();

@@ -3,14 +3,24 @@
 //! Rebuild the view from the operation graph. This is a correctness oracle for
 //! the storage adapter, so it favors explicit replay over incremental updates.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::convert::Infallible;
+use std::ops::Bound;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::graph::Creation;
+use crate::graph::publication::History;
+use crate::graph::query::CancelHandle;
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::library::{Edition, EditionKey};
 use crate::review::{Card, Review};
 use crate::schema::{FieldSpec, SavedQuery, default_fields};
+
+pub mod legacy;
 
 /// A Lamport clock followed by a stable device ID for deterministic ties.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -42,6 +52,7 @@ pub enum NodeId {
 pub enum FieldId {
     Custom(OpId),
     Builtin { tag: Builtin, slot: u16 },
+    Graph(Creation),
 }
 
 /// A missing or stale sibling anchor appends to the destination.
@@ -159,6 +170,7 @@ pub enum ModelError {
     InvalidReview,
     InvalidCards,
     InvalidEdition,
+    GraphFieldInLegacyEdit,
 }
 
 #[derive(Debug, Default)]
@@ -189,6 +201,22 @@ impl Edit {
             return Err(ModelError::InvalidDependency);
         }
         match &self.change {
+            Change::SetField {
+                field: FieldId::Graph(_),
+                ..
+            }
+            | Change::DefineField {
+                field: FieldId::Graph(_),
+                ..
+            }
+            | Change::SetSearch {
+                query:
+                    Some(SavedQuery::Field {
+                        field: FieldId::Graph(_),
+                        ..
+                    }),
+                ..
+            } => return Err(ModelError::GraphFieldInLegacyEdit),
             Change::CreateWork { edition, .. } | Change::PutEdition { edition, .. }
                 if !edition.is_valid() =>
             {
@@ -287,219 +315,410 @@ impl Model {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let mut pending = BTreeSet::new();
-        let mut view = Snapshot::default();
-        #[cfg(feature = "runtime")]
-        {
-            view.frontier.clock = self.edits.last_key_value().map_or(0, |(id, _)| id.clock);
-        }
-        // Every valid dependency sorts before the edit that refers to it.
-        for (&id, edit) in &self.edits {
-            if edit.dependencies.iter().any(|dependency| {
-                pending.contains(dependency) || !self.edits.contains_key(dependency)
-            }) {
-                pending.insert(id);
-            } else {
-                #[cfg(feature = "runtime")]
-                view.frontier.observe(id, &edit.dependencies);
-            }
-        }
-        let ready = || self.edits.iter().filter(|(id, _)| !pending.contains(*id));
-        // Work backwards so undoing an Undo restores its original action.
-        let mut undone = BTreeSet::new();
-        let mut restored = BTreeSet::new();
-        for (&id, edit) in ready().rev() {
-            if undone.contains(&id) {
-                continue;
-            }
-            match edit.change {
-                Change::Undo { target } => {
-                    undone.insert(target);
-                }
-                Change::Restore { deletion } => {
-                    restored.insert(deletion);
-                }
-                _ => {}
-            }
-        }
-        let deletions: Vec<_> = ready()
-            .filter(|(id, _)| !undone.contains(*id) && !restored.contains(*id))
-            .filter_map(|(id, edit)| match &edit.change {
-                Change::Delete { members } => Some((*id, members)),
-                _ => None,
-            })
-            .collect();
-        view.hidden.extend(
-            deletions
-                .iter()
-                .flat_map(|(_, members)| members.iter().copied()),
-        );
+        let mut stepper = SnapshotStepper::new_for_model();
+        let Ok(snapshot) =
+            run_to_completion(UNBOUNDED, &CancelHandle::default(), |budget, cancel| {
+                stepper.step_model(self, budget, cancel)
+            });
+        snapshot
+    }
+}
 
-        for (&id, edit) in ready() {
-            let active = !undone.contains(&id);
-            // A split or join can move text out of a deleted note. Keep that
-            // text in the hidden note unless the delete already saw the move.
-            let blocked = |node| {
-                deletions.iter().any(|(deletion, members)| {
-                    members.contains(&node) && !self.depends_on(*deletion, id)
-                })
-            };
-            let content: &Change = if let Change::NoteCards {
-                node,
-                content,
-                cards,
-                added_links,
-            } = &edit.change
-            {
-                if active {
-                    view.card_sets
-                        .entry(*node)
-                        .or_default()
-                        .assign(self, id, cards.clone());
-                    for target in added_links {
-                        view.nodes
-                            .entry(*node)
-                            .or_default()
-                            .links
-                            .entry(*target)
-                            .or_default()
-                            .assign(self, id, true);
-                    }
-                }
-                content
-            } else {
-                &edit.change
-            };
-            if let Change::ReviewCard { review } = content {
-                // Grades are an append-only record even if note editing is undone.
-                view.reviews.insert(id, *review);
+pub(crate) fn depends_on_legacy(
+    legacy: &BTreeMap<OpId, Edit>,
+    edit: OpId,
+    dependency: OpId,
+) -> bool {
+    if edit <= dependency {
+        return false;
+    }
+    let Some(edit) = legacy.get(&edit) else {
+        return false;
+    };
+    if edit.dependencies.contains(&dependency) {
+        return true;
+    }
+    let mut visit: Vec<OpId> = edit.dependencies.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = visit.pop() {
+        if id <= dependency || !seen.insert(id) {
+            continue;
+        }
+        if let Some(edit) = legacy.get(&id) {
+            if edit.dependencies.contains(&dependency) {
+                return true;
             }
-            match content {
-                Change::Create { node, place } => view.create(*node, *place, active),
-                Change::CreateWork { place, edition } => {
-                    let node = NodeId::Note(id);
-                    view.create(node, *place, active);
-                    view.insert_text(id, node, None, edition.title().to_owned(), active);
-                    if active {
-                        view.nodes
-                            .entry(node)
-                            .or_default()
-                            .tags
-                            .entry(NodeId::Builtin(edition.source_tag()))
-                            .or_default()
-                            .assign(self, id, true);
-                        let key = EditionKey {
-                            work: node,
-                            edition: id,
+            visit.extend(edit.dependencies.iter().copied());
+        }
+    }
+    false
+}
+
+trait DependsOn {
+    fn depends_on(&self, edit: OpId, dependency: OpId) -> bool;
+}
+
+impl DependsOn for Model {
+    fn depends_on(&self, edit: OpId, dependency: OpId) -> bool {
+        Model::depends_on(self, edit, dependency)
+    }
+}
+
+impl DependsOn for BTreeMap<OpId, Edit> {
+    fn depends_on(&self, edit: OpId, dependency: OpId) -> bool {
+        depends_on_legacy(self, edit, dependency)
+    }
+}
+
+#[derive(Debug)]
+enum SnapshotStage {
+    Validate { cursor: Option<OpId> },
+    ModelPending { cursor: Option<OpId> },
+    UndoRestore { cursor: Option<OpId> },
+    Apply { cursor: Option<OpId> },
+    Done,
+}
+
+/// Resumable, budgeted v1 snapshot replayer.
+#[derive(Debug)]
+pub(crate) struct SnapshotStepper {
+    stage: SnapshotStage,
+    undone: BTreeSet<OpId>,
+    restored: BTreeSet<OpId>,
+    deletions: Vec<OpId>,
+    view: Snapshot,
+    #[cfg(test)]
+    deletion_checks: Cell<usize>,
+}
+
+impl SnapshotStepper {
+    pub(crate) fn new() -> Self {
+        Self {
+            stage: SnapshotStage::Validate { cursor: None },
+            undone: BTreeSet::new(),
+            restored: BTreeSet::new(),
+            deletions: Vec::new(),
+            view: Snapshot::default(),
+            #[cfg(test)]
+            deletion_checks: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn new_for_model() -> Self {
+        Self {
+            stage: SnapshotStage::ModelPending { cursor: None },
+            undone: BTreeSet::new(),
+            restored: BTreeSet::new(),
+            deletions: Vec::new(),
+            view: Snapshot::default(),
+            #[cfg(test)]
+            deletion_checks: Cell::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deletion_checks(&self) -> usize {
+        self.deletion_checks.get()
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        history: &History,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<Snapshot>, ModelError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        let mut units = 0usize;
+        loop {
+            if cancel.is_cancelled() || units >= budget {
+                return Ok(StepStatus::More { units });
+            }
+            match self.stage {
+                SnapshotStage::Validate { cursor } => {
+                    let range = match cursor {
+                        None => history.legacy.range(..),
+                        Some(last) => history
+                            .legacy
+                            .range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        edit.validate()?;
+                        if history.legacy_pending.contains(&id) {
+                            self.view.pending.insert(id);
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                    }
+                    if stopped {
+                        self.stage = SnapshotStage::Validate {
+                            cursor: next_cursor,
                         };
-                        view.editions
-                            .entry(key)
-                            .or_default()
-                            .assign(self, id, edition.clone());
+                        return Ok(StepStatus::More { units });
                     }
+                    self.stage = SnapshotStage::UndoRestore { cursor: None };
                 }
-                Change::CreateWithText { place, text, tag } => {
-                    let node = NodeId::Note(id);
-                    view.create(node, *place, active);
-                    view.insert_text(id, node, None, text.clone(), active);
-                    if active && let Some(tag) = tag {
-                        view.nodes
-                            .entry(node)
-                            .or_default()
-                            .tags
-                            .entry(*tag)
-                            .or_default()
-                            .assign(self, id, true);
+                SnapshotStage::UndoRestore { cursor } => {
+                    let range = match cursor {
+                        None => history.legacy.range(..).rev(),
+                        Some(last) => history
+                            .legacy
+                            .range((Bound::Unbounded, Bound::Excluded(last)))
+                            .rev(),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                        if history.legacy_pending.contains(&id) || self.undone.contains(&id) {
+                            continue;
+                        }
+                        match &edit.change {
+                            Change::Undo { target } => {
+                                self.undone.insert(*target);
+                            }
+                            Change::Restore { deletion } => {
+                                self.restored.insert(*deletion);
+                            }
+                            Change::Delete { members } if !self.restored.contains(&id) => {
+                                self.deletions.push(id);
+                                self.view.hidden.extend(members.iter().copied());
+                            }
+                            _ => {}
+                        }
                     }
+                    if stopped {
+                        self.stage = SnapshotStage::UndoRestore {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    self.stage = SnapshotStage::Apply { cursor: None };
                 }
-                Change::InsertText { node, after, text } => {
-                    view.insert_text(id, *node, *after, text.clone(), active);
-                }
-                Change::Split { right, .. } if !active => {
-                    view.nodes.entry(*right).or_default();
-                }
-                _ if !active => {}
-                Change::Move { node, place } => {
-                    view.move_node(*node, *place);
-                }
-                Change::Split { at, right } => {
-                    if let Some(owner) = view.tokens.get(at).map(|token| token.owner)
-                        && !blocked(owner)
+                SnapshotStage::Apply { cursor } => {
+                    let range = match cursor {
+                        None => history.legacy.range(..),
+                        Some(last) => history
+                            .legacy
+                            .range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                        if history.legacy_pending.contains(&id) {
+                            continue;
+                        }
+                        #[cfg(feature = "runtime")]
+                        self.view.frontier.observe(id, &edit.dependencies);
+                        let active = !self.undone.contains(&id);
+                        let deletions = &self.deletions;
+                        #[cfg(test)]
+                        let deletion_checks = &self.deletion_checks;
+                        let blocked = |node| {
+                            deletions.iter().rev().any(|deletion| {
+                                #[cfg(test)]
+                                deletion_checks.set(deletion_checks.get() + 1);
+                                matches!(
+                                    history.legacy.get(deletion).map(|e| &e.change),
+                                    Some(Change::Delete { members }) if members.contains(&node)
+                                ) && !depends_on_legacy(&history.legacy, *deletion, id)
+                            })
+                        };
+                        self.view
+                            .apply_edit(&history.legacy, id, &edit.change, active, blocked);
+                    }
+                    if stopped {
+                        self.stage = SnapshotStage::Apply {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    #[cfg(feature = "runtime")]
                     {
-                        view.split(owner, *at, *right);
-                    } else {
-                        view.nodes.entry(*right).or_default();
+                        self.view.frontier.clock = history
+                            .legacy
+                            .last_key_value()
+                            .map_or(0, |(id, _)| id.clock);
+                        self.view.frontier.complete = self.view.pending.is_empty();
                     }
+                    self.stage = SnapshotStage::Done;
+                    return Ok(StepStatus::Done {
+                        value: std::mem::take(&mut self.view),
+                        units,
+                    });
                 }
-                Change::Join { left, right } => {
-                    let owner = view.resolve(*left);
-                    if !blocked(owner) && !blocked(*right) {
-                        view.join(owner, *right);
-                    }
+                SnapshotStage::ModelPending { .. } => {
+                    unreachable!("SnapshotStepper::step called on model-backed stepper")
                 }
-                Change::EditText { token, text } => {
-                    if let Some(token) = view.tokens.get_mut(token) {
-                        token.text.assign(self, id, text.clone());
-                    }
+                SnapshotStage::Done => {
+                    unreachable!("SnapshotStepper::step called after completion")
                 }
-                Change::SetField { node, field, value } => {
-                    view.nodes
-                        .entry(*node)
-                        .or_default()
-                        .fields
-                        .entry(*field)
-                        .or_default()
-                        .assign(self, id, value.clone());
-                }
-                Change::SetTag { node, tag, present } => {
-                    view.nodes
-                        .entry(*node)
-                        .or_default()
-                        .tags
-                        .entry(*tag)
-                        .or_default()
-                        .assign(self, id, *present);
-                }
-                Change::DefineField { tag, field, spec } => view
-                    .nodes
-                    .entry(*tag)
-                    .or_default()
-                    .schema
-                    .entry(*field)
-                    .or_default()
-                    .assign(self, id, spec.clone()),
-                Change::SetLink {
-                    node,
-                    target,
-                    present,
-                } => view
-                    .nodes
-                    .entry(*node)
-                    .or_default()
-                    .links
-                    .entry(*target)
-                    .or_default()
-                    .assign(self, id, *present),
-                Change::SetSearch { node, query } => view
-                    .nodes
-                    .entry(*node)
-                    .or_default()
-                    .query
-                    .assign(self, id, query.clone()),
-                Change::PutEdition { key, edition } => view
-                    .editions
-                    .entry(*key)
-                    .or_default()
-                    .assign(self, id, edition.clone()),
-                _ => {}
             }
         }
-        view.pending = pending;
-        #[cfg(feature = "runtime")]
-        {
-            view.frontier.complete = view.pending.is_empty();
+    }
+
+    pub(crate) fn step_model(
+        &mut self,
+        model: &Model,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<Snapshot>, Infallible> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        let mut units = 0usize;
+        loop {
+            if cancel.is_cancelled() || units >= budget {
+                return Ok(StepStatus::More { units });
+            }
+            match self.stage {
+                SnapshotStage::ModelPending { cursor } => {
+                    let range = match cursor {
+                        None => model.edits.range(..),
+                        Some(last) => model.edits.range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        if edit.dependencies.iter().any(|dependency| {
+                            self.view.pending.contains(dependency)
+                                || !model.edits.contains_key(dependency)
+                        }) {
+                            self.view.pending.insert(id);
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                    }
+                    if stopped {
+                        self.stage = SnapshotStage::ModelPending {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    self.stage = SnapshotStage::UndoRestore { cursor: None };
+                }
+                SnapshotStage::UndoRestore { cursor } => {
+                    let range = match cursor {
+                        None => model.edits.range(..).rev(),
+                        Some(last) => model
+                            .edits
+                            .range((Bound::Unbounded, Bound::Excluded(last)))
+                            .rev(),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                        if self.view.pending.contains(&id) || self.undone.contains(&id) {
+                            continue;
+                        }
+                        match &edit.change {
+                            Change::Undo { target } => {
+                                self.undone.insert(*target);
+                            }
+                            Change::Restore { deletion } => {
+                                self.restored.insert(*deletion);
+                            }
+                            Change::Delete { members } if !self.restored.contains(&id) => {
+                                self.deletions.push(id);
+                                self.view.hidden.extend(members.iter().copied());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if stopped {
+                        self.stage = SnapshotStage::UndoRestore {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    self.stage = SnapshotStage::Apply { cursor: None };
+                }
+                SnapshotStage::Apply { cursor } => {
+                    let range = match cursor {
+                        None => model.edits.range(..),
+                        Some(last) => model.edits.range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                        if self.view.pending.contains(&id) {
+                            continue;
+                        }
+                        #[cfg(feature = "runtime")]
+                        self.view.frontier.observe(id, &edit.dependencies);
+                        let active = !self.undone.contains(&id);
+                        let deletions = &self.deletions;
+                        #[cfg(test)]
+                        let deletion_checks = &self.deletion_checks;
+                        let blocked = |node| {
+                            deletions.iter().rev().any(|deletion| {
+                                #[cfg(test)]
+                                deletion_checks.set(deletion_checks.get() + 1);
+                                matches!(
+                                    model.edits.get(deletion).map(|e| &e.change),
+                                    Some(Change::Delete { members }) if members.contains(&node)
+                                ) && !model.depends_on(*deletion, id)
+                            })
+                        };
+                        self.view
+                            .apply_edit(model, id, &edit.change, active, blocked);
+                    }
+                    if stopped {
+                        self.stage = SnapshotStage::Apply {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    #[cfg(feature = "runtime")]
+                    {
+                        self.view.frontier.clock =
+                            model.edits.last_key_value().map_or(0, |(id, _)| id.clock);
+                        self.view.frontier.complete = self.view.pending.is_empty();
+                    }
+                    self.stage = SnapshotStage::Done;
+                    return Ok(StepStatus::Done {
+                        value: std::mem::take(&mut self.view),
+                        units,
+                    });
+                }
+                SnapshotStage::Validate { .. } => {
+                    unreachable!("SnapshotStepper::step_model called on history-backed stepper")
+                }
+                SnapshotStage::Done => {
+                    unreachable!("SnapshotStepper::step_model called after completion")
+                }
+            }
         }
-        view
     }
 }
 
@@ -515,9 +734,9 @@ impl<T> Default for Values<T> {
 }
 
 impl<T> Values<T> {
-    fn assign(&mut self, model: &Model, id: OpId, value: T) {
+    fn assign(&mut self, deps: &impl DependsOn, id: OpId, value: T) {
         self.0
-            .retain(|(previous, _)| !model.depends_on(id, *previous));
+            .retain(|(previous, _)| !deps.depends_on(id, *previous));
         self.0.push((id, value));
     }
 
@@ -541,6 +760,7 @@ struct Note {
     tags: BTreeMap<NodeId, Values<bool>>,
     links: BTreeMap<NodeId, Values<bool>>,
     schema: BTreeMap<FieldId, Values<FieldSpec>>,
+    schema_history: BTreeMap<FieldId, BTreeMap<OpId, FieldSpec>>,
     query: Values<Option<SavedQuery>>,
 }
 
@@ -586,6 +806,15 @@ impl EditFrontier {
 }
 
 impl Snapshot {
+    // A deletion hides an edition until restore. It does not undo a
+    // committed attachment publication or release its files for removal.
+    #[cfg(all(feature = "runtime", target_os = "linux"))]
+    pub(crate) fn recovery_editions(&self) -> impl Iterator<Item = (EditionKey, &Edition)> {
+        self.editions
+            .iter()
+            .filter_map(|(&key, versions)| versions.winner().map(|edition| (key, edition)))
+    }
+
     pub fn library_editions(&self) -> impl Iterator<Item = (EditionKey, &Edition)> {
         self.editions
             .iter()
@@ -595,6 +824,31 @@ impl Snapshot {
 
     pub fn review_events(&self) -> impl Iterator<Item = (OpId, &Review)> {
         self.reviews.iter().map(|(&id, review)| (id, review))
+    }
+
+    pub(crate) fn library_editions_after(
+        &self,
+        cursor: Option<EditionKey>,
+    ) -> impl Iterator<Item = (EditionKey, &Edition)> {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.editions
+            .range(bound)
+            .filter(|(key, _)| self.is_visible(key.work))
+            .filter_map(|(&key, versions)| versions.winner().map(|edition| (key, edition)))
+    }
+
+    pub(crate) fn review_events_after(
+        &self,
+        cursor: Option<OpId>,
+    ) -> impl Iterator<Item = (OpId, &Review)> {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.reviews.range(bound).map(|(&id, review)| (id, review))
     }
 
     pub fn saved_cards(&self, node: NodeId) -> Option<&[Card]> {
@@ -790,6 +1044,170 @@ impl Snapshot {
         Some(Change::Delete { members })
     }
 
+    fn apply_edit(
+        &mut self,
+        deps: &impl DependsOn,
+        id: OpId,
+        change: &Change,
+        active: bool,
+        blocked: impl Fn(NodeId) -> bool,
+    ) {
+        let content: &Change = if let Change::NoteCards {
+            node,
+            content,
+            cards,
+            added_links,
+        } = change
+        {
+            if active {
+                self.card_sets
+                    .entry(*node)
+                    .or_default()
+                    .assign(deps, id, cards.clone());
+                for target in added_links {
+                    self.nodes
+                        .entry(*node)
+                        .or_default()
+                        .links
+                        .entry(*target)
+                        .or_default()
+                        .assign(deps, id, true);
+                }
+            }
+            content
+        } else {
+            change
+        };
+        if let Change::ReviewCard { review } = content {
+            // Grades are an append-only record even if note editing is undone.
+            self.reviews.insert(id, *review);
+        }
+        match content {
+            Change::Create { node, place } => self.create(*node, *place, active),
+            Change::CreateWork { place, edition } => {
+                let node = NodeId::Note(id);
+                self.create(node, *place, active);
+                self.insert_text(id, node, None, edition.title().to_owned(), active);
+                if active {
+                    self.nodes
+                        .entry(node)
+                        .or_default()
+                        .tags
+                        .entry(NodeId::Builtin(edition.source_tag()))
+                        .or_default()
+                        .assign(deps, id, true);
+                    let key = EditionKey {
+                        work: node,
+                        edition: id,
+                    };
+                    self.editions
+                        .entry(key)
+                        .or_default()
+                        .assign(deps, id, edition.clone());
+                }
+            }
+            Change::CreateWithText { place, text, tag } => {
+                let node = NodeId::Note(id);
+                self.create(node, *place, active);
+                self.insert_text(id, node, None, text.clone(), active);
+                if active && let Some(tag) = tag {
+                    self.nodes
+                        .entry(node)
+                        .or_default()
+                        .tags
+                        .entry(*tag)
+                        .or_default()
+                        .assign(deps, id, true);
+                }
+            }
+            Change::InsertText { node, after, text } => {
+                self.insert_text(id, *node, *after, text.clone(), active);
+            }
+            Change::Split { right, .. } if !active => {
+                self.nodes.entry(*right).or_default();
+            }
+            _ if !active => {}
+            Change::Move { node, place } => {
+                self.move_node(*node, *place);
+            }
+            Change::Split { at, right } => {
+                if let Some(owner) = self.tokens.get(at).map(|token| token.owner)
+                    && !blocked(owner)
+                {
+                    self.split(owner, *at, *right);
+                } else {
+                    self.nodes.entry(*right).or_default();
+                }
+            }
+            Change::Join { left, right } => {
+                let owner = self.resolve(*left);
+                if !blocked(owner) && !blocked(*right) {
+                    self.join(owner, *right);
+                }
+            }
+            Change::EditText { token, text } => {
+                if let Some(token) = self.tokens.get_mut(token) {
+                    token.text.assign(deps, id, text.clone());
+                }
+            }
+            Change::SetField { node, field, value } => {
+                self.nodes
+                    .entry(*node)
+                    .or_default()
+                    .fields
+                    .entry(*field)
+                    .or_default()
+                    .assign(deps, id, value.clone());
+            }
+            Change::SetTag { node, tag, present } => {
+                self.nodes
+                    .entry(*node)
+                    .or_default()
+                    .tags
+                    .entry(*tag)
+                    .or_default()
+                    .assign(deps, id, *present);
+            }
+            Change::DefineField { tag, field, spec } => {
+                let note = self.nodes.entry(*tag).or_default();
+                note.schema
+                    .entry(*field)
+                    .or_default()
+                    .assign(deps, id, spec.clone());
+                note.schema_history
+                    .entry(*field)
+                    .or_default()
+                    .insert(id, spec.clone());
+            }
+            Change::SetLink {
+                node,
+                target,
+                present,
+            } => self
+                .nodes
+                .entry(*node)
+                .or_default()
+                .links
+                .entry(*target)
+                .or_default()
+                .assign(deps, id, *present),
+            Change::SetSearch { node, query } => {
+                self.nodes
+                    .entry(*node)
+                    .or_default()
+                    .query
+                    .assign(deps, id, query.clone())
+            }
+            Change::PutEdition { key, edition } => {
+                self.editions
+                    .entry(*key)
+                    .or_default()
+                    .assign(deps, id, edition.clone())
+            }
+            _ => {}
+        }
+    }
+
     fn resolve(&self, mut node: NodeId) -> NodeId {
         while let Some(next) = self.aliases.get(&node) {
             node = *next;
@@ -926,3 +1344,6 @@ fn after<T: PartialEq>(items: &[T], anchor: Option<T>) -> usize {
         .and_then(|a| items.iter().position(|item| item == a))
         .map_or(items.len(), |position| position + 1)
 }
+
+#[cfg(test)]
+mod r124_tests;

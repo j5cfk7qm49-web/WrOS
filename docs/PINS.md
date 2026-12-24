@@ -46,7 +46,7 @@ The sidebar requires its configured width plus at least 34 writing columns, or 7
 
 Portable model/store: `crates/grimoire-core/src/pins.rs`. TUI adapter and cached rendering: `src/app/pins.rs`.
 
-Schema-v1 `.grimoire/writingdeck/pins.json` stores stable card IDs, project-relative source paths, explicit scope/context, category/color/lifecycle, vector order, collapse/height, free/anchored mode, optional heading/quote anchor, per-card scroll, selection and separate sidebar/list positions. Limits include 256 retained cards, 24–60 sidebar columns, 4–20 card rows and 1 MiB metadata. A quote is bounded anchor metadata, not an independent body to edit or synchronize.
+Schema-v1 `.grimoire/writingdeck/pins.json` stores stable card IDs, project-relative source paths, explicit scope/context, category/color/lifecycle, vector order, collapse/height, free/anchored mode, optional heading/quote anchor, per-card scroll, selection and separate sidebar/list positions. Limits include 24–60 sidebar columns, 4–20 card rows and 64 MiB metadata (no card count cap). A quote is bounded anchor metadata, not an independent body to edit or synchronize.
 
 Transactions clone state, validate it, compare the last-read fingerprint and use the existing atomic guarded writer. Memory advances only after success. Invalid, unknown, future-version, conflicting or unwritable metadata is retained and reported, never silently reset. Existing ancestors are checked before directory creation so a `.grimoire` symlink cannot write outside the project. The metadata reader is size-bounded. Read-only `grimoire writingdeck check-config DIR` validates pin metadata without creating or rewriting files; source availability is checked in the UI separately.
 

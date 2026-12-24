@@ -1726,6 +1726,58 @@ fn power_menu_uses_the_settings_confirmations() {
 }
 
 #[test]
+fn power_sleep_returns_to_the_desk_and_pair_keys_work_after_unlock() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+    use wros_sys::PowerAction;
+
+    let mut desk = Desk::open(book("menu-sleep-returns", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.deck.suspend_available = true;
+    desk.app.deck.lock_available = true;
+    desk.app
+        .deck
+        .use_test_backend(Box::new(Simulated::laptop()));
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
+
+    desk.menu(&["Power", "Sleep"]);
+    wait_system(&mut desk);
+    let confirmation = Overlay::Deck(Page::Power {
+        action: PowerAction::Suspend,
+        yes: false,
+    });
+    assert_eq!(desk.app.overlay, confirmation);
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.suspend_requested);
+    // Sleep goes back to the writing, like Lock: nothing modal is left over after wake.
+    assert_eq!(desk.app.overlay, Overlay::None);
+
+    desk.app.deck.lock_requested = false;
+    desk.app.deck.suspend_requested = false;
+    desk.app.on_unlocked();
+    assert_eq!(desk.app.overlay, Overlay::None);
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+}
+
+#[test]
 fn settings_descriptions_are_never_chosen_and_options_show_where_they_lead() {
     let mut desk = Desk::open(book("menu-row-kinds", true), 100, 30);
     desk.app.open_settings();
@@ -1995,6 +2047,27 @@ fn sync_log(dir: &std::path::Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+#[test]
+fn the_project_is_read_again_after_a_sync_gave_a_scene_back_or_was_stopped() {
+    let mut desk = Desk::open(book("sync-reread", true), 120, 40);
+    std::fs::create_dir_all(desk.root.join(".grimoire")).unwrap();
+    std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
+    let nothing = r#"{"ok":true,"data":{"status":"synced","uploaded":0,"downloaded":0,"deleted":0,"message":"Synced."}}"#;
+    let gave_back = r#"{"ok":true,"data":{"status":"synced","uploaded":1,"downloaded":0,"deleted":0,"changed":["notes/a.md"],"message":"Synced."}}"#;
+    let stopped = r#"{"ok":false,"error":"Sync unavailable."}"#;
+    for (reply, again) in [(nothing, false), (gave_back, true), (stopped, true)] {
+        sync_stub(&mut desk, reply);
+        desk.app.tree_stale = false;
+        desk.app.request_sync_run(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while desk.app.deck.shell.backup.sync.job.is_some() && std::time::Instant::now() < end {
+            desk.app.poll_sync(true);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(desk.app.tree_stale, again, "{reply}");
+    }
 }
 
 #[test]

@@ -553,7 +553,11 @@ impl App {
         if let Some(quote) = pending_quote {
             match self.insert_quote(&quote, &dialog) {
                 Ok(()) => {
-                    self.msg = "Quote inserted.".into();
+                    self.msg = if quote.is_cite_only() {
+                        "Citation inserted.".into()
+                    } else {
+                        "Quote inserted.".into()
+                    };
                     return;
                 }
                 Err(e) => dialog.notice = format!("{e:#}"),
@@ -576,6 +580,21 @@ impl App {
 
 impl SourceDialog {
     fn paste(&mut self, input: &str) {
+        // Joined, the pages on two lines would be a third one.
+        let page = matches!(
+            &self.page,
+            Page::Pick {
+                chosen: Some(_),
+                field: 0,
+                ..
+            }
+        ) || matches!(&self.page, Page::Quote(quote)
+                if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None);
+        if page && input.trim().contains(char::is_control) {
+            self.notice =
+                "That has a line break, a tab or the like in it. Paste one label at a time.".into();
+            return;
+        }
         let target = match &mut self.page {
             Page::List
             | Page::OutlinePick(_)

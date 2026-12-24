@@ -1,5 +1,6 @@
 //! The editor never reads unlock credentials. Debian's independent locker owns
 //! another VT while this main-thread handoff holds an input-retirement proof.
+use crate::app::wros::SLEPT;
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::{
     cursor::{Hide, MoveTo},
@@ -118,6 +119,36 @@ mod tests {
     }
 
     #[test]
+    fn sleep_waits_for_coverage_and_then_for_the_unlock() {
+        use std::process::{Command, Stdio};
+        for (script, covers) in [
+            ("echo covered; read _; exit 0", true),
+            ("exit 1", false),
+            ("echo other; exit 0", false),
+        ] {
+            let mut child = Command::new("sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let covered = super::watch_coverage(&mut child).unwrap();
+            let seen = super::wait_for_coverage(&covered, || {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, covers, "{script}");
+            if covers {
+                // Covered is not unlocked: the helper is still waiting.
+                assert!(child.try_wait().unwrap().is_none());
+            }
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
     fn a_compositor_needs_the_active_owned_console_for_lock_handoff() {
         assert!(super::lock_display(false, true, "tty1", true));
         assert!(!super::lock_display(false, true, "tty2", true));
@@ -210,7 +241,92 @@ pub(crate) fn log_lock_event(message: &str) {
     }
 }
 
-fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) -> Result<()> {
+/// Write a desk layout diagnostic line to stderr and syslog (journald), for the same reason.
+pub(crate) fn log_desk_event(message: &str) {
+    eprintln!("wros-desk: {message}");
+    let sanitized: String = message
+        .chars()
+        .map(|c| if c == '\0' { '?' } else { c })
+        .collect();
+    if let Ok(cmsg) = std::ffi::CString::new(sanitized) {
+        unsafe {
+            libc::syslog(libc::LOG_INFO, c"wros-desk: %s".as_ptr(), cmsg.as_ptr());
+        }
+    }
+}
+
+/// Read the helper's one coverage line on a thread, so the desk keeps answering the compositor.
+/// The channel closes without a message if the helper ends first.
+fn watch_coverage(child: &mut std::process::Child) -> Result<std::sync::mpsc::Receiver<()>> {
+    let output = child
+        .stdout
+        .take()
+        .context("reading the session locker's reply")?;
+    let (covered, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut line = Vec::new();
+        let mut reply = std::io::BufReader::new(output).take(64);
+        if reply.read_until(b'\n', &mut line).is_ok() && line == b"covered\n" {
+            let _ = covered.send(());
+        }
+    });
+    Ok(receiver)
+}
+
+/// Whether the lock screen covered the desk. False means the helper gave up.
+fn wait_for_coverage(
+    covered: &std::sync::mpsc::Receiver<()>,
+    mut service: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    use std::sync::mpsc::TryRecvError;
+    loop {
+        match covered.try_recv() {
+            Ok(()) => return Ok(true),
+            Err(TryRecvError::Disconnected) => return Ok(false),
+            Err(TryRecvError::Empty) => service()?,
+        }
+    }
+}
+
+/// Ask for sleep while the lock screen is already up. The sleep unit checks by itself that the lock
+/// covers the desk, and refuses if it doesn't. This doesn't wait for that: see `slept_so_far`.
+pub fn sleep_behind_lock() {
+    log_lock_event("asking for sleep behind the lock");
+    let asked = Command::new(wros_sys::paths::SYSTEMCTL)
+        .arg("suspend")
+        .status();
+    if !asked.as_ref().is_ok_and(|status| status.success()) {
+        log_lock_event(&format!("sleep behind the lock was refused ({asked:?})"));
+    }
+}
+
+/// A number that goes up by at least `SLEPT` each time this laptop sleeps and wakes, and otherwise
+/// stays where it is. The kernel counts its sleeps. Where it doesn't say, the time spent asleep is
+/// the difference between two of its clocks, in milliseconds.
+pub fn slept_so_far() -> u64 {
+    let count = fs::read_to_string("/sys/power/suspend_stats/success");
+    if let Some(count) = count.ok().and_then(|n| n.trim().parse::<u64>().ok()) {
+        return count.saturating_mul(SLEPT);
+    }
+    let read = |clock| {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is a valid timespec for the call to fill in.
+        unsafe { libc::clock_gettime(clock, &raw mut time) };
+        i128::from(time.tv_sec) * 1000 + i128::from(time.tv_nsec) / 1_000_000
+    };
+    let asleep = read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC);
+    u64::try_from(asleep).unwrap_or(0)
+}
+
+fn wayland_lock_handoff(
+    terminal: &mut crate::display::Terminal,
+    suspend: bool,
+    locked: &mut dyn FnMut(),
+) -> Result<()> {
     let t0 = std::time::Instant::now();
     log_lock_event(&format!("wayland_lock_handoff entered (suspend={suspend})"));
     crate::display::suspend(terminal)?;
@@ -221,7 +337,8 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
     ));
     let mut cmd = Command::new(WAYLAND_LOCKER);
     if suspend {
-        cmd.arg("--suspend-from-desk");
+        cmd.arg("--sleep-from-desk")
+            .stdout(std::process::Stdio::piped());
     }
     let mut child = match cmd.spawn() {
         Ok(child) => {
@@ -240,15 +357,21 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
             return Err(err).context("starting the Wayland session locker");
         }
     };
-    let status = crate::display::wait_for(terminal, &mut child)?;
-    log_lock_event(&format!(
-        "locker exited with {status} (+{}ms)",
-        t0.elapsed().as_millis()
-    ));
-    if !status.success() {
-        bail!("Wayland session lock failed");
-    }
     if suspend {
+        // The helper reports coverage, then stays until the same lock is unlocked.
+        let covered = watch_coverage(&mut child)?;
+        if !wait_for_coverage(&covered, || Ok(terminal.backend_mut().service_locked()?))? {
+            let status = crate::display::wait_for(terminal, &mut child)?;
+            log_lock_event(&format!(
+                "locker exited with {status} before covering the desk (+{}ms)",
+                t0.elapsed().as_millis()
+            ));
+            bail!("Wayland session lock failed");
+        }
+        log_lock_event(&format!(
+            "lock screen covers the desk (+{}ms)",
+            t0.elapsed().as_millis()
+        ));
         let susp_status = Command::new(wros_sys::paths::SYSTEMCTL)
             .arg("suspend")
             .status()
@@ -258,15 +381,25 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
                 "systemctl suspend refused ({susp_status}, +{}ms)",
                 t0.elapsed().as_millis()
             ));
+            // Only this waiter ends here. The lock itself has its own supervisor.
+            let _ = child.kill();
+            let _ = child.wait();
             bail!("System suspend was refused");
         }
-    } else {
-        // Ordinary Lock returns success after unlock. Sleep only confirms coverage.
-        terminal
-            .backend_mut()
-            .confirm_wayland_unlock()
-            .context("checking pending writing input after unlock")?;
     }
+    // The helper succeeds only after the real unlock, for Lock and for Sleep.
+    let status = crate::display::wait_with(terminal, &mut child, locked)?;
+    log_lock_event(&format!(
+        "locker exited with {status} (+{}ms)",
+        t0.elapsed().as_millis()
+    ));
+    if !status.success() {
+        bail!("Wayland session lock failed");
+    }
+    terminal
+        .backend_mut()
+        .confirm_wayland_unlock()
+        .context("checking pending writing input after unlock")?;
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
     log_lock_event(&format!(
         "writing display resumed after unlock (+{}ms)",
@@ -280,12 +413,14 @@ pub fn handoff(
     input: &mut Option<wros_input::Input>,
     suspend: bool,
     transition_theme: Option<&crate::theme::Theme>,
+    // Called several times a second until the unlock, in the graphical session.
+    locked: &mut dyn FnMut(),
 ) -> Result<()> {
     if !available() || (suspend && !suspend_available()) {
         bail!("Console locking is unavailable in this session");
     }
     if crate::session::wayland() {
-        return wayland_lock_handoff(terminal, suspend);
+        return wayland_lock_handoff(terminal, suspend, locked);
     }
     if input.is_none() && !crate::display::windowed(terminal) {
         bail!("Writing input could not be retired");

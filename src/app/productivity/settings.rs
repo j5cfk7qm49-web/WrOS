@@ -74,18 +74,29 @@ impl App {
             && let Some(s) = &self.productivity.sprint
             && !matches!(s.status, SprintStatus::Completed | SprintStatus::Stopped)
         {
+            // A break pauses the work sprint, so it waits for a complete
+            // reading just like pausing does.
+            if s.break_timer.is_none()
+                && matches!(
+                    s.kind,
+                    SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
+                )
+                && (!s.effective_paused() || s.held_unsettled)
+                && self.sprint_reading() == grimoire_core::productivity::Reading::Held
+            {
+                bail!(
+                    "history is still catching up, so the words written so far can't be counted yet; your sprint keeps going, so try the break again in a moment"
+                );
+            }
             let now = self.productivity.clock.now();
-            let reading =
-                self.productivity
-                    .snapshot
-                    .lifetime(s.metric(), s.mode, s.include_footnotes);
+            let reading = self.sprint_reading();
             self.productivity.update(|settings| {
                 let id = settings.allocate()?;
                 settings
                     .sprint
                     .as_mut()
                     .context("Current sprint unavailable")?
-                    .start_break(id, &now, reading, target)
+                    .start_break_reading(id, &now, reading, target)
             })?;
             return Ok(());
         }
@@ -155,9 +166,6 @@ impl App {
         let reading = self.productivity.snapshot.lifetime(metric, mode, footnotes);
         self.productivity.update(|s| {
             if let Some(old) = s.sprint.take() {
-                if s.sprint_history.len() >= 128 {
-                    bail!("128 sprint results retained; archive explicitly before adding another");
-                }
                 s.sprint_history.push(old);
             }
             let id = s.allocate()?;

@@ -1,7 +1,6 @@
 //! Start, supervise and reap the private EPUB bitmap decoder.
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -11,6 +10,7 @@ use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use wros_wayland::image::Bitmap;
 
 mod protocol;
+use crate::worker_pipe::Pipe;
 pub use protocol::{MAX_OUTPUT_PIXELS, Size, fit};
 use protocol::{fits_scratch, invalid, source_pixels_for_format, words, write_words};
 
@@ -22,6 +22,7 @@ pub struct Decoded {
     pub source: Option<Size>,
     pub bitmap: Option<Bitmap>,
     pub cache_full: bool,
+    pub transient: bool,
 }
 
 fn format_code(media_type: &str) -> Option<u32> {
@@ -221,58 +222,16 @@ fn decode_with_worker(
         }
         result
     };
-    if run().is_err() {
+    if let Err(err) = run() {
         result.bitmap = None;
+        if matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+        ) {
+            result.transient = true;
+        }
     }
     result
-}
-
-struct Pipe<'a, T> {
-    stream: T,
-    check: &'a dyn Fn() -> io::Result<()>,
-}
-
-impl<'a, T: AsRawFd> Pipe<'a, T> {
-    fn new(stream: T, check: &'a dyn Fn() -> io::Result<()>) -> io::Result<Self> {
-        let fd = stream.as_raw_fd();
-        // This wrapper has exclusive ownership of the pipe endpoint.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { stream, check })
-    }
-
-    fn transfer(
-        &mut self,
-        mut action: impl FnMut(&mut T) -> io::Result<usize>,
-    ) -> io::Result<usize> {
-        loop {
-            (self.check)()?;
-            match action(&mut self.stream) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => return result,
-            }
-        }
-    }
-}
-
-impl<T: Read + AsRawFd> Read for Pipe<'_, T> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.transfer(|pipe| pipe.read(buf))
-    }
-}
-
-impl<T: Write + AsRawFd> Write for Pipe<'_, T> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.transfer(|pipe| pipe.write(buf))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        (self.check)()
-    }
 }
 
 #[cfg(test)]
@@ -473,17 +432,28 @@ mod tests {
         // The worker runs with an empty environment, so the shell has no PATH.
         // In a build sandbox its fallback path has no `sleep` or `cat`: the
         // shell would exit at once and the request write could hit a closed pipe.
-        let sleep_five = format!("{} 5", sleep.display());
+        let temp = tempfile::tempdir().unwrap();
+        let timeout_marker = temp.path().join("timeout-live");
+        let cancel_marker = temp.path().join("cancel-live");
+        let sleep_with_marker = |marker: &Path| {
+            format!(
+                "printf live > '{}'; exec {} 5",
+                marker.display(),
+                sleep.display()
+            )
+        };
+        let sleep_timeout = sleep_with_marker(&timeout_marker);
+        let sleep_cancel = sleep_with_marker(&cancel_marker);
         let reply = format!(
             "{} >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
             cat.display()
         );
-        // 1. Timed-out child (sleeps 5s) must be killed and reaped promptly.
+        // 1. Timed-out child (sleeps 5s) must start, be killed, and be reaped promptly.
         let started = Instant::now();
         let timed_out = decode_with_worker(
             &sh,
-            &["-c", &sleep_five],
-            Duration::from_millis(60),
+            &["-c", &sleep_timeout],
+            Duration::from_millis(120),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
@@ -491,24 +461,29 @@ mod tests {
             |_| panic!("hung worker should not probe"),
         );
         assert!(timed_out.bitmap.is_none());
+        assert!(timed_out.transient);
+        assert!(
+            timeout_marker.exists(),
+            "timed-out child did not reach live sleep before timeout"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "timed-out worker was not killed promptly: {:?}",
             started.elapsed()
         );
 
-        // 2. Cancelled child must also be killed and release DECODER.
+        // 2. Cancelled child must reach live sleep before cancel, then be killed and release DECODER.
         let cancel = AtomicBool::new(false);
         let started = Instant::now();
         let cancelled = decode_with_worker(
             &sh,
-            &["-c", &sleep_five],
+            &["-c", &sleep_cancel],
             Duration::from_secs(5),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
             || {
-                if started.elapsed() >= Duration::from_millis(40) {
+                if cancel_marker.exists() {
                     cancel.store(true, Ordering::Relaxed);
                 }
                 cancel.load(Ordering::Relaxed)
@@ -516,6 +491,11 @@ mod tests {
             |_| panic!("cancelled worker should not probe"),
         );
         assert!(cancelled.bitmap.is_none());
+        assert!(cancelled.transient);
+        assert!(
+            cancel_marker.exists(),
+            "cancelled child did not reach live sleep before cancel"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "cancelled worker was not killed promptly: {:?}",
@@ -543,5 +523,51 @@ mod tests {
             .expect("next job should succeed after killed job");
         assert_eq!(bmp.size(), (1, 1));
         assert_eq!(bmp.pixels_mut(), &[0x11, 0x22, 0x33, 0xff]);
+    }
+
+    #[test]
+    fn rc36_cr214_053_timeout_and_cancel_mark_decoded_as_transient() {
+        let (Some(sh), Some(sleep)) = (find_bin("sh"), find_bin("sleep")) else {
+            return;
+        };
+        let sleep_five = format!("{} 5", sleep.display());
+        let timed_out = decode_with_worker(
+            &sh,
+            &["-c", &sleep_five],
+            Duration::from_millis(40),
+            vec![1, 2, 3, 4],
+            "image/png",
+            (4, 4),
+            || false,
+            |_| {},
+        );
+        assert!(timed_out.bitmap.is_none());
+        assert!(timed_out.transient, "timeout must be marked transient");
+
+        let cancelled = decode_with_worker(
+            &sh,
+            &["-c", &sleep_five],
+            Duration::from_secs(5),
+            vec![1, 2, 3, 4],
+            "image/png",
+            (4, 4),
+            || true,
+            |_| {},
+        );
+        assert!(cancelled.bitmap.is_none());
+        assert!(cancelled.transient, "cancellation must be marked transient");
+
+        // A permanent rejection (unsupported media type) is NOT transient.
+        let unsupported = decode_with_worker(
+            &sh,
+            &["-c", "exit 1"],
+            JOB_TIME,
+            vec![1, 2, 3, 4],
+            "image/bmp",
+            (4, 4),
+            || false,
+            |_| {},
+        );
+        assert!(!unsupported.transient);
     }
 }

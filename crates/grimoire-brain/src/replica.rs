@@ -47,6 +47,8 @@ pub enum StoreError {
     MissingDependency(OpId),
     #[error("Unexpected value in the Brain document")]
     InvalidDocument,
+    #[error(transparent)]
+    Graph(#[from] crate::graph::publication::GraphError),
 }
 
 impl From<ModelError> for StoreError {
@@ -70,6 +72,9 @@ pub trait Replica: Sized {
     fn import(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
     fn checkpoint(&self) -> Result<Checkpoint, StoreError>;
     fn has_pending(&self) -> Result<bool, StoreError>;
+    /// Which edits this replica holds, as bytes that change whenever it learns another.
+    /// Edits still waiting for a dependency are not counted.
+    fn known_edits(&self) -> Vec<u8>;
     fn append(&mut self, edit: Edit) -> Result<Vec<u8>, StoreError>;
     fn project(&self) -> Result<Snapshot, StoreError>;
 

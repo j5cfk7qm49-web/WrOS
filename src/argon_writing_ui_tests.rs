@@ -44,6 +44,50 @@ fn timeline_version(
 }
 
 #[test]
+fn a_long_history_reads_older_copies_as_you_reach_them() {
+    let mut d = history_desk("history-pages", 100, 30);
+    let scene = d.app.project.nodes[d.app.open.unwrap()].path.clone();
+    let folder = grimoire_core::history::dir_for(&d.root, &scene);
+    fs::create_dir_all(&folder).unwrap();
+    for n in 0..205 {
+        let name = format!("2020-01-01_{:02}{:02}00.md", n / 60, n % 60);
+        fs::write(
+            folder.join(name),
+            format!(
+                "Copy {n}.
+"
+            ),
+        )
+        .unwrap();
+    }
+    d.app.open_history();
+    let copies = |d: &Desk| match &d.app.overlay {
+        Overlay::History {
+            versions, older, ..
+        } => (versions.len(), older.is_some()),
+        _ => panic!("expected scene history"),
+    };
+    assert_eq!(copies(&d), (100, true));
+    d.draw();
+    assert!(d.shows("100+ versions"));
+    for _ in 0..99 {
+        d.key(KeyCode::Down);
+    }
+    assert_eq!(copies(&d), (200, true));
+    for _ in 0..200 {
+        d.key(KeyCode::Down);
+    }
+    assert_eq!(copies(&d), (205, false));
+    assert_eq!(
+        selected_text(&d),
+        "Copy 0.
+"
+    );
+    d.draw();
+    assert!(d.shows("205 versions"));
+}
+
+#[test]
 fn history_lists_timeline_then_plain_copies_with_dividers() {
     let mut d = history_desk("timeline-history-list", 100, 30);
     let done = pending_scene_history(&mut d);

@@ -49,6 +49,20 @@ pub fn is_temp(path: &Path) -> bool {
         || (name.starts_with('.') && name.ends_with(".saving"))
 }
 
+/// The scene a temporary sibling was for, and the process that was saving it. `None` for any other
+/// file.
+pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix(".~lock.")?.strip_suffix(".tmp")?;
+    let at = rest.rfind(".md.")?;
+    let (scene, tail) = (&rest[..at + 3], &rest[at + 4..]);
+    let pid = tail.split('.').next()?.parse().ok()?;
+    let numbers = tail
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    (numbers && scene != ".md").then(|| (path.with_file_name(scene), pid))
+}
+
 /// Replace `path` with `bytes`, all at once. See the module notes.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     write_with(path, bytes, &|from, to| fs::rename(from, to), &|ms| {
@@ -74,6 +88,32 @@ pub(crate) fn write_with(
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
     wait: &dyn Fn(u64),
 ) -> Result<()> {
+    let tmp = stage(path, bytes)?;
+    let mut last = None;
+    for pause in std::iter::once(0).chain(BACKOFF_MS) {
+        if pause > 0 {
+            wait(pause);
+        }
+        match rename(&tmp, path) {
+            Ok(()) => {
+                sync_parent(path);
+                return Ok(());
+            }
+            // The folder itself went away: waiting won't bring it back.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
+                last = Some(e);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    let e = last.unwrap_or_else(|| io::Error::other("the file couldn't be replaced"));
+    Err(e).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// The complete new bytes, on disk in a hidden sibling of `path`, ready to be moved into place.
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     // Exclusive creation keeps overlapping saves and stale temporary files
     // from sharing an inode. Never truncate or remove a file we did not create.
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -105,32 +145,12 @@ pub(crate) fn write_with(
         let _ = fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("writing {}", path.display()));
     }
-    let mut last = None;
-    for pause in std::iter::once(0).chain(BACKOFF_MS) {
-        if pause > 0 {
-            wait(pause);
-        }
-        match rename(&tmp, path) {
-            Ok(()) => {
-                sync_parent(path);
-                return Ok(());
-            }
-            // The folder itself went away: waiting won't bring it back.
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
-                last = Some(e);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let _ = fs::remove_file(&tmp);
-    let e = last.unwrap_or_else(|| io::Error::other("the file couldn't be replaced"));
-    Err(e).with_context(|| format!("replacing {}", path.display()))
+    Ok(tmp)
 }
 
 /// Make the rename itself durable, where the platform allows: a crash just
 /// after saving then can't bring the old version back.
-fn sync_parent(path: &Path) {
+pub(crate) fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {

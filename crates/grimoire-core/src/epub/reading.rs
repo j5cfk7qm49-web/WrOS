@@ -46,7 +46,12 @@ impl Place {
             });
         }
         let block = chapter.blocks.get(position.block_index)?;
-        let text = block_text(block);
+        let text = match &block.kind {
+            BlockKind::Figure(fig) if position.anchor == block.anchor => {
+                figure_description(fig).unwrap_or_else(|| block_text(block))
+            }
+            _ => block_text(block),
+        };
         let byte = position.byte_offset.min(text.len());
         let grapheme = text.get(..byte)?.graphemes(true).count();
         let (before, excerpt, after) = context(&text, byte)?;
@@ -93,6 +98,17 @@ impl Place {
             {
                 return Some(position(block, self.block, byte));
             }
+            if let BlockKind::Figure(fig) = &block.kind
+                && let Some(desc) = figure_description(fig)
+                && let Some((byte, _)) = desc.grapheme_indices(true).nth(self.grapheme)
+                && self.agrees(&desc, byte)
+            {
+                return Some(LogicalPosition {
+                    block_index: self.block,
+                    anchor: block.anchor.clone(),
+                    byte_offset: byte,
+                });
+            }
         }
         if self.excerpt.is_empty() {
             return None;
@@ -109,6 +125,23 @@ impl Place {
                     return None;
                 }
                 found = Some(position(block, index, byte));
+            }
+            if let BlockKind::Figure(fig) = &block.kind
+                && let Some(desc) = figure_description(fig)
+            {
+                for (byte, _) in desc.grapheme_indices(true) {
+                    if !desc[byte..].starts_with(&self.excerpt) || !self.agrees(&desc, byte) {
+                        continue;
+                    }
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(LogicalPosition {
+                        block_index: index,
+                        anchor: block.anchor.clone(),
+                        byte_offset: byte,
+                    });
+                }
             }
         }
         found
@@ -178,10 +211,44 @@ fn context(text: &str, byte: usize) -> Option<(String, String, String)> {
     Some((before, excerpt, after))
 }
 
-fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
+pub fn is_figure_description(block: &Block, anchor: &super::NodeAnchor) -> bool {
+    matches!(block.kind, BlockKind::Figure(_)) && *anchor == block.anchor
+}
+
+pub fn description_position(
+    block: &Block,
+    block_index: usize,
+    byte_offset: usize,
+) -> LogicalPosition {
     LogicalPosition {
         block_index,
         anchor: block.anchor.clone(),
+        byte_offset,
+    }
+}
+
+pub fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
+    let anchor = match &block.kind {
+        BlockKind::Figure(fig) => {
+            let mut offset = byte_offset;
+            fig.caption
+                .iter()
+                .find(|run| {
+                    if offset < run.text.len() {
+                        true
+                    } else {
+                        offset -= run.text.len();
+                        false
+                    }
+                })
+                .or_else(|| fig.caption.first())
+                .map_or_else(|| block.anchor.clone(), |run| run.anchor.clone())
+        }
+        _ => block.anchor.clone(),
+    };
+    LogicalPosition {
+        block_index,
+        anchor,
         byte_offset,
     }
 }
@@ -288,13 +355,48 @@ pub fn short_label(text: &str, limit: usize) -> String {
     label
 }
 
+pub fn figure_description(fig: &super::FigureBlock) -> Option<String> {
+    let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
+    if !has_caption
+        || fig.alt.as_deref().is_some_and(|alt| {
+            !alt.bytes()
+                .eq(fig.caption.iter().flat_map(|run| run.text.bytes()))
+        })
+    {
+        Some(match fig.alt.as_deref() {
+            Some(alt) => format!("[Image: {alt}]"),
+            None => "[Image]".into(),
+        })
+    } else {
+        None
+    }
+}
+
 pub fn valid_label(text: &str, limit: usize) -> bool {
     text.len() <= 1024 && text.graphemes(true).take(limit + 1).count() <= limit
 }
 
+fn trim_graphemes(text: &str) -> (usize, &str) {
+    let mut start = None;
+    let mut end = 0;
+    for (idx, cluster) in text.grapheme_indices(true) {
+        if !cluster.chars().all(char::is_whitespace) {
+            if start.is_none() {
+                start = Some(idx);
+            }
+            end = idx + cluster.len();
+        }
+    }
+    match start {
+        Some(s) => (s, &text[s..end]),
+        None => (0, ""),
+    }
+}
+
 pub fn query(text: &str) -> String {
     let mut result = String::new();
-    fold(text.trim(), |_, cluster| result.push_str(cluster));
+    let (_, trimmed) = trim_graphemes(text);
+    fold(trimmed, |_, cluster| result.push_str(cluster));
     result
 }
 
@@ -312,8 +414,24 @@ pub enum ScanEnd {
     MoreMatches,
 }
 
-/// Scan one block at a time. The second fold keeps only the source offsets a
-/// match ending at the current grapheme could still reach.
+fn kmp_prefix_table(pat: &[u8]) -> Vec<usize> {
+    let mut pi = vec![0usize; pat.len()];
+    let mut k = 0usize;
+    for i in 1..pat.len() {
+        while k > 0 && pat[k] != pat[i] {
+            k = pi[k - 1];
+        }
+        if pat[k] == pat[i] {
+            k += 1;
+        }
+        pi[i] = k;
+    }
+    pi
+}
+
+/// Scan one block at a time in a single streaming KMP pass over folded
+/// graphemes, keeping only the source offsets a match ending at the current
+/// grapheme could still reach.
 pub fn scan(
     chapter: &ChapterStream,
     needle: &str,
@@ -324,59 +442,79 @@ pub fn scan(
     if needle.is_empty() {
         return (hits, ScanEnd::Complete);
     }
+    let pat = needle.as_bytes();
+    let pi = kmp_prefix_table(pat);
+
     for (index, block) in chapter.blocks.iter().enumerate() {
         if !keep_going() {
             return (hits, ScanEnd::Interrupted);
         }
         let text = block_text(block);
-        let haystack = query(&text);
-        let find = |from| {
-            let start = from + haystack.get(from..)?.find(needle)?;
-            Some(start..start + needle.len())
-        };
-        let mut candidate = find(0);
-        if candidate.is_none() {
-            continue;
-        }
-        let mut folded_byte = 0;
+        let (lead, trimmed) = trim_graphemes(&text);
+        let mut folded_byte = 0usize;
         let mut starts = VecDeque::new();
+        let mut matched = 0usize;
+        let mut next_allowed_start = 0usize;
         let mut more = false;
-        let trimmed = text.trim();
-        let lead = text.len() - text.trim_start().len();
-        fold(trimmed, |source, value| {
+        let mut interrupted = false;
+        let mut steps = 0usize;
+
+        fold_while(trimmed, |source, value| {
+            steps += 1;
+            if steps.is_multiple_of(256) && !keep_going() {
+                interrupted = true;
+                return false;
+            }
             let end = folded_byte + value.len();
             starts.push_back((folded_byte, lead + source.start));
-            let oldest = end.saturating_sub(needle.len());
+            let oldest = end.saturating_sub(pat.len());
             while starts.front().is_some_and(|&(at, _)| at < oldest) {
                 starts.pop_front();
             }
-            while let Some(range) = candidate.clone()
-                && range.end <= end
-            {
-                let Some(&(_, source_start)) = starts
-                    .front()
-                    .filter(|&&(at, _)| range.end == end && at == range.start)
-                else {
-                    candidate = haystack[range.start..]
-                        .char_indices()
-                        .nth(1)
-                        .and_then(|(next, _)| find(range.start + next));
-                    continue;
-                };
-                if hits.len() == remaining {
-                    more = true;
-                    break;
+
+            let bytes = value.as_bytes();
+            let mut matched_at_end = false;
+            for (offset, &b) in bytes.iter().enumerate() {
+                while matched > 0 && pat[matched] != b {
+                    matched = pi[matched - 1];
                 }
-                let source_end = lead + source.end;
-                hits.push(Hit {
-                    block: index,
-                    range: source_start..source_end,
-                    excerpt: short_label(&text[source_start..], 80),
-                });
-                candidate = find(range.end);
+                if pat[matched] == b {
+                    matched += 1;
+                }
+                if matched == pat.len() {
+                    if offset + 1 == bytes.len() {
+                        matched_at_end = true;
+                    }
+                    matched = pi[matched - 1];
+                }
             }
+
+            if matched_at_end {
+                let match_start = end - pat.len();
+                if match_start >= next_allowed_start
+                    && let Some(&(_, source_start)) =
+                        starts.front().filter(|&&(at, _)| at == match_start)
+                {
+                    if hits.len() == remaining {
+                        more = true;
+                        return false;
+                    }
+                    let source_end = lead + source.end;
+                    hits.push(Hit {
+                        block: index,
+                        range: source_start..source_end,
+                        excerpt: short_label(&text[source_start..], 80),
+                    });
+                    next_allowed_start = end;
+                }
+            }
+
             folded_byte = end;
+            true
         });
+        if interrupted {
+            return (hits, ScanEnd::Interrupted);
+        }
         if more {
             return (hits, ScanEnd::MoreMatches);
         }
@@ -385,6 +523,13 @@ pub fn scan(
 }
 
 fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
+    fold_while(text, |range, cluster| {
+        emit(range, cluster);
+        true
+    });
+}
+
+fn fold_while(text: &str, mut emit: impl FnMut(Range<usize>, &str) -> bool) {
     let mut space = None;
     let mut folded = String::new();
     let mut normalized = String::new();
@@ -393,8 +538,10 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
             space = Some(space.unwrap_or(start));
             continue;
         }
-        if let Some(first) = space.take() {
-            emit(first..start, " ");
+        if let Some(first) = space.take()
+            && !emit(first..start, " ")
+        {
+            return;
         }
         normalized.clear();
         if cluster.is_ascii() {
@@ -410,7 +557,9 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
             }
             normalized.extend(folded.nfc());
         }
-        emit(start..start + cluster.len(), &normalized);
+        if !emit(start..start + cluster.len(), &normalized) {
+            return;
+        }
     }
 }
 
@@ -756,5 +905,161 @@ mod tests {
         assert_eq!(long_hits[0].block, 1);
         let text1 = block_text(&chapter.blocks[1]);
         assert_eq!(&text1[long_hits[0].range.clone()], q128);
+    }
+
+    #[test]
+    fn rc36_cr214_009_place_capture_and_resolve_on_wrapped_figure_description() {
+        let long_alt = "Detailed bathymetric chart of the northern sound showing shoals and deep water passages";
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <figure>
+    <img src="map.png" alt="{long_alt}"/>
+    <figcaption>Map</figcaption>
+  </figure>
+</body>
+</html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let mut opts = crate::epub::LayoutOptions::for_width(24);
+        opts.default_figure_height = 0;
+        let layout = crate::epub::ChapterLayout::layout_chapter(&chapter, opts).unwrap();
+        let desc_line = layout
+            .lines
+            .iter()
+            .position(|l| l.cells.first().is_some_and(|c| c.byte_offset() > 20))
+            .expect("wrapped figure description line");
+        let pos = layout.first_visible_position(desc_line).unwrap();
+        let place = Place::capture(&chapter, &pos);
+        let resolved = place
+            .expect("captured place")
+            .resolve(&chapter)
+            .expect("resolved position");
+        assert_eq!(resolved.byte_offset, pos.byte_offset);
+        assert_eq!(resolved.anchor, pos.anchor);
+    }
+
+    #[test]
+    fn rc36_cr214_025_trim_preserves_leading_nbsp_combining_grapheme() {
+        let text = "\u{00A0}\u{0301}word";
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre>{text}</pre></body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let q = query(text);
+        let (hits, end) = scan(&chapter, &q, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(
+            hits.len(),
+            1,
+            "leading nbsp+combining mark should match whole grapheme"
+        );
+        assert_eq!(hits[0].range, 0..text.len());
+    }
+
+    #[test]
+    fn rc36_cr214_060_scan_combining_mark_chain_is_linear() {
+        let marks = "\u{0301}".repeat(120_000);
+        let body = format!("<p>a{marks}x</p>");
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let needle = query(&"\u{0301}".repeat(400));
+        let started = std::time::Instant::now();
+        let (hits, end) = scan(&chapter, &needle, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert!(hits.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "scan took {:?} on combining-mark chain",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn rc36_cr233_002_scan_dotted_i_chain_is_linear() {
+        let text = "\u{0130}".repeat(120_000);
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>{text}</p></body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let needle = query(&format!("{}i", "\u{0130}".repeat(127)));
+        let started = std::time::Instant::now();
+        let (hits, end) = scan(&chapter, &needle, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert!(hits.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "scan took {:?} on dotted-I chain",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn cr259_4955345442_resolved_figure_caption_keeps_caption_identity_on_recapture() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <figure>
+    <img src="map.png" alt="Map of the estuary at low tide"/>
+    <figcaption>Figure 1. West bank sounding.</figcaption>
+  </figure>
+</body>
+</html>"#;
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let fig_block = &chapter.blocks[0];
+        let BlockKind::Figure(fig) = &fig_block.kind else {
+            panic!("expected figure block");
+        };
+        let cap_pos = LogicalPosition {
+            block_index: 0,
+            anchor: fig.caption[0].anchor.clone(),
+            byte_offset: 0,
+        };
+        let saved = Place::capture(&chapter, &cap_pos).expect("capture caption");
+        assert!(saved.excerpt().starts_with("Figure 1."));
+        let resolved = saved.resolve(&chapter).expect("resolve caption");
+        assert_ne!(
+            resolved.anchor, fig_block.anchor,
+            "resolved caption position must keep caption anchor, not figure anchor"
+        );
+        let recaptured = Place::capture(&chapter, &resolved).expect("recapture caption");
+        assert_eq!(
+            recaptured.excerpt(),
+            saved.excerpt(),
+            "re-saving an opened caption highlight must keep caption text, not alt text"
+        );
     }
 }

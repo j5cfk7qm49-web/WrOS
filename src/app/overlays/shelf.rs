@@ -4,7 +4,7 @@
 //! across.
 
 use grimoire_core::import;
-use grimoire_core::projects_shelf::{find_books, project_id_of, title_of};
+use grimoire_core::projects_shelf::{project_id_of, shelf_books, title_of};
 
 use super::*;
 
@@ -76,7 +76,7 @@ impl App {
             project_id: project_id_of(&root),
             root,
         };
-        let mut found = find_books(&documents, 3, 500);
+        let mut found = shelf_books(&documents, 3, 500);
         if here.starts_with(&documents) && !found.iter().any(|book| book.root == here) {
             found.push(book(here.clone()));
         }
@@ -98,10 +98,9 @@ impl App {
             })
             .collect();
         for root in recent.iter().chain(std::iter::once(&here)) {
-            if !root.starts_with(&documents)
-                && !rows
-                    .iter()
-                    .any(|row| matches!(row, ShelfRow::Book(book, _) if book.root == *root))
+            if !rows
+                .iter()
+                .any(|row| matches!(row, ShelfRow::Book(book, _) if book.root == *root))
             {
                 rows.push(ShelfRow::Book(book(root.clone()), *root == here));
             }
@@ -275,6 +274,16 @@ impl App {
             self.msg = format!("{} · so the copy stays unopened for now", self.msg);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            self.msg = format!("{notice} · so the copy stays unopened for now");
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.flush_pdf() {
+            self.msg = format!("{notice} · so the copy stays unopened for now");
+            return;
+        }
         let root = match grimoire_core::shelf::open_copy(file, &self.books_home) {
             Ok(root) => root,
             Err(e) => {
@@ -321,6 +330,8 @@ impl App {
                 "{shown} holds your home folder, so it was left alone"
             ));
         }
+        grimoire_core::projects_shelf::check_for_inner_projects(&real)
+            .map_err(|e| format!("Left {shown} alone. {e}"))?;
         let hidden = parent.join(format!(
             ".deleting-{}-{}",
             name.to_string_lossy(),
@@ -381,8 +392,7 @@ impl App {
             }
             Where::Free(p) => p,
         };
-        if let Err(e) = fs::create_dir_all(&root)
-            .map_err(anyhow::Error::from)
+        if let Err(e) = grimoire_core::projects_shelf::check_project_destination(&root)
             .and_then(|()| shape.scaffold(&root, None))
         {
             self.msg = format!(
@@ -447,12 +457,25 @@ impl App {
         if !self.save_before_leaving() {
             return Err(format!("{} · so this project stays open for now", self.msg));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
         self.load_book(&root).map(|()| true)
     }
 
     /// Open the book at `root` in place of this one, which has already been
     /// saved and put away.
     pub(crate) fn load_book(&mut self, root: &Path) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
+        // The switch closes the readers, so a PDF place that can't be saved would be lost.
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.flush_pdf() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
         let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let here =
             fs::canonicalize(&self.project.root).unwrap_or_else(|_| self.project.root.clone());
@@ -484,7 +507,7 @@ impl App {
         next.books_home = self.books_home.clone();
         next.commonplace = std::mem::take(&mut self.commonplace);
         #[cfg(target_os = "linux")]
-        next.commonplace.read.cancel_epub_review();
+        next.commonplace.read.close_readers();
         next.commonplace.close_project_pane();
         if let (Some(next), Some(previous)) = (&mut next.timeline, &self.timeline) {
             next.carry_notice(previous);
@@ -878,4 +901,210 @@ pub(super) fn draw_delete_book(f: &mut Frame, app: &App, area: Rect, t: &Theme) 
     let inner = block.inner(box_area);
     f.render_widget(block, box_area);
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nrev_141_007_nested_projects_are_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let series = dir.path().join("Series");
+        let current = dir.path().join("Current");
+        for path in [&series, &current] {
+            fs::create_dir_all(path).unwrap();
+            project::Template::Blank.scaffold(path, None).unwrap();
+        }
+        let mut app = App::with(
+            Project::load(&current).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let sequel = series.join("Other/Sequel");
+        app.create_book(sequel.to_str().unwrap(), project::Template::Blank);
+        assert!(!sequel.exists(), "{}", app.msg);
+        assert_eq!(app.project.root, current);
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&series, &alias).unwrap();
+        app.create_book(
+            alias.join("Child").to_str().unwrap(),
+            project::Template::Essay,
+        );
+        assert!(!alias.join("Child").exists());
+        fs::create_dir_all(sequel.join("manuscript")).unwrap();
+        let text = sequel.join("manuscript/only.md");
+        fs::write(&text, "keep me").unwrap();
+        assert!(app.delete_book(&series).is_err());
+        assert_eq!(fs::read_to_string(text).unwrap(), "keep me");
+        fs::rename(&sequel, series.join(".hidden")).unwrap();
+        assert!(app.delete_book(&series).is_err());
+        fs::rename(series.join(".hidden"), dir.path().join("Moved")).unwrap();
+        std::os::unix::fs::symlink(&current, series.join("link")).unwrap();
+        app.delete_book(&series).unwrap();
+        assert!(current.join("manuscript").is_dir());
+    }
+
+    #[test]
+    fn rc36_cr249_031_load_book_flushes_dirty_pdf_reading_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let book_a = dir.path().join("book-a");
+        let book_b = dir.path().join("book-b");
+        fs::create_dir_all(&book_a).unwrap();
+        fs::create_dir_all(&book_b).unwrap();
+        project::Template::Blank.scaffold(&book_a, None).unwrap();
+        project::Template::Blank.scaffold(&book_b, None).unwrap();
+
+        let proj_a = Project::load(&book_a).unwrap();
+        let mut app = App::with(
+            proj_a,
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        // Prepare a PDF sidecar record in a temp data dir and simulate moving to a cached page (dirty = true).
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let sha = "a".repeat(64);
+        let sidecar = pdf_data.join("reader").join(format!("{sha}.pdf.json"));
+
+        // Use ReadPdf::flush via a real open_book/load_book path by seeding a PDF reader on cached page 3.
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha.clone(), 3, &pdf_data);
+        assert!(
+            !sidecar.exists(),
+            "cached page turn only marks dirty before switch"
+        );
+
+        app.load_book(&book_b).expect("switch project");
+        assert!(
+            sidecar.is_file(),
+            "load_book must flush dirty PDF reading place before switching"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(saved["last"].as_u64(), Some(3));
+    }
+
+    #[test]
+    fn rc36_cr256_4955906970_open_copy_checks_pdf_save_before_extracting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let book_a = dir.path().join("book-a");
+        let source_book = dir.path().join("source-book");
+        let copies_dir = dir.path().join("copies");
+        let books_home = dir.path().join("books-home");
+        fs::create_dir_all(&book_a).unwrap();
+        fs::create_dir_all(&source_book).unwrap();
+        fs::create_dir_all(&books_home).unwrap();
+        project::Template::Blank.scaffold(&book_a, None).unwrap();
+        project::Template::Blank
+            .scaffold(&source_book, None)
+            .unwrap();
+        let copy_zip = grimoire_core::shelf::save_copy(
+            &source_book,
+            "Backup Copy",
+            &copies_dir,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap(),
+        )
+        .unwrap();
+
+        let proj_a = Project::load(&book_a).unwrap();
+        let mut app = App::with(
+            proj_a,
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.books_home = books_home.clone();
+
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let sha = "b".repeat(64);
+        let sidecar_dir = pdf_data.join("reader");
+        fs::create_dir_all(&sidecar_dir).unwrap();
+        let sidecar = sidecar_dir.join(format!("{sha}.pdf.json"));
+        fs::write(&sidecar, b"{corrupt").unwrap();
+
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha, 4, &pdf_data);
+
+        // Preflight fails: archive must stay unextracted and current PDF must stay open.
+        app.open_copy(&copy_zip);
+        assert!(
+            app.msg.contains("copy stays unopened"),
+            "unexpected message: {}",
+            app.msg
+        );
+        assert!(
+            fs::read_dir(&books_home).unwrap().next().is_none(),
+            "failed PDF save must not leave an extracted project folder"
+        );
+        assert!(app.pdf_book_open());
+
+        // Fixing the unreadable record allows the copy to extract and open cleanly.
+        fs::remove_file(&sidecar).unwrap();
+        app.open_copy(&copy_zip);
+        assert!(
+            app.msg.contains("opened the copy"),
+            "unexpected message after recovery: {}",
+            app.msg
+        );
+        assert!(
+            fs::read_dir(&books_home).unwrap().next().is_some(),
+            "successful preflight must extract and open the copy"
+        );
+        assert!(sidecar.is_file());
+    }
 }

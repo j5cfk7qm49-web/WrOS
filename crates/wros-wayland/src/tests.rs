@@ -1,5 +1,9 @@
 use crate::{
     CellPos, CellSize, Modifiers, PixelSize, PointerButton, WindowConfig, WindowEvent,
+    layer::{
+        BarEdge, LayerAnchors, LayerBook, LayerKeyboard, LayerLevel, LayerShellSupport, LayerSpec,
+        OutputChange, OutputId, OutputTable, PixelRect, resolve_configure,
+    },
     shm::{
         BufferRing, SlotState, blit_pixels_xrgb8888, buffer_bytes, cells_for_pixels, pixel_to_cell,
     },
@@ -384,4 +388,168 @@ fn wayland_deferred_present_retries_after_buffer_release() {
     assert_eq!(table.render_into_slot(win, &mut shm).unwrap(), Some(0));
     assert!(!table.window(win).unwrap().pending_present);
     assert!(table.pending_present_windows().is_empty());
+}
+
+#[test]
+fn layer_bar_geometry_anchors_and_exclusive_zone() {
+    let top = LayerSpec::bar(BarEdge::Top, 16);
+    let bottom = LayerSpec::bar(BarEdge::Bottom, 32);
+    let (Ok(top), Ok(bottom)) = (top, bottom) else {
+        panic!("bars with a height must build");
+    };
+    assert_eq!(top.level, LayerLevel::Top);
+    assert_eq!(top.anchors.bits(), 0b1101); // top | left | right
+    assert_eq!(top.size, (0, 16));
+    assert_eq!(top.exclusive_zone, 16);
+    assert_eq!(top.keyboard, LayerKeyboard::None);
+    assert_eq!(bottom.anchors.bits(), 0b1110); // bottom | left | right
+    assert_eq!(bottom.size, (0, 32));
+    assert_eq!(bottom.exclusive_zone, 32);
+    assert_ne!(top.namespace, bottom.namespace);
+    assert_eq!(top.initial_pixels().height, 16);
+    assert!(LayerSpec::bar(BarEdge::Top, 0).is_err());
+    assert!(LayerSpec::bar(BarEdge::Top, u32::MAX).is_err());
+}
+
+#[test]
+fn layer_overlay_geometry_margin_and_keyboard() {
+    let spec = LayerSpec::overlay(PixelRect {
+        x: 24,
+        y: 16,
+        width: 200,
+        height: 120,
+    });
+    let Ok(spec) = spec else {
+        panic!("overlay must build");
+    };
+    assert_eq!(spec.level, LayerLevel::Overlay);
+    assert_eq!(
+        spec.anchors,
+        LayerAnchors {
+            top: true,
+            left: true,
+            ..LayerAnchors::default()
+        }
+    );
+    assert_eq!((spec.margin.left, spec.margin.top), (24, 16));
+    assert_eq!((spec.margin.right, spec.margin.bottom), (0, 0));
+    assert_eq!(spec.size, (200, 120));
+    assert_eq!(spec.exclusive_zone, -1);
+    assert_eq!(spec.keyboard, LayerKeyboard::OnDemand);
+    assert_eq!(
+        spec.initial_pixels(),
+        PixelSize {
+            width: 200,
+            height: 120
+        }
+    );
+    let empty = PixelRect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 10,
+    };
+    assert!(LayerSpec::overlay(empty).is_err());
+}
+
+#[test]
+fn layer_configure_keeps_current_size_for_zero_components() {
+    let current = PixelSize {
+        width: 640,
+        height: 16,
+    };
+    assert_eq!(
+        resolve_configure(current, 1920, 16),
+        PixelSize {
+            width: 1920,
+            height: 16
+        }
+    );
+    assert_eq!(resolve_configure(current, 0, 0), current);
+    assert_eq!(
+        resolve_configure(current, 0, 32),
+        PixelSize {
+            width: 640,
+            height: 32
+        }
+    );
+}
+
+#[test]
+fn layer_shell_absence_is_a_fallback_value() {
+    assert_eq!(
+        LayerShellSupport::from_offered(None),
+        LayerShellSupport::Absent
+    );
+    assert_eq!(
+        LayerShellSupport::from_offered(Some(0)),
+        LayerShellSupport::Absent
+    );
+    assert!(!LayerShellSupport::Absent.is_available());
+    assert!(!LayerShellSupport::Absent.supports_on_demand());
+    let v3 = LayerShellSupport::from_offered(Some(3));
+    assert!(v3.is_available() && !v3.supports_on_demand());
+    // Versions above what WrOS binds are clamped.
+    let v5 = LayerShellSupport::from_offered(Some(5));
+    assert_eq!(v5, LayerShellSupport::Available { version: 4 });
+    assert!(v5.supports_on_demand());
+}
+
+#[test]
+fn layer_output_table_announces_on_done_and_reports_removal() {
+    let mut outputs = OutputTable::default();
+    let (a, b) = (OutputId(7), OutputId(9));
+    outputs.add(a);
+    outputs.add(a);
+    outputs.add(b);
+    assert!(outputs.announced().is_empty());
+    outputs.set_name(a, "eDP-1".to_owned());
+    outputs.set_scale(a, 0);
+    outputs.mark_done(a);
+    outputs.mark_done(a);
+    let announced = outputs.announced();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].name.as_deref(), Some("eDP-1"));
+    assert_eq!(announced[0].scale, 1);
+    assert_eq!(outputs.take_changes(), vec![OutputChange::Added(a)]);
+    // An output removed before it was announced leaves no trace for the caller.
+    assert!(outputs.remove(b));
+    assert!(outputs.take_changes().is_empty());
+    assert!(outputs.remove(a));
+    assert!(!outputs.remove(a));
+    assert_eq!(outputs.take_changes(), vec![OutputChange::Removed(a)]);
+    assert!(!outputs.contains(a));
+}
+
+#[test]
+fn layer_book_removes_only_the_unplugged_outputs_surfaces() {
+    let mut surfaces = SurfaceTable::new();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let id = surfaces.open_window(
+            WindowConfig::new("wros.bar.top", "bar"),
+            PixelSize {
+                width: 64,
+                height: 16,
+            },
+        );
+        let Ok(id) = id else {
+            panic!("window must open");
+        };
+        ids.push(id);
+    }
+    let (one, two) = (OutputId(1), OutputId(2));
+    let mut book = LayerBook::default();
+    book.add(ids[0], one);
+    book.add(ids[1], one);
+    book.add(ids[2], two);
+    assert_eq!(book.len(), 3);
+    assert_eq!(book.output_of(ids[2]), Some(two));
+    assert_eq!(book.remove_output(one), vec![ids[0], ids[1]]);
+    assert_eq!(book.len(), 1);
+    assert!(book.remove_output(one).is_empty());
+    assert!(book.contains(ids[2]));
+    assert!(book.remove(ids[2]));
+    assert!(!book.remove(ids[2]));
+    assert!(book.is_empty());
 }

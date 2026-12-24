@@ -31,6 +31,29 @@
 
 rc13 was the last Debian release. Git history preserves its release procedure.
 
+## Check Brain Go back before format activation
+
+Do this for any release that activates a new Brain format, starting with
+RC36. Activation waits for a recorded pass. The normal test run skips this
+test because it needs the shipped binary.
+
+1. Get the exact shipped RC35 `grimoire` binary from the RC35 release
+   artifacts. Record its SHA-256.
+2. On the candidate commit, run both storage passes of the Go back test:
+
+   ```sh
+   WROS_BRAIN_GO_BACK_BINARY=/path/to/rc35/grimoire \
+     cargo test -p grimoire-brain --locked --test graph_publication \
+     shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
+   ```
+
+   The one test covers the journal-only and the checkpoint store. It must
+   report `1 passed`, not `0 passed` or `ignored`.
+3. Keep the output, the binary's SHA-256 and the candidate commit with the
+   qualification artifacts, and name the pass in the release notes.
+4. If it fails, do not activate the format. Take the output to the
+   coordinator, as the Brain outliner design says.
+
 ## Check firmware and Pages size
 
 - Check that the signed `closure-manifest.json` lists every supported driver

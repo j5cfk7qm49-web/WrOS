@@ -6,6 +6,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+pub const MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -163,12 +165,11 @@ impl State {
                 self.version
             );
         }
-        if self.pins.len() > 256
-            || !(24..=60).contains(&self.sidebar_width)
-            || self.sidebar_scroll > 256
-            || self.board_scroll > 256
+        if !(24..=60).contains(&self.sidebar_width)
+            || self.sidebar_scroll > 1_000_000
+            || self.board_scroll > 1_000_000
         {
-            bail!("invalid pin count/sidebar geometry");
+            bail!("invalid sidebar geometry");
         }
         let mut ids = BTreeSet::new();
         for p in &self.pins {
@@ -211,9 +212,6 @@ impl State {
     }
     pub fn add(&mut self, source: PathBuf) -> Result<u64> {
         source_relative(&source)?;
-        if self.pins.len() >= 256 {
-            bail!("pin limit reached (256)");
-        }
         let id = self.next_id;
         self.next_id = id.checked_add(1).context("pin ID space exhausted")?;
         self.pins.push(Pin {
@@ -318,9 +316,10 @@ impl Store {
             Ok(file) => {
                 use std::io::Read;
                 let mut text = String::new();
-                file.take(1_048_577).read_to_string(&mut text)?;
-                if text.len() > 1_048_576 {
-                    bail!("pins metadata exceeds 1 MiB; original preserved");
+                file.take((MAX_BYTES + 1) as u64)
+                    .read_to_string(&mut text)?;
+                if text.len() > MAX_BYTES {
+                    bail!("pins metadata exceeds 64 MiB; original preserved");
                 }
                 let state: State = serde_json::from_str(&text)
                     .context("invalid/unknown pins JSON; original preserved")?;
@@ -342,8 +341,8 @@ impl Store {
         let result = edit(&mut next)?;
         next.validate()?;
         let text = serde_json::to_string_pretty(&next)? + "\n";
-        if text.len() > 1_048_576 {
-            bail!("pins metadata exceeds size limit");
+        if text.len() > MAX_BYTES {
+            bail!("pins metadata exceeds 64 MiB; original preserved");
         }
         let path = Self::safe_path(&self.root)?;
         fs::create_dir_all(path.parent().context("missing pins directory")?)?;
@@ -830,7 +829,7 @@ mod tests {
         let f = Fixture::new();
         let path = Store::path(&f.0);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = vec![b'x'; 1_048_580];
+        let bytes = vec![b'x'; MAX_BYTES + 4];
         fs::write(&path, &bytes).unwrap();
         assert!(Store::load(&f.0).is_err());
         assert_eq!(fs::metadata(&path).unwrap().len(), bytes.len() as u64);
@@ -960,6 +959,54 @@ mod view_tests {
         assert!(store.flush().is_err(), "the guard refuses");
         assert!(store.flush().is_ok(), "and the move isn't tried again");
         assert_eq!(fs::read(&path).unwrap(), theirs, "their file stands");
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn pins_grow_past_256_trashed_cards_and_1_mib_up_to_64_mib() {
+        let root = std::env::temp_dir().join(format!("pins-64mib-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/source.md"), "# Source\n").unwrap();
+        fs::write(root.join("notes/other.md"), "# Other\n").unwrap();
+        let mut store = Store::load(&root).unwrap();
+        store
+            .update(|s| {
+                for _ in 0..4_500 {
+                    let id = s.add("notes/source.md".into())?;
+                    s.set_life(id, Life::Trashed)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let path = Store::path(&fs::canonicalize(&root).unwrap());
+        assert!(
+            fs::metadata(&path).unwrap().len() as usize > crate::statefile::MAX_BYTES,
+            "seeded pins.json should exceed 1 MiB"
+        );
+        let id = store
+            .update(|s| {
+                s.sidebar_scroll = 300;
+                s.board_scroll = 300;
+                s.add("notes/other.md".into())
+            })
+            .expect("pinning past 256 trashed cards and 1 MiB should succeed");
+        assert_eq!(id, 4_501);
+        assert_eq!(store.state.pins.len(), 4_501);
+
+        let reloaded = Store::load(&root).unwrap();
+        assert_eq!(reloaded.state.pins.len(), 4_501);
+        assert_eq!(reloaded.state.sidebar_scroll, 300);
+
+        let oversize = vec![b'x'; MAX_BYTES + 1];
+        fs::write(&path, &oversize).unwrap();
+        let err = Store::load(&root)
+            .err()
+            .expect("pins.json over 64 MiB must be refused");
+        assert!(
+            err.to_string().contains("64 MiB"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len() as usize, oversize.len());
         let _ = fs::remove_dir_all(&root);
     }
 }

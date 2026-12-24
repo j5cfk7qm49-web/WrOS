@@ -40,6 +40,14 @@ use lookup::Kind as LookupKind;
 
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
+pub(in crate::app) mod epub_capture;
+#[cfg(target_os = "linux")]
+pub(crate) mod pdf;
+
+/// Tests that allocate from the process-wide bitmap budget, or check that it
+/// is full, hold this so they don't see each other's bitmaps.
+#[cfg(test)]
+pub(crate) static BITMAP_BUDGET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "linux")]
 mod reader;
 
@@ -156,12 +164,19 @@ pub(super) struct ReadDesk {
     catalogue: Option<CataloguePrompt>,
     #[cfg(target_os = "linux")]
     epub: epub::ReadEpub,
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) pdf: pdf::ReadPdf,
+    #[cfg(target_os = "linux")]
+    filing: pdf::library::ReadFiling,
 }
 
 impl ReadDesk {
     pub(super) fn has_panel(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.epub.active()
+        if self.filing.active()
+            || self.pdf.has_panel()
+            || self.epub.active()
+            || self.epub.capture.is_some()
             || self
                 .epub
                 .book
@@ -179,18 +194,25 @@ impl ReadDesk {
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::app) fn cancel_epub_review(&mut self) {
+    pub(in crate::app) fn close_readers(&mut self) {
         self.epub = epub::ReadEpub::default();
+        self.pdf.clear();
+        self.filing.clear();
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn suspend_epub(&mut self) -> Option<String> {
+    pub(in crate::app) fn suspend_epub(&mut self) -> Option<String> {
         self.epub.book.as_mut()?.suspend()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) fn flush_pdf(&mut self) -> Option<String> {
+        self.pdf.flush()
     }
 
     pub(super) fn has_input(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.epub.editing() {
+        if self.pdf.editing() || self.epub.editing() {
             return true;
         }
         self.prompt.is_some()
@@ -220,6 +242,11 @@ impl ReadDesk {
 
     pub(super) fn paste(&mut self, text: &str) {
         #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.paste(text);
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if self.epub.paste(text) {
             return;
         }
@@ -238,6 +265,11 @@ impl ReadDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.edit_history(redo);
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self.epub.edit_history(redo) {
             return;
@@ -273,6 +305,15 @@ impl ReadDesk {
     }
 
     pub(super) fn scroll(&mut self, down: bool) {
+        #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.scroll(down);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.epub.active() || self.epub.capture.is_some() {
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Some(book) = &mut self.epub.book {
             book.scroll(down, false);
@@ -496,6 +537,7 @@ impl ReadDesk {
                 let mut record = if let Some((_, edition)) = self.editions.get(self.edition) {
                     let mut record = edition.bibliography.clone();
                     record.remove(grimoire_brain::library::EPUB_FILING_FIELD);
+                    record.remove(grimoire_brain::library::MEDIA_FILING_FIELD);
                     record
                 } else {
                     let title = self.open.as_ref().map_or("", |(_, title)| title);
@@ -521,7 +563,7 @@ impl ReadDesk {
                     .ok_or_else(|| anyhow::anyhow!("This edition is no longer available"))?;
                 update_metadata(&mut edition, value)?;
                 #[cfg(target_os = "linux")]
-                if self.preview_epub_correction(store, key, &edition)? {
+                if self.preview_filing_correction(store, key, &edition)? {
                     self.prompt = None;
                     return Ok(None);
                 }
@@ -584,14 +626,9 @@ impl ReadDesk {
         while let Some(record) = records.front() {
             let source = Edition::new(record.clone(), Utc::now().timestamp());
             let fingerprint = sources::library_fingerprint(record)?;
-            let same = store
-                .find_editions(source.title(), 32)
-                .map_err(anyhow::Error::msg)?
-                .into_iter()
-                .any(|(_, existing)| {
-                    sources::library_fingerprint(&existing.source_bibliography())
-                        .is_ok_and(|found| found == fingerprint)
-                });
+            let same = matching_edition(store, source.title(), &fingerprint, None)?
+                .0
+                .is_some();
             if !same {
                 store
                     .create_work(Place::default(), source)
@@ -718,6 +755,10 @@ impl ReadDesk {
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
         #[cfg(target_os = "linux")]
+        if let Some(notice) = self.pdf.poll(store, visible) {
+            return Some(Ok(notice));
+        }
+        #[cfg(target_os = "linux")]
         if let Err(error) = self.epub.refresh_destination(store) {
             return Some(Err(error));
         }
@@ -832,33 +873,93 @@ fn resolve_open_library_names(mut hit: Hit, fetch: &dyn Fetch, path: PathBuf) ->
     hit.record
 }
 
+fn same_catalogue_work(record: &sources::Record, existing: &Edition) -> bool {
+    let Some(catalogue) = record.get("x-wros-catalogue") else {
+        return false;
+    };
+    let Some(existing) = existing.bibliography.get("x-wros-catalogue") else {
+        return false;
+    };
+    ["openlibrary_work", "doi"].into_iter().any(|field| {
+        catalogue[field]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && existing[field].as_str() == Some(id))
+    })
+}
+
+/// Check identity across all matching editions without stopping at a fixed
+/// 32-item prefix cap. Returns `(exact_edition_key, matching_work_id)`.
+fn matching_edition(
+    store: &mut PagedBrain,
+    title: &str,
+    fingerprint: &str,
+    catalogue_record: Option<&sources::Record>,
+) -> anyhow::Result<(Option<EditionKey>, Option<NodeId>)> {
+    let fast = store
+        .find_editions(title, 120)
+        .map_err(anyhow::Error::msg)?;
+    let mut matched_work = None;
+    for (key, existing) in &fast {
+        if sources::library_fingerprint(&existing.source_bibliography())
+            .is_ok_and(|found| found == fingerprint)
+        {
+            return Ok((Some(*key), Some(key.work)));
+        }
+        if matched_work.is_none()
+            && catalogue_record.is_some_and(|rec| same_catalogue_work(rec, existing))
+        {
+            matched_work = Some(key.work);
+        }
+    }
+    if fast.len() < 120 {
+        return Ok((None, matched_work));
+    }
+    // More than 120 editions matched the title substring; scan bounded pages of
+    // all matching works so no existing identity can be hidden past the cap.
+    let filter = Filter {
+        text: title.to_owned(),
+        ..Filter::default()
+    };
+    let mut offset: u32 = 0;
+    loop {
+        let (works, total) = store
+            .library_works_with_count(&filter, offset, 120)
+            .map_err(anyhow::Error::msg)?;
+        if works.is_empty() {
+            break;
+        }
+        for work in &works {
+            for (key, existing) in store.work_editions(work.id).map_err(anyhow::Error::msg)? {
+                if sources::library_fingerprint(&existing.source_bibliography())
+                    .is_ok_and(|found| found == fingerprint)
+                {
+                    return Ok((Some(key), Some(key.work)));
+                }
+                if matched_work.is_none()
+                    && catalogue_record.is_some_and(|rec| same_catalogue_work(rec, &existing))
+                {
+                    matched_work = Some(key.work);
+                }
+            }
+        }
+        offset = offset.saturating_add(u32::try_from(works.len()).unwrap_or(u32::MAX));
+        if u64::from(offset) >= total {
+            break;
+        }
+    }
+    Ok((None, matched_work))
+}
+
 pub(crate) fn keep_in_commonplace(
     store: &mut PagedBrain,
     record: &sources::Record,
 ) -> anyhow::Result<EditionKey> {
     let edition = Edition::new(record.clone(), Utc::now().timestamp());
     let fingerprint = sources::library_fingerprint(record)?;
-    let candidates = store
-        .find_editions(edition.title(), 32)
-        .map_err(anyhow::Error::msg)?;
-    if let Some((key, _)) = candidates.iter().find(|(_, existing)| {
-        sources::library_fingerprint(&existing.source_bibliography())
-            .is_ok_and(|found| found == fingerprint)
-    }) {
-        return Ok(*key);
+    let (exact, work) = matching_edition(store, edition.title(), &fingerprint, Some(record))?;
+    if let Some(key) = exact {
+        return Ok(key);
     }
-
-    let work = record.get("x-wros-catalogue").and_then(|catalogue| {
-        candidates.into_iter().find_map(|(key, existing)| {
-            let existing = existing.bibliography.get("x-wros-catalogue")?;
-            let same = ["openlibrary_work", "doi"].into_iter().any(|field| {
-                catalogue[field]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty() && existing[field].as_str() == Some(id))
-            });
-            same.then_some(key.work)
-        })
-    });
     match work {
         Some(work) => store.add_edition(work, edition),
         None => store.create_work(Place::default(), edition),
@@ -948,7 +1049,7 @@ impl App {
 
     pub(super) fn on_read_key(&mut self, key: KeyEvent) {
         #[cfg(target_os = "linux")]
-        if self.on_read_epub_key(key) {
+        if self.on_read_pdf_key(key) || self.on_read_filing_key(key) || self.on_read_epub_key(key) {
             return;
         }
         if key.code == KeyCode::Esc && self.commonplace.read.can_open_menu() {
@@ -989,12 +1090,25 @@ impl App {
                 Ok(notice) => notice.unwrap_or_default(),
                 Err(error) => format!("read · {error}"),
             };
+        } else if key.code == KeyCode::Esc {
+            // The library can't be opened, but what is open over the list can be left.
+            let read = &mut self.commonplace.read;
+            if read.prompt.is_some() {
+                read.close_catalogue();
+            } else if read.import.take().is_none() {
+                read.open = None;
+                read.editions.clear();
+            }
         }
     }
 }
 
 pub(crate) fn info(app: &App) -> String {
     let desk = &app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if let Some(title) = desk.pdf.title() {
+        return format!("read · {title}");
+    }
     #[cfg(target_os = "linux")]
     if let Some(book) = &desk.epub.book {
         return format!("read · {}", book.title());
@@ -1031,14 +1145,15 @@ pub(crate) fn epub_picture_pending(app: &App) -> bool {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|pair| pair.views.contains(&super::outline::DeskView::Read)))
-        && app
+                .is_some_and(|layout| layout.contains(super::outline::DeskView::Read)))
+        && (app
             .commonplace
             .read
             .epub
             .book
             .as_ref()
-            .is_some_and(reader::Reader::picture_pending);
+            .is_some_and(reader::Reader::picture_pending)
+            || app.commonplace.read.pdf.tile_pending());
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
@@ -1055,6 +1170,15 @@ pub(crate) fn draw(
     visible: bool,
 ) {
     let desk = &mut app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if desk.filing.draw(frame, area, theme) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if desk.pdf.active() {
+        desk.pdf.draw(frame, area, theme, pictures, visible);
+        return;
+    }
     #[cfg(target_os = "linux")]
     if desk.epub.draw(frame, area, theme, pictures, visible) {
         return;
@@ -1073,9 +1197,9 @@ pub(crate) fn draw(
     let hint = match (&desk.prompt, &desk.import, &desk.open) {
         (Some((input, _)), _, _) => input.hint(),
         (_, Some(_), _) => "Enter Add works · Esc Cancel",
-        // Enter opens an EPUB only where the EPUB reader is built.
+        // Enter opens attachments only where the readers are built.
         (_, _, Some(_)) if cfg!(target_os = "linux") => {
-            "↑↓ Edition · Enter EPUB · B Add edition · E Edit details · M Attach file · Esc Back"
+            "↑↓ Edition · Enter Open · B Add edition · E Edit details · M Attach file · Esc Back"
         }
         (_, _, Some(_)) => "↑↓ Edition · B Add edition · E Edit details · M Attach file · Esc Back",
         _ => concat!(
@@ -1349,5 +1473,287 @@ mod tests {
             .unwrap();
         assert_eq!(library.catalogue.as_ref().unwrap().search.hits().len(), 1);
         assert_eq!(fetch.requests(), [url]);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr214_061_failed_epub_record_save_blocks_project_switch_and_keeps_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_a = dir.path().join("book-a");
+        let book_b = dir.path().join("book-b");
+        std::fs::create_dir_all(&book_a).unwrap();
+        std::fs::create_dir_all(&book_b).unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_a, None)
+            .unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_b, None)
+            .unwrap();
+
+        let proj_a = grimoire_core::project::Project::load(&book_a).unwrap();
+        let mut app = App::with(
+            proj_a,
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        // Write a minimal valid stored-ZIP EPUB so Reader loads chapter 0 cleanly.
+        let epub_path = dir.path().join("sample.epub");
+        {
+            fn crc32(data: &[u8]) -> u32 {
+                let mut crc = 0xFFFF_FFFFu32;
+                for &b in data {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 {
+                            (crc >> 1) ^ 0xEDB8_8320
+                        } else {
+                            crc >> 1
+                        };
+                    }
+                }
+                !crc
+            }
+            let entries: &[(&str, &[u8])] = &[
+                ("mimetype", b"application/epub+zip"),
+                (
+                    "META-INF/container.xml",
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                ),
+                (
+                    "content.opf",
+                    br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Sample</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+                ),
+                (
+                    "ch1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world.</p></body></html>"#,
+                ),
+            ];
+            let mut out = Vec::new();
+            let mut central = Vec::new();
+            for (name, data) in entries {
+                let offset = out.len() as u32;
+                let name_bytes = name.as_bytes();
+                let crc = crc32(data);
+                let size = data.len() as u32;
+                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name_bytes);
+                out.extend_from_slice(data);
+                central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&crc.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u32.to_le_bytes());
+                central.extend_from_slice(&offset.to_le_bytes());
+                central.extend_from_slice(name_bytes);
+            }
+            let cd_offset = out.len() as u32;
+            let cd_size = central.len() as u32;
+            out.extend_from_slice(&central);
+            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            std::fs::write(&epub_path, out).unwrap();
+        }
+
+        let hash = "c".repeat(64);
+        // Make the EPUB sidecar unreadable/corrupt so saving fails and preserves pending bookmarks.
+        let data = dir.path().join("epub-data");
+        let sidecar_dir = data.join("reader");
+        std::fs::create_dir_all(&sidecar_dir).unwrap();
+        std::fs::write(sidecar_dir.join(format!("{hash}.json")), b"{corrupt").unwrap();
+
+        let file = std::fs::File::open(&epub_path).unwrap();
+        let mut epub_reader = reader::Reader::open(
+            EditionKey {
+                work: NodeId::Note(grimoire_brain::model::OpId {
+                    clock: 1,
+                    device: 1,
+                }),
+                edition: grimoire_brain::model::OpId {
+                    clock: 2,
+                    device: 1,
+                },
+            },
+            file,
+            hash,
+            "Sample EPUB".into(),
+            &data,
+        )
+        .unwrap();
+        let start = Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(3) {
+            let _ = epub_reader.tick();
+            if epub_reader.suspend().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            epub_reader.suspend().is_some(),
+            "fixture must fail EPUB record save on suspend"
+        );
+        app.commonplace.read.epub.book = Some(epub_reader);
+
+        let err = app.load_book(&book_b).unwrap_err();
+        assert!(
+            err.contains("stays open"),
+            "project switch must be refused when EPUB save fails: {err}"
+        );
+        assert!(
+            app.commonplace.read.epub.book.is_some(),
+            "open EPUB and its pending bookmarks must not be discarded on failed switch"
+        );
+    }
+
+    #[test]
+    fn nrisk_141_001_reimport_and_catalogue_pick_reuse_edition_past_32_prefix_matches() {
+        fn record(val: serde_json::Value) -> sources::Record {
+            val.as_object().cloned().unwrap()
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        // Seed 32 titles sorting before "Study" in COLLATE NOCASE order.
+        for i in 1..=32 {
+            let rec = record(serde_json::json!({
+                "type": "book",
+                "title": format!("A Study {i:02}"),
+                "author": [{"family": "Author", "given": "A."}]
+            }));
+            keep_in_commonplace(&mut store, &rec).unwrap();
+        }
+        let study = record(serde_json::json!({
+            "type": "book",
+            "title": "Study",
+            "author": [{"family": "Author", "given": "S."}],
+            "issued": {"date-parts": [[2020]]}
+        }));
+        let first_key = keep_in_commonplace(&mut store, &study).unwrap();
+        let (_, count_before) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(count_before, 33);
+
+        // Picking the identical Study again must reuse the original key.
+        let second_key = keep_in_commonplace(&mut store, &study).unwrap();
+        assert_eq!(
+            second_key, first_key,
+            "catalogue pick past 32 prefix matches must reuse the original edition key"
+        );
+        let (_, count_after_pick) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(count_after_pick, 33, "work count must stay unchanged");
+
+        // Reimporting via accept_import must also keep the work count unchanged.
+        let mut desk = ReadDesk {
+            import: Some((
+                std::collections::VecDeque::from([study]),
+                vec!["Study.json".to_string()],
+            )),
+            ..Default::default()
+        };
+        let msg = desk.accept_import(&mut store).unwrap();
+        assert_eq!(msg.as_deref(), Some("0 works added"));
+        let (_, count_after_import) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(
+            count_after_import, 33,
+            "reimport must not create a duplicate work"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_002() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_dir = dir.path().join("book");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_dir, None)
+            .unwrap();
+        let proj = grimoire_core::project::Project::load(&book_dir).unwrap();
+        let mut app = App::with(
+            proj,
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace.store = Some(store);
+        let sha = "b".repeat(64);
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha, 2, &pdf_data);
+        assert!(app.pdf_book_open());
+
+        app.add_an_epub();
+        assert_eq!(app.msg, "Return to Library before adding an EPUB.");
+        assert!(
+            app.pdf_book_open(),
+            "refusing Add an EPUB must keep the open PDF intact"
+        );
+        assert!(
+            matches!(app.overlay, crate::app::Overlay::None),
+            "Add an EPUB must not open a picker behind an open PDF"
+        );
     }
 }

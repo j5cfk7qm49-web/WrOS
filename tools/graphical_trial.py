@@ -44,7 +44,7 @@ def environment(directory, headless, backend):
     if headless:
         env.update(WLR_BACKENDS='headless', WLR_RENDERER='pixman',
                    WLR_LIBINPUT_NO_DEVICES='1', LIBGL_ALWAYS_SOFTWARE='1')
-        if backend in ('foot', 'wgpu'):
+        if backend == 'wgpu':
             # This private fixture has no native colour owner to hand off. A real
             # tty1 trial still refuses warmth unless the session launcher prepared it.
             env['WROS_COMPOSITOR_WARMTH'] = 'ready'
@@ -60,8 +60,6 @@ def command(backend, binary, book, directory):
     if backend == 'drm':
         return [str(binary), str(book)]
     client = [str(binary), str(book)]
-    if backend == 'foot':
-        client = ['foot', '--config=' + str(ROOT / 'os/config/foot.ini'), '--', *client]
     config = directory / 'sway.conf'
     config.write_text('xwayland disable\ninput type:keyboard xkb_layout us\n'
                       'input type:keyboard xkb_variant colemak\n'
@@ -92,7 +90,7 @@ def process_members(pid, proc=Path('/proc')):
 
 
 def process_memory(pid, proc=Path('/proc')):
-    """RSS/PSS for this run's process tree, including foot's new PTY session."""
+    """RSS/PSS for this run's process tree, including child sessions."""
     processes = []
     for _, _, _, path, name, rss in process_members(pid, proc):
         pss = None
@@ -111,7 +109,7 @@ def process_memory(pid, proc=Path('/proc')):
 
 def stop(child, private_group=True):
     # start_new_session below makes the child's pid its private process-group id.
-    # foot's child owns another session. Retain pidfds before stopping sway so
+    # A child may start another session. Retain pidfds before stopping sway so
     # its editor cannot outlive the disposable home or signal a reused PID.
     readers = []
     for pid, *_ in process_members(child.pid):
@@ -269,9 +267,9 @@ def measure(backend, binary, directory, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
-    for backend in ('foot', 'wgpu', 'drm'):
+    for backend in ('wgpu', 'drm'):
         parser.add_argument('--' + backend + '-binary', type=Path)
-    parser.add_argument('--backend', action='append', choices=['foot', 'wgpu', 'drm'], required=True)
+    parser.add_argument('--backend', action='append', choices=['wgpu', 'drm'], required=True)
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--settle', type=float, default=1)
@@ -299,7 +297,7 @@ def main():
         for backend in args.backend:
             binary = (getattr(args, backend + '_binary') or args.binary).resolve()
             features = json.loads(subprocess.check_output([str(binary), '--wros-renderers'], text=True))
-            if backend != 'foot' and not features.get(backend):
+            if not features.get(backend):
                 raise RuntimeError(f'{backend} was not compiled in {binary}')
             record = {'binary_bytes': binary.stat().st_size,
                       'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),

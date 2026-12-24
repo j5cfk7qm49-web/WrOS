@@ -102,7 +102,6 @@ let
     chvt = "${pkgs.kbd}/bin/chvt";
     loadkeys = "${pkgs.kbd}/bin/loadkeys";
     vlockMain = "${pkgs.vlock}/sbin/vlock-main";
-    foot = "${pkgs.foot}/bin/foot";
     grimoire = "/run/current-system/sw/bin/grimoire";
     wrosGreeter = "/run/current-system/sw/bin/wros-greeter";
     wrosInstaller = "/run/current-system/sw/bin/wros-installer";
@@ -174,7 +173,6 @@ let
     WROS_PATH_CHVT = toolPaths.chvt;
     WROS_PATH_UNSHARE = toolPaths.unshare;
     WROS_PATH_VLOCK_MAIN = toolPaths.vlockMain;
-    WROS_PATH_FOOT = toolPaths.foot;
     WROS_PATH_GRIMOIRE = toolPaths.grimoire;
     WROS_PATH_WROS_INSTALLER = toolPaths.wrosInstaller;
     WROS_PATH_LIBEXEC_DIR = helperPaths.libexecDir;

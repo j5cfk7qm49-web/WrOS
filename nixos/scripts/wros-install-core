@@ -94,7 +94,7 @@ def read_credentials_from_stream(stream=None):
             and target_identity['diskseq'].isdigit(),
             'target_identity (dev, size, diskseq of the chosen disk) is required')
     require(isinstance(username, str) and USERNAME_RE.fullmatch(username) is not None
-            and username not in ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd'),
+            and username not in ('root', 'wros-live', 'live', 'builder', '_wros-installer', '_greetd', 'wros-keys'),
             'invalid writer username')
     require(isinstance(full_name, str) and len(full_name) <= 128 and ':' not in full_name and '\n' not in full_name,
             'invalid writer full_name')

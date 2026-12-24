@@ -366,6 +366,7 @@
         unlock-waits = vmTest ./nixos/tests/unlock-waits.nix;
         import-book = vmTest ./nixos/tests/import-book.nix;
         epub-reader = vmTest ./nixos/tests/epub-reader.nix;
+        desk-session = vmTest ./nixos/tests/desk-session.nix;
         book-timeline = vmTest ./nixos/tests/book-timeline.nix;
         brain-backup = vmTest ./nixos/tests/brain-backup.nix;
         mla-paper = vmTest ./nixos/tests/mla-paper.nix;
@@ -413,6 +414,7 @@
           pkgs.libGL
         ];
         WROS_TOOLS_PYTHON = wrosPkgs.paths.toolPaths.toolsPython;
+        WROS_PDFIUM_LIB = wrosPkgs.grimoire.WROS_PDFIUM_LIB;
       } // wrosPkgs.paths.rustPathEnv);
     };
 }

@@ -148,10 +148,12 @@ in
   };
 
   # Display warmth apply & 15-second preview safety rollback units (os/systemd/wros-display*)
+  # Not started at boot: sign-in runs under sway, which owns the colours. The text-console
+  # and native DRM sessions start it (wros-session), so the console's Warm screen applies
+  # there only.
   systemd.services.wros-display = {
     description = "Apply confirmed WrOS screen warmth";
     after = [ "systemd-vconsole-setup.service" "systemd-udev-settle.service" ];
-    wantedBy = [ "multi-user.target" ];
     unitConfig.ConditionPathExists = "/etc/wros/display.json";
     serviceConfig = {
       Type = "oneshot";

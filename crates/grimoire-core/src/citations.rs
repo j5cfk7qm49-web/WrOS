@@ -304,7 +304,8 @@ pub fn format_citation_with_locator(
         None => Ok(format!("[{prefix}{key}]")),
         Some(CiteLocator::Page(label)) => {
             let trimmed = label.trim();
-            if valid_page(trimmed) {
+            // Only for new ones: a tab between pages is fine in a citation that is there already.
+            if valid_page(trimmed) && !trimmed.contains(char::is_control) {
                 let kind = if trimmed.contains([',', '-', '–', '—']) {
                     "pp."
                 } else {
@@ -504,6 +505,15 @@ mod tests {
         assert!(
             format_citation_with_locator("rao2023", false, Some(&CiteLocator::Page("1\n2".into())))
                 .is_err()
+        );
+        // CR214-015: not between the pages of a list either.
+        let list = |pages: &str| CiteLocator::Page(pages.into());
+        assert!(format_citation_with_locator("rao2023", false, Some(&list("1,\n2"))).is_err());
+        assert!(format_citation_with_locator("rao2023", false, Some(&list("1, 2"))).is_ok());
+        let prepared = PreparedCitations::from_raw("[@rao2023, pp. 1,	2]");
+        assert!(
+            prepared.markers()[0].items.is_ok(),
+            "an older one still exports"
         );
         assert_eq!(
             parse_wros_locator_note(r#"wros-locator v1 page "1\n2""#),

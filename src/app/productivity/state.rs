@@ -29,9 +29,34 @@ pub enum Input {
     ScheduleEnd,
     ScheduleTarget,
     Idle,
-    Sprint(SprintKind),
+    Sprint {
+        kind: SprintKind,
+        selected: (u64, Option<(u64, Option<u64>)>),
+        pause_work: bool,
+    },
 }
+// Presence alone flags this exact saved interval. An unreadable marker
+// cannot affect another sprint, and no existing file needs replacing.
+fn interruption_path(root: &Path, sprint: &Sprint) -> Result<std::path::PathBuf> {
+    let stamp = grimoire_core::sync::Fingerprint::of_bytes(&serde_json::to_vec(sprint)?);
+    statefile::checked(
+        root,
+        Path::new(&format!(
+            ".grimoire/writingdeck/interrupted-sprint-v1-{}-{}-{:016x}",
+            sprint.id, stamp.len, stamp.hash
+        )),
+    )
+}
+
 pub struct Productivity {
+    project_root: std::path::PathBuf,
+    sprint_owner: Option<std::fs::File>,
+    // Another window may resume the very same sprint and break IDs.
+    pub(super) timer_revision: u64,
+    pub(super) following_sprint: bool,
+    pub(super) unsaved_settlement: Option<Sprint>,
+    #[cfg(test)]
+    pub(crate) after_sprint_flush: Option<Box<dyn FnOnce() + Send>>,
     pub(super) render_fit: std::cell::Cell<(usize, usize)>,
     pub store: Option<Store<model::Settings>>,
     pub config: model::Settings,
@@ -59,11 +84,7 @@ impl Productivity {
     pub fn load(root: &Path) -> Self {
         let clock: Box<dyn Clock> = Box::<SystemClock>::default();
         let now = clock.now();
-        let (store, config, warning) = match Store::load(
-            root,
-            Path::new(".grimoire/writingdeck/productivity.json"),
-            model::Settings::default(),
-        ) {
+        let (store, config, warning) = match model::Settings::load(root) {
             Ok(s) => {
                 let c = s.value.clone();
                 (Some(s), c, String::new())
@@ -84,6 +105,13 @@ impl Productivity {
         };
         let sprint = config.sprint.clone();
         Self {
+            project_root: root.to_owned(),
+            sprint_owner: None,
+            timer_revision: 0,
+            following_sprint: false,
+            unsaved_settlement: None,
+            #[cfg(test)]
+            after_sprint_flush: None,
             render_fit: std::cell::Cell::new((0, 0)),
             store,
             config,
@@ -111,19 +139,177 @@ impl Productivity {
     pub fn tracking(&self) -> bool {
         self.store.is_some() && self.config.tracking
     }
+    pub(super) fn unchanged_recovery(&self) -> bool {
+        self.sprint == self.config.sprint
+            && self
+                .sprint
+                .as_ref()
+                .is_some_and(|s| s.held_unsettled && s.anchor_ms.is_none())
+    }
+
+    pub(super) fn mark_interrupted(&mut self, root: &Path) -> Result<()> {
+        let owned = self.sprint_owner.is_some();
+        self.claim_pending()?;
+        let result = (|| -> Result<()> {
+            let saved = self
+                .config
+                .sprint
+                .as_ref()
+                .context("Missing saved sprint")?;
+            let path = interruption_path(root, saved)?;
+            // Compare persisted fields only (runtime anchors are not saved).
+            // A running writer may have lost ownership after a failed save.
+            match model::Settings::load(root) {
+                Ok(current) => {
+                    let current = current
+                        .value
+                        .sprint
+                        .as_ref()
+                        .context("Saved sprint removed")?;
+                    if !current.held_unsettled || interruption_path(root, current)? != path {
+                        bail!("Sprint changed in another window");
+                    }
+                }
+                // A pristine paused session has no running gain to attribute.
+                // It may flag its own copy but cannot displace existing evidence.
+                Err(_) if self.unchanged_recovery() => {}
+                Err(error) => return Err(error),
+            }
+            if !path.try_exists()? {
+                std::fs::File::create_new(&path)?.sync_all()?;
+            }
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().context("Missing marker directory")?)?.sync_all()?;
+            Ok(())
+        })();
+        // Keep authority through publication for running work. A paused
+        // recovery must reload the record at its next checkpoint.
+        if !owned && (result.is_err() || self.unchanged_recovery()) {
+            self.sprint_owner = None;
+        }
+        result
+    }
+
+    pub(super) fn prepare_recovery(&mut self, root: &Path) -> Result<()> {
+        if !self
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled)
+            || self.sprint_owner.is_some()
+        {
+            return Ok(());
+        }
+        // Only contention on this attempt authorizes independent writes.
+        let followed = std::mem::take(&mut self.following_sprint);
+        if let Err(e) = self.claim_pending() {
+            if matches!(
+                e.downcast_ref::<std::fs::TryLockError>(),
+                Some(std::fs::TryLockError::WouldBlock)
+            ) {
+                self.following_sprint = true;
+            }
+            return Err(e);
+        }
+        // The previous owner may have finished before our first attempt.
+        // Read the settings and ledger together under ownership, even if
+        // this window never observed contention. Never replace local work.
+        if self.unchanged_recovery() {
+            let store = model::Settings::load(root).inspect_err(|_| self.sprint_owner = None)?;
+            if followed || store.value != self.config {
+                if store.value.sprint != self.config.sprint {
+                    self.timer_revision = self.timer_revision.wrapping_add(1);
+                }
+                self.config = store.value.clone();
+                self.sprint = self.config.sprint.clone();
+                self.store = Some(store);
+            }
+            self.ledger.reload();
+            self.release_settled_sprint();
+            if let Some(sprint) = self.sprint.as_mut().filter(|s| s.held_unsettled) {
+                // Preserve unknown records. Without a readable record we
+                // cannot promise an exact count, but can still settle it.
+                let interrupted = interruption_path(root, sprint)
+                    .and_then(|path| Ok(path.try_exists()?))
+                    .unwrap_or(true);
+                if interrupted && sprint.settle_held(model::Reading::Held, true) {
+                    self.unsaved_settlement = Some(sprint.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // A pending interval still belongs to its live writer. Use a separate
+    // directory from the ledger lock so other windows can publish edits.
+    fn claim_pending(&mut self) -> Result<()> {
+        #[cfg(unix)]
+        if self.sprint_owner.is_none() {
+            let file = std::fs::File::open(&self.project_root)?;
+            file.try_lock()
+                .context("Sprint busy in another window or unavailable")?;
+            // Store::update verifies the fingerprint before every write.
+            // A stale snapshot is a save conflict, not a busy window.
+            self.sprint_owner = Some(file);
+        }
+        Ok(())
+    }
+
     pub fn update<R>(&mut self, f: impl FnOnce(&mut model::Settings) -> Result<R>) -> Result<R> {
+        let owned = self.sprint_owner.is_some();
         let runtime = self.sprint.clone();
+        // Even an unrelated setting rewrites the whole sprint snapshot.
+        // Serialize the fingerprint check and replacement with the first
+        // recovery marker, releasing ownership after ordinary saves.
+        if self.store.is_none() {
+            bail!("productivity metadata unavailable; original preserved; reload explicitly");
+        }
+        self.claim_pending()?;
         let store = self
             .store
             .as_mut()
-            .context("productivity metadata unavailable; original preserved; reload explicitly")?;
+            .context("productivity metadata unavailable")?;
         let result = store.update(|s| {
             s.sprint = runtime;
             f(s)
-        })?;
+        });
+        if result.is_err()
+            && (!owned
+                || self.sprint.as_ref().is_none_or(|s| s.anchor_ms.is_none())
+                || store.verify().is_err())
+        {
+            // A failed recovery must not strand ownership in a stale window.
+            self.sprint_owner = None;
+        }
+        let result = result?;
+        self.following_sprint = false;
+        // Retire only an empty marker after its checkpoint was superseded.
+        if let Some(old) = self.config.sprint.as_ref().filter(|s| s.held_unsettled)
+            && let Ok(path) = interruption_path(&self.project_root, old)
+            && path.metadata().is_ok_and(|m| m.len() == 0)
+            && store.value.sprint.as_ref().is_none_or(|next| {
+                interruption_path(&self.project_root, next).is_ok_and(|new| new != path)
+            })
+        {
+            let _ = std::fs::remove_file(path);
+        }
         self.config = store.value.clone();
         self.sprint = self.config.sprint.clone();
+        self.unsaved_settlement = None;
+        self.release_settled_sprint();
         Ok(result)
+    }
+
+    pub(super) fn release_settled_sprint(&mut self) {
+        if !self
+            .config
+            .sprint
+            .as_ref()
+            .is_some_and(|s| s.held_unsettled)
+        {
+            self.sprint_owner = None;
+            self.following_sprint = false;
+        }
     }
     pub(super) fn record(&mut self, source: Source, mutation: Mutation) {
         if !self.tracking() {

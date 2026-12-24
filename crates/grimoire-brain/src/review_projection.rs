@@ -10,6 +10,7 @@ use crate::review::{Card, CardKey, Review, Schedule, cards_for_text, update_sche
 use crate::schema::SavedQuery;
 use crate::search;
 
+#[allow(dead_code)]
 const HAS_CHILD_ANSWER: &str = "EXISTS(
     SELECT 1 FROM live_outline AS item JOIN live_notes AS note ON note.node=item.node
     WHERE item.parent=c.node AND item.blank=0 AND trim(note.body)<>''
@@ -139,6 +140,7 @@ pub(crate) fn note_cards(db: &Connection, node: NodeId) -> Result<Vec<Card>> {
     Ok(cards)
 }
 
+#[allow(dead_code)]
 pub(crate) fn last_on_device(db: &Connection, card: CardKey, device: u64) -> Result<Option<i64>> {
     Ok(db
         .prepare_cached("SELECT max(effective) FROM review_events WHERE card=?1 AND device=?2")?
@@ -148,6 +150,7 @@ pub(crate) fn last_on_device(db: &Connection, card: CardKey, device: u64) -> Res
         )?)
 }
 
+#[allow(dead_code)]
 pub(crate) fn is_reviewable(db: &Connection, card: CardKey) -> Result<bool> {
     Ok(db
         .prepare_cached(&format!(
@@ -231,6 +234,7 @@ pub(crate) fn append_event(db: &Connection, id: OpId, event: &Review) -> Result<
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn due(db: &Connection, now: i64, filter: Option<&SavedQuery>) -> Result<DueCards> {
     // These fixed predicates all compare against the same indexes as Brain's
     // lists. Only parameter values come from notes or keyboard input.

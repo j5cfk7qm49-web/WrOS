@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_BYTES: usize = 1_048_576;
+const MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
 const MAX_SOURCE: usize = 16_777_216;
 pub const HANDOFF: &str = "notes/handoff.md";
 
@@ -111,8 +111,8 @@ impl State {
                 self.version
             );
         }
-        if self.notes.len() > 256 || self.next_id == 0 || self.next_id == u64::MAX {
-            bail!("invalid scratchpad count/next ID");
+        if self.next_id == 0 || self.next_id == u64::MAX {
+            bail!("invalid scratchpad next ID");
         }
         let mut ids = std::collections::BTreeSet::new();
         for n in &self.notes {
@@ -312,7 +312,7 @@ impl Store {
         next.validate()?;
         let text = serde_json::to_string_pretty(&next)? + "\n";
         if text.len() > MAX_BYTES {
-            bail!("workflow metadata exceeds 1 MiB");
+            bail!("workflow metadata exceeds 64 MiB");
         }
         let path = checked(&self.root, Path::new(".grimoire/writingdeck/workflow.json"))?;
         fs::create_dir_all(path.parent().context("missing workflow state directory")?)?;
@@ -328,9 +328,6 @@ impl Store {
         }
     }
     pub fn create_note(&mut self) -> Result<u64> {
-        if self.state.notes.len() >= 256 {
-            bail!("scratchpad limit (256) reached");
-        }
         let id = self.state.next_id;
         let relative = scratch_path(id);
         let path = source_path(&self.root, &relative, "notes")?;
@@ -387,8 +384,8 @@ impl Store {
         {
             return Ok(());
         }
-        if id != self.state.next_id || self.state.notes.len() >= 256 {
-            bail!("Scratchpad ID already reserved or limit reached; exported original kept");
+        if id != self.state.next_id {
+            bail!("Scratchpad ID already reserved; exported original kept");
         }
         if Fingerprint::of(&read(&path, MAX_SOURCE)?) != expected {
             bail!("Exported scratchpad changed before adoption; original kept, no guessed copy");
@@ -916,8 +913,8 @@ mod tests {
             .collect();
         s.state.next_id = 257;
         assert!(s.state.validate().is_ok());
-        assert!(s.create_note().is_err());
-        assert!(!r.join("notes/scratchpad").exists());
+        assert_eq!(s.create_note().unwrap(), 257);
+        assert!(r.join("notes/scratchpad/000257.md").is_file());
         let p = ensure_workspace_note(&r, crate::workspaces::Preset::Planning)
             .unwrap()
             .unwrap();
@@ -1037,5 +1034,56 @@ mod tests {
         assert!(store.state.notes.is_empty());
         assert_eq!(fs::read_to_string(path).unwrap(), "Original.\n");
         fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn scratchpad_grows_past_256_trashed_notes_and_1_mib_up_to_64_mib() {
+        let r = root("scratchpad-64mib");
+        let mut s = Store::load(&r).unwrap();
+        s.update(|st| {
+            st.notes = (1..=8_000)
+                .map(|id| Scratch {
+                    id,
+                    source: scratch_path(id),
+                    scene: None,
+                    life: pins::Life::Trashed,
+                    promotion: None,
+                })
+                .collect();
+            st.next_id = 8_001;
+            Ok(())
+        })
+        .unwrap();
+        let index = Store::path(&r);
+        assert!(
+            fs::metadata(&index).unwrap().len() as usize > crate::statefile::MAX_BYTES,
+            "seeded workflow.json should exceed 1 MiB"
+        );
+        let id = s
+            .create_note()
+            .expect("scratchpad note past 256 trashed notes and 1 MiB should succeed");
+        assert_eq!(id, 8_001);
+        assert_eq!(s.state.notes.len(), 8_001);
+
+        // Also verify adopt_created_note works past 256 notes and 1 MiB.
+        let adopt_id = s.state.next_id;
+        let adopt_rel = scratch_path(adopt_id);
+        let adopt_full = r.join(&adopt_rel);
+        let body = "---\ntitle: Spark scratch\n---\n\nAdopted note.\n";
+        fs::write(&adopt_full, body).unwrap();
+        s.adopt_created_note(adopt_id, Fingerprint::of(body))
+            .expect("adopt_created_note should succeed past 256 notes and 1 MiB");
+        assert_eq!(s.state.notes.len(), 8_002);
+
+        let reloaded = Store::load(&r).unwrap();
+        assert_eq!(reloaded.state.notes.len(), 8_002);
+
+        let oversize = vec![b' '; MAX_BYTES + 1];
+        fs::write(&index, &oversize).unwrap();
+        assert!(
+            Store::load(&r).is_err(),
+            "workflow.json over 64 MiB must be refused"
+        );
+        assert_eq!(fs::metadata(&index).unwrap().len() as usize, oversize.len());
+        let _ = fs::remove_dir_all(r);
     }
 }

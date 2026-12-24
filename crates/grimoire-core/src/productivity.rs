@@ -149,6 +149,9 @@ impl Snapshot {
             mode.is_none_or(|m| m == e.mode) && source.is_none_or(|p| *p == e.source.path)
         });
         let t = Totals::collect(entries, from, to, Role::Manuscript);
+        Self::recorded_value(&t, metric, footnotes)
+    }
+    fn recorded_value(t: &Totals, metric: Metric, footnotes: bool) -> Option<i128> {
         if (matches!(
             metric,
             Metric::InputAdded | Metric::TypedAdded | Metric::FootnoteAdded | Metric::NetInput
@@ -354,6 +357,23 @@ pub enum SprintStatus {
     Completed,
     Stopped,
 }
+/// What a measured sprint reads at a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// A complete lifetime reading.
+    Complete(i128),
+    /// Recorded history is only temporarily unavailable, such as while ledger
+    /// maintenance can't finish. Nothing was lost, so the sprint keeps its last
+    /// complete baseline and the next complete reading counts everything since.
+    Held,
+    /// Measurements were lost: the sprint can no longer complete on them.
+    Lost,
+}
+impl From<Option<i128>> for Reading {
+    fn from(reading: Option<i128>) -> Self {
+        reading.map_or(Reading::Lost, Reading::Complete)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sprint {
@@ -375,6 +395,15 @@ pub struct Sprint {
     pub spark: Option<crate::spark::ResultRef>,
     pub break_timer: Option<Box<Sprint>>,
     pub breaks: Vec<Sprint>,
+    /// Words were written while history was catching up and haven't been
+    /// counted yet. Saved, so a restart in between can still count them.
+    /// Written only while true, so most saved sprints look as they did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_unsettled: bool,
+    /// This sprint's own published gain since the last complete reading.
+    /// Only saved with a pending interval. Other windows share the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_gain: Option<i128>,
     #[serde(skip)]
     pub anchor_ms: Option<u64>,
 }
@@ -417,6 +446,8 @@ impl Sprint {
             spark: None,
             break_timer: None,
             breaks: vec![],
+            held_unsettled: false,
+            held_gain: None,
             anchor_ms: Some(at.mono_ms),
         };
         s.validate()?;
@@ -449,6 +480,12 @@ impl Sprint {
                 })
     }
     pub fn advance(&mut self, now: &accounting::Moment, reading: Option<i128>) -> bool {
+        self.advance_reading(now, reading.into())
+    }
+    /// Like `advance`, but a `Reading::Held` keeps the baseline and doesn't
+    /// mark the sprint incomplete: running time still counts, and a measured
+    /// sprint waits for the next complete reading to count its progress.
+    pub fn advance_reading(&mut self, now: &accounting::Moment, reading: Reading) -> bool {
         if let Some(b) = &mut self.break_timer {
             if b.advance(now, None)
                 && let Some(finished) = self.break_timer.take()
@@ -472,16 +509,29 @@ impl Sprint {
             return false;
         };
         self.elapsed_ms = self.elapsed_ms.saturating_add(delta);
-        if reading.is_none() {
-            self.metrics_incomplete = true;
+        let held = reading == Reading::Held;
+        let reading = match reading {
+            Reading::Complete(r) => Some(r),
+            Reading::Held | Reading::Lost => None,
+        };
+        if !held {
+            if reading.is_none() {
+                self.metrics_incomplete = true;
+            }
+            let progress = self.progress.saturating_add(
+                reading
+                    .zip(self.segment_start)
+                    .map_or(0, |(a, b)| a.saturating_sub(b)),
+            );
+            self.segment_start = reading;
+            self.progress = progress;
         }
-        let progress = self.progress.saturating_add(
-            reading
-                .zip(self.segment_start)
-                .map_or(0, |(a, b)| a.saturating_sub(b)),
-        );
-        self.segment_start = reading;
-        self.progress = progress;
+        self.held_unsettled = held && self.is_measured();
+        if self.held_unsettled {
+            self.held_gain.get_or_insert(0);
+        } else {
+            self.held_gain = None;
+        }
         self.last_checkpoint = now.stamp();
         let done = match self.kind {
             SprintKind::Break | SprintKind::Timed | SprintKind::NoEditing => {
@@ -500,7 +550,11 @@ impl Sprint {
         done
     }
     pub fn pause(&mut self, now: &accounting::Moment, reading: Option<i128>) {
-        self.advance(now, reading);
+        self.pause_reading(now, reading.into());
+    }
+    /// `pause` with a `Reading`, so a held reading keeps the baseline.
+    pub fn pause_reading(&mut self, now: &accounting::Moment, reading: Reading) {
+        self.advance_reading(now, reading);
         if let Some(b) = &mut self.break_timer {
             b.pause(now, None);
         }
@@ -523,6 +577,9 @@ impl Sprint {
         {
             bail!("recorded metrics unavailable");
         }
+        if self.held_unsettled {
+            bail!("words written before WrOS closed aren't counted yet");
+        }
         self.status = SprintStatus::Running;
         self.anchor_ms = Some(now.mono_ms);
         self.segment_start = reading;
@@ -536,6 +593,24 @@ impl Sprint {
         reading: Option<i128>,
         minutes: u64,
     ) -> Result<()> {
+        self.start_break_reading(id, now, reading.into(), minutes)
+    }
+    /// `start_break` with a `Reading`, so history that's only catching up
+    /// pauses the work sprint without counting as lost.
+    pub fn start_break_reading(
+        &mut self,
+        id: u64,
+        now: &accounting::Moment,
+        reading: Reading,
+        minutes: u64,
+    ) -> Result<()> {
+        if self.held_unsettled
+            || (self.is_measured() && !self.effective_paused() && reading == Reading::Held)
+        {
+            bail!(
+                "history is still catching up; wait for the pending words before starting a break"
+            );
+        }
         if self.kind == SprintKind::Break
             || self.break_timer.is_some()
             || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
@@ -547,7 +622,7 @@ impl Sprint {
                 "finish/skip the existing break; optional breaks are 1–120 minutes, max 64 retained per sprint"
             );
         }
-        self.pause(now, reading);
+        self.pause_reading(now, reading);
         if self.status == SprintStatus::Completed {
             bail!("sprint completed before break; start a standalone break instead");
         }
@@ -575,12 +650,115 @@ impl Sprint {
         Ok(())
     }
     pub fn stop(&mut self, now: &accounting::Moment, reading: Option<i128>) {
-        self.pause(now, reading);
+        self.stop_reading(now, reading.into());
+    }
+    /// `stop` with a `Reading`.
+    pub fn stop_reading(&mut self, now: &accounting::Moment, reading: Reading) {
+        self.pause_reading(now, reading);
+        if self.status == SprintStatus::Completed {
+            return;
+        }
         if self.break_timer.is_some() {
             let _ = self.skip_break(now);
         }
+        // Direct callers must not leave an unresolvable interval in history.
+        if self.held_unsettled {
+            self.metrics_incomplete = true;
+            self.held_unsettled = false;
+            self.credit_confirmed_gain();
+        }
         self.status = SprintStatus::Stopped;
         self.anchor_ms = None;
+    }
+    /// Save this copy before publishing groups. If the exact gain cannot
+    /// be checkpointed afterwards, restart reports an incomplete interval.
+    pub fn publication_marker(&self) -> Option<Self> {
+        if !self.is_measured()
+            || self.status != SprintStatus::Running
+            || self.anchor_ms.is_none()
+            || self.break_timer.is_some()
+        {
+            return None;
+        }
+        let mut marker = self.clone();
+        marker.held_unsettled = true;
+        // A crash before the first publication cannot run the error path.
+        // Keep the exact prior gain in the saved copy, leaving only this
+        // new interval uncertain. The live sprint still holds its own gain.
+        marker.credit_confirmed_gain();
+        Some(marker)
+    }
+
+    fn credit_confirmed_gain(&mut self) {
+        self.progress = self
+            .progress
+            .saturating_add(self.held_gain.take().unwrap_or_default());
+    }
+
+    fn is_measured(&self) -> bool {
+        matches!(
+            self.kind,
+            SprintKind::Words | SprintKind::Revision | SprintKind::Challenge
+        )
+    }
+    /// Track only this window's published groups. A complete checkpoint
+    /// consumes the normal lifetime reading and clears this provisional sum.
+    pub fn record_published(&mut self, entries: &[Entry]) {
+        if entries.is_empty()
+            || !self.is_measured()
+            || self.anchor_ms.is_none()
+            || self.status != SprintStatus::Running
+            || self.break_timer.is_some()
+        {
+            return;
+        }
+        let entries = entries
+            .iter()
+            .filter(|e| self.mode.is_none_or(|mode| e.mode == mode));
+        let totals = Totals::collect(entries, "0001-01-01", "9999-12-31", Role::Manuscript);
+        let metric = self.metric();
+        // Only additive operation metrics can be summed across flushes.
+        if matches!(
+            metric,
+            Metric::ActiveMinutes | Metric::SceneWords | Metric::ManuscriptWords
+        ) {
+            return;
+        }
+        if let Some(gain) = Snapshot::recorded_value(&totals, metric, self.include_footnotes) {
+            self.held_gain = Some(self.held_gain.unwrap_or(0).saturating_add(gain));
+            self.held_unsettled = true;
+        } else {
+            self.metrics_incomplete = true;
+        }
+    }
+
+    /// On restart the lifetime reading includes other windows. Use it as
+    /// the next baseline only. Even an incomplete interval keeps its
+    /// previously confirmed local gain, without crediting new paused edits.
+    pub fn settle_held(&mut self, reading: Reading, session_wrote: bool) -> bool {
+        if !self.held_unsettled
+            || self.anchor_ms.is_some()
+            || matches!(self.status, SprintStatus::Completed | SprintStatus::Stopped)
+        {
+            return false;
+        }
+        match reading {
+            Reading::Held if !session_wrote => return false,
+            Reading::Complete(r) if !session_wrote && self.held_gain.is_some() => {
+                self.credit_confirmed_gain();
+                self.segment_start = Some(r);
+                if !self.metrics_incomplete && self.progress >= self.target as i128 {
+                    self.status = SprintStatus::Completed;
+                }
+            }
+            // Persist ambiguity now. A later restart has a fresh ledger session.
+            Reading::Held | Reading::Complete(_) | Reading::Lost => {
+                self.credit_confirmed_gain();
+                self.metrics_incomplete = true;
+            }
+        }
+        self.held_unsettled = false;
+        true
     }
     pub fn effective_paused(&self) -> bool {
         if let Some(b) = &self.break_timer {
@@ -697,8 +875,6 @@ impl Validate for Settings {
             || self.next_id == 0
             || self.goals.len() > 64
             || self.awards.len() > 512
-            || self.sprint_history.len() > 128
-            || self.schedule_history.len() > 120
         {
             bail!("unknown/invalid productivity settings; preserved");
         }
@@ -770,7 +946,17 @@ impl Validate for Settings {
         Ok(())
     }
 }
+pub const SETTINGS_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
+
 impl Settings {
+    pub fn load(root: &std::path::Path) -> Result<crate::statefile::Store<Self>> {
+        crate::statefile::Store::load_with_limit(
+            root,
+            std::path::Path::new(".grimoire/writingdeck/productivity.json"),
+            Self::default(),
+            SETTINGS_MAX_BYTES,
+        )
+    }
     pub fn allocate(&mut self) -> Result<u64> {
         let id = self.next_id;
         self.next_id = self
@@ -1212,6 +1398,88 @@ mod tests {
         assert!(s.effective_paused());
     }
     #[test]
+    fn r264f3_a_held_reading_keeps_the_baseline_and_the_sprint_can_still_finish() {
+        let mut s = Sprint::new(1, SprintKind::Words, 5, &now(0), Some(100), false).unwrap();
+        assert!(!s.advance_reading(&now(100), Reading::Held));
+        assert!(!s.metrics_incomplete, "a held reading loses nothing");
+        assert_eq!(s.segment_start, Some(100), "the last baseline stays");
+        assert_eq!(s.elapsed_ms, 100, "running time still counts");
+        assert!(s.advance_reading(&now(300), Reading::Complete(105)));
+        assert_eq!(s.progress, 5, "everything since the baseline counts");
+        assert_eq!(s.status, SprintStatus::Completed);
+        // Pausing while history is held doesn't mark the sprint incomplete.
+        let mut s = Sprint::new(3, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
+        s.pause_reading(&now(100), Reading::Held);
+        assert!(!s.metrics_incomplete);
+        assert_eq!(s.status, SprintStatus::Paused);
+        // Lost measurements still end it.
+        let mut s = Sprint::new(2, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
+        s.advance_reading(&now(100), Reading::Lost);
+        assert!(!s.advance(&now(200), Some(10)));
+        assert!(s.metrics_incomplete);
+    }
+    #[test]
+    fn cr264_held_words_survive_a_restart_and_count_once_history_is_back() {
+        let reopened = |s: &Sprint| {
+            let text = serde_json::to_string(s).unwrap();
+            assert!(text.contains("held_unsettled"), "the held words are saved");
+            let back: Sprint = serde_json::from_str(&text).unwrap();
+            assert!(back.held_unsettled && back.anchor_ms.is_none());
+            back
+        };
+        let mut s = Sprint::new(1, SprintKind::Words, 10, &now(0), Some(100), false).unwrap();
+        s.record_published(&[entry(
+            Origin::Typing,
+            Mode::Drafting,
+            Counts {
+                added: 5,
+                ..Counts::default()
+            },
+        )]);
+        s.advance_reading(&now(100), Reading::Held);
+        let mut interrupted = reopened(&s.publication_marker().unwrap());
+        assert!(interrupted.settle_held(Reading::Complete(105), false));
+        assert!(interrupted.metrics_incomplete);
+        assert_eq!(interrupted.progress, 5);
+        assert!(!interrupted.settle_held(Reading::Complete(105), false));
+        assert_eq!(interrupted.progress, 5);
+        let mut back = reopened(&s);
+        // Still catching up after the restart: nothing changes, and resuming
+        // would drop the words, so it waits.
+        assert!(!back.settle_held(Reading::Held, false));
+        assert!(back.resume(&now(200), Some(105)).is_err());
+        // Five local words and twenty from a different window.
+        assert!(back.settle_held(Reading::Complete(125), false));
+        assert_eq!(back.progress, 5);
+        assert_eq!(back.segment_start, Some(125));
+        assert!(!back.held_unsettled && !back.metrics_incomplete);
+        back.resume(&now(300), Some(105)).unwrap();
+        // Something was written after the restart first: it can't be split,
+        // so the sprint is marked incomplete instead of guessing.
+        let mut back = reopened(&s);
+        assert!(back.settle_held(Reading::Complete(109), true));
+        assert_eq!(back.progress, 5);
+        assert!(back.metrics_incomplete && !back.held_unsettled);
+        let mut back = reopened(&s);
+        assert!(
+            back.start_break_reading(2, &now(200), Reading::Held, 5)
+                .is_err()
+        );
+        assert!(back.settle_held(Reading::Held, true));
+        let mut again: Sprint =
+            serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert!(!again.settle_held(Reading::Complete(115), false));
+        assert!(again.metrics_incomplete && !again.held_unsettled);
+        assert_eq!(again.progress, 5);
+        // A sprint with nothing held saves without the field.
+        let plain = Sprint::new(2, SprintKind::Words, 10, &now(0), Some(0), false).unwrap();
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("held_unsettled")
+        );
+    }
+    #[test]
     fn incomplete_word_measurement_cannot_complete_a_word_sprint() {
         let mut s = Sprint::new(1, SprintKind::Words, 5, &now(0), Some(0), false).unwrap();
         s.advance(&now(100), None);
@@ -1300,5 +1568,65 @@ mod tests {
         }
         s.awards[0].source = Some("manuscript/chapter/scene.md".into());
         s.validate().unwrap();
+    }
+    #[test]
+    fn settings_allow_past_128_sprints_and_120_calendars_up_to_64_mib() {
+        let root = std::env::temp_dir().join(format!(
+            "grimoire-prod-settings-64mib-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut store = Settings::load(&root).unwrap();
+        store
+            .update(|s| {
+                for _ in 0..129 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                for _ in 0..121 {
+                    s.schedule_history.push(Schedule::november(2026)?);
+                }
+                Ok(())
+            })
+            .expect("settings should accept more than 128 sprints and 120 calendars");
+
+        // Grow past 1 MiB and verify another save still works.
+        store
+            .update(|s| {
+                for _ in 0..2_500 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                Ok(())
+            })
+            .expect("settings store should accept saves past 1 MiB");
+
+        let path = root.join(".grimoire/writingdeck/productivity.json");
+        assert!(std::fs::metadata(&path).unwrap().len() as usize > crate::statefile::MAX_BYTES);
+        let reloaded = Settings::load(&root).unwrap();
+        assert_eq!(reloaded.value.sprint_history.len(), 2_629);
+        assert_eq!(reloaded.value.schedule_history.len(), 121);
+
+        let oversize = vec![b'x'; SETTINGS_MAX_BYTES + 1];
+        std::fs::write(&path, &oversize).unwrap();
+        let err = Settings::load(&root)
+            .err()
+            .expect("settings file over 64 MiB must be refused");
+        assert!(
+            err.to_string().contains("64 MiB"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len() as usize,
+            oversize.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -65,6 +65,7 @@ impl App {
     pub fn overlay_takes_text(&self) -> bool {
         match &self.overlay {
             Overlay::NewBook { .. }
+            | Overlay::ExportWrosLibrary { .. }
             | Overlay::CopyPath { .. }
             | Overlay::Create { .. }
             | Overlay::Rename { .. }
@@ -186,6 +187,8 @@ impl App {
             Overlay::Voices { .. } => self.on_voices_key(key),
             Overlay::Taught { .. } => self.on_taught_key(key),
             Overlay::Kept { .. } => self.on_kept_key(key),
+            Overlay::ExportCommonplace { .. } => self.on_export_commonplace_key(key),
+            Overlay::ExportWrosLibrary { .. } => self.on_export_wros_library_key(key),
             Overlay::CopyPath { .. } => self.on_copy_path_key(key),
             Overlay::Progress => match key {
                 Key::Char('g') => self.run_action(Action::Goals),
@@ -347,6 +350,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Voices { .. } => reading::draw_voices(f, app, area, t),
         Overlay::Taught { .. } => spelling::draw_taught(f, app, area, t),
         Overlay::Kept { .. } => kept::draw_kept(f, app, area, t),
+        Overlay::ExportCommonplace { .. } => draw_export_commonplace(f, app, area, t),
+        Overlay::ExportWrosLibrary { .. } => {
+            crate::app::outline::draw_export_wros_library(f, app, area, t)
+        }
         Overlay::CopyPath { .. } => shelf::draw_copy_path(f, app, area, t),
         Overlay::Player { .. } => player::draw_player(f, app, area, t),
         Overlay::Create { .. } => naming::draw_create(f, app, area, t),
@@ -362,6 +369,76 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::About => about::draw_about(f, app, area, t),
         Overlay::Donate => about::draw_donate(f, app, area, t),
     }
+}
+
+const EXPORT_COMMONPLACE_CHOICES: [(&str, &str); 2] = [
+    ("Markdown files", "readable folder of notes and pages"),
+    ("WrOS library bundle", "portable copy of Commonplace"),
+];
+
+impl App {
+    pub(crate) fn open_export_commonplace(&mut self) {
+        self.overlay = Overlay::ExportCommonplace { sel: 0 };
+    }
+
+    fn on_export_commonplace_key(&mut self, key: Key) {
+        let Overlay::ExportCommonplace { sel } = &mut self.overlay else {
+            return;
+        };
+        if list_nav(key, sel, EXPORT_COMMONPLACE_CHOICES.len(), RING) {
+            return;
+        }
+        match key {
+            Key::Enter | Key::Char(' ') => {
+                let chosen = *sel;
+                self.overlay = Overlay::None;
+                match chosen {
+                    0 => self.open_brain_markdown_export(),
+                    _ => self.open_export_wros_library(),
+                }
+            }
+            Key::Esc => self.overlay = Overlay::None,
+            _ => {}
+        }
+    }
+}
+
+fn draw_export_commonplace(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
+    let Overlay::ExportCommonplace { sel } = &app.overlay else {
+        return;
+    };
+    let box_area = centred(area, 62, EXPORT_COMMONPLACE_CHOICES.len() as u16 + 5);
+    f.render_widget(Clear, box_area);
+    let block = pane_block("EXPORT COMMONPLACE", true, t);
+    let inner = block.inner(box_area);
+    f.render_widget(block, box_area);
+
+    let mut lines: Vec<Line> = EXPORT_COMMONPLACE_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, (label, note))| {
+            let on = i == *sel;
+            Line::from(vec![
+                Span::styled(
+                    if on { " ● " } else { " • " },
+                    Style::default().fg(if on { t.accent } else { t.dim }),
+                ),
+                Span::styled(
+                    format!("{label:<21}"),
+                    Style::default().fg(if on { t.accent } else { t.text }),
+                ),
+                Span::styled(*note, Style::default().fg(t.dim)),
+            ])
+            .style(if on {
+                Style::default().bg(t.sel)
+            } else {
+                Style::default()
+            })
+        })
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(hint_line(" ↑↓ move   ↵ choose   esc close", t));
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// "Today 9:14 pm", "Yesterday 6:02 pm", "Tue 16 Sep 9:14 pm".
