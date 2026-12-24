@@ -31,6 +31,22 @@ Run `all` at the end of each part of a big release candidate, and before release
 that `flake.nix` doesn't have fails the run. Virtual machines don't replace the checks on
 a real laptop.
 
+## Coverage
+
+[Coverage](../.github/workflows/coverage.yml) measures which lines the Rust workspace
+tests and the Python suite reach, on every push to `development`. It informs and never
+blocks a merge. The run's page shows the summary, and its artifacts keep the reports for
+90 days. To check that moving or merging tests lost nothing, build the reports before and
+after, then compare them:
+
+```sh
+nix build .#coverage-rust --out-link cov-rust
+nix build .#coverage-python --out-link cov-python
+python3 tools/coverage-summary.py cov-rust/rust.json cov-python/python.json --before old-rust/rust.json old-python/python.json
+```
+
+The driven app tests and the VM tests aren't counted.
+
 The NixOS installer uses `nixos/scripts/wros-install-session`, `wros-installer-backend`
 and `wros-install-core`. The [NixOS qualification guide](NIXOS_QUALIFICATION.md)
 covers the current installer checks. The Debian installer component build

@@ -32,14 +32,11 @@ let
     WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
   });
 
-  python = pkgs.python3.withPackages (ps: [ ps.pillow ps.qrcode ]);
-in
-{
-  inherit app-test-binary;
-
-  # Every Python test in os/tests except the Debian-only ones tools/nix-python-suite.py lists.
-  # runCommandCC: the display-bridge and console-reset tests compile small C programs.
-  app-suite = pkgs.runCommandCC "wros-app-suite" {
+  # Every Python test in os/tests except the Debian-only ones tools/nix-python-suite.py lists, run
+  # and recorded by `run`. runCommandCC: the display-bridge and console-reset tests compile small
+  # C programs.
+  mkAppSuite = { name, python ? pkgs.python3.withPackages (ps: [ ps.pillow ps.qrcode ]), run }:
+    pkgs.runCommandCC name {
     buildInputs = [ pkgs.libdrm pkgs.wayland pkgs.pixman pkgs.libxkbcommon ];
     nativeBuildInputs = [
       python
@@ -114,8 +111,42 @@ in
     export WROS_EPUBCHECK=${pkgs.epubcheck}/bin/epubcheck
     # As the Rust suites (rust-packages.nix): flushes to disk do nothing during the tests.
     export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
-    python3 tools/nix-python-suite.py
-    mkdir -p "$out"
-    echo "pass" > "$out/result"
+    ${run}
   '';
+in
+{
+  inherit app-test-binary;
+
+  app-suite = mkAppSuite {
+    name = "wros-app-suite";
+    run = ''
+      python3 tools/nix-python-suite.py
+      mkdir -p "$out"
+      echo "pass" > "$out/result"
+    '';
+  };
+
+  # Which lines of the Python scripts and tools the same tests reach (a report, not a check:
+  # tools/coverage-summary.py reads it). `patch = subprocess` also counts scripts a test starts,
+  # unless the test clears their environment.
+  coverage-python = mkAppSuite {
+    name = "wros-coverage-python";
+    python = pkgs.python3.withPackages (ps: [ ps.pillow ps.qrcode ps.coverage ]);
+    run = ''
+      {
+        echo "[run]"
+        echo "source = $PWD/os/scripts,$PWD/nixos/scripts,$PWD/tools"
+        echo "parallel = True"
+        echo "patch = subprocess"
+        echo "data_file = $TMPDIR/coverage/data"
+      } > "$TMPDIR/coveragerc"
+      export COVERAGE_RCFILE="$TMPDIR/coveragerc"
+      mkdir -p "$TMPDIR/coverage" "$out"
+      started=$SECONDS
+      python3 -m coverage run tools/nix-python-suite.py
+      echo $(( SECONDS - started )) > "$out/seconds.txt"
+      python3 -m coverage combine --quiet
+      python3 -m coverage json --ignore-errors -o "$out/python.json"
+    '';
+  };
 }

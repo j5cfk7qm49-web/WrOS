@@ -158,7 +158,8 @@ let
   # python3, WordNet data and so on rather than looking under /usr (#131).
   # The Debian CI's Rust runs, as Nix checks: the workspace in both audio configurations, and
   # the feature-gated tests that need test-only features.
-  mkRustSuite = { pname, commands, extraNativeBuildInputs ? [], pathEnv ? paths.rustPathEnv }: rustPlatform.buildRustPackage ({
+  mkRustSuite = { pname, commands, extraNativeBuildInputs ? [], pathEnv ? paths.rustPathEnv
+                , result ? ''echo "pass" > "$out/result"'' }: rustPlatform.buildRustPackage ({
     inherit pname;
     inherit version;
     dontCargoUseSystemLibs = true;
@@ -219,7 +220,7 @@ let
     '';
     installPhase = ''
       mkdir -p "$out"
-      echo "pass" > "$out/result"
+      ${result}
     '';
   } // pathEnv);
 
@@ -236,7 +237,25 @@ let
     pname = "wros-rust-suite-no-audio";
     commands = workspaceCommands "--no-default-features";
   };
-  # The app in a terminal and in an OpenGL window under headless sway (tests/driven.rs), and the
+  # Which lines the workspace's tests reach (a report, not a check: tools/coverage-summary.py reads
+  # it). rust.json has each file's totals, rust.lcov every line. Dependencies aren't counted.
+  coverage-rust = let
+    llvm = "${rustToolchain.override { extensions = [ "llvm-tools" ]; }}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin";
+  in mkRustSuite {
+    pname = "wros-coverage-rust";
+    extraNativeBuildInputs = [ pkgs.cargo-llvm-cov ];
+    commands = ''
+      export LLVM_COV="${llvm}/llvm-cov" LLVM_PROFDATA="${llvm}/llvm-profdata"
+      started=$SECONDS
+      cargo llvm-cov test --no-report --workspace --locked --no-fail-fast
+      echo $(( SECONDS - started )) > seconds.txt
+      skip='(cargo-vendor-dir/|/tests/|/ui_tests/|_tests?\.rs$)'
+      cargo llvm-cov report --ignore-filename-regex "$skip" --json --summary-only --output-path rust.json
+      cargo llvm-cov report --ignore-filename-regex "$skip" --lcov --output-path rust.lcov
+    '';
+    result = ''cp rust.json rust.lcov seconds.txt "$out/"'';
+  };
+  # The app in a terminal and in its Wayland window under headless sway (tests/driven.rs), and the
   # lock action's readiness check; both need the test-only test-driver feature.
   # Its Settings snapshots record an app whose update helper is not installed (as in a
   # development build), so that one path stays the uninstalled default.
@@ -259,5 +278,5 @@ let
   };
 in
 {
-  inherit grimoire wros-greeter wros-boot wros-installer brain-bench rust-suite rust-suite-no-audio rust-driven-suite;
+  inherit grimoire wros-greeter wros-boot wros-installer brain-bench rust-suite rust-suite-no-audio rust-driven-suite coverage-rust;
 }

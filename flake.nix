@@ -320,7 +320,9 @@
           wros-prose-runtime
           wros-helpers
           wros-licenses
-          wros-branding;
+          wros-branding
+          coverage-rust
+          coverage-python;
         wros-iso = wrosIso;
         wros-update-bundle = wrosUpdateBundle;
         wros-firmware-lists = wrosSystem.config.system.build.wrosFirmwareLists;
