@@ -12,14 +12,16 @@
 
 ## Global Constraints
 
-- Each task is its own branch from `development` and its own pull request into it.
+- Two pull requests into `development` (owner, 2026-12-24: fewer, bigger ones, because CodeRabbit's
+  allowance is shared). The first holds Tasks 1, 2, 3, 4 and 7; the second holds Tasks 5 and 6.
+  Each task keeps its own commits. CodeRabbit reviews both.
 - No test is removed or weakened. A moved test keeps its body.
 - The updater's own code does not change (#268 waits until after RC37).
 - The coverage report is never a required check.
 - No personal paths, keys or client secrets enter the repository, which is public.
 - One local WSL build or VM at a time.
 - Tasks 2 and 6 get a line-by-line review before merging.
-- Order: 1, 2, 3, 4, then 5 and 6, with 7 at any point. Tasks 5 and 6 need Task 4's first report.
+- Order: 1, 2, 3, 4, 7, then 5 and 6. Tasks 5 and 6 compare against a report built locally with Task 4's packages.
 
 ## Review Focus
 

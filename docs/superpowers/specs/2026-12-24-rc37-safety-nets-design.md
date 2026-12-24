@@ -20,7 +20,7 @@ inform, or the Library loses a file.
 
 ## What changes
 
-Each item is its own pull request into `development`.
+The items go into `development` in two pull requests: items 1 to 4 and 7, then items 5 and 6.
 
 1. **VM tests after every merge (#285).** A push to `development` runs a core set: `boot-unlock-login`,
    `wayland-session`, `desk-session`, `wayland-lock`, `brain-backup`, `update-goback` and
