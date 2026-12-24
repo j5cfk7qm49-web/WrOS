@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Context;
 use chrono::NaiveDate;
-use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::bounded_store::{Direction, PagedBrain};
 use grimoire_brain::graph::items::PlacementId;
 use grimoire_brain::graph::study::CardDraft;
 use grimoire_brain::model::{NodeId, OpId};
@@ -61,6 +61,18 @@ fn same_notes(
         seen += u32::from(PAGE);
     }
     Ok(same)
+}
+
+/// Whether this note links to the one a card was made from.
+fn links_to(store: &mut PagedBrain, node: NodeId, source: Option<NodeId>) -> anyhow::Result<bool> {
+    let Some(source) = source else {
+        return Ok(true);
+    };
+    Ok(store
+        .connections(node, Direction::Outgoing)
+        .map_err(anyhow::Error::msg)?
+        .iter()
+        .any(|link| link.other == source))
 }
 
 impl CardDraftBox {
@@ -189,8 +201,11 @@ impl CardDraftBox {
         let same = same_notes(store, parent, &text)?;
         match &self.tried {
             Some((tried, before)) if *tried == text => {
-                if let Some(node) = same.difference(before).next() {
-                    return Ok((*node, self.draft.preview_cards.len()));
+                for node in same.difference(before) {
+                    // Another pane can have made the same card from another note meanwhile.
+                    if links_to(store, *node, self.draft.source_capture)? {
+                        return Ok((*node, self.draft.preview_cards.len()));
+                    }
                 }
             }
             _ => self.tried = Some((text, same)),

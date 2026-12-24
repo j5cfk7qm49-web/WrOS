@@ -1500,9 +1500,13 @@ fn commit_latest_renameat2(
             };
             // What came out of `LATEST.txt` stays in the new export then. Cleaning up leaves it be.
             let stuck = |err: io::Error| {
+                let kept = if moved() {
+                    format!("'{tmp_name}' in the export folder that was moved")
+                } else {
+                    format!("'{}'", version_path.join(tmp_name).display())
+                };
                 ExportError::Io(io::Error::other(format!(
-                    "Could not put the earlier LATEST.txt back ({err}). It is kept as '{}'",
-                    version_path.join(tmp_name).display()
+                    "Could not put the earlier LATEST.txt back ({err}). It is kept as {kept}"
                 )))
             };
 
@@ -3398,7 +3402,11 @@ mod tests {
                     fs::rename(dest.join("theirs"), &latest).unwrap();
                 }
             });
-            assert!(staging.publish(&cancel).is_err());
+            let error = staging.publish(&cancel).unwrap_err().to_string();
+            // Where it says the earlier file is, there has to be one.
+            if error.contains("It is kept as") {
+                assert!(error.contains("that was moved"), "{error}");
+            }
             assert_eq!(
                 fs::read(out.join(LATEST_FILENAME))?,
                 b"writer's own notes

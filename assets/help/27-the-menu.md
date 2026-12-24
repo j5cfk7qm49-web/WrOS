@@ -16,8 +16,8 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
   Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If a backup or a
   system task has to finish first, WrOS locks after a few seconds and sleeps when it's done. `Esc`
   cancels that until the lock screen shows. From then on, unlocking does. The plain-text console
-  waits unlocked instead, for ten minutes at most: see *WrOS*. If sleep isn't possible, you stay in Settings and it says why. A laptop that
-  won't sleep once it's locked stays locked.
+  waits unlocked instead, for ten minutes at most: see *WrOS*. If sleep isn't possible, you stay in
+  Settings and it says why. A laptop that won't sleep once it's locked stays locked.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File

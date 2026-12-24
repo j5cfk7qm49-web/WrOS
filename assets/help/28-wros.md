@@ -225,8 +225,9 @@ Battery and power. After a yes to Sleep, you wake and unlock straight back
 into your writing. If a backup or a system task is running, WrOS locks after a
 few seconds and sleeps when it's done. Unlock before that and it stays awake.
 The plain-text console waits unlocked instead, and gives up after ten minutes.
-Lock it meanwhile and the wait pauses. It goes on when you unlock, so WrOS can
-still go to sleep then. `Esc` cancels it.
+Lock it meanwhile and WrOS only looks again when you unlock. The ten minutes go
+on counting, so by then it either goes to sleep or has given up. `Esc` cancels
+it.
 If sleep can't happen, you stay in Settings,
 which says why. If the laptop won't sleep once it's locked, it stays locked.
 On a live USB, Power also offers Install WrOS to disk….
