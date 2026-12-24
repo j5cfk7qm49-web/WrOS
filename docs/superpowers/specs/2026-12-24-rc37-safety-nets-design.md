@@ -35,9 +35,8 @@ Each item is its own pull request into `development`.
    reach and how long each suite takes. It is never a required check.
 5. **Brain tests in fewer programs (#282).** The 48 files in `crates/grimoire-brain/tests` become
    modules of one test program. Test bodies move unchanged and the number of tests must match.
-   `graph_query_text_no_copy.rs` stays separate because it replaces the memory allocator for its whole
-   process. Tests that start other processes stay separate if sharing one breaks them. Merging
-   overlapping tests is left for later, because slice 2 replaces part of what they cover.
+   Three files stay separate: `graph_query_text_no_copy.rs` replaces the memory allocator for its whole
+   process, and `writer_lock.rs` and `benchmark.rs` start other processes. Merging overlapping tests is left for later, because slice 2 replaces part of what they cover.
 6. **One copy of the Library's crash recovery (#273).** `bounded_store/epub.rs` and
    `bounded_store/filing.rs` share 22 function names, and at least 14 of those bodies are the same or
    nearly so. The shared steps move into one module. Functions that really differ keep their
@@ -54,7 +53,7 @@ merge follows this slice.
 
 | Question | Chosen | Why not the others |
 |---|---|---|
-| When VM tests run | Core set on each merge, full set at slice ends | Nightly: GitHub reads schedules only from `main`, which moves at release. Full set on each merge: 32 machines for every change |
+| When VM tests run | Core set on each merge, full set at slice ends | Nightly: GitHub reads schedules only from the default branch, `main`, so one would start, or change, only at a release. Full set on each merge: 32 machines for every change |
 | Brain tests | Move unchanged | Merging duplicates now would spend effort on code slice 2 replaces |
 | Crash recovery | Shared module | Leaving two copies means every fix is made twice. Rewriting it risks files for no gain |
 
@@ -68,4 +67,4 @@ merge follows this slice.
 
 ## Left to the builder
 
-The coverage tools and report format, module names, and which process-starting tests stay separate.
+The coverage tools and report format, and module names.
