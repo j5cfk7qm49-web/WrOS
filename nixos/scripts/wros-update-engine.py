@@ -1905,8 +1905,9 @@ def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=
             run(['nix-collect-garbage'])
 
 
-# How many seconds the cleanup after an update waits for another request to finish.
-CLEANUP_WAIT = 60
+# How many seconds the cleanup after an update waits for another request to finish. The app gives all of
+# it READY_TIMEOUT_SECS (crates/wros-sys/src/linux/invocation.rs).
+CLEANUP_WAIT = 30
 
 
 def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,

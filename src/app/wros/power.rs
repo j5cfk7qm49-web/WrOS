@@ -418,15 +418,19 @@ impl App {
         // One lock answers whatever else was waiting for one, or it would lock again right after.
         self.deck.lock_waiting = false;
         self.deck.lock_since = None;
-        if !self.commit_saves()
+        let saved = self.commit_saves();
+        if !saved
             || self.project.dirty_count() != 0
             || self.tree_stale
             || !self.conflicts().is_empty()
         {
-            self.deck
-                .shell
-                .notices
-                .push("Lock not started: unsaved buffers or source conflicts need attention.");
+            let notice = "Lock not started: unsaved buffers or source conflicts need attention.";
+            self.deck.shell.notices.push(notice);
+            if saved {
+                // On screen too: the laptop stays unlocked, and awake if it was to sleep. A save that
+                // failed has said why there already.
+                self.msg = notice.into();
+            }
             return;
         }
         self.save_deck();

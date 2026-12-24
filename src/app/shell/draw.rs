@@ -324,7 +324,10 @@ fn draw_link_offer(
         Line::from(""),
         Line::from(Span::styled(
             format!("   {}", offer.code),
-            Style::default().fg(theme.text),
+            Style {
+                bg: theme.bg,
+                ..Style::default().fg(theme.text)
+            },
         )),
         Line::from(""),
         Line::from("This screen says when Drive is linked. Escape cancels."),

@@ -1091,7 +1091,10 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
                 Style::default().fg(t.dim),
             )),
         ];
-        f.render_widget(Paragraph::new(hint), inner);
+        f.render_widget(
+            Paragraph::new(hint).wrap(ratatui::widgets::Wrap { trim: true }),
+            inner,
+        );
         return;
     }
 

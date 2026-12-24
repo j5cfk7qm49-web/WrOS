@@ -1247,6 +1247,7 @@ fn commit_latest_pointer(
     };
     #[cfg(unix)]
     let tmp_id = identity(&file.metadata()?);
+    let contents = format!("{version_name}\n");
     let remove_if_ours = |path: &Path| {
         #[cfg(unix)]
         let ours = path
@@ -1254,11 +1255,12 @@ fn commit_latest_pointer(
             .is_ok_and(|meta| meta.is_file() && identity(&meta) == tmp_id);
         #[cfg(not(unix))]
         let ours = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
-        if ours {
+        // While it was `LATEST.txt`, another program can have written into it. A write of WrOS's own
+        // that was cut short is the beginning of what it should say.
+        if ours && pointer_text(path).is_some_and(|text| contents.as_bytes().starts_with(&text)) {
             let _ = fs::remove_file(path);
         }
     };
-    let contents = format!("{version_name}\n");
     if let Err(err) = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
@@ -1430,16 +1432,14 @@ fn commit_latest_renameat2(
         )))
     };
 
-    let pointer = tmp_in_held
-        .symlink_metadata()
-        .map(|meta| identity(&meta))
-        .ok();
-    // Whether what came out of `LATEST.txt` again is the pointer that went in. If not, another program
-    // saved a file there in that instant, and that is the one that belongs there.
-    let got_ours_back = || {
-        let meta = tmp_in_held.symlink_metadata();
-        meta.is_ok_and(|meta| Some(identity(&meta)) == pointer)
+    let pointer = || {
+        let meta = tmp_in_held.symlink_metadata().ok()?;
+        Some((identity(&meta), pointer_text(tmp_in_held)?))
     };
+    // Whether what came out of `LATEST.txt` again is the pointer that went in. If not, another program
+    // saved there in that instant, and what it saved belongs there.
+    let went_in = pointer();
+    let got_ours_back = || went_in.is_some() && pointer() == went_in;
 
     match inspected_latest {
         None => match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE) {
@@ -1607,14 +1607,19 @@ fn holds_displaced_file(folder: &Path) -> bool {
 
 /// Whether this says what a pointer of WrOS's says: the name of an export, and nothing else.
 fn is_own_pointer(path: &Path) -> bool {
-    let mut text = String::new();
-    open_regular_no_follow(path)
-        .and_then(|file| {
-            file.take(MAX_LATEST_POINTER_BYTES + 1)
-                .read_to_string(&mut text)
-        })
-        .is_ok()
-        && is_valid_export_dir_name(strip_single_trailing_newline(&text))
+    pointer_text(path)
+        .and_then(|text| String::from_utf8(text).ok())
+        .is_some_and(|text| is_valid_export_dir_name(strip_single_trailing_newline(&text)))
+}
+
+/// What a file says, up to a little more than any pointer does.
+fn pointer_text(path: &Path) -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    let file = open_regular_no_follow(path).ok()?;
+    file.take(MAX_LATEST_POINTER_BYTES + 1)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(text)
 }
 
 /// Write [`EXPORT_FOLDER_MARKER`] into a staging folder just made, through
@@ -3329,7 +3334,7 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "runtime"))]
     #[test]
     fn a_file_saved_while_the_pointer_goes_back_stays_latest() -> TestResult {
-        for earlier in [true, false] {
+        for (earlier, in_place) in [(true, false), (false, false), (true, true), (false, true)] {
             let tmp = TempDir::new()?;
             let out = tmp.path().join("export");
             let cancel = CancelHandle::default();
@@ -3348,14 +3353,14 @@ mod tests {
             test_hooks::set_before_latest_rename(move |dest: &Path| {
                 fs::rename(dest.join(name), dest.join("moved-away")).unwrap();
             });
-            test_hooks::set_before_rollback(|dest: &Path| {
-                fs::write(
-                    dest.join("theirs"),
-                    b"writer's own notes
-",
-                )
-                .unwrap();
-                fs::rename(dest.join("theirs"), dest.join(LATEST_FILENAME)).unwrap();
+            test_hooks::set_before_rollback(move |dest: &Path| {
+                let latest = dest.join(LATEST_FILENAME);
+                if in_place {
+                    fs::write(&latest, b"writer's own notes\n").unwrap();
+                } else {
+                    fs::write(dest.join("theirs"), b"writer's own notes\n").unwrap();
+                    fs::rename(dest.join("theirs"), &latest).unwrap();
+                }
             });
             assert!(staging.publish(&cancel).is_err());
             assert_eq!(
