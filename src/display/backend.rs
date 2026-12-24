@@ -122,7 +122,12 @@ impl WaylandState {
 
     fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
         self.frame_changed = true;
-        self.with_raster(|raster| raster.clear_region(kind).map_err(io::Error::other))
+        self.presenter
+            .borrow_mut()
+            .window_mut(self.id)
+            .ok_or_else(|| io::Error::other("Wayland window closed"))?
+            .clear_region(kind);
+        Ok(())
     }
 
     fn flush(&mut self) -> io::Result<()> {
