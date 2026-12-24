@@ -13,6 +13,10 @@
   release tarball). Unifont is also offered under GPL 2 or later with the
   GNU font-embedding exception.
 
+The start screen (Plymouth) needs a font file, so `nixos/modules/plymouth.nix` cuts
+one from the `unifont` package in nixpkgs, whose release can trail this one: Latin
+letters, dashes and quotes, and the full block.
+
 ## WrOS changes
 
 Unifont draws some symbols two cells wide where the layout gives them one.
