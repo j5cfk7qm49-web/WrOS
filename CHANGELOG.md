@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
+## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
 - EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
 
@@ -267,8 +267,8 @@
 - Study uses FSRS-7. Due dates may change when you update. If you go back to
   rc35, it recalculates them from your review history using its scheduler.
 - The graphical start screen shows four bars beneath W r O S. A short block
-  moves in the step under way. All four bars are full when WrOS opens sign-in
-  (#194).
+  moves in the step under way. All four bars are full when WrOS opens sign-in.
+  Its words are in Unifont, like the rest of WrOS (#194).
 - **Power › Lock** restores the WrOS logo, clock and password box in your
   theme. The status line shows the active keyboard layout and Caps Lock.
   WrOS covers newly connected displays while locked. If the form fails three
@@ -311,6 +311,8 @@
   for the moving block and four full bars at **Opening sign-in**.
 - On another start, press Esc at the disk prompt and unlock in plain text.
   Also try **WrOS (text start)** from the boot menu.
+- On both of those starts, check that the words under W r O S are in the same
+  blocky letters as the rest of WrOS, and easy to read.
 - Lock in Colemak with Caps Lock on. Try a wrong password, then the right
   one. Check that the page stays covered until unlock and the desk takes the
   next key.
@@ -323,6 +325,24 @@
 - If you have an older EPUB that wouldn't open before, try it again.
 - Select a passage and press `q`. Check the preview, insert the quote, and
   check that the quote and citation land in Write and Undo removes them.
+- Open a PDF from the Library. Look at the original page, then the fitted
+  words. Find a passage, save a highlight, and quote one into Write.
+- Put a PDF or audio file in Library Drop, on the laptop or on Drive. Check the
+  details WrOS suggests before you file it.
+- In Outline, give a note a second place and press `I` to see both. Take one
+  place away and check that the note stays in the other. Connect two notes with
+  `C`, and add a type with a field.
+- Export Commonplace as Markdown twice to the same folder. Check that
+  `LATEST.txt` names the second one.
+- Lock with **Power › Lock**, then close the lid. The laptop should sleep. Open
+  it, don't unlock, and close it again. It should sleep again.
+- Choose Sleep, wake it, and unlock. Your writing should show only after the
+  password.
+- Restart, sign in, and move the pointer straight away. If it is slow for the
+  first few seconds, tell me how long (#192).
+- rc35's own downloader fetches this update, so it can still stall. If it does,
+  start it again and it carries on from what it has. The faster one (#198) does
+  its first real run when you update from rc36.
 - On the graphical desk, pair Write with read. Switch with Super+1 and
   Super+2, drag the divider, and press Ctrl-D to expand a view and bring the
   pair back.

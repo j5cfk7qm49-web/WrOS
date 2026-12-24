@@ -1509,7 +1509,7 @@ fn commit_latest_renameat2(
                     format!("'{}'", version_path.join(tmp_name).display())
                 };
                 ExportError::Io(io::Error::other(format!(
-                    "Could not put the earlier LATEST.txt back ({err}). It is kept as {kept}"
+                    "Could not put back the file that was at LATEST.txt ({err}). It is kept as {kept}"
                 )))
             };
 
