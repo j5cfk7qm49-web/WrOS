@@ -1,6 +1,9 @@
 # rc36: the sway desk
 
-Status: design for the owner's approval, 2026-12-10. It builds on
+Status: the owner chose this scope on 2026-12-10. rc36 shipped slice 1 (up to four views, their
+layout remembered per project and screen setup) and slice 7 (no Foot session). The
+layer-shell support slice 2 needs is in `wros-wayland`, but the shared bar is not built. Neither
+are slices 3 to 6, and none of them has an RC yet; see [the roadmap](../../ROADMAP.md). It builds on
 [the Sway exploration](2026-12-10-sway-window-management-exploration.md) and its
 [bar mock-ups](../../mockups/rc36-bars/index.html).
 
@@ -15,7 +18,8 @@ For a writer this means:
 - Keeping what they need in view while writing: a book, notes, cards, help or the tutorial, on one
   screen or across two.
 - One set of bars instead of one per view.
-- A terminal version that stays complete on its own.
+- A text console version that stays simpler, with most of the same features. It is also the fallback
+  when the graphical session can't start.
 
 ## Owner decisions (2026-12-10)
 
@@ -26,7 +30,9 @@ For a writer this means:
 | Views at once | Up to 4, on every screen size. |
 | Tabs, stacking, workspaces, music scratchpad | Included. |
 | Ctrl-D with two monitors | Covers only the focused screen. |
-| Write's inner panes (F11 second editor, Outline beside Write, pins sidebar) | Become sway windows on the graphical desk. The terminal keeps them as inner panes. |
+| Write's inner panes (F11 second editor, Outline beside Write, pins sidebar) | Become sway windows on the graphical desk. The text console keeps them as inner panes. |
+| The Foot session (Grimoire in a terminal window under sway) | Dropped in rc36. |
+| The text console | A simpler version with most of the desk's features, one view at a time. It is the fallback when sway can't start. |
 
 ## Goals
 
@@ -59,11 +65,16 @@ For a writer this means:
 
 ## Non-goals
 
-- No change to sign-in, the lock, the installer or the recovery menu. Each stays in its own
-  isolated session (exploration §4.4). The writing sway never manages them.
+- No change to sign-in, the installer or the recovery menu. Each stays in its own isolated session
+  (exploration §4.4), which the writing sway never manages.
+- No change to the lock. It isn't a view and the desk never arranges it, but it does depend on the
+  writing sway: its supervisor connects to that sway's Wayland and IPC sockets and checks which
+  program is behind them before it runs. A slice that changes those sockets, `WROS_SWAY_SESSION` or
+  the sway process can break those checks, so it runs the lock's VM tests too. The checks stay as
+  they are.
 - No second process. All windows belong to the one Grimoire `App`, which keeps sole ownership of
   files, saving, undo, history and recovery.
-- No change to the console or Foot layouts beyond what a new view needs to be reachable there.
+- No multi-window layout in the text console. It shows one view at a time, as now.
 - Settings stays a modal box. Exploration §4.1 explains why: an unattended 15-second preview.
 
 ## Anti-goals: this fails if
@@ -71,7 +82,9 @@ For a writer this means:
 - A writer loses words because a window closed, a screen was unplugged, or sway restarted.
 - Confirmations (power, delete, save conflicts) can be bypassed by clicking another window. They
   stay modal across every window (`pair_modal()` today).
-- The terminal version can't reach a view or feature that the graphical desk has.
+- The text console can't reach a core feature (writing, reading, saving, recovery, navigation,
+  Help, the tutorial) that the graphical desk has.
+- A graphics failure leaves the writer with nowhere to write: the console fallback must keep working.
 - The desk can't recover: a layout file that can't be read must fall back to a single Write view.
 
 ## Constraints
@@ -154,7 +167,9 @@ For a writer this means:
   - This is done the bounded way it's done today: one-second IPC deadlines, at most 2 MB of
     reply.
   - A mismatch retries once, then falls back to the last confirmed layout.
-- **Desks** map to sway workspaces 1 to 4 on each output. **Music** lives in the scratchpad.
+- **Desks** map to sway workspaces, up to four on each output. Sway looks workspace names up across
+  all outputs, so each name includes its output (such as `eDP-1:1`), and the desk keys pick the
+  workspace of the focused output. **Music** lives in the scratchpad.
 - **Floating boxes.** Find anything and catalogue search open in a floating window,
   `wros.grimoire.box`, centred on the focused output.
   - Closing the box returns focus to the view that opened it, without dropping a key.
@@ -178,16 +193,21 @@ For a writer this means:
 - **Ctrl-D:** the focused view goes fullscreen on its output, which covers the top layer there.
   Other screens keep their bars. *To verify on sway 1.12 that fullscreen covers the top layer;
   if not, Grimoire hides that output's bar surfaces in focus mode.*
-- **Fallback:** if layer-shell isn't offered, each view draws its own bars as today. The console
-  and Foot always draw their own.
+- **Fallback:** if layer-shell isn't offered, each view draws its own bars as today. The text
+  console always draws its own.
 
-### Terminal
+### Text console and Foot
 
-- The console and Foot keep one view at a time, Write's inner panes, and today's keys.
-- Help, Tutorial, Music and the other new views are reachable there as single views from the
-  tiles and Find anything.
-- Layout commands that need sway are left out of the menus in the console and Foot, as Foot does
-  for pairs now. The saved layout is left untouched there.
+- **Foot is dropped.** The session choice, its launcher path, settings, help and tests go. A
+  writer whose saved session is Foot gets the graphical desk on the next sign-in, and the
+  changelog says so. rc36 writes only session values rc35 already knows, so going back to
+  rc35 still starts.
+- **The text console** keeps one view at a time, Write's inner panes, and today's keys. It aims
+  for most of the desk's features: Help, the tutorial, Music and every other new view open there
+  as single views from the tiles and Find anything. Layout commands that need sway (splits,
+  tabs, desks, monitors) are left out of its menus. Its saved layout is left untouched.
+- **The console is also the fallback** when the graphical session can't start. The
+  `console-lock` and `boot-unlock-login` VM tests keep covering it.
 
 ### Keys (my proposal, for the owner to correct)
 
@@ -219,6 +239,7 @@ changelog and checklist.
 | 4 | Multiple monitors: screen-setup memory, move to the other screen, unplugging, Ctrl-D per screen | 1, 2 |
 | 5 | Tabs, stacking, desks, music scratchpad, hidden windows releasing buffers | 1, 3 |
 | 6 | Floating Find anything and catalogue search | 1, 2 |
+| 7 | Drop the Foot session (launcher, settings, help, tests) | none; small, can go any time |
 
 `pair-session` becomes `desk-session` and grows with each slice. Two-output VMs use QEMU's
 second virtio-vga head, as `wayland-lock` does.
