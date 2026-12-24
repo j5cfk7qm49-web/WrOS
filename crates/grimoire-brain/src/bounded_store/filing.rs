@@ -1,8 +1,8 @@
 //! Shared publication, readable filing, rename preview/confirm, and crash
 //! recovery for PDF, audio, and mixed-format Library editions.
 
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::{CString, OsStr};
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -11,12 +11,20 @@ use std::os::unix::fs::{
 };
 use std::path::Path;
 
-use grimoire_core::epub_names::{self, AuthorName, collision_key};
+use grimoire_core::epub_names::{self, collision_key};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::publication::{
+    Inode, backup_path, exchange_entries, filing_details, fingerprint, names, optional_dir,
+    sync_after_swap, valid_component,
+};
+#[cfg(test)]
+use super::publication::{
+    AFTER_REPLACEMENT_STAGED, BEFORE_BACKUP_SWAP, FAIL_SYNC_AFTER_SWAP, TestHook, run_test_hook,
+};
 use super::*;
 use crate::library::{
     EPUB_FILING_FIELD, MEDIA_FILING_FIELD, MediaKind,
@@ -104,22 +112,6 @@ struct Move {
     before: String,
     after: String,
     inode: Inode,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct Inode {
-    device: u64,
-    number: u64,
-}
-
-impl Inode {
-    fn of(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        Ok(Self {
-            device: metadata.dev(),
-            number: metadata.ino(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -1171,49 +1163,6 @@ fn set_filing(edition: &mut Edition, media: &Media, path: &str) {
     map[&media.sha256] = json!(path);
 }
 
-fn filing_details(edition: &Edition) -> (Vec<AuthorName>, Option<i32>, Option<&str>) {
-    let authors = edition
-        .bibliography
-        .get("author")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|author| {
-            let field = |key: &str| author.get(key).and_then(Value::as_str).map(str::to_owned);
-            AuthorName {
-                sort_name: field("x-wros-sort-name"),
-                family: field("family"),
-                given: field("given"),
-                literal: field("literal"),
-            }
-        })
-        .collect();
-    let label = edition.bibliography.get("edition").and_then(Value::as_str);
-    (
-        authors,
-        edition.year().and_then(|year| i32::try_from(year).ok()),
-        label,
-    )
-}
-
-fn optional_dir<'a>(at: &Directory<'a>, name: &str) -> io::Result<Option<Directory<'a>>> {
-    match at.child(OsStr::new(name), false) {
-        Ok(directory) => Ok(Some(directory)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-fn names(directory: &Directory<'_>) -> io::Result<BTreeMap<String, Vec<String>>> {
-    let mut result = BTreeMap::<String, Vec<String>>::new();
-    for entry in fs::read_dir(directory.fd_path())? {
-        if let Ok(name) = entry?.file_name().into_string() {
-            result.entry(collision_key(&name)).or_default().push(name);
-        }
-    }
-    Ok(result)
-}
-
 fn existing_readable(root: &Directory<'_>, file: &File, kind: MediaKind) -> Result<Option<String>> {
     let top = folder_for(kind);
     let Some(container) = optional_dir(root, top)? else {
@@ -1260,14 +1209,6 @@ fn existing_readable(root: &Directory<'_>, file: &File, kind: MediaKind) -> Resu
     Ok(found)
 }
 
-fn valid_component(part: &str) -> bool {
-    !matches!(part, "" | "." | "..")
-        && part.len() <= epub_names::MAX_COMPONENT_BYTES
-        && !part
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\\' | '/'))
-}
-
 fn parent<'a, 'p>(
     root: &Directory<'a>,
     path: &'p str,
@@ -1303,10 +1244,6 @@ fn parent<'a, 'p>(
         }
     }
     Ok(directory.map(|at| (at, name)))
-}
-
-fn backup_path(hash: &str) -> String {
-    format!("files/{hash}")
 }
 
 fn is_legacy_filing_candidate(edition: &Edition, media: &Media) -> bool {
@@ -1570,64 +1507,9 @@ fn verify_backup(
 
 #[cfg(test)]
 std::thread_local! {
-    static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
     static AFTER_PRIVATE_RENAME: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_FINAL_DETACH: TestHook = const { std::cell::RefCell::new(None) };
     static BEFORE_LINK_DETACH: TestHook = const { std::cell::RefCell::new(None) };
-    static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-    static FAIL_SYNC_AFTER_SWAP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-type TestHook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
-
-#[cfg(test)]
-fn run_test_hook(hook: &'static std::thread::LocalKey<TestHook>) {
-    if let Some(run) = hook.with(|hook| hook.borrow_mut().take()) {
-        run();
-    }
-}
-
-fn exchange_entries(
-    source: &Directory<'_>,
-    before: &str,
-    target: &Directory<'_>,
-    after: &str,
-) -> io::Result<()> {
-    let before = CString::new(before.as_bytes())?;
-    let after = CString::new(after.as_bytes())?;
-    // Atomically swap the staged replacement with the backup entry, so no
-    // concurrent reader or backup sees a missing `files/<sha256>` entry and
-    // the displaced entry survives under the staged name.
-    if unsafe {
-        libc::renameat2(
-            source.file.as_raw_fd(),
-            before.as_ptr(),
-            target.file.as_raw_fd(),
-            after.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // The caller syncs both folders once the displaced entry is safe.
-    Ok(())
-}
-
-/// Sync a folder after a backup swap. Tests can make sync `which` (0: the
-/// backup's folder, 1: the folder of kept copies) fail once.
-fn sync_after_swap(folder: &Directory<'_>, which: u8) -> io::Result<()> {
-    #[cfg(test)]
-    if FAIL_SYNC_AFTER_SWAP.with(|fail| fail.get() == Some(which)) {
-        FAIL_SYNC_AFTER_SWAP.with(|fail| fail.set(None));
-        return Err(io::Error::other("injected folder sync failure"));
-    }
-    #[cfg(not(test))]
-    let _ = which;
-    folder.file.sync_all()
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -1876,13 +1758,6 @@ pub(super) fn clean_detach(
     Ok(())
 }
 
-fn fingerprint(edition: &Edition) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(edition)?)
-    ))
-}
-
 fn write_intent(root: &Directory<'_>, intent: &Intent) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(root.fd_path())?;
     let data = serde_json::to_vec(intent)?;
@@ -1913,6 +1788,8 @@ mod tests {
     use crate::library::epub::{ensure_space_with_reserve, stage_local};
     use crate::library::filing::{stage_local_media, stage_local_media_with_space};
     use crate::library::import_media;
+
+    use serde_json::Value;
 
     use super::*;
 
