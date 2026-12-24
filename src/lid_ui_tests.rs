@@ -127,9 +127,11 @@ fn lock_only_lid_close_waits_for_the_current_system_request() {
     );
 
     desk.app.deck.busy = false;
+    desk.app.deck.lock_waiting = true; // Lock was chosen too, just before the lid closed
     assert_eq!(desk.app.power_event(true, battery, now), Some(false));
     assert!(desk.app.request_power_lock(false));
     assert!(desk.app.deck.lock_requested);
+    assert!(!desk.app.deck.lock_waiting, "one unlock is enough");
     assert!(!desk.app.deck.suspend_requested);
     assert!(
         fs::read_to_string(first_scene(&desk.root))

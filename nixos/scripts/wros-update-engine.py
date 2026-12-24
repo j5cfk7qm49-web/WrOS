@@ -3376,7 +3376,8 @@ def launcher_main(verb, argv, pkexec_uid, *, euid=None, runner=None, **paths):
             fail('usage: wros-update-healthy started|ready')
         return report_health(argv[0], runner=runner, **{
             k: v for k, v in paths.items()
-            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system', 'version_file')
+            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system', 'version_file',
+                     'download_cache')
         })
     if verb == 'fetch':
         if argv:

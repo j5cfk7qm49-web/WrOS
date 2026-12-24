@@ -143,7 +143,6 @@ impl App {
     /// Lock now if it was chosen during a system request and has waited enough.
     pub(super) fn tick_lock_wait(&mut self) {
         if self.deck.lock_waiting && !self.lock_waits() {
-            self.deck.lock_waiting = false;
             self.lock_now();
         }
     }
@@ -372,6 +371,9 @@ impl App {
     }
 
     fn lock_now(&mut self) {
+        // One lock answers whatever else was waiting for one, or it would lock again right after.
+        self.deck.lock_waiting = false;
+        self.deck.lock_since = None;
         if !self.commit_saves()
             || self.project.dirty_count() != 0
             || self.tree_stale

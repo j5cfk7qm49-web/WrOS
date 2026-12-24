@@ -183,8 +183,8 @@ typing your password after the laptop wakes. In the console session, a separate
 text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
-minutes WrOS locks it too. Press a key to wake the display. If a system task
-is still running when you ask to lock, wait a moment and try again.
+minutes WrOS locks it too. Press a key to wake the display. You can lock while
+a system task is running. It takes three seconds at most.
 
 ## Interactive tutorial
 

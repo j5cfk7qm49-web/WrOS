@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(feature = "runtime")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -244,7 +245,8 @@ impl<S: Replica> Journal<S> {
         let unpruned = match manifest.and_then(|manifest| manifest.previous) {
             Some(previous) => {
                 let updates = numbered_files(&journal, "", ".update")?;
-                let checkpoints = numbered_files(root, "checkpoint-", ".snapshot")?;
+                let mut checkpoints = numbered_files(root, "checkpoint-", ".snapshot")?;
+                checkpoints.extend(numbered_files(root, "checkpoint-", ".pending")?);
                 updates.iter().any(|(n, _)| *n <= previous.covered_through)
                     || checkpoints.iter().any(|(n, _)| *n < previous.generation)
             }
@@ -343,6 +345,26 @@ impl<S: Replica> Journal<S> {
 
     pub fn checkpoint(&mut self) -> Result<(), StorageError> {
         self.require_healthy()?;
+        self.published.lock()?;
+        self.checkpoint_locked()
+    }
+
+    /// A checkpoint nobody asked for, which shouldn't hold anyone up. It isn't taken, and this
+    /// returns false, while something else is reading or writing the library's files, in another
+    /// process say.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn checkpoint_if_free(&mut self) -> Result<bool, StorageError> {
+        self.require_healthy()?;
+        match self.published.try_lock() {
+            Ok(()) => self.checkpoint_locked().map(|()| true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// With `published` locked, which this unlocks however it ends.
+    fn checkpoint_locked(&mut self) -> Result<(), StorageError> {
+        let _guard = PublishGuard(&self.published);
         let checkpoint = self.store.checkpoint()?;
         let generation = next_number(self.generation)?;
         let previous = self.selected;
@@ -355,7 +377,6 @@ impl<S: Replica> Journal<S> {
             },
             has_pending: checkpoint.pending.is_some(),
         };
-        let _guard = PublishGuard::lock(&self.published)?;
         if let Err(error) = publish_checkpoint(&self.root, active, previous, &checkpoint, S::ENGINE)
         {
             self.failed = true;
@@ -391,17 +412,6 @@ impl<S: Replica> Journal<S> {
     #[cfg(feature = "runtime")]
     pub(crate) fn unpruned(&self) -> bool {
         self.unpruned
-    }
-
-    /// Whether nothing else is reading or writing the library's files, in another process say. A
-    /// checkpoint waits for that, and one nobody asked for shouldn't hold anyone up.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn can_publish(&self) -> bool {
-        match self.published.try_lock() {
-            Ok(()) => self.published.unlock().is_ok(),
-            Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(_)) => true, // the checkpoint says what is wrong
-        }
     }
 
     /// An export is reading the current files, so a checkpoint could not tidy them yet.
@@ -669,6 +679,29 @@ fn open_slot<S: Replica>(root: &Path, slot: Slot, device: u64) -> Result<S, Stor
     Ok(S::restore(device, &Checkpoint { snapshot, pending })?)
 }
 
+/// The saves that are still separate, and when each was made.
+pub(crate) fn saves(root: &Path) -> impl Iterator<Item = (PathBuf, SystemTime)> {
+    // Without its folder there are no separate saves.
+    fs::read_dir(root.join(JOURNAL))
+        .into_iter()
+        .flatten()
+        // What a save that was cut off left isn't one.
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let info = entry.metadata().ok()?;
+            if path.extension()? != "update" || !info.is_file() {
+                return None;
+            }
+            Some((path, info.modified().ok()?))
+        })
+}
+
+/// Checkpoints can leave no separate saves. The current one has the date of the last save it holds.
+pub(crate) fn checkpoint_time(root: &Path) -> Option<SystemTime> {
+    fs::metadata(root.join(CURRENT)).ok()?.modified().ok()
+}
+
 fn publish_checkpoint(
     root: &Path,
     active: Slot,
@@ -690,7 +723,14 @@ fn publish_checkpoint(
         active,
         previous,
     };
-    write_checked(&root.join(CURRENT), &serde_json::to_vec(&manifest)?)?;
+    // This can clear away the last separate save. Study asks about the date by when that was, so
+    // tidying up mustn't pass for one.
+    let saved = saves(root).map(|(_, time)| time).max();
+    write_checked_dated(
+        &root.join(CURRENT),
+        &serde_json::to_vec(&manifest)?,
+        saved.or_else(|| checkpoint_time(root)),
+    )?;
     Ok(())
 }
 
@@ -827,6 +867,10 @@ fn next_number(number: u64) -> io::Result<u64> {
 }
 
 fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_checked_dated(path, bytes, None)
+}
+
+fn write_checked_dated(path: &Path, bytes: &[u8], date: Option<SystemTime>) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing Brain storage directory"))?;
@@ -837,6 +881,9 @@ fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(&Sha256::digest(bytes))?;
     file.write_all(bytes)?;
+    if let Some(date) = date {
+        let _ = file.set_modified(date); // the words matter more
+    }
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, path)?;

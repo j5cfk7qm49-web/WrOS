@@ -347,12 +347,14 @@ impl CommonplaceDesk {
         first_saved()
             .entry(self.commonplace_path())
             .and_modify(|known| *known = known.or(first));
-        if let Err(error) = done {
-            self.reopen_failed_store();
-            self.open_store()?;
-            return Err(anyhow::Error::msg(error));
+        match done {
+            Ok(taken) => Ok(taken),
+            Err(error) => {
+                self.reopen_failed_store();
+                self.open_store()?;
+                Err(anyhow::Error::msg(error))
+            }
         }
-        Ok(true)
     }
 
     /// An export holds the library's files still for a while, and a checkpoint would wait for it.

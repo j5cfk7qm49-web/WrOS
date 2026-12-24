@@ -1,6 +1,7 @@
 """Two-way readable Google Drive sync (os/scripts/wros-sync) against a real rclone
 alias remote standing in for Drive. Google is never contacted."""
 import contextlib
+from datetime import datetime, timedelta
 import importlib.machinery
 import io
 import json
@@ -546,13 +547,13 @@ class Sync(unittest.TestCase):
         self.sync()
         (self.book / 'notes/ideas.md').write_text('Mine.\n')
         (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
-        real, exists, tries, sizes = module.state_bytes, module.Path.exists, [0], []
+        real, rename, tries, sizes = module.state_bytes, module.rename_with, [0], []
 
-        def taken(path, **kwargs):
-            if 'from Drive' not in path.name:
-                return exists(path, **kwargs)
-            tries[0] += 1
-            return tries[0] <= 1000
+        def taken(source, target, flags):
+            tries[0] += 'from Drive' in target.name
+            if 'from Drive' in target.name and tries[0] <= 1000:
+                raise FileExistsError(17, 'File exists')
+            return rename(source, target, flags)
 
         def measured(name, value, held=0):
             data = real(name, value, held)
@@ -560,7 +561,7 @@ class Sync(unittest.TestCase):
                 sizes.append(len(data))
             return data
 
-        with mock.patch.object(module.Path, 'exists', taken), mock.patch.object(module, 'state_bytes', measured):
+        with mock.patch.object(module, 'rename_with', taken), mock.patch.object(module, 'state_bytes', measured):
             parked = self.sync()['parked']
         self.assertTrue(parked[0].endswith(' 1001.md'), parked)
         self.assertGreaterEqual(sizes[0], max(sizes[1:]))
@@ -711,6 +712,32 @@ class Sync(unittest.TestCase):
         with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'restored.json'):
             self.sync()
         self.assertFalse((self.book / '.grimoire/history').exists())
+
+    def test_a_copy_from_drive_never_replaces_a_file_made_while_it_came_in(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        note.write_text('Mine.')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.')
+        real, made = self.service.download_to, []
+
+        def download(*args):
+            temp = real(*args)
+            for ago in (0, 1):  # the minute can have changed since the sync began
+                when = datetime.now() - timedelta(minutes=ago)
+                made.append(note.with_name(f'ideas (from Drive, {when:%Y-%m-%d %H-%M}).md'))
+                made[-1].write_text('Made by another program.')
+            return temp
+
+        # A drive without renames that never replace has links that don't either.
+        with mock.patch.object(self.service, 'download_to', download), \
+                mock.patch.object(module, 'rename_with', return_value=False):
+            result = self.sync()
+        [pending] = result['pending']
+        self.assertTrue(pending['parked'].endswith(' 2.md'), pending['parked'])
+        self.assertEqual((self.book / pending['parked']).read_text(), 'Theirs.')
+        for path in made:
+            self.assertEqual(path.read_text(), 'Made by another program.')
 
     def test_edits_on_both_sides_park_drives_version_and_pause_that_file(self):
         self.service.enable(str(self.book))
@@ -1026,8 +1053,8 @@ class Sync(unittest.TestCase):
         (self.remote / 'notes/two\nlines.md').write_text('x')
         # Drive can hold a file where this laptop has a folder, and names no folder here can hold.
         rows = [{'Path': 'notes/' + 'n' * 300 + '.md', 'Size': 1, 'Hashes': {'md5': 'a' * 32}},
-                {'Path': 'notes/ideas.md/inside.md', 'Size': 1, 'Hashes': {'md5': 'b' * 32}},
-                {'Path': 'manuscript/01-Part', 'Size': 1, 'Hashes': {'md5': 'c' * 32}}]
+                {'Path': 'notes/ideas.md/inside.md', 'Size': 1 << 30, 'Hashes': {'md5': 'b' * 32}},
+                {'Path': 'manuscript/01-Part', 'Size': 1 << 30, 'Hashes': {'md5': 'c' * 32}}]
         real = self.service.rclone
 
         def rclone(*args, **kwargs):
@@ -1036,7 +1063,10 @@ class Sync(unittest.TestCase):
                 result = mock.Mock(returncode=0, stdout=json.dumps(json.loads(result.stdout) + rows))
             return result
 
-        with mock.patch.object(self.service, 'rclone', rclone):
+        # What can't be kept here doesn't count against the room for the rest.
+        space = mock.Mock(free=module.FREE_AFTER + 1000)
+        with mock.patch.object(self.service, 'rclone', rclone), \
+                mock.patch.object(module.shutil, 'disk_usage', return_value=space):
             result = self.sync()
         self.assertEqual((result['status'], result['downloaded']), ('synced', 2))
         self.assertEqual(len(result['skipped']), 3)
@@ -1494,6 +1524,27 @@ class Sync(unittest.TestCase):
             self.sync()
         self.assertFalse(hidden.exists())
         self.assertTrue(any('At the last moment.' in p.read_text() for p in note.parent.glob('*.md')))
+
+    def test_a_scene_that_could_not_get_its_name_back_is_reported(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note, words = self.book / 'notes/ideas.md', (self.book / 'notes/ideas.md').read_text()
+        (self.remote / 'notes/ideas.md').unlink()
+        with mock.patch.object(module, 'in_use', return_value=True):
+            # Something has it open, so it stays, and nothing changed here.
+            result = self.sync()
+            self.assertEqual((result['skipped'], result['changed']), (['notes/ideas.md'], []))
+            self.assertEqual(note.read_text(), words)
+            with mock.patch.object(self.service, 'return_name', side_effect=PermissionError(13, 'denied')):
+                result = self.sync()
+        self.assertEqual((result['status'], result['changed']), ('refused', ['notes/ideas.md']))
+        self.assertFalse(note.exists())
+        # What the other program writes in it meanwhile brings it back.
+        [hidden] = note.parent.glob(module.ASIDE + '*')
+        self.assertEqual(hidden.read_text(), words)
+        hidden.write_text(words + 'More.')
+        self.sync()
+        self.assertEqual(note.read_text(), words + 'More.')
 
     def test_a_replaced_file_is_reported_even_if_what_follows_fails(self):
         self.service.enable(str(self.book))

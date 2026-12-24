@@ -447,12 +447,14 @@ const MOST_ENTRIES: usize = 100_000;
 /// Whether these are more than `most` files and folders below `top`, with the folders that are only
 /// implied. It stops there: a few long paths can imply far more folders than fit in memory.
 fn too_many<'a>(paths: impl Iterator<Item = &'a Path>, top: &Path, most: usize) -> bool {
-    let mut all = std::collections::HashSet::new();
+    // Each is known by its own name and the number of the folder it is in. Its whole path would be
+    // read again at every level, which takes minutes for a deep enough one.
+    let mut all = std::collections::HashMap::new();
     for path in paths.filter_map(|path| path.strip_prefix(top).ok()) {
-        for path in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
-            if !all.insert(path) {
-                break; // and so are the ones it is in
-            }
+        let mut folder = 0;
+        for name in path {
+            let next = all.len() + 1;
+            folder = *all.entry((folder, name)).or_insert(next);
             if all.len() > most {
                 return true;
             }
@@ -768,6 +770,14 @@ mod tests {
         });
         assert!(too_many(hostile, Path::new(""), 100));
         assert_eq!(seen, 1);
+        // Nor does one deep path take long.
+        let start = std::time::Instant::now();
+        assert!(!too_many(
+            [deep.as_path()].into_iter(),
+            Path::new(""),
+            30_000
+        ));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[test]

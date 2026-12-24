@@ -1165,7 +1165,7 @@ fn no_grimoire_name_on_a_screen_the_bar_opens() {
 
 #[test]
 fn about_credits_grimoiretui_and_names_mit_and_the_outline_has_no_book_art() {
-    let mut d = Desk::open(book("bar-about", true), 160, 50);
+    let mut d = Desk::open(book("bar-about-credits", true), 160, 50);
     assert!(!d.shows("☾"), "no spellbook in the outline");
     d.menu(&["Help", "About WrOS"]);
     assert!(d.shows("About WrOS"), "{}", d.rows().join("\n"));

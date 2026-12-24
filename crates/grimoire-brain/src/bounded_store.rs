@@ -23,7 +23,7 @@ use crate::review::{CardKey, cards_for_text, looks_like_card};
 use crate::review_projection;
 use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
-use crate::storage::{Journal, sync_directory};
+use crate::storage::{Journal, StorageError, checkpoint_time, saves, sync_directory};
 
 pub mod bundle;
 mod connections;
@@ -221,8 +221,16 @@ impl PagedBrain {
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
-        let saved_before = last_saved(root);
+        // Looked at first, as opening can save. A damaged save that opening sets aside isn't one.
+        let saves: Vec<_> = saves(root).collect();
+        let checkpoint = checkpoint_time(root);
         let journal = Journal::open(root, device)?;
+        let saved_before = saves
+            .into_iter()
+            .filter(|(path, _)| path.exists())
+            .map(|(_, time)| time)
+            .max()
+            .or(checkpoint);
         let view = open_database(view_file)?;
         // The checked Loro journal already makes the edit durable. A power
         // loss can lose recent view transactions, which the version check
@@ -1041,29 +1049,39 @@ impl PagedBrain {
             && !self.journal.pinned()
             && (self.journal.unpruned()
                 || self.journal.edits_to_replay() >= self.checkpoint_held.saturating_add(edits))
-            && self.journal.can_publish()
     }
 
-    /// The checkpoint WrOS takes by itself while nobody is writing notes.
-    pub fn idle_checkpoint(&mut self) -> Result<()> {
-        self.checkpoint()
+    /// The checkpoint WrOS takes by itself while nobody is writing notes. False if something else
+    /// is using the library's files, so that it has to wait for another time.
+    pub fn idle_checkpoint(&mut self) -> Result<bool> {
+        self.checkpoint_with(Journal::checkpoint_if_free)
     }
 
     pub fn checkpoint(&mut self) -> Result<()> {
+        self.checkpoint_with(|journal| journal.checkpoint().map(|()| true))
+            .map(drop)
+    }
+
+    fn checkpoint_with(
+        &mut self,
+        take: impl FnOnce(&mut Journal<PagedLoroStore>) -> std::result::Result<bool, StorageError>,
+    ) -> Result<bool> {
         // In a library that had no saves before, the first one is what a jump of the clock shows
         // by. This can clear it away.
         if self.saved_before.is_none() {
             self.saved_before = first_saved(&self.store_root);
         }
-        self.journal.checkpoint()?;
+        if !take(&mut self.journal)? {
+            return Ok(false);
+        }
         // What it had to leave, whichever checkpoint this was.
         self.checkpoint_held = self.journal.edits_to_replay();
         if self.readable.is_some() {
             self.wake_readable();
-            Ok(())
         } else {
-            flush_wal(&self.view)
+            flush_wal(&self.view)?;
         }
+        Ok(true)
     }
 
     #[cfg(feature = "qualification")]
@@ -1072,33 +1090,10 @@ impl PagedBrain {
     }
 }
 
-/// When a note was last saved in this library, from the dates of its saves.
-fn last_saved(root: &Path) -> Option<std::time::SystemTime> {
-    save_times(root).max().or_else(|| checkpoint_time(root))
-}
-
 /// When the first of the saves that are still separate was made.
 fn first_saved(root: &Path) -> Option<std::time::SystemTime> {
-    save_times(root).min().or_else(|| checkpoint_time(root))
-}
-
-fn save_times(root: &Path) -> impl Iterator<Item = std::time::SystemTime> {
-    // Without its folder there are no separate saves.
-    fs::read_dir(root.join("journal"))
-        .into_iter()
-        .flatten()
-        // What a save that was cut off left isn't one.
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let saved = entry.path().extension()? == "update";
-            let info = entry.metadata().ok()?;
-            (saved && info.is_file()).then(|| info.modified().ok())?
-        })
-}
-
-/// Checkpoints can leave no separate saves. This is as close as we know then.
-fn checkpoint_time(root: &Path) -> Option<std::time::SystemTime> {
-    fs::metadata(root.join("CURRENT")).ok()?.modified().ok()
+    let times = saves(root).map(|(_, time)| time);
+    times.min().or_else(|| checkpoint_time(root))
 }
 
 fn library_device(library: &Path) -> Result<u64> {
@@ -1245,14 +1240,14 @@ mod rc36_capture {
         let store = dir.path().join("Commonplace/store");
         let aside = store.join("journal-aside");
         std::fs::rename(&root, &aside).unwrap();
-        let last = super::last_saved(&store);
+        let last = super::first_saved(&store);
         assert!(last.is_some());
         // And not from what a save that was cut off left.
         std::fs::create_dir(&root).unwrap();
         let torn = std::fs::File::create(root.join("00000000000000099999.new")).unwrap();
         torn.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9999))
             .unwrap();
-        assert_eq!(super::last_saved(&store), last);
+        assert_eq!(super::first_saved(&store), last);
         let hour = std::time::Duration::from_secs(3600);
         let now = std::time::SystemTime::now();
         for (name, ago) in [("1.update", 9), ("2.update", 5), ("3.update", 2)] {
@@ -1260,12 +1255,18 @@ mod rc36_capture {
             save.set_modified(now - hour * ago).unwrap();
         }
         assert_eq!(super::first_saved(&store), Some(now - hour * 9));
-        assert_eq!(super::last_saved(&store), Some(now - hour * 2));
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::rename(&aside, &root).unwrap();
+        // Nor from a damaged save, which opening the library sets aside.
+        let damaged = root.join("00000000000000099999.update");
+        std::fs::write(&damaged, "not a save").unwrap();
+        let file = std::fs::File::options().write(true).open(&damaged).unwrap();
+        file.set_modified(now + hour * 9999).unwrap();
         let mut brain =
             PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
                 .unwrap();
+        assert!(!damaged.exists());
+        assert!(brain.saved_before().unwrap() < now + hour);
         assert_eq!(brain.note(node).unwrap().unwrap(), "Edit 59");
     }
 
@@ -1303,9 +1304,10 @@ mod rc36_capture {
         // Not while another process is reading the files, a backup say.
         let other = std::fs::File::open(library.join("store/publish.lock")).unwrap();
         other.lock_shared().unwrap();
-        assert!(!brain.checkpoint_due(EVERY));
+        assert!(!brain.idle_checkpoint().unwrap());
+        assert!(brain.checkpoint_due(EVERY));
         other.unlock().unwrap();
-        brain.idle_checkpoint().unwrap();
+        assert!(brain.idle_checkpoint().unwrap());
         assert!(!brain.checkpoint_due(EVERY));
         // An export puts the clean-up off, and then it is due as well.
         write(&mut brain);
@@ -1316,6 +1318,29 @@ mod rc36_capture {
         assert!(brain.checkpoint_due(EVERY));
         brain.idle_checkpoint().unwrap();
         assert!(!brain.checkpoint_due(EVERY));
+        // The last kind of file it clears up is enough.
+        drop(brain);
+        let left = library.join("store/checkpoint-00000000000000000000.pending");
+        std::fs::write(&left, "old").unwrap();
+        let mut brain = PagedBrain::open_library(&library, &dir.path().join("cache")).unwrap();
+        assert!(brain.checkpoint_due(EVERY));
+        assert!(brain.idle_checkpoint().unwrap());
+        assert!(!left.exists() && !brain.checkpoint_due(EVERY));
+        // Tidying doesn't pass for a note being saved, even once no separate save is left.
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+        write(&mut brain);
+        for (path, _) in super::saves(&library.join("store")) {
+            let save = std::fs::File::options().write(true).open(path).unwrap();
+            save.set_modified(long_ago).unwrap();
+        }
+        for _ in 0..3 {
+            brain.checkpoint().unwrap();
+        }
+        assert_eq!(super::saves(&library.join("store")).count(), 0);
+        drop(brain);
+        let brain = PagedBrain::open_library(&library, &dir.path().join("cache")).unwrap();
+        let off = brain.saved_before().unwrap().duration_since(long_ago);
+        assert!(off.is_ok_and(|off| off.as_secs() < 5));
     }
 
     #[test]

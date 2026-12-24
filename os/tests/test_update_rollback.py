@@ -299,6 +299,10 @@ class Probation(Kept):
                     update.launcher_main(verb, argv, None, euid=0, **self.paths())
         self.assertEqual(update.launcher_main('healthy', ['ready'], '1000', euid=0, **self.paths())['status'],
                          'ready')
+        with mock.patch.object(update, 'report_health') as report:
+            update.launcher_main('healthy', ['ready'], '1000', euid=0,
+                                 **{**self.paths(), 'download_cache': Path('elsewhere')})
+        self.assertEqual(report.call_args.kwargs['download_cache'], Path('elsewhere'))
         self.assertEqual(update.launcher_main('rollback', [], '1000', euid=0, now=self.now + timedelta(minutes=20),
                                               **self.paths())['status'], 'staged')
 

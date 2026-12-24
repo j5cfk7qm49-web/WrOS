@@ -198,6 +198,12 @@ def held(path):
     return info.st_dev, info.st_ino, md5
 
 
+def blocked(root, path):
+    """Is there a folder here with this file's name, or a file with the name of a folder it is in?"""
+    return os.path.isdir(root / path) or any(
+        os.path.lexists(root / above) and not os.path.isdir(root / above) for above in Path(path).parents)
+
+
 def in_use(path):
     """Does another program of this writer's have this very file open? It could still write to it."""
     info = os.stat(path, follow_symlinks=False)
@@ -732,7 +738,8 @@ class Service:
                     projected.pop(path, None)
             check('base.json', projected)
             arriving = sum(self.sizes.get(path, 0) for path, action in work
-                           if action in ('download', 'park', 'history'))
+                           if action in ('park', 'history')
+                           or action == 'download' and not blocked(root, path))
             require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
                     'Not enough free space for the files on Google Drive; nothing changed.')
             # Before any version is copied into History, so a record that can't grow leaves nothing.
@@ -1118,14 +1125,15 @@ class Service:
                 os.rename(local, temp)
             except FileNotFoundError:
                 return False  # moved or deleted since the check
+            self.replaced = True  # until it has its name back, whatever stops this
             try:
                 if not in_use(temp) and self.unchanged(temp, expected):
                     temp.unlink()
                     return True
             except OSError:
-                self.return_name(temp, local)
+                self.replaced = self.return_name(temp, local) is not None
                 raise
-            self.return_name(temp, local)
+            self.replaced = self.return_name(temp, local) is not None
             return False
 
     def return_name(self, temp, local):
@@ -1209,7 +1217,6 @@ class Service:
                 self.before_replace(local)
             if not self.delete_local(local, local_md5):
                 return 'skipped'
-            self.replaced = True
             base.pop(relative, None)
             return 'deleted'
         if action == 'download':
@@ -1237,18 +1244,23 @@ class Service:
             return 'downloaded'
         if action == 'park':
             path = Path(relative)
-            parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){path.suffix}')
-            n = 2
-            while (root / parked).exists():
-                parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')
-                n += 1
             temp = self.download_to(folder, relative, local.parent)
             try:
                 if digests(temp)[0] != remote_md5:
                     return 'skipped'
                 with temp.open('rb') as stream:
                     os.fsync(stream.fileno())
-                os.replace(temp, root / parked)
+                n, parked = 0, None
+                while parked is None:
+                    n += 1
+                    count = '' if n == 1 else f' {n}'
+                    name = path.with_name(
+                        f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){count}{path.suffix}')
+                    # Another program can have made a file with this name, even just now.
+                    with suppress(FileExistsError):
+                        if not rename_with(temp, root / name, RENAME_NOREPLACE):
+                            os.link(temp, root / name)
+                        parked = name
             finally:
                 temp.unlink(missing_ok=True)  # Drive still has it
             sync_directory(local.parent)

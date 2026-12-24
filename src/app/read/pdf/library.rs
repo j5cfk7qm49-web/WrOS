@@ -236,11 +236,13 @@ impl App {
         if !read.filing.project.as_os_str().is_empty() && read.filing.project != self.project.root {
             return Ok("Project changed. Filing action cancelled.".into());
         }
-        let store = self
-            .commonplace
-            .store
-            .as_mut()
-            .context("Commonplace is unavailable")?;
+        let Some(store) = self.commonplace.store.as_mut() else {
+            // The details stay until they can be saved. Esc still leaves.
+            if key != KeyCode::Esc {
+                read.filing.dialog = Some(dialog);
+            }
+            anyhow::bail!("Commonplace is unavailable");
+        };
         let selected = read.filing.selected;
         let mut msg = String::new();
         let next = match (dialog, key) {
