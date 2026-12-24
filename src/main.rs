@@ -905,15 +905,30 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             if let Some(driver) = driver.as_mut() {
                 driver.publish_lock_handoff();
             }
-            if let Err(error) = console_lock::handoff(
-                terminal,
-                &mut events,
-                suspend,
-                animate.then_some(&app.theme),
-            ) {
+            let theme = animate.then(|| app.theme.clone());
+            app.about_to_lock(suspend, console_lock::slept_so_far());
+            let mut locked = || {
+                let Some(watch) = &power_watch else {
+                    return;
+                };
+                let lid = watch.lid_closed.load(std::sync::atomic::Ordering::Relaxed);
+                let battery = watch.battery.lock().map(|r| *r).unwrap_or_default();
+                let slept = console_lock::slept_so_far();
+                let now = Instant::now();
+                if app.sleep_while_locked(lid, battery, now, slept, &mut handled_sleep) {
+                    console_lock::sleep_behind_lock();
+                }
+            };
+            if let Err(error) =
+                console_lock::handoff(terminal, &mut events, suspend, theme.as_ref(), &mut locked)
+            {
                 save_or_rescue(app);
                 return Err(error);
             }
+            // Unlocked with the lid closed: it stands at another screen, and stays awake.
+            handled_sleep |= power_watch
+                .as_ref()
+                .is_some_and(|w| w.lid_closed.load(std::sync::atomic::Ordering::Relaxed));
             #[cfg(feature = "test-driver")]
             {
                 driver = driver.and_then(test_driver::Driver::reopen_after_lock);

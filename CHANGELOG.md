@@ -17,6 +17,10 @@
 
 - Lock now locks even if WrOS is busy with a system request, like downloading an update. Before, it said it was waiting and never locked. Closing the lid does the same if you've set it to lock.
 
+- On the graphical desk, if you choose Sleep or close the lid while a backup or a system request is running, WrOS locks after about three seconds and sleeps when it's done. Before, the laptop stayed unlocked until then. The plain-text console still waits unlocked.
+
+- Closing the lid of a laptop you've locked now puts it to sleep, if that's what the lid is set to. So does closing it again after it wakes, and a nearly empty battery. Before, it stayed awake until you unlocked it.
+
 - If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
 
 - If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
