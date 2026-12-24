@@ -195,6 +195,33 @@ fn a_locked_laptop_sleeps_each_time_its_lid_closes() {
 }
 
 #[test]
+fn locked_at_another_screen_with_the_lid_closed_it_stays_awake() {
+    use std::time::{Duration, Instant};
+    let mut desk = sleepy("lid-locked-docked");
+    let (power, start) = (crate::battery::Reading::default(), Instant::now());
+    // The lid was closed long before, and that closing has had its say.
+    let mut handled = true;
+    for after in [0, 59, 61, 3600] {
+        let now = start + Duration::from_secs(after);
+        assert!(
+            !desk
+                .app
+                .sleep_while_locked(true, power, now, 7, &mut handled)
+        );
+    }
+    // Asked to sleep there, then woken by the keyboard: unless someone unlocks it, it sleeps again.
+    let slept = 7 + crate::app::wros::SLEPT;
+    let asks = |desk: &mut Desk, after: u64, handled: &mut bool| {
+        let now = start + Duration::from_secs(4000 + after);
+        desk.app
+            .sleep_while_locked(true, power, now, slept, handled)
+    };
+    assert!(!asks(&mut desk, 0, &mut handled));
+    assert!(!asks(&mut desk, 59, &mut handled));
+    assert!(asks(&mut desk, 61, &mut handled));
+}
+
+#[test]
 fn sleep_behind_the_lock_waits_for_what_runs_and_tries_again_when_refused() {
     use std::time::{Duration, Instant};
     let mut desk = sleepy("lid-locked-waits");

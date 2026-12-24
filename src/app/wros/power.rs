@@ -474,7 +474,15 @@ impl App {
         }
         let lid = self.lid_sleeps();
         *handled &= lid;
-        if !*handled {
+        // One that hasn't slept since it was locked wasn't woken either: with its lid closed it can
+        // stand at another screen, and whoever locked it left it awake.
+        let woken = slept
+            >= self
+                .deck
+                .slept_at_lock
+                .get_or_insert(slept)
+                .saturating_add(SLEPT);
+        if !*handled || !woken {
             self.deck.awake_closed = None;
         } else if now.saturating_duration_since(*self.deck.awake_closed.get_or_insert(now))
             >= AWAKE_CLOSED
@@ -508,6 +516,7 @@ impl App {
     pub(crate) fn on_unlocked(&mut self) {
         // Whoever unlocked it is here, and wants it awake.
         self.forget_sleep();
+        self.deck.slept_at_lock = None;
         self.deck.note = self
             .deck
             .battery

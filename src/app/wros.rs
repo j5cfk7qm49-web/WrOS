@@ -140,6 +140,8 @@ pub struct Deck {
     /// hasn't gone up.
     sleep_asked: Option<(u64, std::time::Instant)>,
     lid_closed: bool,
+    /// `slept_so_far` when the lock screen came up.
+    slept_at_lock: Option<u64>,
     /// Since when the laptop has been awake behind the lock with its lid closed.
     awake_closed: Option<std::time::Instant>,
     /// A system request's answer that came behind the lock. The desk takes it after the unlock.
@@ -309,6 +311,7 @@ impl Deck {
             sleep_when_free: false,
             sleep_asked: None,
             lid_closed: false,
+            slept_at_lock: None,
             awake_closed: None,
             late_reply: None,
             lid_close,

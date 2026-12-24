@@ -188,8 +188,8 @@ a system task is running. WrOS gives the task a moment to finish first.
 
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to
-sleep after a minute. Unlock it with the lid closed, say at another screen, and
-it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+sleep after a minute. At another screen with the lid closed, you can lock and
+unlock it as usual and it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
 
 ## Interactive tutorial
 
