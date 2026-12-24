@@ -225,7 +225,8 @@ few seconds and sleeps when it's done. Unlock before that and it stays awake.
 The plain-text console stays unlocked until it's done, so choose Lock there if
 you're walking away.
 If sleep can't happen, you stay in Settings,
-which says why. On a live USB, Power also offers Install WrOS to disk….
+which says why. If the laptop won't sleep once it's locked, it stays locked and
+WrOS tries again every half minute. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
 

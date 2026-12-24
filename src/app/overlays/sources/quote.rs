@@ -999,7 +999,10 @@ pub(super) fn draw_quote<'a>(
         } else {
             Style::default()
         };
-        for row in whole_rows(&format!("Value: [{}]", quote.locator_value), width, 3) {
+        // The tick, the citation, the quote, the keys and a notice each need a row after it.
+        let after = 4 + usize::from(has_notice);
+        let room = usize::from(inner.height).saturating_sub(lines.len() + after);
+        for row in whole_rows(&format!("Value: [{}]", quote.locator_value), width, room) {
             lines.push(Line::styled(row, style));
         }
     }

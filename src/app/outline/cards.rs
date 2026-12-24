@@ -2,6 +2,8 @@
 //! selected note or reader capture, with live preview card count, saved
 //! without mutating the source note.
 
+use std::collections::BTreeSet;
+
 use anyhow::Context;
 use chrono::NaiveDate;
 use grimoire_brain::bounded_store::PagedBrain;
@@ -31,6 +33,34 @@ pub(super) struct CardDraftBox {
     parent: Option<NodeId>,
     after: Option<PlacementId>,
     in_outline: bool,
+    /// Set by the first try to save: the text it had, and the notes there that said the same before.
+    tried: Option<(String, BTreeSet<NodeId>)>,
+}
+
+/// The notes under `parent` that say exactly this.
+fn same_notes(
+    store: &mut PagedBrain,
+    parent: Option<NodeId>,
+    text: &str,
+) -> anyhow::Result<BTreeSet<NodeId>> {
+    const PAGE: u16 = 100;
+    let mut same = BTreeSet::new();
+    let mut seen = 0;
+    loop {
+        let rows = store
+            .outline_children(parent, seen, PAGE)
+            .map_err(anyhow::Error::msg)?;
+        for entry in &rows {
+            if entry.row.body == text {
+                same.insert(entry.row.id);
+            }
+        }
+        if rows.len() < usize::from(PAGE) {
+            break;
+        }
+        seen += u32::from(PAGE);
+    }
+    Ok(same)
 }
 
 impl CardDraftBox {
@@ -65,6 +95,7 @@ impl CardDraftBox {
             parent,
             after,
             in_outline,
+            tried: None,
         })
     }
 
@@ -152,6 +183,18 @@ impl CardDraftBox {
             let today = store.ensure_today(date).map_err(anyhow::Error::msg)?;
             (Some(today), None)
         };
+        // A save can reach the disk and still fail, when the folder can't be synced say. Trying again
+        // must not make a second card then.
+        let text = self.draft.text.clone();
+        let same = same_notes(store, parent, &text)?;
+        match &self.tried {
+            Some((tried, before)) if *tried == text => {
+                if let Some(node) = same.difference(before).next() {
+                    return Ok((*node, self.draft.preview_cards.len()));
+                }
+            }
+            _ => self.tried = Some((text, same)),
+        }
         let (node, cards) = store
             .create_placed_card_note(parent, after, &self.draft)
             .map_err(anyhow::Error::msg)?;
@@ -272,6 +315,7 @@ mod r142_tests {
             parent: None,
             after: None,
             in_outline: true,
+            tried: None,
         };
         box_.paste("alpha\r\nbeta\tgamma\ndelta");
         assert_eq!(

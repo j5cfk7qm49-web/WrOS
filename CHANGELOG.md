@@ -39,7 +39,7 @@
 
 - Markdown export leaves your last good export alone if its new folder is moved while it finishes, and keeps a file of yours that an interrupted export left in its folder.
 
-- If something else is using the updater when a new version proves itself, WrOS now waits up to half a minute and then removes old versions. Before, they could stay until the next update.
+- If something else is using the updater when a new version proves itself, WrOS now tries for up to half a minute to remove old versions. Before, it didn't wait, and they stayed until the next update.
 
 - Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
 
