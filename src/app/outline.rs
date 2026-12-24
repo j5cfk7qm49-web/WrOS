@@ -472,13 +472,13 @@ impl CommonplaceDesk {
     /// A placement write that failed partway leaves the open library
     /// refusing writes until it is reopened. Let it go, so the next action
     /// opens it again from what is on disk.
-    fn reopen_failed_store(&mut self) {
+    pub(crate) fn reopen_failed_store(&mut self) {
         if self.store.as_ref().is_some_and(PagedBrain::needs_reopen) {
             self.store = None;
         }
     }
 
-    fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
+    pub(crate) fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
         if self.store.is_none() {
             let path = self.commonplace_path();
             let cache = self

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use chrono::NaiveDate;
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::query::{Cell, ColumnKind};
-use grimoire_brain::graph::study::{QueryFilterResult, StudyFilter};
+use grimoire_brain::graph::study::{CardDraft, QueryFilterResult, StudyFilter};
 use grimoire_brain::library::{Edition, bibliography_for_work};
 use grimoire_brain::model::{Builtin, Change, Edit, NodeId, OpId, Place};
 use grimoire_brain::pdf_reference::{
@@ -1770,6 +1770,61 @@ fn rc36_cr252_002_a_card_saves_with_enter_after_a_save_that_failed() {
             .unwrap();
         assert_eq!(session.due_count(), 1, "once, not twice");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_card_tried_again_is_not_taken_for_one_from_another_note() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = harness("card-draft-retry-other");
+    let place = Place {
+        parent: Some(today()),
+        after: None,
+    };
+    store(&mut h.d)
+        .create_note_with_text(place, "The first source")
+        .unwrap();
+    let other = store(&mut h.d)
+        .create_note_with_text(place, "The other source")
+        .unwrap();
+    h.d.key(KeyCode::Char('t'));
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.draw();
+    assert!(h.d.shows("linked to \"The first source\""));
+    h.d.typed("Same front :: Same back");
+    let journal = h.d.app.commonplace.commonplace_path().join("store/journal");
+    let allow = |mode| {
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    h.d.key(KeyCode::Enter);
+    allow(0o755);
+    assert!(
+        h.d.app.msg.contains("Could not save card"),
+        "{}",
+        h.d.app.msg
+    );
+    // The same words, made into a card from the other note before the next try.
+    h.d.app.commonplace.reopen_failed_store();
+    h.d.app.commonplace.open_store().unwrap();
+    let draft = CardDraft::from_capture(
+        other,
+        "Same front :: Same back",
+        None,
+        OpId {
+            clock: 0,
+            device: 0,
+        },
+    );
+    store(&mut h.d)
+        .create_placed_card_note(Some(today()), None, &draft)
+        .unwrap();
+    h.d.key(KeyCode::Enter);
+    assert!(h.d.app.msg.contains("Card note saved"), "{}", h.d.app.msg);
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 2, "one from each note");
 }
 
 #[test]
