@@ -266,6 +266,16 @@ fn card_set_conflict_between(
     first_empty: bool,
     second: &str,
 ) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
+    competing_card_sets(tag, first, first_empty, second, 2)
+}
+
+fn competing_card_sets(
+    tag: &str,
+    first: &str,
+    first_empty: bool,
+    second: &str,
+    devices: u64,
+) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
     let mut h = harness(tag);
     let peer1_dir = tempfile::tempdir().unwrap();
     let peer2_dir = tempfile::tempdir().unwrap();
@@ -345,6 +355,22 @@ fn card_set_conflict_between(
     let u_b = peer2
         .append(card_edit(b, second, second_cards.clone()))
         .unwrap();
+    let mut dependencies = BTreeSet::from([a, b]);
+    store(&mut h.d).import(&u1).unwrap();
+    store(&mut h.d).import(&u2).unwrap();
+    for device in 3..=devices {
+        let dir = tempfile::tempdir().unwrap();
+        let mut peer = PagedBrain::open(dir.path(), device).unwrap();
+        peer.import(&u1).unwrap();
+        peer.import(&u2).unwrap();
+        let id = OpId { clock: 10, device };
+        let text = format!("question :: answer {device}");
+        let cards = grimoire_brain::review::cards_for_text(&text, &[], id);
+        let update = peer.append(card_edit(id, &text, cards)).unwrap();
+        peer1.import(&update).unwrap();
+        store(&mut h.d).import(&update).unwrap();
+        dependencies.insert(id);
+    }
     // A plain text edit then settles the text, but not the card sets.
     let settle = OpId {
         clock: 20,
@@ -354,7 +380,7 @@ fn card_set_conflict_between(
     let u_settle = peer1
         .append(Edit {
             id: settle,
-            dependencies: BTreeSet::from([a, b]),
+            dependencies,
             change: Change::EditText {
                 token,
                 text: first.into(),
@@ -364,7 +390,7 @@ fn card_set_conflict_between(
 
     {
         let s = store(&mut h.d);
-        for update in [&u1, &u2, &u_a, &u_b, &u_settle] {
+        for update in [&u_a, &u_b, &u_settle] {
             s.import(update).unwrap();
         }
         let conflicts = s.study_conflicts().unwrap();
@@ -405,6 +431,22 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
         reverse_cards.iter().map(|card| card.id).collect(),
         "the reverse pair is kept, with its card identities"
     );
+}
+
+#[test]
+fn rc36_cr253_024_pick_a_tenth_card_version() {
+    let (mut h, _, _, _) = competing_card_sets("ten-card-versions", REVERSE, false, CLOZE, 10);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char(']'));
+    h.d.draw();
+    assert!(h.d.shows("Versions 10"));
+    h.d.key(KeyCode::Char('['));
+    h.d.draw();
+    assert!(h.d.shows("Versions 1"));
+    h.d.key(KeyCode::Char(']'));
+    h.d.key(KeyCode::Char('1'));
+    assert!(h.d.app.msg.contains("Picked version 10"));
 }
 
 #[test]

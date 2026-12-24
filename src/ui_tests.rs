@@ -5794,6 +5794,14 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
         let two = one.with_file_name("02-Scene-Two.md");
         fs::write(&two, "---\ntitle: \"Scene Two\"\n---\n\nWren again.\n").unwrap();
     }
+    let parent = (section == "Where this project is kept").then(|| tempfile::tempdir().unwrap());
+    let root = if let Some(parent) = &parent {
+        let draft = parent.path().join("Draft");
+        fs::rename(root, &draft).unwrap();
+        draft
+    } else {
+        root
+    };
     let (mut d, rx) = music_desk_at(root);
     d.app
         .commonplace
@@ -5843,10 +5851,8 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
         }
         "The corkboard" => d.key(KeyCode::Char('b')),
         "Where this project is kept" => {
-            let root = d.root.join("Draft");
-            fs::create_dir(&root).unwrap();
-            project::scaffold(&root).unwrap();
-            assert!(d.app.open_book(&root));
+            // The project and its copy destination must be siblings.
+            d.root = parent.unwrap().keep();
             d.app.books_home = d.root.join("Documents");
             fs::create_dir_all(d.app.books_home.join("Copies")).unwrap();
             d.app.open_kept();

@@ -2,6 +2,8 @@
 
 A project is an ordinary folder you can open, copy and back up without WrOS. *Project › This project › Where this project is kept…* shows its location, sync and backup information. From there you can save a ZIP copy in `~/Documents/Copies` or move a project into `~/Documents`. See *Your projects*.
 
+Keep projects side by side. WrOS also lists older projects nested within its usual search depth and projects you opened recently. It checks even hidden and deeper folders for other projects before deleting one.
+
 ## The folder
 
 | Path | What it is |
@@ -133,7 +135,11 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 **File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
 
-Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
+
+Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and the separate `device-id` file stay out of the bundle. The manifest includes the exporting device ID as `exported_from_device` when available. A restored copy gets a fresh ID. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+If WrOS reports that a restored library was activated but could not be verified or synced, keep the bundle and the new folder. Check the restored folder with `grimoire wros outline list NEW_DIR` before trying another restore.
 
 From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:
 

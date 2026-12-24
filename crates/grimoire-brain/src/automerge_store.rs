@@ -71,6 +71,15 @@ impl Replica for AutomergeStore {
         Ok(!self.doc.get_missing_deps(&[]).is_empty())
     }
 
+    fn known_edits(&self) -> Vec<u8> {
+        // Heads are already in a fixed order.
+        self.doc
+            .get_heads()
+            .iter()
+            .flat_map(|hash| hash.0)
+            .collect()
+    }
+
     fn append(&mut self, edit: Edit) -> Result<Vec<u8>, StoreError> {
         let Some(hash) = self.record(edit)? else {
             return Ok(Vec::new());

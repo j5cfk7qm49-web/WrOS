@@ -371,6 +371,15 @@ impl<R: Runner> Backend for Linux<R> {
             }
             _ => {}
         }
+        if matches!(request, Request::KeyboardConfirm(_))
+            && let Ok(reply) = serde_json::from_str::<serde_json::Value>(&output)
+            && reply["status"] == "committed"
+            && reply["boot_sync_warning"] == true
+        {
+            return Ok(Reply::Message(
+                "Sign-in changed. Disk unlock may use the previous layout or QWERTY.".into(),
+            ));
+        }
         if matches!(request, Request::KeyboardPreview(_)) {
             let v: serde_json::Value =
                 serde_json::from_str(&output).context("invalid keyboard helper reply")?;

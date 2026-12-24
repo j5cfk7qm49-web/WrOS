@@ -19,7 +19,7 @@ The default full pass targets 60 minutes and includes 30 minutes of sustained
 OCR. The timed windows use real OCR work. Runtime varies with the available
 models, selected measurements, and process timeouts. Both modes write one
 `~/hp-measure-YYYY-MM-DD.json`. A second run on the same day replaces that file.
-Set `--output` to keep both runs. The report stays on the laptop until the owner
+Choose a report path separate from every input, including PDFs reached through links. Set a different `--output` to keep both runs. The report stays on the laptop until the owner
 copies it out.
 
 From a shell on the laptop, run the copied wrapper with a folder of PDFs already

@@ -32,7 +32,30 @@ fn history_revision(history: &History) -> Revision {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static REPLAYED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn replay_study(history: &History) -> Result<StudyState> {
+    let study = StudyState::replay(history)?;
+    #[cfg(test)]
+    REPLAYED.with(|count| count.set(count.get() + study.all_review_events().len()));
+    Ok(study)
+}
+
 impl PagedBrain {
+    // Sessions, filters and the next grade share one authoritative replay.
+    // A new frontier (including an import or undo) invalidates it.
+    fn current_study(&mut self, history: &History) -> Result<&StudyState> {
+        let revision = history_revision(history);
+        let cached = match self.study_cache.take() {
+            Some(cached) if cached.0 == revision => cached,
+            _ => (revision, replay_study(history)?),
+        };
+        Ok(&self.study_cache.insert(cached).1)
+    }
+
     /// Current logical revision for pinning Study sessions and query filters.
     pub fn study_revision(&mut self) -> Result<Revision> {
         self.journal.require_healthy()?;
@@ -45,8 +68,8 @@ impl PagedBrain {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
         let revision = history_revision(&history);
-        let study = StudyState::replay(&history)?;
-        Ok(StudySession::open(revision, &study, now, filter)?)
+        let study = self.current_study(&history)?;
+        Ok(StudySession::open(revision, study, now, filter)?)
     }
 
     /// Open a `StudySession` for All cards or a `SavedQuery` (such as a `#tag`
@@ -65,10 +88,10 @@ impl PagedBrain {
 
         let matched =
             search::collect_matching_note_ids(&mut self.view, query, SAVED_QUERY_PAGE_SIZE)?;
-        let study = StudyState::replay(&history)?;
+        let study = self.current_study(&history)?;
         Ok(StudySession::open(
             revision,
-            &study,
+            study,
             now,
             StudyFilter::Items(matched),
         )?)
@@ -78,7 +101,7 @@ impl PagedBrain {
     pub fn study_conflicts(&mut self) -> Result<Vec<CardConflict>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
+        let study = self.current_study(&history)?;
         Ok(study.conflicted_items())
     }
 
@@ -92,8 +115,9 @@ impl PagedBrain {
     ) -> Result<()> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
-        let edit = prepare_grade_edit(&history, &study, self.device, card, grade, observed_at)?;
+        let device = self.device;
+        let study = self.current_study(&history)?;
+        let edit = prepare_grade_edit(&history, study, device, card, grade, observed_at)?;
         self.append(edit)?;
         Ok(())
     }
@@ -108,7 +132,7 @@ impl PagedBrain {
     ) -> Result<Vec<Card>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
+        let study = replay_study(&history)?;
         let fallback;
         let preferred = match preferred_cards {
             Some(cards) => Some(cards),
@@ -140,7 +164,13 @@ impl PagedBrain {
     ) -> Result<Vec<Card>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
+        let study = replay_study(&history)?;
+        if !study
+            .saved_card_versions(item)
+            .is_some_and(|versions| versions.iter().any(|(_, set)| set.as_slice() == cards))
+        {
+            return Err(crate::graph::study::StudyError::ConflictVersionsChanged(item).into());
+        }
         let (edit, cards) =
             prepare_pick_card_set_edit(&history, &study, self.device, item, text, cards)?;
         self.append(edit)?;
@@ -158,7 +188,7 @@ impl PagedBrain {
     ) -> Result<Vec<Card>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
+        let study = replay_study(&history)?;
         let fallback;
         let preferred = match preferred_cards {
             Some(cards) => Some(cards),
@@ -191,7 +221,13 @@ impl PagedBrain {
     ) -> Result<Vec<Card>> {
         self.journal.require_healthy()?;
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
+        let study = replay_study(&history)?;
+        if !study
+            .saved_card_versions(item)
+            .is_some_and(|versions| versions.iter().any(|(_, set)| set.as_slice() == cards))
+        {
+            return Err(crate::graph::study::StudyError::ConflictVersionsChanged(item).into());
+        }
         let (edit, cards) = prepare_pick_card_set_for_versions(
             &history,
             &study,
@@ -236,6 +272,13 @@ impl PagedBrain {
         draft: &CardDraft,
     ) -> Result<(NodeId, Vec<Card>)> {
         self.refresh_view()?;
+        if let Some(anchor) = after
+            && !self
+                .placement_state(anchor)?
+                .is_some_and(|(_, location)| location == parent)
+        {
+            return Err("The card's position has changed. Choose its position again.".into());
+        }
         if !self.graph_active() {
             let legacy_after = match after {
                 Some(PlacementId::Legacy(anchor)) => Some(Some(anchor)),
@@ -252,17 +295,20 @@ impl PagedBrain {
                 );
             }
         }
-        let (node, cards) = self.create_card_note(
-            Place {
-                parent,
-                after: None,
-            },
-            draft,
-        )?;
-        if after.is_some() {
-            self.move_placement(PlacementId::Legacy(node), parent, after)?;
+        // Publish the note, its cards and its position in the same command.
+        // A failed second write used to leave a note that retry would duplicate.
+        if draft.text.trim().is_empty() {
+            return Err("Card text cannot be blank".into());
         }
-        Ok((node, cards))
+        let mut links = draft.added_links.clone();
+        if let Some(source) = draft.source_capture {
+            links.insert(source);
+        }
+        let (node, _) = self.create_placed_note(parent, after, &draft.text, draft.tag, links)?;
+        let NodeId::Note(id) = node else {
+            unreachable!("a new note has a note identity")
+        };
+        Ok((node, crate::review::cards_for_text(&draft.text, &[], id)))
     }
 
     /// Save a source capture note with an explicit empty `NoteCards` envelope
@@ -300,13 +346,210 @@ impl PagedBrain {
             self.require_visible(*target)?;
         }
         let history = self.journal.graph_history()?;
-        let study = StudyState::replay(&history)?;
-        if old == body && study.effective_cards(node).is_empty() {
+        let study = replay_study(&history)?;
+        let added_links = self.missing_links(node, added_links)?;
+        if old == body && added_links.is_empty() && study.effective_cards(node).is_empty() {
             return Ok(false);
         }
         let edit =
             prepare_edit_capture_note_edit(&history, &study, self.device, node, body, added_links)?;
         self.append(edit)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::OpId;
+
+    fn setup() -> (tempfile::TempDir, PagedBrain) {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = PagedBrain::open(dir.path(), 1).unwrap();
+        (dir, brain)
+    }
+
+    #[test]
+    fn rc36_cr253_003_add_link_without_changing_capture() {
+        let (_dir, mut brain) = setup();
+        let node = brain
+            .save_capture_note(Place::default(), "quote", None, BTreeSet::new())
+            .unwrap();
+        let target = brain.create_note(Place::default()).unwrap();
+        assert!(
+            brain
+                .update_capture_note(node, "quote", BTreeSet::from([target]))
+                .unwrap()
+        );
+        assert_eq!(brain.backlink_count(target).unwrap(), 1);
+        assert!(
+            !brain
+                .update_capture_note(node, "quote", BTreeSet::from([target]))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn saving_a_capture_unchanged_while_its_text_conflicts_changes_nothing() {
+        use crate::model::{Change, Edit};
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut here = PagedBrain::open(dirs[0].path(), 1).unwrap();
+        let mut there = PagedBrain::open(dirs[1].path(), 2).unwrap();
+        let id = |clock, device| OpId { clock, device };
+        let token = id(1, 1);
+        let created = here
+            .append(Edit {
+                id: token,
+                dependencies: BTreeSet::new(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "River :: Thames".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        there.import(&created).unwrap();
+        let amend = |device, text: &str| Edit {
+            id: id(10, device),
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: text.into(),
+            },
+        };
+        here.append(amend(1, "River :: River Thames")).unwrap();
+        let update = there.append(amend(2, "River :: The Thames")).unwrap();
+        here.import(&update).unwrap();
+        let node = NodeId::Note(token);
+        let shown = here.note(node).unwrap().unwrap();
+        let before = here.study_revision().unwrap();
+        // As a capture is saved. Its old cards are still there.
+        assert!(
+            !here
+                .set_linked_note(node, &shown, BTreeSet::new(), false)
+                .unwrap()
+        );
+        assert_eq!(here.study_revision().unwrap(), before);
+        assert!(
+            here.set_linked_note(node, "Something else", BTreeSet::new(), false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rc36_cr253_014_exact_pick_never_derives_a_replacement() {
+        let (_dir, mut brain) = setup();
+        let node = brain
+            .create_note_with_text(Place::default(), "Water :: River")
+            .unwrap();
+        let before = brain.study_revision().unwrap();
+        assert!(
+            brain
+                .pick_card_set_version(node, "River :: Thames", &[])
+                .is_err()
+        );
+        assert_eq!(brain.study_revision().unwrap(), before);
+        let capture = brain
+            .save_capture_note(Place::default(), "quote", None, BTreeSet::new())
+            .unwrap();
+        assert!(
+            brain
+                .pick_card_set_version(capture, "River :: Thames", &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rc36_cr252_001_card_and_placement_publish_together() {
+        let (_dir, mut brain) = setup();
+        let node = brain.create_note(Place::default()).unwrap();
+        let parent = brain.create_note(Place::default()).unwrap();
+        let anchor = brain
+            .place_existing(node, Some(parent), None)
+            .unwrap()
+            .placement
+            .unwrap();
+        let draft = CardDraft::standalone(
+            "River :: Thames",
+            None,
+            OpId {
+                device: 1,
+                clock: 1,
+            },
+        );
+        let (new, cards) = brain
+            .create_placed_card_note(Some(parent), Some(anchor), &draft)
+            .unwrap();
+        assert_eq!(cards.len(), 1);
+        let history = brain.journal.graph_history().unwrap();
+        let NodeId::Note(id) = new else {
+            unreachable!()
+        };
+        assert!(
+            history
+                .commands
+                .values()
+                .any(|command| command.legacy.iter().any(|member| member.id == id))
+        );
+        // The cards it returned are the ones Study has.
+        let session = brain.study_session(i64::MAX, StudyFilter::All).unwrap();
+        assert_eq!(session.due_count(), 1);
+        let due = &session.due_cards()[0];
+        assert_eq!((due.key.node, due.key.id), (new, cards[0].id));
+    }
+
+    #[test]
+    fn rc36_cr253_027_missing_anchor_does_not_create_a_card() {
+        let (_dir, mut brain) = setup();
+        let node = brain.create_note(Place::default()).unwrap();
+        let parent = brain.create_note(Place::default()).unwrap();
+        let anchor = brain
+            .place_existing(node, Some(parent), None)
+            .unwrap()
+            .placement
+            .unwrap();
+        brain.remove_placement(anchor).unwrap();
+        let before = brain.study_revision().unwrap();
+        let draft = CardDraft::standalone(
+            "River :: Thames",
+            None,
+            OpId {
+                device: 1,
+                clock: 1,
+            },
+        );
+        assert!(
+            brain
+                .create_placed_card_note(Some(parent), Some(anchor), &draft)
+                .is_err()
+        );
+        assert_eq!(brain.study_revision().unwrap(), before);
+    }
+
+    #[test]
+    fn rc36_cr253_013_reuse_review_history_at_one_revision() {
+        let (_dir, mut brain) = setup();
+        let node = brain
+            .create_note_with_text(Place::default(), "Water :: River")
+            .unwrap();
+        let key = brain.due_cards(4102444800, None).unwrap().next.unwrap().key;
+        let at = DateTime::from_timestamp(1700000000, 0)
+            .unwrap()
+            .fixed_offset();
+        brain.grade_card(key, 4, at).unwrap();
+        REPLAYED.with(|count| count.set(0));
+        let all = brain.study_session(4102444800, StudyFilter::All).unwrap();
+        let selected = brain
+            .study_session(4102444800, StudyFilter::Items(BTreeSet::from([node])))
+            .unwrap();
+        assert_eq!(
+            all.next_due().unwrap().key,
+            selected.next_due().unwrap().key
+        );
+        brain.grade_card(key, 4, at).unwrap();
+        assert_eq!(REPLAYED.with(|count| count.get()), 1);
+        brain.set_note(node, "No cards left").unwrap();
+        assert!(brain.grade_card(key, 4, at).is_err());
     }
 }

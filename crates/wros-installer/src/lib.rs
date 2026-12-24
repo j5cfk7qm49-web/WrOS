@@ -264,6 +264,25 @@ impl Session {
         }
         self.questions.get_mut(self.queued.get(self.current)?)
     }
+    /// Only fixed XKB tokens for the layout screen may reach the compositor.
+    pub fn keyboard_variant(&self) -> Result<Option<&'static str>> {
+        let Some(question) = self.active() else {
+            return Ok(None);
+        };
+        if self.queued[self.current] != "wros/keyboard_layout" {
+            return Ok(None);
+        }
+        if question.kind != Kind::Select {
+            return Err("Invalid keyboard question");
+        }
+        match question.values.get(question.selected).map(String::as_str) {
+            Some("qwerty") => Ok(Some("")),
+            Some("colemak") => Ok(Some("colemak")),
+            Some("colemak-dh-ansi") => Ok(Some("colemak_dh")),
+            Some("colemak-dh-iso") => Ok(Some("colemak_dh_iso")),
+            _ => Err("Unknown keyboard layout"),
+        }
+    }
     pub fn position(&self) -> (usize, usize) {
         (self.current + 1, self.queued.len())
     }

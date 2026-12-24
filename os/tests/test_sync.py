@@ -440,6 +440,276 @@ class Sync(unittest.TestCase):
         self.assertEqual(history_files(self.drive), [])
         self.assertEqual(self.sync(timeline=True)['changed'], [])
 
+    def test_rc36_relinked_restore_uses_history_instead_of_uploading_over_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        newer = (self.remote / scene).read_bytes()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / scene).write_text('older copy')
+        self.service.enable(str(self.book))
+        # A crash can leave the hint beside the finished link. Enabling again clears it.
+        hint = link.with_name('restore-sync.json')
+        hint.write_bytes(link.read_bytes())
+        linked = json.loads(link.read_text())
+        self.service.enable(str(self.book))
+        self.assertFalse(hint.exists())
+        self.assertEqual(json.loads(link.read_text()), linked)
+        for _ in range(2):
+            result = self.sync()
+            self.assertEqual((result['status'], result['uploaded'], result['parked']), ('synced', 0, []))
+            self.assertEqual((self.remote / scene).read_bytes(), newer)
+            self.assertEqual((self.book / scene).read_text(), 'older copy')
+        history = list((self.book / '.grimoire/history').rglob('*.md'))
+        self.assertEqual([file.read_bytes() for file in history], [newer])
+        self.assertIn('from-drive', history[0].name)
+        self.assertEqual(json.loads(link.read_text())['version'], 2)  # rc35 refuses this link
+        # Power went after the kept version was saved and before the base noted it, whether
+        # this was the first one kept or a newer one.
+        record = next(self.service.state.glob('*/restored.json')).with_name('base.json')
+        others = json.loads(record.read_text())
+        del others[scene]
+        restored = record.with_name('restored.json')
+        kept = restored.read_text()
+        for interrupted in (others, others | {scene: 'e' * 32}):
+            (self.remote / scene).write_bytes(newer)
+            record.write_text(json.dumps(interrupted))
+            restored.write_text(kept)
+            (self.book / scene).write_text('intentional new revision')
+            result = self.sync()
+            self.assertEqual((result['uploaded'], result['pending']), (1, []))
+        self.assertNotIn(scene, json.loads(restored.read_text()))
+        # Power goes during an upload, after any of its records. The phone then brings the kept
+        # version back before the next sync or after it, and that must not be undone.
+        real = module.write_private
+        for stop, writes, repaired in (('restored.json', 1, False), ('base.json', 1, False),
+                                       ('restored.json', 2, False), ('restored.json', 1, True)):
+            left = [writes]
+            (self.remote / scene).write_bytes(newer)
+            record.write_text(json.dumps(others | {scene: module.digests(self.remote / scene)[0]}))
+            restored.write_text(kept)
+            (self.book / scene).write_text(f'revision until {stop}')
+
+            def cut(path, data):
+                real(path, data)
+                left[0] -= path.name == stop
+                if not left[0]:
+                    raise KeyboardInterrupt
+
+            with mock.patch.object(module, 'write_private', cut), self.assertRaises(KeyboardInterrupt):
+                self.sync()
+            if repaired:
+                self.sync()
+            (self.remote / scene).write_bytes(newer)
+            self.assertEqual(self.sync()['downloaded'], 1)
+            self.assertEqual((self.remote / scene).read_bytes(), newer)
+        # A version saved to History but never recorded isn't saved there twice.
+        kept_files = list((self.book / '.grimoire/history').rglob('*from-drive*.md'))
+        self.assertEqual(len({f.read_bytes() for f in kept_files}), len(kept_files))
+        (self.remote / scene).write_text('intentional new revision')
+        self.assertEqual((self.remote / scene).read_text(), 'intentional new revision')
+
+    def test_an_edit_after_an_interrupted_reconnect_still_reaches_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        newer = (self.remote / scene).read_bytes()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / scene).write_text('older copy')
+        self.service.enable(str(self.book))
+        real = self.service.save_drive_history
+
+        def cut(*args):
+            real(*args)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(self.service, 'save_drive_history', cut), self.assertRaises(KeyboardInterrupt):
+            self.sync()
+        (self.book / scene).write_text('edited after the power cut')
+        synced = []
+        with mock.patch.object(module, 'sync_directory', synced.append):
+            result = self.sync()
+        folder = next((self.book / '.grimoire/history').rglob('*-from-drive-*.md')).parent
+        self.assertIn(folder, synced)  # the copy is reused, once it is sure to stay
+        self.assertEqual((result['uploaded'], result['skipped']), (0, [scene]))
+        self.assertEqual((self.remote / scene).read_bytes(), newer)
+        self.assertEqual(self.sync()['uploaded'], 1)
+        self.assertEqual((self.remote / scene).read_text(), 'edited after the power cut')
+        self.assertEqual([f.read_bytes() for f in folder.glob('*from-drive*')], [newer])
+
+    def test_the_conflict_list_allows_for_the_longest_name_a_copy_can_get(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.book / 'notes/ideas.md').write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real, exists, tries, sizes = module.state_bytes, module.Path.exists, [0], []
+
+        def taken(path, **kwargs):
+            if 'from Drive' not in path.name:
+                return exists(path, **kwargs)
+            tries[0] += 1
+            return tries[0] <= 1000
+
+        def measured(name, value, held=0):
+            data = real(name, value, held)
+            if name == 'pending.json' and value:
+                sizes.append(len(data))
+            return data
+
+        with mock.patch.object(module.Path, 'exists', taken), mock.patch.object(module, 'state_bytes', measured):
+            parked = self.sync()['parked']
+        self.assertTrue(parked[0].endswith(' 1001.md'), parked)
+        self.assertGreaterEqual(sizes[0], max(sizes[1:]))
+
+    def test_what_is_settled_is_noted_before_anything_can_fail(self):
+        self.service.enable(str(self.book))
+        gone, other = self.book / 'notes/a-gone.md', self.book / 'notes/other.md'
+        gone.write_text('Both sides delete this.')
+        other.write_text('One.')
+        self.sync()
+        gone.unlink()
+        (self.remote / 'notes/a-gone.md').unlink()
+        other.write_text('Two.')
+        with mock.patch.object(self.service, 'remote_unchanged', side_effect=module.Offline('Offline.')):
+            self.assertEqual(self.sync()['status'], 'offline')
+        gone.write_text('Both sides delete this.')
+        self.assertEqual(self.sync()['deleted'], 0)
+        self.assertEqual((self.remote / 'notes/a-gone.md').read_text(), 'Both sides delete this.')
+        self.assertTrue(gone.exists())
+
+        # The same when settling the next file is what fails.
+        gone.unlink()
+        (self.remote / 'notes/a-gone.md').unlink()
+        for name in ('b-same.md', 'c-same.md'):
+            for side in (self.book, self.remote):
+                (side / 'notes' / name).write_text('Added to both.')
+        real = module.write_private
+
+        def full(path, data):
+            if path.name == 'c-same.md':
+                raise OSError(28, 'No space left')
+            real(path, data)
+
+        with mock.patch.object(module, 'write_private', full), self.assertRaises(OSError):
+            self.sync()
+        noted = json.loads(next(self.service.state.glob('*/base.json')).read_text())
+        self.assertNotIn('notes/a-gone.md', noted)
+        self.assertIn('notes/b-same.md', noted)
+        gone.write_text('Both sides delete this.')
+        self.assertEqual((self.sync()['deleted'], gone.exists()), (0, True))
+
+    def test_a_conflict_listed_just_before_a_power_cut_is_settled_once(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        note.write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real = module.write_private
+
+        def cut(path, data):
+            real(path, data)
+            if path.name == 'pending.json':
+                raise KeyboardInterrupt
+
+        with mock.patch.object(module, 'write_private', cut), self.assertRaises(KeyboardInterrupt):
+            self.sync()
+        result = self.sync()
+        self.assertEqual(len(result['pending']), 1)
+        (self.book / result['pending'][0]['parked']).unlink()  # the writer keeps the scene
+        result = self.sync()
+        self.assertEqual((result['uploaded'], result['parked']), (1, []))
+        self.assertEqual((self.remote / 'notes/ideas.md').read_text(), 'Mine.\n')
+
+    def test_a_restored_scenes_conflict_is_settled_once_after_two_power_cuts(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        name = 'manuscript/01-Part/01-Scene.md'
+        scene, phone = self.book / name, self.remote / name
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        scene.write_text('older copy')
+        self.service.enable(str(self.book))
+        self.sync()  # the draft is held back, and Drive's version is in History
+        real = module.write_private
+
+        def cut_at(name):
+            def cut(path, data):
+                real(path, data)
+                if path.name == name:
+                    raise KeyboardInterrupt
+            return mock.patch.object(module, 'write_private', cut)
+
+        # Both sides change it. The power goes once it is listed, and again during the repair.
+        for stop in ('restored.json', 'base.json'):
+            with self.subTest(stop=stop):
+                scene.write_text(f'mine until {stop}')
+                phone.write_text(f'phone until {stop}')
+                with cut_at('pending.json'), self.assertRaises(KeyboardInterrupt):
+                    self.sync()
+                with cut_at(stop), self.assertRaises(KeyboardInterrupt):
+                    self.sync()
+                state = next(self.service.state.glob('*/restored.json'))
+                pending = json.loads(state.with_name('pending.json').read_text())
+                (self.book / pending[0]['parked']).unlink()  # the writer keeps the scene
+                result = self.sync()
+                self.assertEqual((result['uploaded'], result['parked']), (1, []))
+                self.assertEqual(phone.read_text(), f'mine until {stop}')
+                # Held back again for the next round.
+                digest = module.digests(scene)[0]
+                state.write_text(json.dumps({name: [digest, digest]}))
+
+    def test_a_record_an_older_wros_let_grow_can_shrink_but_not_grow(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        state = next(self.service.state.glob('*/base.json'))
+        size = state.stat().st_size
+        with mock.patch.object(module, 'MAX_JSON', size - 1):
+            (self.book / 'notes/ideas.md').write_text('Edited.\n')
+            self.assertEqual(self.sync()['uploaded'], 1)
+            (self.book / 'notes/new.md').write_text('One more.')
+            with self.assertRaisesRegex(ValueError, 'would exceed'):
+                self.sync()
+            # There is room again once a file is gone from both sides.
+            (self.book / 'notes/new.md').rename(self.book / 'notes/a.md')
+            for side in (self.book, self.remote):
+                (side / 'notes/ideas.md').unlink()
+            self.assertEqual(self.sync()['uploaded'], 1)
+        self.assertLess(state.stat().st_size, size)
+
+    def test_a_full_conflict_list_stops_before_parking_anything(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.book / 'notes/ideas.md').write_text('Mine.\n')
+        (self.remote / 'notes/ideas.md').write_text('Theirs.\n')
+        real = module.state_bytes
+
+        def full(name, value, held=0):
+            module.require(name != 'pending.json' or not value, 'Sync stopped: pending.json is full.')
+            return real(name, value, held)
+
+        with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'pending.json'):
+            self.sync()
+        self.assertEqual([p.name for p in (self.book / 'notes').glob('*from Drive*')], [])
+
+    def test_a_full_restore_record_stops_before_copying_anything(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        link = self.book / '.grimoire/sync.json'
+        link.rename(link.with_name('restore-sync.json'))
+        (self.book / 'manuscript/01-Part/01-Scene.md').write_text('older copy')
+        self.service.enable(str(self.book))
+        real = module.state_bytes
+
+        def full(name, value, held=0):
+            module.require(name != 'restored.json' or not value, 'Sync stopped: restored.json is full.')
+            return real(name, value, held)
+
+        with mock.patch.object(module, 'state_bytes', full), self.assertRaisesRegex(ValueError, 'restored.json'):
+            self.sync()
+        self.assertFalse((self.book / '.grimoire/history').exists())
+
     def test_edits_on_both_sides_park_drives_version_and_pause_that_file(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -603,6 +873,189 @@ class Sync(unittest.TestCase):
                 path.unlink()
         self.assertEqual(self.sync()['status'], 'confirm')
         self.assertTrue((self.book / 'notes/ideas.md').exists())
+
+    def test_rc36_maj_d_003_nested_scan_failure_preserves_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        original = module.os.scandir
+
+        def scan(path):
+            if path == str(self.book / 'manuscript/01-Part'):
+                raise PermissionError('unreadable folder')
+            return original(path)
+
+        with mock.patch.object(module.os, 'scandir', side_effect=scan), \
+                mock.patch.object(module, 'write_private') as write, self.assertRaises(PermissionError):
+            self.sync()
+        write.assert_not_called()
+        self.assertTrue((self.remote / 'manuscript/01-Part/01-Scene.md').is_file())
+        self.assertEqual(self.sync()['deleted'], 0)
+
+    def test_rc36_maj_d_004_interrupt_between_pending_and_base(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        original = module.write_private
+        for name, path in [('pending.json', 'notes/ideas.md'), ('base.json', 'manuscript/01-Part/01-Scene.md')]:
+            (self.book / path).write_text('mine')
+            (self.remote / path).write_text('theirs')
+
+            def fail(destination, data):
+                if destination.name == name:
+                    raise OSError('interrupted')
+                original(destination, data)
+
+            with mock.patch.object(module, 'write_private', side_effect=fail):
+                stopped = self.sync()
+            self.assertEqual((stopped['status'], len(stopped['parked'])), ('refused', 1))
+            # Not ready to be merged: the base doesn't know Drive's version yet.
+            self.assertNotIn(path, [p['path'] for p in stopped['pending']])
+            # Nor while Drive can't be reached to put that right.
+            with mock.patch.object(self.service, 'marker', side_effect=module.Offline('Offline.')):
+                waiting = self.sync()
+            self.assertEqual(waiting['status'], 'offline')
+            self.assertNotIn(path, [p['path'] for p in waiting['pending']])
+            retry = self.sync()
+            self.assertEqual(retry['uploaded'], 0)
+            self.assertEqual((self.remote / path).read_text(), 'theirs')
+            self.assertEqual((self.book / path).read_text(), 'mine')
+            parked = next(p for p in retry['pending'] if p['path'] == path)
+            self.assertEqual((self.book / parked['parked']).read_text(), 'theirs')
+            with mock.patch.object(self.service, 'marker', side_effect=module.Offline('Offline.')):
+                self.assertIn(path, [p['path'] for p in self.sync()['pending']])
+
+    def test_rc36_risk_d_002_large_adoption_respects_previous_reader(self):
+        self.service.enable(str(self.book))
+        home = self.service.state / self.service.identity(self.book)['project_id']
+        rows = {f'files/{i:014d}.bin': 'a' * 32 for i in range(35000)}
+        home.mkdir(exist_ok=True)
+        path = home / 'base.json'
+        path.write_text(json.dumps(rows))
+        with self.assertRaisesRegex(ValueError, 'base.json'):
+            module.read_json(path, {})
+        path.unlink()
+        with mock.patch.object(module, 'scan_local', return_value=rows), \
+                mock.patch.object(self.service, 'scan_remote', return_value=rows), \
+                mock.patch.object(self.service, 'remember', side_effect=lambda _, b, p, h, s: b.update({p: h})), \
+                mock.patch.object(module, 'progress'), \
+                mock.patch.object(module, 'write_private', wraps=module.write_private) as write:
+            with self.assertRaisesRegex(ValueError, 'base.json'):
+                self.sync()
+            self.assertFalse(path.exists())
+            for _ in range(15000):
+                rows.popitem()
+            self.sync()
+            self.assertLess(sum(len(c.args[1]) for c in write.call_args_list), 8 * 1024**2)
+        self.assertLessEqual(path.stat().st_size, 2 * 1024**2)
+        reloaded = json.loads(path.read_text())
+        local = dict(rows)
+        deleted, _ = local.popitem()
+        self.assertEqual(dict(module.plan(reloaded, local, rows, first=False))[deleted], 'delete_remote')
+
+    def test_marker_read_error_never_claims_drive_folder(self):
+        self.service.enable(str(self.book))
+        identity = self.book / '.grimoire/sync.json'
+        before = identity.read_bytes()
+        for reply in [mock.Mock(returncode=1, stderr=b'busy'), mock.Mock(returncode=0, stdout=b'{}'),
+                      mock.Mock(returncode=0, stdout=b'{"project_id":"other"}')]:
+            for operation in (self.service.enable, self.service.sync, self.service.timeline_remote):
+                with mock.patch.object(self.service, 'rclone', return_value=reply) as run:
+                    try:
+                        result = operation(str(self.book))
+                    except (ValueError, module.Offline):
+                        pass
+                    else:
+                        self.assertIn(result['status'], ('offline', 'refused'))
+                    self.assertEqual([c.args[0] for c in run.call_args_list], ['cat'])
+                self.assertEqual(identity.read_bytes(), before)
+
+    def test_remote_edit_during_earlier_transfer_survives(self):
+        for mode in ('upload', 'new', 'trash', 'move'):
+            with self.subTest(mode=mode):
+                first = self.book / f'a-{mode}.md'
+                last = self.book / f'z-{mode}.md'
+                first.write_text('initial')
+                if mode != 'new':
+                    last.write_text('initial')
+                self.service.enable(str(self.book))
+                self.sync()
+                first.write_text('first changed')
+                if mode in ('trash', 'move'):
+                    last.unlink()
+                else:
+                    last.write_text('local')
+                remote = self.remote / last.name
+                original = self.service.rclone
+
+                def race(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if args[0] == 'copyto' and args[2].endswith('/' + first.name):
+                        remote.write_text('phone')
+                    return result
+
+                with mock.patch.object(self.service, 'rclone', side_effect=race):
+                    result = self.sync(timeline=mode == 'trash')
+                self.assertEqual(remote.read_text(), 'phone')
+                self.assertIn(last.name, result['skipped'])
+                retry = self.sync()
+                if mode in ('trash', 'move'):
+                    self.assertEqual(last.read_text(), 'phone')
+                else:
+                    self.assertIn(last.name, [p['path'] for p in retry['pending']])
+
+    def test_many_changed_files_do_not_list_their_folder_each_time(self):
+        self.service.enable(str(self.book))
+        files = [self.book / f'notes/note-{n}.md' for n in range(8)]
+        for file in files:
+            file.write_text('one')
+        self.sync()
+        for file in files:
+            file.write_text('two')
+        with mock.patch.object(self.service, 'rclone', side_effect=self.service.rclone) as run:
+            self.service.listings.clear()
+            self.assertEqual(self.sync()['uploaded'], len(files))
+        lists = [c.args for c in run.call_args_list if c.args[0] == 'lsjson' and '--stat' not in c.args]
+        self.assertEqual(len(lists), 2)  # the whole project once, then this folder once
+
+    def test_two_drive_files_with_one_name_are_never_replaced(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        digest = module.digests(self.remote / 'notes/ideas.md')[0]
+        self.service.listings.clear()
+        with mock.patch.object(self.service, 'scan_remote', return_value={'ideas.md': None}):
+            self.assertFalse(self.service.remote_unchanged('My Book', 'notes/ideas.md', digest))
+        self.service.listings.clear()
+        self.assertTrue(self.service.remote_unchanged('My Book', 'notes/ideas.md', digest))
+        self.assertTrue(self.service.remote_unchanged('My Book', 'notes/none.md', None))
+        # Expired in the middle of a run: it says what to do, not that Drive is offline.
+        for stderr, kind, words in ((b'oauth2: "invalid_grant"', ValueError, 'Reauthorize'),
+                                    (b'no route to host', module.Offline, 'could not be checked')):
+            failed = mock.Mock(returncode=1, stdout=b'', stderr=stderr)
+            with mock.patch.object(self.service, 'rclone', return_value=failed), \
+                    self.assertRaisesRegex(kind, words):
+                self.service.remote_digest('My Book/notes/ideas.md')
+
+    def test_a_run_that_stops_halfway_names_what_it_changed(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        for name in ('a-new.md', 'b-new.md'):
+            (self.remote / 'notes' / name).write_text('New on the phone.')
+        real = self.service.download_to
+        for error, words in ((ValueError('Reauthorize.'), 'Reauthorize.'), (OSError(28, 'full'), 'free space')):
+            with self.subTest(error=error):
+                def second_fails(folder, relative, directory):
+                    if relative.endswith('b-new.md'):
+                        raise error
+                    return real(folder, relative, directory)
+
+                with mock.patch.object(self.service, 'download_to', second_fails):
+                    result = self.sync()
+                self.assertEqual((result['status'], result['changed']), ('refused', ['notes/a-new.md']))
+                self.assertIn(words, result['message'])
+                # With nothing changed, it is an error like any other.
+                with mock.patch.object(self.service, 'download_to', second_fails), \
+                        self.assertRaises(type(error)):
+                    self.sync()
+                (self.remote / 'notes/a-new.md').write_text(f'Again, before {words}')
 
     def test_a_drive_folder_owned_by_another_book_is_refused(self):
         (self.remote).mkdir(parents=True)

@@ -2,17 +2,45 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
+
+- Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. If the backup was made before Drive sync was on, WrOS takes the project's name on Drive, or that name with a number, like Project (2): the first that no WrOS project has used. If there's already an ordinary folder there, WrOS uses it, compares what's in it and keeps scenes that differ side by side. The copy isn't compared with the project's old folder. If you go back to rc35, it leaves a reconnected copy alone and says its sync link isn't valid. Drive sync for that copy works again on rc36. Don't switch sync off and on again for that copy in rc35. That makes a new link rc35 accepts, without the protection for newer Drive scenes.
+
+- WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
+
+- Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.
+
+- Commonplace checks that a bundle's Outline can be read before restoring it. If the restored copy is already in place when a final check fails, WrOS tells you which folder to inspect.
+
 - Sticky-note pins (`pins.json`) now allow up to 64 MiB and drop the 256 card count cap. WrOS rc35 cannot open `pins.json` once it grows past rc35's 1 MiB or 256-card limits.
+
+- WrOS warns you when it saves a keyboard layout for sign-in but cannot verify that disk unlock will use it.
+
+- Backup retries protect the last verified copy, and large verified Commonplace backups restore at the record limit. Library Drop checks Drive copies before filing them, restarts changed listings and reports when to reconnect.
 
 - Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.
 
+- Captured quotes stay out of Study after Outline edits. Saving an EPUB capture again restores a missing Library link. WrOS asks you to choose again if a card's position or saved version has changed.
+
 - Story Spark (`spark/state.json`) now allows up to 64 MiB, drops the 256 export receipt count cap, and checks both the Save and Scene targets before starting a scene export. WrOS rc35 cannot open `spark/state.json` once it grows past rc35's 1 MiB or 256-receipt limits.
+
+- USB rescue refuses ambiguous disks, checks the boot partition before going back, and warns if it cannot lock the disk again.
 
 - Productivity settings (`productivity.json`) now allow up to 64 MiB and no longer cap sprint history at 128 or prior calendars at 120. WrOS rc35 cannot open `productivity.json` once it grows past rc35's 1 MiB, 128-sprint, or 120-calendar limits.
 
+- WrOS stops opening or exporting Commonplace when it cannot verify the saves needed to recover a checkpoint. This keeps missing notes from passing unnoticed into a new backup.
+
+- Commonplace Markdown exports show the source of PDF and EPUB quotes without repeating the quote or printing the internal record. WrOS checks the destination again before writing.
+
 - Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
 
+- Installation uses the selected keyboard layout for password entry and asks again if you choose the reserved login name `wros-keys`.
+
+- Commonplace bundle exports leave a newly occupied destination alone and say when a published copy still needs checking.
+
 - Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold). Only one copy of WrOS folds at a time, a fold that can't finish keeps every file and says the ledger is incomplete, and `grimoire wros check-config PROJECT` only reads the ledger. Close rc35 before you open the same project in rc36: running both at once isn't supported, because an rc35 save that lands during a fold can be counted twice or left out of the totals.
+
+- After sign-in, WrOS retries a busy startup check so a working update can be confirmed offline.
 
 - A word sprint keeps the words you wrote while history was catching up, even if WrOS closes before it can count them. It counts the edits saved by the sprint window the next time history is complete. Edits saved by another window do not add to that recovered count. If settings cannot be saved, rc36 can leave an empty marker in `.grimoire/writingdeck/` named `interrupted-sprint-v1-…` to flag the affected interval. If only part of the edit ledger saves, retry in the same window. Closing before the retry succeeds can leave the sprint incomplete even if the saved words reached the target. Before going back to rc35, close other windows and reopen the project in rc36 with complete history. In Sprints, pause a running timer with `p` or stop it with `x`. If the save fails, stay on rc36. Restore write access if needed and press `r` to reload. Reloading does not repeat a refused command. Check the current timer. If it is still running, press `p` to pause or `x` to stop again. Pressing `p` on a paused timer resumes it. Confirm the timer is paused or finished and the save succeeded before closing rc36 normally. Just before going back to rc35, check the project's saved `.grimoire/writingdeck/productivity.json`. Stay on rc36 if you can't check it or if it still contains `held_unsettled` or `held_gain`. rc35 can't open `productivity.json` while a sprint checkpoint is pending.
 

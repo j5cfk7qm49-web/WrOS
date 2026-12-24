@@ -68,6 +68,25 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
         Ok(self.doc.export_pending_updates()?.is_some())
     }
 
+    fn known_edits(&self) -> Vec<u8> {
+        // The encoded vector has no fixed order, so sort the device counters.
+        let mut counters: Vec<(u64, i32)> = self
+            .doc
+            .oplog_vv()
+            .iter()
+            .map(|(&peer, &counter)| (peer, counter))
+            .collect();
+        counters.sort_unstable();
+        counters
+            .into_iter()
+            .flat_map(|(peer, counter)| {
+                let mut entry = peer.to_le_bytes().to_vec();
+                entry.extend(counter.to_le_bytes());
+                entry
+            })
+            .collect()
+    }
+
     /// Append one causal action and return only its binary update. Repeating
     /// the exact same local action returns an empty update.
     fn append(&mut self, edit: Edit) -> Result<Vec<u8>, StoreError> {

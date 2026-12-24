@@ -103,6 +103,16 @@ fn export_pinned(
     destination: &Path,
     options: &ExportOptions,
 ) -> Result<ExportReport, BundleError> {
+    export_with_sync(pinned, history, destination, options, sync_directory)
+}
+
+fn export_with_sync(
+    pinned: &PinnedGeneration,
+    history: &History,
+    destination: &Path,
+    options: &ExportOptions,
+    sync: impl Fn(&Path) -> io::Result<()>,
+) -> Result<ExportReport, BundleError> {
     if destination.exists() {
         return Err(BundleError::DestinationExists(destination.to_owned()));
     }
@@ -141,39 +151,100 @@ fn export_pinned(
     };
 
     let staging = staging_dir_for(destination, "export-staging")?;
-    fs::create_dir_all(&staging)?;
-
-    let outcome = write_staged_bundle(
-        &staging,
+    fs::create_dir(&staging)?;
+    let guard = Staging(staging);
+    let (manifest, included_blobs, missing_blobs) = write_staged_bundle(
+        &guard.0,
         pinned,
         history,
         library_id,
         options.source_device,
         options.media_root.as_deref(),
-    );
-
-    match outcome {
-        Ok((manifest, included_blobs, missing_blobs)) => {
-            sync_directory(&staging)?;
-            if let Err(error) = fs::rename(&staging, destination) {
-                let _ = fs::remove_dir_all(&staging);
-                return Err(BundleError::Io(error));
-            }
-            if !parent.as_os_str().is_empty() {
-                sync_directory(parent)?;
-            }
-            Ok(ExportReport {
-                bundle_dir: destination.to_owned(),
-                manifest,
-                included_blobs,
-                missing_blobs,
-            })
+    )?;
+    sync(&guard.0)?;
+    publish_new(&guard.0, destination).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            BundleError::DestinationExists(destination.to_owned())
+        } else {
+            BundleError::Io(error)
         }
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(error)
+    })?;
+    guard.disarm();
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    sync(parent).map_err(|source| {
+        io::Error::other(PublishedBundle {
+            destination: destination.to_owned(),
+            source,
+        })
+    })?;
+    Ok(ExportReport {
+        bundle_dir: destination.to_owned(),
+        manifest,
+        included_blobs,
+        missing_blobs,
+    })
+}
+
+/// The bundle is visible. The parent directory sync failed after publication.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Bundle published at {destination}, but its folder could not be synced. Inspect the bundle before trying again. {source}"
+)]
+pub struct PublishedBundle {
+    pub destination: PathBuf,
+    #[source]
+    pub source: io::Error,
+}
+
+struct Staging(PathBuf);
+
+impl Staging {
+    fn disarm(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn publish_new(staged: &Path, destination: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let old = CString::new(staged.as_os_str().as_bytes())?;
+    let new = CString::new(destination.as_os_str().as_bytes())?;
+    // Both paths are live NUL-terminated strings. No overwrite fallback.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            old.as_ptr(),
+            libc::AT_FDCWD,
+            new.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publish_new(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Cannot publish a bundle without atomic no-replace support",
+    ))
 }
 
 fn write_staged_bundle(
@@ -270,6 +341,15 @@ fn write_staged_bundle(
                 expected_sha256,
                 actual_sha256,
             } => {
+                if expected_sha256 == actual_sha256
+                    && let Some(expected) = req.expected_size
+                {
+                    let actual = path.symlink_metadata()?.len();
+                    return Err(BundleError::BadInventory(format!(
+                        "Blob {} size mismatch: expected {expected}, actual {actual}",
+                        path.display()
+                    )));
+                }
                 return Err(BundleError::ChecksumMismatch {
                     path: path.display().to_string(),
                     expected: expected_sha256,
@@ -406,4 +486,121 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod tests {
+    use super::*;
+    use crate::replica::Replica;
+    use std::os::unix::fs::MetadataExt;
+
+    fn publish(
+        dest: &Path,
+        sync: impl Fn(&Path) -> io::Result<()>,
+    ) -> Result<ExportReport, BundleError> {
+        let store = PagedLoroStore::new(11).unwrap();
+        export_with_sync(
+            &pin_replica(&store).unwrap(),
+            &store.graph_history().unwrap(),
+            dest,
+            &ExportOptions::default(),
+            sync,
+        )
+    }
+
+    #[test]
+    fn rc36_cr250_087_failed_final_sync_removes_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = publish(&dir.path().join("bundle"), |path| {
+            assert!(path.join(COMPLETE_MARKER).is_file());
+            Err(io::Error::other("sync failed"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rc36_cr250_088_cr254_a02_new_empty_directory_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bundle");
+        let inode = std::cell::Cell::new(0);
+        let result = publish(&dest, |path| {
+            if path != dir.path() {
+                fs::create_dir(&dest)?;
+                inode.set(dest.metadata()?.ino());
+            }
+            Ok(())
+        });
+        assert_eq!(dest.metadata().unwrap().ino(), inode.get());
+        assert!(matches!(result, Err(BundleError::DestinationExists(_))));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rc36_cr250_089_published_bundle_survives_parent_sync_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bundle");
+        let error = publish(&dest, |path| {
+            if path == dir.path() {
+                Err(io::Error::other("sync failed"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(dest.join(COMPLETE_MARKER).is_file());
+        assert!(
+            error.contains("published") && error.contains(&dest.display().to_string()),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_090_wrong_media_size_names_both_lengths() {
+        use crate::library::{Edition, Media, MediaKind, bibliography_for_work};
+        use crate::model::{Builtin, Change, Edit, OpId, Place};
+        let dir = tempfile::tempdir().unwrap();
+        let hash = sha256_hex(b"test");
+        fs::write(dir.path().join(&hash), b"test").unwrap();
+        let mut store = PagedLoroStore::new(11).unwrap();
+        let mut edition = Edition::new(
+            bibliography_for_work(Builtin::Book, "Water", &[]),
+            1700000000,
+        );
+        edition.files.push(Media {
+            sha256: hash,
+            size: 999,
+            name: "water.pdf".into(),
+            kind: MediaKind::Pdf,
+        });
+        store
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 11,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWork {
+                    place: Place::default(),
+                    edition,
+                },
+            })
+            .unwrap();
+        let error = export_replica(
+            &store,
+            &dir.path().join("bundle"),
+            &ExportOptions {
+                media_root: Some(dir.path().to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("size") && error.contains("expected 999") && error.contains("actual 4"),
+            "{error}"
+        );
+    }
 }

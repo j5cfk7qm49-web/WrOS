@@ -336,7 +336,9 @@ fn main() -> Result<()> {
         // No folder named: in the books folder, never over a book there.
         let dir =
             dir.unwrap_or_else(|| grimoire_core::shelf::unique(&books::documents(), "New Project"));
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        grimoire_core::projects_shelf::check_project_destination(&dir)?;
+        // The scaffold makes the folder itself, after its own check. An empty folder made here
+        // first can look like another project's manuscript.
         shape.scaffold(&dir, None)?;
         println!("Started a manuscript in {}", pretty(&dir));
         println!("Open it with:  grimoire {}", pretty(&dir));

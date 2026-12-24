@@ -13,6 +13,8 @@ Protocol:
     when one or more requested packages are not present in nix-store.squashfs.
 """
 import argparse
+from contextlib import contextmanager
+import fcntl
 import os
 import posixpath
 import re
@@ -33,6 +35,7 @@ UNSQUASHFS = '/usr/bin/unsquashfs'
 SUPPORTED_FILESYSTEMS = ('vfat', 'iso9660', 'ext4')
 ARCHIVE_LIMIT = 1536 * 1024 * 1024
 COPY_CHUNK = 64 * 1024
+MIN_FREE_BYTES = 512 * 1024 * 1024
 EXIT_MISSING = 3
 
 NAME_RE = re.compile(r'^[A-Za-z0-9._-]+$')
@@ -250,6 +253,7 @@ def inspect_squashfs_entries(sqfs_path, specs):
 
     spec_by_base = {basename: (name, size) for name, basename, size in specs}
     seen_roots = {}
+    allocation = 0
     reg_bytes = {basename: 0 for basename in spec_by_base}
 
     for line in proc.stdout.splitlines():
@@ -289,6 +293,8 @@ def inspect_squashfs_entries(sqfs_path, specs):
         pkg_base = parts[0]
         if pkg_base not in spec_by_base:
             continue
+        # Include block rounding and a directory entry even for tiny files.
+        allocation += 4096 + ((size + 4095) // 4096 * 4096 if kind == '-' else 0)
         if len(parts) == 1:
             if kind != 'd':
                 raise ReaderError(f'wrong type: {pkg_base}')
@@ -306,6 +312,13 @@ def inspect_squashfs_entries(sqfs_path, specs):
                 )
 
     missing = sorted(name for name, basename, _ in specs if basename not in seen_roots)
+    if not missing:
+        volume = sqfs_path.parent
+        output = os.fstat(1)
+        if not stat.S_ISREG(output.st_mode) or output.st_dev == volume.stat().st_dev:
+            allocation += sum(size + 8 for _, _, size in specs)
+        if scratch_available(volume) < allocation:
+            raise ReaderError('not enough free space to extract firmware')
     return missing
 
 
@@ -418,6 +431,34 @@ def serialize_validated_nar(pkg_dir, pkg_base, expected_size):
     return buf.getvalue()
 
 
+def scratch_available(directory):
+    space = os.statvfs(directory)
+    return space.f_bavail * space.f_frsize - MIN_FREE_BYTES
+
+
+@contextmanager
+def reader_scratch():
+    cache = os.environ.get('CACHE_DIRECTORY')
+    base = Path(cache or tempfile.gettempdir()).resolve(strict=True)
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ReaderError('another firmware reader is busy') from exc
+        # Only the dedicated systemd cache is ours. Never sweep the shared temp directory.
+        if cache:
+            for stale in base.iterdir():
+                if re.fullmatch(r'wros-stick-[a-z0-9_]{8}', stale.name):
+                    info = stale.lstat()
+                    if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                        shutil.rmtree(stale)
+        with tempfile.TemporaryDirectory(prefix='wros-stick-', dir=base) as tmp:
+            yield Path(tmp)
+    finally:
+        os.close(fd)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Read verified WrOS firmware packages from USB stick fd 0')
     parser.add_argument('--fstype', required=True)
@@ -444,11 +485,18 @@ def main(argv=None):
             resource.setrlimit(resource.RLIMIT_FSIZE, (target, target))
     except (OSError, ValueError):
         pass
-    base_dir = os.environ.get('CACHE_DIRECTORY') or tempfile.gettempdir()
-    with tempfile.TemporaryDirectory(prefix='wros-stick-', dir=base_dir) as tmp:
-        work = Path(tmp)
+    with reader_scratch() as work:
+        total = sum(size for _, _, size in specs)
+        # Root budgets its temporary NAR on the output filesystem. While
+        # streaming, the extracted files and image are still present here.
+        output = os.fstat(1)
+        same_volume = not stat.S_ISREG(output.st_mode) or output.st_dev == work.stat().st_dev
+        nar = total + 8 * len(specs) if same_volume else 0
+        limit = min(args.max_squashfs_bytes, scratch_available(work) - total - nar)
+        if limit <= 0:
+            raise ReaderError('not enough free space to read firmware')
         sqfs_path = work / 'nix-store.squashfs'
-        extract_squashfs_from_fd0(args.fstype, sqfs_path, args.max_squashfs_bytes)
+        extract_squashfs_from_fd0(args.fstype, sqfs_path, limit)
 
         missing = inspect_squashfs_entries(sqfs_path, specs)
         if missing:
@@ -481,6 +529,8 @@ def main(argv=None):
         out = sys.stdout.buffer
         for _, basename, expected_size in specs:
             nar = serialize_validated_nar(store_dir / basename, basename, expected_size)
+            if same_volume and scratch_available(work) < len(nar) + 8:
+                raise ReaderError('not enough free space to write firmware')
             out.write(struct.pack('<Q', len(nar)))
             out.write(nar)
         out.flush()

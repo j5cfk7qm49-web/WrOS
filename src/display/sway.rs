@@ -286,6 +286,31 @@ fn leaf_minimum(orientation: Orientation) -> u32 {
     }
 }
 
+/// A divider left where it is can squeeze the tile beside one that moves. Every wanted edge on its
+/// own leaves enough room, so let the ones around a squeezed tile move after all.
+fn give_way(edges: &mut [(i64, i64, bool)], minimums: &[i64], start: i64, end: i64) {
+    loop {
+        let at = |i: usize| {
+            let (expected, actual, stays) = edges[i];
+            if stays { actual } else { expected }
+        };
+        let squeezed = (0..minimums.len()).find(|&tile| {
+            let from = if tile == 0 { start } else { at(tile - 1) };
+            let to = if tile == edges.len() { end } else { at(tile) };
+            let beside = tile.checked_sub(1).is_some_and(|i| edges[i].2)
+                || edges.get(tile).is_some_and(|edge| edge.2);
+            beside && to - from < minimums[tile]
+        });
+        let Some(tile) = squeezed else { return };
+        if let Some(edge) = tile.checked_sub(1).and_then(|i| edges.get_mut(i)) {
+            edge.2 = false;
+        }
+        if let Some(edge) = edges.get_mut(tile) {
+            edge.2 = false;
+        }
+    }
+}
+
 fn minimum_span(layout: &LayoutNode, axis: Orientation) -> u32 {
     match layout {
         LayoutNode::Leaf { .. } => leaf_minimum(axis),
@@ -335,6 +360,14 @@ fn effective_spans(
         edge = next;
     }
     Some(spans)
+}
+
+/// A clamped edge can fall between adjacent permille positions. When an
+/// actual edge already rounds to the requested share, retain its pixel
+/// coordinate instead of forcing it onto the coarser grid.
+fn same_edge_share(edge: u32, total: u32, prefix: u16) -> bool {
+    total != 0
+        && (u64::from(edge) * 1000 + u64::from(total) / 2) / u64::from(total) == u64::from(prefix)
 }
 
 /// Resize one boundary using the room in the children on either side of it.
@@ -449,6 +482,8 @@ pub(crate) fn move_divider_shares(
             return false;
         };
         let mut offset = 0i64;
+        let mut intended_edge = 0;
+        let mut target = 0;
         if requested.contains(&0)
             || projected
                 .into_iter()
@@ -456,10 +491,12 @@ pub(crate) fn move_divider_shares(
                 .enumerate()
                 .any(|(i, (actual, intended))| {
                     offset += i64::from(actual) - i64::from(intended);
+                    intended_edge += intended;
+                    target += requested[i];
                     if i == left {
                         (delta + offset).signum() != delta.signum()
                     } else {
-                        offset != 0
+                        offset != 0 && !(applied && same_edge_share(intended_edge, total, target))
                     }
                 })
         {
@@ -529,15 +566,32 @@ fn resize_dividers(conn: &mut Connection, sway: &Node, layout: &LayoutNode) -> i
         "down"
     };
     let mut expected = i64::from(axis_start(sway.rect, *orientation));
-    let mut moves = Vec::new();
-    for (pair, span) in sway.nodes.windows(2).zip(spans) {
+    let start = expected;
+    let mut prefix = 0;
+    // Each divider's wanted and present edge, and whether it can stay where it is.
+    let mut edges = Vec::new();
+    for ((pair, span), share) in sway.nodes.windows(2).zip(spans).zip(shares) {
+        prefix += share;
         expected += i64::from(span);
         let actual = i64::from(axis_start(pair[1].rect, *orientation));
-        let delta = expected - actual;
-        if delta != 0 {
-            moves.push((pair[0].id, delta));
-        }
+        let stays = children.len() > 2
+            && u32::try_from(actual - start)
+                .is_ok_and(|edge| same_edge_share(edge, axis(sway.rect, *orientation), prefix));
+        edges.push((expected, actual, stays));
     }
+    let minimums: Vec<i64> = children
+        .iter()
+        .map(|child| i64::from(minimum_span(child, *orientation)))
+        .collect();
+    let end = start + i64::from(axis(sway.rect, *orientation));
+    give_way(&mut edges, &minimums, start, end);
+    let moves: Vec<(u64, i64)> = sway
+        .nodes
+        .iter()
+        .zip(&edges)
+        .filter(|(_, (expected, actual, stays))| !stays && expected != actual)
+        .map(|(node, (expected, actual, _))| (node.id, expected - actual))
+        .collect();
     // Transfer space toward the growing side first, so an intermediate tile
     // gets its space before passing part of it on to the next tile.
     for &(id, delta) in moves.iter().filter(|(_, delta)| *delta < 0) {
@@ -2182,6 +2236,72 @@ pub(super) mod tests {
             if before == after {
                 assert!(!commands.iter().any(|cmd| cmd.contains("resize")));
             }
+        }
+    }
+
+    #[test]
+    fn a_kept_divider_gives_way_before_a_tile_is_squeezed() {
+        // Four tiles over 2544 px. The second divider moves left to 580 and the third could
+        // stay at 679, but that leaves 99 px for the tile between them.
+        let mut edges = vec![(380, 379, true), (580, 392, false), (780, 679, true)];
+        give_way(&mut edges, &[200; 4], 0, 2544);
+        assert_eq!(
+            edges,
+            [(380, 379, true), (580, 392, false), (780, 679, false)]
+        );
+        // With room to spare nothing else moves.
+        let mut edges = vec![(500, 501, true), (900, 700, false), (1500, 1501, true)];
+        let kept = edges.clone();
+        give_way(&mut edges, &[200; 4], 0, 2544);
+        assert_eq!(edges, kept);
+    }
+
+    #[test]
+    fn rc36_cr242_016_unrepresentable_neighbour_stays_put() {
+        let axis = Orientation::Horizontal;
+        let views = [
+            DeskView::Write,
+            DeskView::Read,
+            DeskView::Outline,
+            DeskView::Study,
+        ];
+        let children = [
+            LayoutNode::leaf(views[0]),
+            LayoutNode::container(
+                axis,
+                vec![LayoutNode::leaf(views[1]), LayoutNode::leaf(views[2])],
+            ),
+            LayoutNode::leaf(views[3]),
+        ];
+        for total in [1360, 1366, 1367] {
+            let mut shares = [500, 100, 400];
+            let before = effective_spans(total, axis, &shares, &children).unwrap();
+            let mut x = 0;
+            let rects = views
+                .into_iter()
+                .zip([before[0], 100, 100, before[2]])
+                .map(|(view, w)| {
+                    let width = i64::from(w);
+                    let rect = ViewRect {
+                        x,
+                        y: 0,
+                        width,
+                        height: 768,
+                    };
+                    x += width;
+                    (view, rect)
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                move_divider_shares(axis, &children, &mut shares, 0, 450, &rects, true),
+                "{total}"
+            );
+            assert!(same_edge_share(
+                before[0] + before[1],
+                total,
+                shares[0] + shares[1]
+            ));
+            assert!(!same_edge_share(before[0], total, shares[0]));
         }
     }
 

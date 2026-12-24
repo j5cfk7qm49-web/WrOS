@@ -631,6 +631,7 @@ impl PlacementReplay for ItemGraph {
                 let child = self
                     .placements
                     .get(id)
+                    .filter(|p| p.lifecycle == Lifecycle::Live && self.admitted.contains_key(id))
                     .map(|p| p.child)
                     .ok_or(ItemsError::PlacementUnavailable(*id))?;
                 if self.would_cycle(child, position.parent, Some(*id)) {
@@ -714,6 +715,32 @@ impl PlacementReplay for ItemGraph {
                         if let Some(item) = self.items.get_mut(id) {
                             item.lifecycle = Lifecycle::Live;
                         }
+                        let candidates: Vec<_> = self
+                            .placements
+                            .values()
+                            .filter(|p| p.child == *id || p.position.parent == Parent::Item(*id))
+                            .map(|p| p.id)
+                            .collect();
+                        for placement_id in candidates {
+                            let placement = &self.placements[&placement_id];
+                            if self.explicitly_removed.contains(&placement_id)
+                                || self.active_item_deletions.contains_key(&placement.child)
+                                || matches!(placement.position.parent, Parent::Item(parent)
+                                    if self.active_item_deletions.contains_key(&parent))
+                                || self.would_cycle(
+                                    placement.child,
+                                    placement.position.parent,
+                                    None,
+                                )
+                            {
+                                continue;
+                            }
+                            self.admitted
+                                .insert(placement_id, placement.position.clone());
+                            if let Some(p) = self.placements.get_mut(&placement_id) {
+                                p.lifecycle = Lifecycle::Live;
+                            }
+                        }
                     }
                 }
                 self.rebuild_indices();
@@ -749,6 +776,11 @@ impl ItemGraph {
         let Some(entry) = history.commands.get(&command) else {
             return Ok(false);
         };
+        // A second subchange can invalidate the first one's cycle check.
+        // Fall back before making any change to the current graph.
+        if entry.changes.len() != 1 {
+            return Ok(false);
+        }
         let mut changes = Vec::new();
         for subchange in &entry.changes {
             if subchange.domain != Domain::Items {
@@ -1763,11 +1795,44 @@ enum ItemReplayStage {
 }
 
 struct MaximalSearchState {
+    walk: Option<DependencyWalk>,
     placement_id: PlacementId,
     child: NodeId,
     i: usize,
     j: usize,
     survivors: Vec<(OperationId, Position)>,
+}
+
+#[derive(Default)]
+struct DependencyWalk {
+    visit: Vec<OperationId>,
+    seen: BTreeSet<OperationId>,
+}
+
+impl DependencyWalk {
+    fn resume(
+        &mut self,
+        causal: &CausalGraph<'_>,
+        dep: OperationId,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) -> Option<bool> {
+        while !self.visit.is_empty() {
+            if *units >= budget || cancel.is_cancelled() {
+                return None;
+            }
+            *units += 1;
+            let current = self.visit.pop()?;
+            if current == dep {
+                return Some(true);
+            }
+            if current.clock() > dep.clock() && self.seen.insert(current) {
+                causal.push_direct_deps(current, &mut self.visit);
+            }
+        }
+        Some(false)
+    }
 }
 
 enum PartitionFinishPhase {
@@ -3131,9 +3196,37 @@ impl ItemReplayStepper {
                             paused = true;
                             break;
                         }
-                        *units += 1;
                         let op_j = candidates[search.j].0;
-                        if op_j != op_i && causal.depends_on(op_j, op_i) {
+                        if search.walk.is_none() {
+                            *units += 1;
+                            if op_j.clock() <= op_i.clock() {
+                                search.j += 1;
+                                continue;
+                            }
+                            let mut walk = DependencyWalk::default();
+                            causal.push_direct_deps(op_j, &mut walk.visit);
+                            if walk.visit.contains(&op_i) {
+                                dominated = true;
+                                break;
+                            }
+                            // Older and concurrent direct dependencies cannot lead back to op_i.
+                            walk.visit.retain(|next| next.clock() > op_i.clock());
+                            if walk.visit.is_empty() {
+                                search.j += 1;
+                                continue;
+                            }
+                            search.walk = Some(walk);
+                        }
+                        let Some(found) = search
+                            .walk
+                            .as_mut()
+                            .and_then(|walk| walk.resume(&causal, op_i, budget, cancel, units))
+                        else {
+                            paused = true;
+                            break;
+                        };
+                        search.walk = None;
+                        if found {
                             dominated = true;
                             break;
                         }
@@ -3192,6 +3285,7 @@ impl ItemReplayStepper {
                 }
             } else {
                 self.maximal_search = Some(MaximalSearchState {
+                    walk: None,
                     placement_id,
                     child,
                     i: 0,

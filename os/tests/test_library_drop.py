@@ -149,6 +149,46 @@ class DriveLibraryDropTests(unittest.TestCase):
         self.assertTrue(all(cmd[1] == 'lsjson' for cmd in self.fake.commands))
         self.assertFalse(any('Subfolder' in cmd[-1] for cmd in self.fake.commands))
 
+    def test_rc36_cr249_048(self):
+        drop = 'WrOS/Library Drop'
+        for n in range(51):
+            self.fake.put_file(drop, f'{n:02}.pdf', b'pdf', file_id=str(n))
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=self.fake.popen):
+            self.assertTrue(self.service.drive_library_drop()['has_more'])
+            self.fake.folders[drop].pop(0)
+            page = module.Service(self.service.state).drive_library_drop(offset=50)
+        self.assertEqual(page['offset'], 0)
+        self.assertEqual(page['entries'][-1]['name'], '50.pdf')
+
+    def test_rc36_cr249_049(self):
+        self.fake.put_file('WrOS/Library Drop', 'Book.pdf', b'pdf', md5='')
+        target = self.service.state / '.wros-drive-drop-nohash' / 'Book.pdf'
+        target.parent.mkdir(mode=0o700)
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=self.fake.popen):
+            self.assertEqual(self.service.drive_library_drop()['entries'][0]['status'], 'unreadable')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                self.service.drive_library_download('drive:WrOS/Library Drop/Book.pdf', str(target))
+        self.assertFalse(target.exists())
+
+    def test_rc36_cr249_026(self):
+        row = self.fake.put_file('WrOS/Library Drop', 'Book.pdf', b'pdf')
+        calls = []
+
+        target = self.service.state / '.wros-drive-drop-auth' / 'Book.pdf'
+        target.parent.mkdir(mode=0o700)
+
+        def lookup(*_):
+            if calls:
+                self.service._record_google_failure('reauthorization-required')
+            calls.append(True)
+            return row
+
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=self.fake.popen), \
+                mock.patch.object(self.service, '_find_unique_drive_file', side_effect=lookup):
+            with self.assertRaisesRegex(ValueError, 'Reauthorize'):
+                self.service.drive_library_download('drive:WrOS/Library Drop/Book.pdf', str(target))
+        self.assertFalse(target.exists())
+
     def test_missing_library_drop_folder_reports_cleanly(self):
         self.fake.folders['WrOS'] = []
         del self.fake.folders['WrOS/Library Drop']
@@ -283,6 +323,8 @@ class DriveLibraryDropTests(unittest.TestCase):
             )
         self.assertEqual(reply['size'], len(payload))
         self.assertEqual(target.read_bytes(), payload)
+        # CR249-050: reopening must see the successful retry.
+        self.assertEqual(module.Service(self.service.state).google_meta['state'], 'connected')
         self.assertEqual(self.fake.files[(drop, 'Essay.pdf')], payload)
         self.assertEqual(self.fake.files[('WrOS', 'KeepMe.txt')], b'untouched')
 

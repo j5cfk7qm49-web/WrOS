@@ -27,7 +27,7 @@ To open one, choose *File › Open another project…*, then *Open a copy…* an
 
 *File › New project…* (or type *new project* in `Ctrl-K`).
 
-Type a name and press `Enter`. That's all. `Tab` first picks what it starts as:
+Type a name and press `Enter`. Choose a folder outside any other project. `Tab` first picks what it starts as:
 
 - **Novel**: three parts of nine chapters, three scenes in each, aiming for 80,000 words.
 - **Short story**: three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words.
@@ -99,6 +99,8 @@ Your music keeps playing, the Pomodoro keeps counting, and the theme stays just 
 ## Deleting a project
 
 In *Open another project…*, move to a project and press `x`. A box names the project and its folder. Choose *Delete it* with the arrow keys and press `Enter`; `Esc` or *Keep it* leaves it alone. For a project of your own you also type its folder's name, so it can't happen by accident. A tutorial demo project needs only *Delete it*.
+
+If another project is inside the folder, WrOS leaves both alone. Move the inner project out first.
 
 Deleting removes the project's folder and everything in it from this laptop, and it can't be undone here. Backups of it, and any copy on Google Drive, are kept. The project you have open can't be deleted: open another one first.
 

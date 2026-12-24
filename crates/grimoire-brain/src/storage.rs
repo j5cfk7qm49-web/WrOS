@@ -23,6 +23,7 @@ use crate::replica::{Checkpoint, Engine, Replica, StoreError};
 
 const CURRENT: &str = "CURRENT";
 const JOURNAL: &str = "journal";
+const QUARANTINE: &str = "quarantine";
 const CHECKSUM_LEN: usize = 32;
 const MANIFEST_SCHEMA: u32 = 1;
 
@@ -76,6 +77,8 @@ pub struct Journal<S: Replica> {
     selected: Option<Slot>,
     generation: u64,
     journal_tail: u64,
+    // Successfully imported files above the selected checkpoint, excluding torn saves.
+    replay_count: usize,
     recovery: RecoveryReport,
     failed: bool,
     #[cfg(feature = "runtime")]
@@ -161,21 +164,68 @@ impl<S: Replica> Journal<S> {
             },
         };
 
-        quarantine_partial_files(root, &journal, generation, &mut recovery)?;
         let covered = selected.map_or(0, |previous| previous.covered_through);
         let mut journal_tail = manifest.map_or(0, |value| value.active.covered_through);
+        let first = if manifest.is_none() {
+            unpublished_first(root, S::ENGINE)?
+        } else {
+            None
+        };
+        let promised = first.as_ref().map_or(journal_tail, |first| first.promised);
+        require_replay(root, covered, promised)?;
+        let mut damaged = Vec::new();
+        let mut replay_count = 0;
         for (number, path) in numbered_files(&journal, "", ".update")? {
             journal_tail = journal_tail.max(number);
             if number <= covered {
                 continue;
             }
             match read_checked(&path) {
-                Ok(bytes) => store.import(&bytes)?,
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                    quarantine(root, &path, &mut recovery)?;
+                Ok(bytes) => {
+                    store.import(&bytes)?;
+                    replay_count += 1;
+                }
+                Err(error) if number > promised && error.kind() == io::ErrorKind::InvalidData => {
+                    damaged.push(path);
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+        // The journal is the whole history here, and the unpublished checkpoint must add nothing.
+        // If it does, a saved edit has gone missing and the files stay as they are.
+        if let Some(checkpoint) = first.and_then(|first| first.compare) {
+            let known = store.known_edits();
+            let waiting = store.checkpoint()?.pending;
+            if let Some(snapshot) = &checkpoint.snapshot {
+                store.import(snapshot)?;
+            }
+            if let Some(pending) = &checkpoint.pending {
+                store.import(pending)?;
+            }
+            if store.known_edits() != known {
+                return Err(StorageError::InvalidManifest);
+            }
+            // Edits still waiting for another one can't be compared like that. If the checkpoint
+            // may hold one the journal lacks, save them to the journal before it is set aside.
+            // Replaying an edit twice changes nothing.
+            if let Some(pending) = checkpoint.pending
+                && store.checkpoint()?.pending != waiting
+            {
+                let number = next_number(journal_tail)?;
+                let update = journal.join(format!("{number:020}.update"));
+                // Power may have gone during an earlier try at this.
+                let partial = update.with_extension("new");
+                if partial.is_file() {
+                    quarantine(root, &partial, &mut recovery)?;
+                }
+                write_checked(&update, &pending)?;
+                journal_tail = number;
+                replay_count += 1;
+            }
+        }
+        quarantine_partial_files(root, &journal, generation, &mut recovery)?;
+        for path in damaged {
+            quarantine(root, &path, &mut recovery)?;
         }
         drop(guard);
         Ok(Self {
@@ -186,6 +236,7 @@ impl<S: Replica> Journal<S> {
             selected,
             generation,
             journal_tail,
+            replay_count,
             recovery,
             failed: false,
             #[cfg(feature = "runtime")]
@@ -288,6 +339,9 @@ impl<S: Replica> Journal<S> {
         }
         self.generation = generation;
         self.selected = Some(active);
+        if active.covered_through == self.journal_tail {
+            self.replay_count = 0;
+        }
         #[cfg(feature = "runtime")]
         let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
         #[cfg(not(feature = "runtime"))]
@@ -320,7 +374,10 @@ impl<S: Replica> Journal<S> {
             Ok(number)
         });
         match saved {
-            Ok(number) => self.journal_tail = number,
+            Ok(number) => {
+                self.journal_tail = number;
+                self.replay_count += 1;
+            }
             Err(error) => {
                 self.failed = true;
                 return Err(error.into());
@@ -359,11 +416,17 @@ impl Journal<PagedLoroStore> {
         } else {
             Vec::new()
         };
+        // Pending operations need not advance the projection stamp.
+        if required_updates.len() != self.replay_count {
+            return Err(StorageError::InvalidManifest);
+        }
+        let stamp = self.store.projection_stamp();
         self.active_pins.fetch_add(1, Ordering::AcqRel);
         Ok(GraphHistoryPin {
             root: self.root.clone(),
             selected: self.selected,
             required_updates,
+            stamp,
             active_pins: Arc::clone(&self.active_pins),
         })
     }
@@ -403,6 +466,120 @@ impl Journal<PagedLoroStore> {
         }
         Ok(bytes)
     }
+}
+
+/// A first checkpoint that stopped before CURRENT was published. Nothing has been pruned yet, so
+/// the journal still holds every edit.
+struct UnpublishedFirst {
+    /// The journal must still hold every update up to this one.
+    promised: u64,
+    /// Set when no manifest says how much that is: the journal must hold all of this instead.
+    compare: Option<UnpublishedFiles>,
+}
+
+struct UnpublishedFiles {
+    snapshot: Option<Vec<u8>>,
+    pending: Option<Vec<u8>>,
+}
+
+// Without CURRENT, only the files of a first publication are safe to go on from. A later
+// generation means a committed store has lost its manifest and perhaps pruned its journal.
+fn unpublished_first(
+    root: &Path,
+    engine: Engine,
+) -> Result<Option<UnpublishedFirst>, StorageError> {
+    let snapshots = numbered_files(root, "checkpoint-", ".snapshot")?;
+    let pending = numbered_files(root, "checkpoint-", ".pending")?;
+    if snapshots.is_empty() && pending.is_empty() {
+        return Ok(None);
+    }
+    // rc35 set the snapshot aside first, so its own tidying can have left the other file alone.
+    if !matches!(snapshots.as_slice(), [] | [(1, _)])
+        || !matches!(pending.as_slice(), [] | [(1, _)])
+    {
+        return Err(StorageError::InvalidManifest);
+    }
+    let manifest = match read_checked(&root.join("CURRENT.new")) {
+        Ok(bytes) => Some(serde_json::from_slice::<Manifest>(&bytes)?),
+        // Power went between the checkpoint's files, or part way through this one.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if manifest.is_some_and(|first| {
+        first.schema != MANIFEST_SCHEMA
+            || first.engine != engine
+            || first.previous.is_some()
+            || first.active.generation != 1
+            || (first.active.has_pending && pending.is_empty())
+    }) {
+        return Err(StorageError::InvalidManifest);
+    }
+    // A checkpoint with updates still waiting promises nothing about the journal either.
+    let promised = manifest.map_or(0, |first| first.active.covered_through);
+    let compare = if promised == 0 {
+        let read = |files: &[(u64, PathBuf)]| {
+            files
+                .first()
+                .map(|(_, path)| read_checked(path))
+                .transpose()
+        };
+        Some(UnpublishedFiles {
+            snapshot: read(&snapshots)?,
+            pending: read(&pending)?,
+        })
+    } else {
+        None
+    };
+    Ok(Some(UnpublishedFirst { promised, compare }))
+}
+
+pub(crate) fn require_no_checkpoint(root: &Path) -> io::Result<()> {
+    for suffix in [".snapshot", ".pending"] {
+        if !numbered_files(root, "checkpoint-", suffix)?.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Missing Brain checkpoint manifest",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_replay(root: &Path, covered: u64, promised: u64) -> io::Result<()> {
+    if covered < promised {
+        let journal = root.join(JOURNAL);
+        // Stop at the first absent record, even for a corrupt, huge watermark.
+        for number in covered + 1..=promised {
+            let name = format!("{number:020}.update");
+            let path = journal.join(&name);
+            let found = match fs::symlink_metadata(&path) {
+                // A torn save was set aside when the library next opened, and later saves went on
+                // from there. That one was never finished, so nothing is missing.
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && root.join(QUARANTINE).join(&name).is_file() =>
+                {
+                    continue;
+                }
+                found => found?,
+            };
+            if !found.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Missing Brain journal update",
+                ));
+            }
+            verify_checked(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn read_manifest(root: &Path) -> Result<Option<Manifest>, StorageError> {
@@ -499,7 +676,8 @@ fn quarantine_partial_files(
             quarantine(root, &path, report)?;
         }
     }
-    for suffix in [".snapshot", ".pending"] {
+    // The snapshot goes last: while it is here, the next open knows what the rest belonged to.
+    for suffix in [".pending", ".snapshot"] {
         for (number, path) in numbered_files(root, "checkpoint-", suffix)? {
             if number > generation {
                 quarantine(root, &path, report)?;
@@ -513,7 +691,7 @@ fn quarantine(root: &Path, path: &Path, report: &mut RecoveryReport) -> io::Resu
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing quarantine source directory"))?;
-    let destination = root.join("quarantine");
+    let destination = root.join(QUARANTINE);
     fs::create_dir_all(&destination)?;
     let filename = path
         .file_name()
@@ -677,6 +855,7 @@ pub(crate) struct GraphHistoryPin {
     root: PathBuf,
     selected: Option<Slot>,
     required_updates: Vec<u64>,
+    stamp: Vec<u8>,
     active_pins: Arc<AtomicUsize>,
 }
 
@@ -727,6 +906,9 @@ impl GraphHistoryPin {
         }
         if stopped() {
             return Ok(None);
+        }
+        if store.projection_stamp() != self.stamp {
+            return Err(StorageError::InvalidManifest);
         }
         Ok(store.read_graph_history_unless(stopped)?)
     }
@@ -928,6 +1110,47 @@ mod r129_f8_tests {
             3,
             "checkpoint-anchored pin must still match its pinned revision after reopen and two checkpoints"
         );
+    }
+
+    #[test]
+    fn rc36_maj_b_003_pin_rejects_update_missing_before_preparation() {
+        for checkpoint in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+            for clock in 1..=2 {
+                journal
+                    .append(Edit {
+                        id: OpId { clock, device: 1 },
+                        dependencies: Default::default(),
+                        change: Change::CreateWithText {
+                            place: Place::default(),
+                            text: format!("Pinned note {clock}"),
+                            tag: None,
+                        },
+                    })
+                    .unwrap();
+                if checkpoint && clock == 1 {
+                    journal.checkpoint().unwrap();
+                }
+            }
+            let tail = dir.path().join("journal/00000000000000000002.update");
+            let parked = dir.path().join("held");
+            fs::rename(&tail, &parked).unwrap();
+            assert!(
+                journal
+                    .pin_graph_history()
+                    .and_then(|pin| pin.read(&|| false))
+                    .is_err()
+            );
+            fs::rename(parked, tail).unwrap();
+            let history = journal
+                .pin_graph_history()
+                .unwrap()
+                .read(&|| false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(history.legacy.len(), 2);
+        }
     }
 
     /// Round 136 C (thread 4943793409): if a journal update file required by a

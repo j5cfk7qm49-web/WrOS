@@ -68,6 +68,33 @@ fn a_backend_cleared_default_and_metadata_do_not_reuse_an_earlier_answer() {
     assert_eq!(&*answer(&mut session, "fixture/entry"), "0 ");
 }
 #[test]
+fn installer_layout_request_tracks_back() {
+    let mut session = Session::default();
+    send(&mut session, "CAPB backup");
+    for (index, variant) in ["", "colemak", "colemak_dh", "colemak_dh_iso", ""]
+        .iter()
+        .enumerate()
+    {
+        for line in [
+            "DATA wros/keyboard_layout type select",
+            "DATA wros/keyboard_layout choices-c qwerty, colemak, colemak-dh-ansi, colemak-dh-iso",
+            "DATA wros/keyboard_layout choices US, Colemak, ANSI, ISO",
+            "INPUT high wros/keyboard_layout",
+        ] {
+            send(&mut session, line);
+        }
+        session.command("GO").unwrap();
+        session.active_mut().unwrap().selected = index % 4;
+        assert_eq!(session.keyboard_variant().unwrap(), Some(*variant));
+        session.advance().unwrap();
+        assert_eq!(session.keyboard_variant().unwrap(), None);
+        string(&mut session, "string");
+        assert_eq!(session.keyboard_variant().unwrap(), None);
+        session.back().unwrap();
+    }
+}
+
+#[test]
 fn canonical_translated_choices_and_explicit_partition_consent() {
     let mut session = Session::default();
     for line in [

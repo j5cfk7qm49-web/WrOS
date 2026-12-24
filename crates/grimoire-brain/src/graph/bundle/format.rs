@@ -355,6 +355,10 @@ fn load_store_unlocked(store_root: &Path) -> Result<ReadOnlyStore, BundleError> 
     let mut journal_tail = manifest
         .as_ref()
         .map_or(0, |manifest| manifest.active.covered_through);
+    if manifest.is_none() {
+        crate::storage::require_no_checkpoint(store_root)?;
+    }
+    crate::storage::require_replay(store_root, covered_through, journal_tail)?;
     let journal_dir = store_root.join("journal");
     if journal_dir.is_dir() {
         for (number, path) in numbered_updates(&journal_dir)? {
@@ -606,6 +610,41 @@ mod tests {
                 },
             })
             .unwrap();
+    }
+
+    #[test]
+    fn rc36_maj_b_004_export_rejects_unproven_history() {
+        let dir = tempfile::tempdir().unwrap();
+        use crate::graph::bundle::export_store_dir;
+        let dir_root = dir.path().join("store");
+        let root = dir_root.as_path();
+        let target = dir.path().join("bundle");
+        save_note(root, "first");
+        export_store_dir(root, &dir.path().join("first"), &Default::default()).unwrap();
+        Journal::<PagedLoroStore>::open(root, DEVICE)
+            .unwrap()
+            .checkpoint()
+            .unwrap();
+        save_note(root, "second");
+        Journal::<PagedLoroStore>::open(root, DEVICE)
+            .unwrap()
+            .checkpoint()
+            .unwrap();
+        let current = fs::read(root.join("CURRENT")).unwrap();
+        fs::remove_file(root.join("CURRENT")).unwrap();
+        assert!(export_store_dir(root, &target, &Default::default()).is_err());
+        assert!(!target.exists());
+        fs::write(root.join("CURRENT"), &current).unwrap();
+        fs::write(
+            root.join("checkpoint-00000000000000000002.snapshot"),
+            b"damaged",
+        )
+        .unwrap();
+        assert!(load_store_readonly(root).is_ok());
+        fs::remove_file(root.join("journal/00000000000000000002.update")).unwrap();
+        assert!(export_store_dir(root, &target, &Default::default()).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read(root.join("CURRENT")).unwrap(), current);
     }
 
     /// Finding 4906675915: a store restored from a backup has no publish.lock.

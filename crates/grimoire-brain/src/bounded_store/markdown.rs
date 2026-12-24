@@ -114,6 +114,7 @@ struct BoundFolder {
     /// After [`BoundFolder::descend`] `folder` is the destination itself and
     /// this is `.`.
     rest: PathBuf,
+    forbidden: Vec<PathBuf>,
 }
 
 #[cfg(target_os = "linux")]
@@ -142,7 +143,7 @@ impl BoundFolder {
                 Component::RootDir => {}
                 Component::Normal(name) if rest.as_os_str().is_empty() => {
                     let next = fd_path(&folder).join(name);
-                    match open_dir_no_follow(&next) {
+                    match open_ancestor(&next) {
                         Ok(opened) => {
                             folder = opened;
                             folder_path.push(name);
@@ -170,6 +171,10 @@ impl BoundFolder {
             folder,
             folder_path,
             rest,
+            forbidden: forbidden_roots
+                .iter()
+                .map(|path| path.to_path_buf())
+                .collect(),
         })
     }
 
@@ -183,6 +188,9 @@ impl BoundFolder {
         &self,
         consent: Option<&ExportConsent>,
     ) -> Result<(Self, Option<ExportConsent>), ExportError> {
+        let forbidden: Vec<_> = self.forbidden.iter().map(PathBuf::as_path).collect();
+        let held = fs::read_link(fd_path(&self.folder))?;
+        validate_export_destination(&held.join(&self.rest), &forbidden)?;
         let mut folder = self.folder.try_clone()?;
         let mut folder_path = self.folder_path.clone();
         let mut components: Vec<_> = self.rest.components().collect();
@@ -193,7 +201,7 @@ impl BoundFolder {
             };
             let next = fd_path(&folder).join(name);
             match fs::create_dir(&next) {
-                Ok(()) => folder.sync_all()?,
+                Ok(()) => open_dir_no_follow(&fd_path(&folder).join("."))?.sync_all()?,
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(ExportError::Io(err)),
             }
@@ -210,6 +218,7 @@ impl BoundFolder {
             return Err(self.invalid("needs a valid folder name"));
         };
         let parent = fd_path(&folder);
+        validate_export_destination(&fs::read_link(&parent)?.join(leaf), &forbidden)?;
         let next = parent.join(leaf);
         let name = leaf
             .to_str()
@@ -226,7 +235,7 @@ impl BoundFolder {
                     ));
                 }
                 match fs::create_dir(&next) {
-                    Ok(()) => folder.sync_all()?,
+                    Ok(()) => open_dir_no_follow(&fd_path(&folder).join("."))?.sync_all()?,
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                         return Err(crate::graph::markdown::replaced_after_choice_error(
                             &display_dest,
@@ -284,7 +293,7 @@ impl BoundFolder {
                 // destination aside; put it back before creating an empty one.
                 crate::graph::markdown::recover_interrupted_swap(&parent, name, &next)?;
                 match fs::create_dir(&next) {
-                    Ok(()) => folder.sync_all()?,
+                    Ok(()) => open_dir_no_follow(&fd_path(&folder).join("."))?.sync_all()?,
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(err) => return Err(ExportError::Io(err)),
                 }
@@ -298,12 +307,14 @@ impl BoundFolder {
                 (opened, None)
             }
         };
+        validate_export_destination(&fs::read_link(fd_path(&destination))?, &forbidden)?;
         folder_path.push(leaf);
         Ok((
             Self {
                 folder: destination,
                 folder_path,
                 rest: PathBuf::from("."),
+                forbidden: self.forbidden.clone(),
             },
             resolved_consent,
         ))
@@ -364,6 +375,15 @@ impl BoundFolder {
             other => other,
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn open_ancestor(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -492,46 +512,26 @@ fn normalize_path(path: &Path) -> Result<PathBuf, ExportError> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    let lexical = lexical_normalize(&abs);
-
-    let mut existing = lexical.clone();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
-        match existing.file_name() {
-            Some(name) => {
-                tail.push(name.to_os_string());
-                if !existing.pop() {
-                    break;
-                }
-            }
-            None => break,
-        }
-    }
-    let mut resolved = if existing.exists() {
-        fs::canonicalize(&existing)?
-    } else {
-        existing
-    };
-    for part in tail.into_iter().rev() {
-        resolved.push(part);
-    }
-    Ok(resolved)
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
+    let mut resolved = PathBuf::new();
+    for component in abs.components() {
         match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                out.pop();
+                resolved.pop();
             }
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                resolved.push(part);
+                match resolved.symlink_metadata() {
+                    Ok(info) if info.is_symlink() => resolved = resolved.canonicalize()?,
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            other => resolved.push(other.as_os_str()),
         }
     }
-    out
+    Ok(resolved)
 }
 
 struct ExportTaxonomyView<'a> {
@@ -644,12 +644,7 @@ fn build_projection_and_supplement(
     }
 
     check_cancel(cancel)?;
-    let library = history
-        .commands
-        .values()
-        .next()
-        .map(|cmd| cmd.library)
-        .unwrap_or(LibraryId(0));
+    let library = history.library_or_derived().unwrap_or(LibraryId(0));
     let revision = Revision {
         library,
         frontier: history.tips().clone(),
@@ -662,11 +657,13 @@ fn build_projection_and_supplement(
         if status == ItemStatus::Missing {
             continue;
         }
+        let mut rendered = item.clone();
+        rendered.body = visible_body(&item.body);
         facts.push(FactChange::Item(
             id,
             Some(ItemRead {
                 status,
-                item: Some(item.clone()),
+                item: Some(rendered),
             }),
         ));
     }
@@ -766,6 +763,20 @@ fn build_projection_and_supplement(
     Ok((projection, supplement))
 }
 
+fn visible_body(body: &str) -> String {
+    use crate::epub_reference::{self, ParsedEpubNote};
+    match parse_note_body(body) {
+        ParsedNote::Valid { visible_text, .. } | ParsedNote::Invalid { visible_text, .. } => {
+            visible_text
+        }
+        ParsedNote::Plain(text) => match epub_reference::parse_note_body(&text) {
+            ParsedEpubNote::Valid { visible_text, .. }
+            | ParsedEpubNote::Invalid { visible_text, .. } => visible_text,
+            ParsedEpubNote::Plain(text) => text,
+        },
+    }
+}
+
 fn build_supplement(
     items: &ItemGraph,
     edges: &EdgeState,
@@ -806,7 +817,7 @@ fn build_supplement(
 
     for (&node, item) in items.items() {
         if items.status(node) != ItemStatus::Live
-            && let Some(title) = first_non_empty_line(&item.body)
+            && let Some(title) = first_non_empty_line(&visible_body(&item.body))
         {
             supplement.last_known_titles.insert(node, title);
         }
@@ -826,6 +837,38 @@ fn build_supplement(
                 );
             }
             ParsedNote::Plain(_) => {
+                use crate::epub_reference::{self, ParsedEpubNote};
+                match epub_reference::parse_note_body(&item.body) {
+                    ParsedEpubNote::Valid { reference, .. } => {
+                        let mut source = editions
+                            .get(&reference.target.edition)
+                            .map(SourceCitation::from_edition)
+                            .unwrap_or_default();
+                        if source.title.is_none() && !reference.display.title.trim().is_empty() {
+                            source.title = Some(reference.display.title);
+                        }
+                        if source.author.is_none() && !reference.display.credits.trim().is_empty() {
+                            source.author = Some(reference.display.credits);
+                        }
+                        source.locator = reference
+                            .display
+                            .section
+                            .or(Some(reference.locator.start.href));
+                        supplement.sources.insert(node, source);
+                        continue;
+                    }
+                    ParsedEpubNote::Invalid { reason, .. } => {
+                        supplement.sources.insert(
+                            node,
+                            SourceCitation {
+                                unavailable_reason: Some(reason),
+                                ..Default::default()
+                            },
+                        );
+                        continue;
+                    }
+                    ParsedEpubNote::Plain(_) => {}
+                }
                 if let Some(edition) = editions_by_work.get(&node) {
                     supplement
                         .sources
@@ -881,23 +924,7 @@ fn pdf_source_citation(
     };
     citation.locator = Some(locator);
 
-    let quote = reference
-        .display
-        .quote
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            reference
-                .anchor
-                .as_ref()
-                .map(|a| a.exact_quote.trim())
-                .filter(|s| !s.is_empty())
-        });
-    if let Some(quote) = quote {
-        citation.quote = Some(quote.to_owned());
-    }
-
+    // The visible note body already contains the quoted lines.
     citation
 }
 
@@ -941,6 +968,205 @@ mod tests {
             }
         }
         Ok(files)
+    }
+
+    #[test]
+    fn rc36_cr253_011_search_only_ancestor() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ancestor = dir.path().join("search");
+        let dest = ancestor.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let mut brain = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        brain
+            .create_note_with_text(Place::default(), "Example")
+            .unwrap();
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o111)).unwrap();
+        let result =
+            brain.export_markdown(&dest, &ExportOptions::default(), &CancelHandle::default());
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn rc36_cr253_012_follow_link_before_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("Archive");
+        fs::create_dir_all(archive.join("sub")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(archive.join("sub"), &link).unwrap();
+        assert_eq!(
+            resolve_export_destination(&link.join("../out")).unwrap(),
+            archive.join("out")
+        );
+    }
+
+    #[test]
+    fn rc36_cr253_026_derived_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut brain = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        brain
+            .create_note_with_text(Place::default(), "Example")
+            .unwrap();
+        let expected = brain
+            .journal
+            .graph_history()
+            .unwrap()
+            .library_or_derived()
+            .unwrap();
+        let report = brain
+            .export_markdown(
+                &dir.path().join("out"),
+                &ExportOptions::default(),
+                &CancelHandle::default(),
+            )
+            .unwrap();
+        assert_eq!(report.revision.library, expected);
+    }
+
+    #[test]
+    fn rc36_cr253_031_parent_moves_after_preparation() {
+        for protected in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut brain = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+            brain
+                .create_note_with_text(Place::default(), "Example")
+                .unwrap();
+            let project = dir.path().join("project");
+            let parent = dir.path().join("parent");
+            fs::create_dir(&project).unwrap();
+            fs::create_dir(&parent).unwrap();
+            let prepared = brain
+                .prepare_markdown_export(
+                    &parent.join("sub/out"),
+                    &ExportOptions::default(),
+                    &[&project],
+                )
+                .unwrap();
+            let moved = if protected {
+                project.join("moved")
+            } else {
+                dir.path().join("moved")
+            };
+            fs::rename(parent, &moved).unwrap();
+            let result = prepared.run(&CancelHandle::default());
+            assert_eq!(result.is_err(), protected);
+            assert_eq!(moved.join("sub").exists(), !protected);
+        }
+    }
+
+    #[test]
+    fn rc36_cr253_002_readable_sources() {
+        use crate::epub_reference::{
+            EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+            EpubSpan, LOCATOR_VERSION, RECORD_VERSION,
+        };
+        use crate::library::bibliography_for_work;
+        use crate::model::Builtin;
+        use crate::pdf_reference::{PdfSourceDisplay, PdfSourceTarget};
+        fn place(grapheme: u64, excerpt: &str) -> EpubPlace {
+            EpubPlace {
+                href: "OEBPS/ch1.xhtml".into(),
+                version: 1,
+                block: 0,
+                grapheme,
+                element: vec![1, 2, 1],
+                cfi: None,
+                before: String::new(),
+                excerpt: excerpt.into(),
+                after: String::new(),
+            }
+        }
+
+        fn highlight(
+            edition: EditionKey,
+            hash: &str,
+            quote: &str,
+            capture: &str,
+        ) -> EpubSourceReference {
+            EpubSourceReference {
+                version: RECORD_VERSION,
+                target: EpubSourceTarget {
+                    edition,
+                    media_sha256: hash.into(),
+                },
+                display: EpubSourceDisplay {
+                    title: "Along the Estuary".into(),
+                    credits: "Mira Rao".into(),
+                    section: Some("Section 1".into()),
+                    quote: Some(quote.into()),
+                },
+                locator: EpubLocator {
+                    locator_version: LOCATOR_VERSION,
+                    start: place(0, quote),
+                    span: Some(EpubSpan {
+                        end: place(quote.chars().count() as u64 - 1, "."),
+                        exact_quote: quote.into(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    }),
+                },
+                capture: capture.into(),
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut brain = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        let edition_key = brain
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Tides", &[]),
+                    1700000000,
+                ),
+            )
+            .unwrap();
+        let pdf_ref = PdfSourceReference {
+            version: crate::pdf_reference::RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition: edition_key,
+                media_sha256: "a".repeat(64),
+                page_index: 41,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Notes on Tidal Marshes".to_owned(),
+                credits: "R. Mercer".to_owned(),
+                page_label: Some("42".to_owned()),
+                page_count: Some(210),
+                quote: Some("Spartina roots hold the upper bank together.".to_owned()),
+            },
+            anchor: None,
+        };
+
+        brain
+            .save_pdf_capture(Place::default(), "PDF prose", &pdf_ref)
+            .unwrap();
+        let epub = highlight(
+            edition_key,
+            &"b".repeat(64),
+            "Sea grass.",
+            "00000000000000a1",
+        );
+        brain
+            .save_epub_capture(Place::default(), "EPUB prose", &epub)
+            .unwrap();
+        let report = brain
+            .export_markdown(
+                &dir.path().join("out"),
+                &ExportOptions::default(),
+                &CancelHandle::default(),
+            )
+            .unwrap();
+        let text = snapshot(&report.published_dir)
+            .unwrap()
+            .into_iter()
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "md"))
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .collect::<String>();
+        assert!(!text.contains("[wros-pdf-source") && !text.contains("[wros-epub-source"));
+        assert_eq!(text.matches("Spartina roots").count(), 1);
+        assert_eq!(text.matches("Sea grass.").count(), 1);
+        assert!(text.contains("Section 1"));
     }
 
     #[test]

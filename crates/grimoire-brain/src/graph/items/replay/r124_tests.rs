@@ -1440,7 +1440,7 @@ fn build_mirrored_v1_reorders_history() -> History {
             position: Position {
                 parent: Parent::Root,
                 after: Some(c_place),
-                order: OrderKey(vec![2, 5]),
+                order: OrderKey(vec![9000]),
             },
         }],
         Vec::new(),
@@ -1501,6 +1501,23 @@ fn build_mirrored_v1_reorders_history() -> History {
     );
 
     old_a.merge_from(&old_c);
+    // A later legacy writer uses the graph-only move as its left boundary.
+    let (_, deps) = old_a.next_v1(DEV_A);
+    old_a.append_v1_with_deps(
+        OpId {
+            clock: 31,
+            device: DEV_A,
+        },
+        deps,
+        Change::CreateWithText {
+            place: Place {
+                parent: None,
+                after: Some(restored),
+            },
+            text: "After the graph move".into(),
+            tag: None,
+        },
+    );
     old_a.history()
 }
 
@@ -1674,6 +1691,14 @@ fn item_stepper_matches_replay_on_complex_history_all_chunk_sizes() {
 fn item_stepper_matches_replay_on_mirrored_v1_reorders_r123() {
     let history = build_mirrored_v1_reorders_history();
     let expected = replay_reference(&history).unwrap();
+    let later = PlacementId::Legacy(NodeId::Note(OpId {
+        clock: 31,
+        device: DEV_A,
+    }));
+    assert_eq!(
+        expected.placement(later).unwrap().position.order,
+        OrderKey(vec![9001])
+    );
 
     for &budget in &CHUNK_SIZES {
         let (actual, _) = drive_with_budget_checks(&history, budget);
@@ -2445,4 +2470,169 @@ fn item_stepper_cancels_inside_conflict_collection_and_resumes() {
             run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
         assert_eq!(resumed, expected, "{label}: resumed graph diverged");
     }
+}
+
+#[test]
+fn rc36_cr250_006_direct_move_keeps_removed_placement_hidden() {
+    use crate::graph::items::PlacementReplay;
+    let mut graph = ItemGraph::replay(&build_many_moves_one_placement_history(0)).unwrap();
+    let placement = graph.children(Parent::Root)[0].clone();
+    let op = |clock| {
+        OperationId::Graph(GraphOpId {
+            clock,
+            device: DEV_A,
+        })
+    };
+    graph
+        .apply_placement(op(2), &PlacementCommand::Remove(placement.id))
+        .unwrap();
+    assert!(
+        graph
+            .apply_placement(
+                op(3),
+                &PlacementCommand::Move {
+                    id: placement.id,
+                    position: placement.position
+                }
+            )
+            .is_err()
+    );
+    assert!(graph.children(Parent::Root).is_empty());
+    assert!(graph.is_explicitly_removed(placement.id));
+}
+
+#[test]
+fn rc36_cr250_007_restore_cannot_leave_orphaned_children() {
+    use crate::graph::items::PlacementReplay;
+    let mut edits = MemHistory::default();
+    let root = NodeId::Note(edits.append_v1(
+        DEV_A,
+        Change::CreateWithText {
+            place: Place::default(),
+            text: "root".into(),
+            tag: None,
+        },
+    ));
+    let child = NodeId::Note(edits.append_v1(
+        DEV_A,
+        Change::CreateWithText {
+            place: Place {
+                parent: Some(root),
+                after: None,
+            },
+            text: "child".into(),
+            tag: None,
+        },
+    ));
+    let mut graph = ItemGraph::replay(&edits.history()).unwrap();
+    let deletion = OperationId::Graph(GraphOpId {
+        clock: 3,
+        device: DEV_A,
+    });
+    graph
+        .apply_placement(deletion, &PlacementCommand::DeleteItem(root))
+        .unwrap();
+    let deleted = graph.clone();
+    if graph
+        .apply_placement(
+            OperationId::Graph(GraphOpId {
+                clock: 4,
+                device: DEV_A,
+            }),
+            &PlacementCommand::RestoreItem { id: root, deletion },
+        )
+        .is_err()
+    {
+        assert_eq!(graph, deleted);
+    } else {
+        assert_eq!(graph.children(Parent::Root)[0].child, root);
+        assert_eq!(graph.children(Parent::Item(root))[0].child, child);
+    }
+}
+
+#[test]
+fn rc36_cr250_008_multi_change_requires_replay_without_mutation() {
+    let mut mem = MemHistory::default();
+    let mut note = |text: &str| {
+        NodeId::Note(mem.append_v1(
+            DEV_A,
+            Change::CreateWithText {
+                place: Place::default(),
+                text: text.into(),
+                tag: None,
+            },
+        ))
+    };
+    let (a, b) = (note("A"), note("B"));
+    let previous = mem.history();
+    let mut graph = ItemGraph::replay(&previous).unwrap();
+    let before = graph.clone();
+    let id = GraphOpId {
+        clock: 3,
+        device: DEV_A,
+    };
+    let place = |slot, child, parent| {
+        PlacementCommand::Place(Placement {
+            id: PlacementId::Created(Creation {
+                operation: id,
+                slot,
+            }),
+            child,
+            lifecycle: Lifecycle::Live,
+            position: Position {
+                parent: Parent::Item(parent),
+                order: OrderKey::initial(),
+                after: None,
+            },
+        })
+    };
+    mem.append_raw_cmd(
+        id,
+        previous.tips().clone(),
+        vec![place(0, a, b), place(1, b, a)],
+        vec![],
+    );
+    assert!(!graph.advance(&mem.history(), id).unwrap());
+    assert_eq!(graph, before);
+}
+
+#[test]
+fn rc36_cr255_008_long_comparison_yields_with_its_pair_unfinished() {
+    let history = build_many_moves_one_placement_history(240);
+    let child = NodeId::Note(OpId {
+        clock: 1,
+        device: DEV_A,
+    });
+    let id = PlacementId::Legacy(child);
+    let position = Position {
+        parent: Parent::Root,
+        order: OrderKey::initial(),
+        after: None,
+    };
+    let mut stepper = ItemReplayStepper::new();
+    stepper.placement_children.insert(id, child);
+    stepper.position_candidates.insert(
+        id,
+        vec![
+            (
+                OperationId::Graph(*history.commands.keys().next().unwrap()),
+                position.clone(),
+            ),
+            (
+                OperationId::Graph(*history.commands.keys().next_back().unwrap()),
+                position,
+            ),
+        ],
+    );
+    let mut units = 0;
+    stepper.step_partition_placements(&history, None, 6, &CancelHandle::default(), &mut units);
+    assert_eq!(units, 6);
+    let search = stepper
+        .maximal_search
+        .as_ref()
+        .expect("must pause during dependency walk");
+    assert_eq!((search.i, search.j), (0, 1));
+    let mut resumed = 0;
+    stepper.step_partition_placements(&history, None, 1000, &CancelHandle::default(), &mut resumed);
+    assert!(stepper.maximal_search.is_none());
 }

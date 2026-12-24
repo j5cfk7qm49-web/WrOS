@@ -1,4 +1,4 @@
-//! Native setup, encrypted snapshots and restore-to-new-folder controls.
+//! Native setup, encrypted snapshots and project recovery controls.
 use super::*;
 use crate::backup_service::{self as service, QueuedBackup, Request, Secret, Status};
 use crate::sync_service::{self, Reply as SyncReply, Request as Sync};
@@ -43,8 +43,8 @@ impl Form {
             FormKind::NewLocal => "New encrypted backup on a local drive",
             FormKind::NewDrive => "New encrypted backup on Google Drive",
             FormKind::Connect => "Connect an existing encrypted repository",
-            FormKind::Restore => "Restore snapshot into a NEW folder",
-            FormKind::RestoreWithSettings => "Restore snapshot and your settings into a NEW folder",
+            FormKind::Restore => "Restore snapshot",
+            FormKind::RestoreWithSettings => "Restore snapshot and your settings",
             FormKind::RestoreCommonplace => "Restore Commonplace into a new isolated folder",
             FormKind::ExportKey => "Export recovery key to a safe separate place",
             FormKind::Google => "Connect Google Drive from a trusted computer",
@@ -103,9 +103,10 @@ impl Form {
                 "Repository (absolute path or drive:Folder)",
                 "Recovery key file",
             ],
-            FormKind::Restore | FormKind::RestoreWithSettings | FormKind::RestoreCommonplace => {
-                &["New folder (absolute path)"]
+            FormKind::Restore | FormKind::RestoreWithSettings => {
+                &["This project or a new folder (absolute path)"]
             }
+            FormKind::RestoreCommonplace => &["New folder (absolute path)"],
             FormKind::ExportKey => &["New recovery key file (absolute path)"],
             FormKind::Google => &["Paste authorization JSON (hidden)"],
             FormKind::GoogleFile => &["Authorization file (absolute path)"],
@@ -151,7 +152,8 @@ impl Form {
                 "Open the isolated copy to review its notes before bringing them back.".into(),
             );
         } else if matches!(self.kind, FormKind::Restore | FormKind::RestoreWithSettings) {
-            rows.push("Existing folders are refused. Every restored file is hash checked.".into());
+            rows.push("This project keeps its text. Older scenes go to history or Trash.".into());
+            rows.push("A new folder gets the full verified copy with Drive sync off.".into());
             if self.kind == FormKind::RestoreWithSettings {
                 rows.push("Your current settings are kept in a dated folder first.".into());
             }
@@ -199,6 +201,20 @@ pub enum Finished {
     /// Linking ended with Drive connected.
     LinkPhone,
     DriveList,
+}
+
+/// The name a backup of this folder is given, as in `project_label` of `wros-backup`.
+fn backup_label(folder: &str) -> String {
+    let label: String = folder
+        .chars()
+        .filter(|c| !c.is_control() && (*c == ' ' || !c.is_whitespace()))
+        .take(80)
+        .collect();
+    if label.is_empty() {
+        "Book".into()
+    } else {
+        label
+    }
 }
 
 /// When an automatic backup of the open book is due. Times are passed in, so the rules are
@@ -719,6 +735,21 @@ impl App {
                 .to_string_lossy()
                 .into_owned(),
             FormKind::NewDrive => "drive:WrOS-Backups".into(),
+            FormKind::Restore | FormKind::RestoreWithSettings
+                if self.deck.shell.backup.status.snapshots.iter().any(|s| {
+                    // A shared name isn't enough when the backup is known to be of another
+                    // project that is still here.
+                    let from = Path::new(&s._path);
+                    s.id == snapshot
+                        && (from == self.project.root
+                            || (!from.join("manuscript").is_dir()
+                                && self.project.root.file_name().is_some_and(|name| {
+                                    backup_label(&name.to_string_lossy()) == s.project
+                                })))
+                }) =>
+            {
+                self.project.root.to_string_lossy().into_owned()
+            }
             FormKind::Restore | FormKind::RestoreWithSettings => self
                 .project
                 .root
@@ -961,7 +992,11 @@ impl App {
                     sync.next = Some(std::time::Instant::now() + SYNC_EVERY);
                     if let Ok(reply) = &result {
                         sync.pending = reply.pending.clone();
-                        if reply.downloaded + reply.deleted > 0 || !reply.pending.is_empty() {
+                        // One that stopped early can have kept a copy that isn't ready to merge.
+                        if reply.downloaded + reply.deleted > 0
+                            || !reply.pending.is_empty()
+                            || reply.status == "refused"
+                        {
                             self.tree_stale = true;
                         }
                         if let Some(timeline) = &self.timeline {
@@ -1385,7 +1420,7 @@ mod sync_timing_tests {
 
 #[cfg(test)]
 mod auto_backup_tests {
-    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup};
+    use super::{AUTO_EVERY, AUTO_PAUSE, AutoBackup, backup_label};
     use std::time::{Duration, Instant, SystemTime};
 
     const MIN: Duration = Duration::from_secs(60);
@@ -1396,6 +1431,15 @@ mod auto_backup_tests {
         auto.observe(t0, true);
         auto.observe(t0, false);
         auto
+    }
+
+    #[test]
+    fn a_backup_label_is_the_one_the_helper_writes() {
+        // `test_project_labels` in test_backup.py has the same ones.
+        assert_eq!(backup_label("My Novel"), "My Novel");
+        assert_eq!(backup_label("My\u{a0}No\tvel"), "MyNovel");
+        assert_eq!(backup_label(&"é".repeat(90)), "é".repeat(80));
+        assert_eq!(backup_label("\u{7}"), "Book");
     }
 
     #[test]

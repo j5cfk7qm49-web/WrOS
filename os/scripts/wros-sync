@@ -32,15 +32,19 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import uuid
 
 REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
+LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+OLD_JSON = 64 * 1024**2  # an older WrOS had no limit when it wrote one
 DELETE_LIMIT = 5
 TEXT_SUFFIXES = ('.md', '.markdown', '.txt', '.toml', '.yaml', '.yml')
 TEXT_LIMIT = 8 * 1024**2
@@ -71,16 +75,39 @@ def write_private(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temp, path)
+    sync_directory(path.parent)
 
 
-def read_json(path, default):
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def state_bytes(name, value, held=0):
+    """The record as it is saved. One that was already larger than the limit may stay or shrink, or
+    settling its conflicts and moving files out could never bring it back under."""
+    data = json.dumps(value, sort_keys=name == 'base.json').encode()
+    require(len(data) <= max(MAX_JSON, held), f'Sync stopped: {name} would exceed the 2 MiB sync limit.')
+    return data
+
+
+def read_json(path, default, limit=MAX_JSON):
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JSON:
-            return default
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return default
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= limit,
+            f'Sync stopped: {path.name} is not a regular file within the {limit // 1024**2} MiB limit.')
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError:
+        raise ValueError(f'Sync stopped: unreadable {path.name}.') from None
+    require(isinstance(value, list if isinstance(default, list) else dict),
+            f'Sync stopped: invalid {path.name}.')
+    return value
 
 
 def digests(path):
@@ -114,7 +141,10 @@ def is_text(relative, size):
 def scan_local(root):
     """{relative path: md5} of the book's synced files. Symlinks and special files are refused."""
     files, total = {}, 0
-    for directory, folders, names in os.walk(root):
+    def failed(error):
+        raise error
+
+    for directory, folders, names in os.walk(root, onerror=failed):
         here = Path(directory)
         folders[:] = sorted(f for f in folders if not f.startswith('.'))
         for name in sorted(names):
@@ -159,8 +189,27 @@ def plan(base, local, remote, first):
     return actions
 
 
+def mergeable(entry, base):
+    """The app settles the conflicts it is given, so one waits until the base knows the Drive version
+    that was kept. Settled before that, it would come back. Until then the base still has what both
+    sides last agreed on, or nothing."""
+    known = base.get(entry['path'])
+    if not entry.get('merge_base'):
+        return known is not None
+    try:
+        return digests(entry['merge_base'])[0] != known
+    except OSError:
+        return known is not None
+
+
 class Offline(Exception):
     pass
+
+
+def explain(error):
+    if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError):
+        return str(error)
+    return 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
 
 
 class Service:
@@ -170,6 +219,7 @@ class Service:
         self.config = Path(backup_state) / 'rclone.conf'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('RCLONE_')}
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
+        self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -181,21 +231,26 @@ class Service:
                                 capture_output=True, timeout=900)
         if check and result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
-            if any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')):
-                raise ValueError('Google Drive authorization expired or was revoked. Reauthorize Google Drive '
-                                 'in Settings › Accounts › Backups.')
+            self.require_authorized(text)
             if any(n in text for n in ('ratelimitexceeded', 'rate_limit_exceeded', 'rate limit exceeded', 'quota exceeded')):
                 raise Offline('Google is limiting requests right now; the sync tries again in a few minutes. '
                               'Nothing changed for the files not yet done.')
             raise Offline('Google Drive could not be reached; nothing changed for the files not yet done.')
         return result
 
-    def scan_remote(self, folder):
-        result = self.rclone('lsjson', '-R', '--hash', '--files-only', '--no-mimetype',
+    @staticmethod
+    def require_authorized(text):
+        require(not any(n in text for n in ('invalid_grant', 'unauthorized', 'token has been expired or revoked')),
+                'Google Drive authorization expired or was revoked. Reauthorize Google Drive '
+                'in Settings › Accounts › Backups.')
+
+    def scan_remote(self, folder, *, recursive=True):
+        flags = ['-R'] if recursive else []
+        result = self.rclone('lsjson', *flags, '--hash', '--files-only', '--no-mimetype',
                              REMOTE + f'{LIVE}/{folder}', check=False)
         if result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
-            if 'directory not found' in text:
+            if result.returncode == 3 and 'directory not found' in text:
                 return {}
             self.rclone('lsjson', REMOTE + LIVE)  # raises Offline or an authorization error
             raise Offline('Google Drive could not be listed; nothing changed.')
@@ -211,13 +266,46 @@ class Service:
                                 (row.get('Hashes') or {}).get('md5') or (row.get('Hashes') or {}).get('MD5'))
         return remote
 
+    def remote_unchanged(self, folder, relative, expected):
+        path = Path(relative)
+        # Only a listing shows two Drive files sharing a name. One for each folder now and then is
+        # enough for that, so a big sync doesn't list the folder again for every file in it.
+        parent = (Path(folder) / path.parent).as_posix()
+        listed, listing = self.listings.get(parent, (0, None))
+        if listing is None or time.monotonic() - listed > LISTING_FRESH:
+            listing = self.scan_remote(parent, recursive=False)
+            self.listings[parent] = (time.monotonic(), listing)
+        if path.name in listing and listing[path.name] is None:
+            return False
+        return self.remote_digest(f'{folder}/{relative}') == expected
+
+    def remote_digest(self, path):
+        """This one file's checksum on Drive now, or None if it isn't there."""
+        result = self.rclone('lsjson', '--stat', '--hash', '--files-only', '--no-mimetype',
+                             REMOTE + f'{LIVE}/{path}', check=False)
+        if result.returncode != 0:
+            text = result.stderr.decode('utf-8', 'replace').lower()
+            if result.returncode in (3, 4) and any(reason in text for reason in
+                                                   ('directory not found', 'object not found')):
+                return None
+            self.require_authorized(text)
+            raise Offline('Google Drive could not be checked; nothing changed for the files not yet done.')
+        row = json.loads(result.stdout or b'null')
+        if row is None:
+            return None
+        hashes = row.get('Hashes') or {}
+        # A file without a checksum is there and can't be compared, so it never matches.
+        return hashes.get('md5') or hashes.get('MD5') or ''
+
     # ------------------------------------------------------------- identity
 
-    def identity(self, root):
-        value = read_json(root / '.grimoire/sync.json', None)
+    def identity(self, root, name='sync.json'):
+        value = read_json(root / '.grimoire' / name, None)
         if value is None:
             return None
-        valid = isinstance(value, dict) and value.get('version') == 1
+        # Version 2 is a restored copy with its own sync state. An older WrOS would take its
+        # draft for a new edit and upload it, so it has to find a link it doesn't accept.
+        valid = isinstance(value, dict) and value.get('version') == (2 if 'restore_id' in value else 1)
         project_id = value.get('project_id') if valid else None
         folder = value.get('drive_folder') if valid else None
         try:
@@ -231,11 +319,17 @@ class Service:
     def marker(self, folder):
         result = self.rclone('cat', REMOTE + f'{LIVE}/{folder}/{MARKER}', check=False)
         if result.returncode != 0:
-            return None
+            text = result.stderr.decode('utf-8', 'replace').lower()
+            if result.returncode in (3, 4) and any(reason in text for reason in
+                                                   ('directory not found', 'object not found')):
+                return None
+            raise Offline('Could not check which book owns this Google Drive folder.')
         try:
-            return json.loads(result.stdout).get('project_id')
+            owner = json.loads(result.stdout).get('project_id')
         except (ValueError, AttributeError):
-            return 'unreadable'
+            owner = None
+        require(isinstance(owner, str) and owner.strip(), 'Unreadable Google Drive book marker.')
+        return owner
 
     def write_marker(self, folder, project_id):
         self.rclone('rcat', REMOTE + f'{LIVE}/{folder}/{MARKER}',
@@ -250,6 +344,8 @@ class Service:
     def enable(self, project):
         root = self.book(project)
         existing = self.identity(root)
+        restored = None if existing else self.identity(root, 'restore-sync.json')
+        existing = existing or restored
         project_id = existing['project_id'] if existing else str(uuid.uuid4())
         folder = existing['drive_folder'] if existing else None
         if folder is None:
@@ -261,13 +357,31 @@ class Service:
                     folder = candidate
                     break
             require(folder is not None, 'Too many Drive folders already have this book\'s name.')
+        else:
+            require(self.marker(folder) in (None, project_id),
+                    f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
         self.write_marker(folder, project_id)
         identity = {'version': 1, 'project_id': project_id, 'drive_folder': folder}
+        if restored:
+            # The original project's last agreement with Drive does not
+            # describe this restored copy, even on the original laptop.
+            identity['restore_id'] = secrets.token_hex(16)
+        elif existing and 'restore_id' in existing:
+            identity['restore_id'] = existing['restore_id']
+        if 'restore_id' in identity:
+            identity['version'] = 2
         target = root / '.grimoire/sync.json'
         target.parent.mkdir(exist_ok=True)
         temp = target.with_name('.sync.json-' + secrets.token_hex(6))
-        temp.write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+        with temp.open('w', encoding='utf-8') as stream:
+            stream.write(json.dumps(identity, indent=2) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())  # on disk before the hint below goes
         os.replace(temp, target)
+        sync_directory(target.parent)
+        # Also clears a hint left by a crash after the link above was saved.
+        # A leftover would stop a later backup of this project restoring.
+        target.with_name('restore-sync.json').unlink(missing_ok=True)
         return {'status': 'enabled', 'drive_folder': folder, 'message': f'Syncing with Google Drive › {LIVE}/{folder}.'}
 
     def disable(self, project):
@@ -361,28 +475,113 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
+        self.listings = {}
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
-        home = self.state / project_id
+        restore_id = identity.get('restore_id')
+        if 'restore_id' in identity:
+            require(isinstance(restore_id, str) and re.fullmatch('[0-9a-f]{32}', restore_id),
+                    'Invalid restore identity.')
+        home = self.state / (f'{project_id}-{restore_id}' if restore_id else project_id)
         home.mkdir(exist_ok=True, mode=0o700)
-        base = read_json(home / 'base.json', {})
-        pending = [p for p in read_json(home / 'pending.json', []) if (root / p['parked']).exists()]
+        held = {}
+
+        def saved(name, default):
+            value = read_json(home / name, default, OLD_JSON)
+            held[name] = (home / name).stat().st_size if (home / name).exists() else 0
+            return value
+
+        def check(name, value):
+            return state_bytes(name, value, held[name])
+
+        def record(name, value):
+            write_private(home / name, check(name, value))
+
+        # path -> [restored draft held back, Drive version kept in History]. No kept version: it is
+        # still being saved. No draft: the writer has moved on, and the version is the new base.
+        protected = saved('restored.json', {}) if restore_id else {}
+        held.setdefault('restored.json', 0)
+        require(all(safe_relative(path) and isinstance(pair, list) and len(pair) == 2
+                    and all(v is None or isinstance(v, str) and re.fullmatch('[0-9a-f]{32}', v) for v in pair)
+                    for path, pair in protected.items()), 'Invalid restored scene record.')
+        base = saved('base.json', {})
+        require(all(safe_relative(k) and isinstance(v, str) and re.fullmatch('[0-9a-fA-F]{32}', v)
+                    for k, v in base.items()), 'Sync stopped: invalid base.json.')
+        # Finish what a stopped run had already decided, before comparing anything with it.
+        decided = [path for path, (draft, _) in protected.items() if draft is None]
+        for path in decided:
+            version = protected.pop(path)[1]
+            if version is None:
+                base.pop(path, None)
+            else:
+                base[path] = version
+        if decided:
+            record('base.json', base)
+            record('restored.json', protected)
+        pending = []
+        for entry in saved('pending.json', []):
+            require(isinstance(entry, dict) and safe_relative(entry.get('path'))
+                    and safe_relative(entry.get('parked')), 'Sync stopped: invalid pending.json.')
+            try:
+                (root / entry['parked']).lstat()
+            except FileNotFoundError:
+                continue
+            pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
-                   'deletes': 0, 'pending': pending, 'changed': [], 'message': ''}
+                   'deletes': 0, 'pending': [e for e in pending if mergeable(e, base)], 'changed': [], 'message': ''}
         try:
             progress('Comparing with Google Drive')
             owner = self.marker(folder)
             if owner not in (None, project_id):
                 return summary | {'status': 'refused',
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
-            if owner is None:
-                self.write_marker(folder, project_id)
             local = scan_local(root)
             remote = self.scan_remote(folder)
+            # Power can go between saving a kept Drive version and noting it in the base. Without
+            # the note, the writer's next edit would look like a second conflict and never upload.
+            for path, (_, kept) in protected.items():
+                if kept is not None:
+                    base[path] = kept
+            # A run can also stop between listing a conflict and noting the Drive version it kept.
+            # Without the note, the writer's decision would bring that version back as a new one.
+            noted = [entry['path'] for entry in pending if remote.get(entry['path'])
+                     and base.get(entry['path']) != remote[entry['path']]
+                     and self.unchanged(root / entry['parked'], remote[entry['path']])]
+            for entry in pending:
+                path = entry['path']
+                if path in noted:
+                    self.remember(home, base, path, remote[path], root / entry['parked'])
+            if noted:
+                # As when a draft is let go: the decision first, so an older kept version can't
+                # take the base back if this stops too.
+                held_back = [path for path in noted if path in protected]
+                if held_back:
+                    protected |= {path: [None, remote[path]] for path in held_back}
+                    record('restored.json', protected)
+                record('base.json', base)
+                summary['pending'] = [e for e in pending if mergeable(e, base)]
+                if held_back:
+                    for path in held_back:
+                        protected.pop(path, None)
+                    record('restored.json', protected)
             paused = {p['path'] for p in pending}
-            actions = [(path, action) for path, action in plan(base, local, remote, first=not base)
-                       if path not in paused]
+            # A restored scene and a newer Drive scene can intentionally differ.
+            # Keep both until the writer actually edits the recovered draft.
+            actions = []
+            for path, action in plan(base, local, remote, first=not base):
+                if path in paused:
+                    continue
+                if restore_id and path.lower().endswith('.md'):
+                    pair = protected.get(path)
+                    if pair and pair[1] is not None and local.get(path) == pair[0]:
+                        if remote.get(path) in (None, pair[1]):
+                            continue
+                        if local[path] != remote[path]:
+                            action = 'history'
+                    elif path not in base and action == 'park':
+                        action = 'history'
+                actions.append((path, action))
             deletes = sum(action in ('delete_local', 'delete_remote') for _, action in actions)
             emptied = bool(base) and (not local or not remote)
             if deletes and (deletes > DELETE_LIMIT or emptied) and not allow_deletes:
@@ -390,12 +589,56 @@ class Service:
                                   'message': f'Stopped: this sync would delete {deletes} files.'}
             unverifiable = [p for p, a in actions if a == 'unverifiable']
             summary['skipped'].extend(unverifiable)
-            work = [(p, a) for p, a in actions if a not in ('none', 'unverifiable')]
+            # Files gone from both sides come first: that makes room in a full record for new ones.
+            work = sorted(((p, a) for p, a in actions if a not in ('none', 'unverifiable')),
+                          key=lambda item: item[1] != 'forget')
+            # Allow for every addition even if a planned deletion has to be skipped.
+            projected = base.copy()
+            for path, action in work:
+                if action in ('upload', 'adopt'):
+                    projected[path] = local[path]
+                elif action in ('download', 'park', 'history'):
+                    projected[path] = remote[path]
+                elif action == 'forget':
+                    projected.pop(path, None)
+            check('base.json', projected)
+            # Before any version is copied into History, so a record that can't grow leaves nothing.
+            check('restored.json', protected | {
+                path: [local[path], remote[path]] for path, action in work if action == 'history'})
+            check('pending.json', pending + [
+                {'path': path, 'parked': path + ' (from Drive, 2026-01-01 00-00) 999999999999',
+                 'merge_base': str(home / 'merge-base' / path)} for path, action in work if action == 'park'])
+            # Which drafts were restored has to be known before anything stops this run. An edit
+            # made before the next one is the writer's, and must reach Drive.
+            before = len(protected)
+            protected |= {path: [local[path], None] for path, action in work
+                          if action == 'history' and path not in protected}
+            if len(protected) > before:
+                record('restored.json', protected)
+            if owner is None:
+                self.write_marker(folder, project_id)
             stamp = datetime.now().astimezone()
+            unnoted = False
             for index, (path, action) in enumerate(work):
                 progress('Syncing with Google Drive', index / max(len(work), 1))
-                done = self.apply(root, folder, home, base, path, action, local.get(path), remote.get(path),
-                                  stamp, timeline)
+                if action == 'history':
+                    if not self.save_drive_history(root, folder, path, remote[path], stamp):
+                        summary['skipped'].append(path)
+                        continue
+                    protected[path] = [protected[path][0], remote[path]]
+                    record('restored.json', protected)
+                    base[path] = remote[path]
+                    record('base.json', base)
+                    if local[path] != protected[path][0]:
+                        summary['skipped'].append(path)  # edited since: the next sync sends it
+                    continue
+                try:
+                    done = self.apply(root, folder, home, base, path, action, local.get(path),
+                                      remote.get(path), stamp, timeline)
+                except BaseException:
+                    if unnoted:
+                        record('base.json', base)
+                    raise
                 if done == 'skipped':
                     summary['skipped'].append(path)
                 elif isinstance(done, dict):
@@ -405,10 +648,39 @@ class Service:
                     summary[done] += 1
                     if action in ('download', 'delete_local'):
                         summary['changed'].append(path)
-                write_private(home / 'base.json', json.dumps(base, sort_keys=True).encode())
-                write_private(home / 'pending.json', json.dumps(pending).encode())
+                decided = path in protected and done != 'skipped'
+                # These need no network, so a run of them is noted together. The next action can fail,
+                # and what is settled has to be noted before it.
+                settles = ('adopt', 'forget')
+                if (not decided and action in settles and index + 1 < len(work)
+                        and work[index + 1][1] in settles):
+                    unnoted = True
+                    continue
+                unnoted = False
+                # A crash may leave an older base, but never an unprotected conflict.
+                record('pending.json', pending)
+                if isinstance(done, dict):
+                    self.remember(home, base, path, remote[path], root / done['parked'])
+                if decided:
+                    # One write lets go of the draft and says what the base becomes, so stopping
+                    # anywhere here can't send this version over a newer one on Drive.
+                    protected[path] = [None, base.get(path)]
+                    record('restored.json', protected)
+                record('base.json', base)
+                if isinstance(done, dict):
+                    summary['pending'].append(done)  # the base knows about it now
+                if decided:
+                    del protected[path]
+                    record('restored.json', protected)
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc)}
+        except InterruptedError:
+            raise
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            if not summary['changed'] and not summary['parked']:
+                raise
+            # The app has to hear of the files that did change, or it would go on showing the old ones.
+            return summary | {'status': 'refused', 'message': explain(exc)}
         # Merge bases of settled files are no longer needed.
         live = {p['merge_base'] for p in pending if p.get('merge_base')}
         for stale in (home / 'merge-base').rglob('*') if (home / 'merge-base').is_dir() else ():
@@ -418,8 +690,14 @@ class Service:
         summary['synced_at'] = datetime.now(timezone.utc).isoformat()
         summary['message'] = (f"Synced: {summary['uploaded']} up, {summary['downloaded']} down, "
                               f"{summary['deleted']} deleted" + (f", {len(pending)} to merge" if pending else '') + '.')
+        kept = sum(version is not None for _, version in protected.values())
+        if kept:
+            summary['message'] += f' Drive versions kept in scene history: {kept}.'
         if unverifiable:
             summary['message'] += f' Skipped {len(unverifiable)} without a Google Drive checksum.'
+        changed = len(summary['skipped']) - len(unverifiable)
+        if changed:
+            summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
         return summary
 
     # ------------------------------------------------------------- actions
@@ -455,6 +733,37 @@ class Service:
             return not os.path.lexists(path)
         return path.is_file() and not path.is_symlink() and digests(path)[0] == expected
 
+    def save_drive_history(self, root, folder, relative, expected, stamp):
+        scene = Path(unicodedata.normalize('NFC', relative)).with_suffix('')
+        directory = root
+        for name in ('.grimoire', 'history', *scene.parts):
+            directory /= name
+            directory.mkdir(mode=0o700, exist_ok=True)
+            require(stat.S_ISDIR(directory.lstat().st_mode), 'Unsafe scene history folder.')
+            sync_directory(directory.parent)  # a stopped run may have made it and not got this far
+        temp = self.download_to(folder, relative, directory)
+        try:
+            digest, sha = digests(temp)
+            if digest != expected:
+                return False
+            target = directory / f'{stamp:%Y-%m-%d_%H%M%S}-from-drive-{sha}.md'
+            # An interrupted run may have saved this very version and not recorded it.
+            for saved in directory.glob(f'*-from-drive-{sha}.md'):
+                if stat.S_ISREG(saved.lstat().st_mode) and digests(saved)[1] == sha:
+                    sync_directory(directory)  # it may have stopped before this
+                    return True
+            with temp.open('rb') as stream:
+                os.fsync(stream.fileno())
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                require(stat.S_ISREG(target.lstat().st_mode) and digests(target)[1] == sha,
+                        'Existing Drive history copy differs.')
+            sync_directory(directory)
+            return True
+        finally:
+            temp.unlink(missing_ok=True)
+
     def apply(self, root, folder, home, base, relative, action, local_md5, remote_md5, stamp, timeline):
         local = root / relative
         live = REMOTE + f'{LIVE}/{folder}/{relative}'
@@ -478,10 +787,14 @@ class Service:
                         shutil.copyfileobj(source, destination)
                 if digests(snapshot)[0] != local_md5:
                     return 'skipped'
+                if not self.remote_unchanged(folder, relative, remote_md5):
+                    return 'skipped'
                 self.rclone('copyto', str(snapshot), live)
                 self.remember(home, base, relative, local_md5, snapshot)
                 return 'uploaded'
         if action == 'delete_remote':
+            if not self.remote_unchanged(folder, relative, remote_md5):
+                return 'skipped'
             if timeline:
                 self.rclone('deletefile', live, '--drive-use-trash=true')
             else:
@@ -523,7 +836,13 @@ class Service:
             while (root / parked).exists():
                 parked = path.with_name(f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}) {n}{path.suffix}')
                 n += 1
+            if digests(temp)[0] != remote_md5:
+                temp.unlink()
+                return 'skipped'
+            with temp.open('rb') as stream:
+                os.fsync(stream.fileno())
             os.replace(temp, root / parked)
+            sync_directory(local.parent)
             entry = {'path': relative, 'parked': parked.as_posix(), 'merge_base': None}
             previous = home / 'base' / relative
             if is_text(relative, (root / parked).stat().st_size) and previous.exists():
@@ -534,8 +853,6 @@ class Service:
                     merge_base = home / 'merge-base' / relative
                     write_private(merge_base, data)
                     entry['merge_base'] = str(merge_base)
-            # Drive's version becomes the base: once settled, the writer's result uploads.
-            self.remember(home, base, relative, remote_md5, root / parked)
             return entry
         raise ValueError(f'unknown sync action {action}')
 
@@ -583,7 +900,5 @@ if __name__ == '__main__':
         print(json.dumps({'ok': False, 'error': 'A sync is already running.'}), flush=True)
         sys.exit(1)
     except Exception as error:
-        message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) \
-            else 'Sync unavailable. Check the Google Drive connection and free space, then retry.'
-        print(json.dumps({'ok': False, 'error': message}), flush=True)
+        print(json.dumps({'ok': False, 'error': explain(error)}), flush=True)
         sys.exit(1)

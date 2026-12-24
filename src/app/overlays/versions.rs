@@ -154,7 +154,7 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             } => (when, label, text, *from_timeline),
         };
         let on = i == *sel;
-        let (time, detail) = if from_timeline {
+        let (time, detail) = if from_timeline || label.is_some() {
             let time = format!("{}  ", when.format("%d %b %H:%M"));
             let room = (list_area.width as usize).saturating_sub(3 + time.len());
             (time, truncate(label.as_deref().unwrap_or_default(), room))

@@ -13,10 +13,26 @@ backups, Drive sync and update checks can use the network in the background.
 Create encrypted backup saves both buffers and refuses source conflicts. It
 stages a consistent saved project, creates an encrypted snapshot, restores it,
 and compares every file name, size and SHA-256 before reporting success. Select
-a snapshot to restore into a NEW folder; existing destinations are refused.
+a snapshot for this project to keep your current writing and put different scene
+versions in History and missing scenes in Trash. The project keeps its Drive link. WrOS goes by the
+project's folder name, so if you have two projects with the same name, check
+the backup is from this one.
+To recover the full snapshot, including other files, choose a new folder.
+The restored copy starts with sync off. When you reconnect it to Drive,
+different Drive scenes go into History. Editing a restored scene lets it
+sync again. If Drive sync wasn't on yet when the backup was made, the copy
+doesn't know its Drive folder. WrOS then takes the project's name, or that name with
+a number, like *Project (2)*: the first one that no WrOS project has used, even one
+that no longer syncs. If Drive already has an ordinary folder with that name, WrOS
+uses it and compares what's in it, so look there before you turn sync on. Scenes that
+differ are kept side by side, like any other conflict. The copy isn't compared with
+the project's old folder.
+Commonplace always needs a separate folder.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
 snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
+Choose **Older snapshots** or **Newer snapshots** to browse up to 50 project
+and 50 Commonplace snapshots per page. Refresh returns to the newest page.
 Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
 editing, at most hourly, with delayed retries after failures. Readable Google
@@ -30,7 +46,21 @@ Sleep locks straight away while sync runs. Offline attempts do not prevent leavi
 A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
 update the same Drive file, keeping its revision history. Google Docs round trips
 remain unavailable.
+
+If WrOS cannot check the whole project or identify its Drive folder, sync stops.
+If a file changes before WrOS can copy or delete it, sync can skip that file.
+Sync again to compare the versions. Each sync record for the project (the file
+list and the list of unresolved copies) must fit within 2 MiB. If either is
+too large, keep both copies and make an encrypted backup before reorganizing.
+If an older WrOS already made one larger than that, sync carries on as long as it
+doesn't grow. Settling copies and deleting files you don't need makes it smaller.
+Sync can't read a record over 64 MiB, and stops.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
+
+A queued backup that passes its restore check on retry is kept as the latest
+verified copy. In Library, **Review drops…** returns to the first page if the
+Drive inbox changes between pages. WrOS needs a Drive checksum to check each
+file. If one is missing, wait for the upload to finish and refresh.
 
 ## Projects on Google Drive
 

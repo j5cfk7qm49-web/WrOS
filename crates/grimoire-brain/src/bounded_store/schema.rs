@@ -572,12 +572,16 @@ impl PagedBrain {
 
     /// Field names of `item`'s types, for the `f` and Edit query… pickers.
     pub fn field_named(&mut self, item: NodeId, name: &str) -> Result<Option<FieldId>> {
-        Ok(self
+        let mut matching = self
             .item_schema(item)?
             .fields
             .into_iter()
-            .find(|line| line.name.eq_ignore_ascii_case(name.trim()))
-            .map(|line| line.field))
+            .filter(|line| line.name.eq_ignore_ascii_case(name.trim()));
+        let first = matching.next().map(|line| line.field);
+        if matching.next().is_some() {
+            return Err("More than one field has that name".into());
+        }
+        Ok(first)
     }
 
     fn find_type(&mut self, name: &str) -> Result<Option<TypeId>> {

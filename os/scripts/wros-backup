@@ -6,9 +6,10 @@ network, mounted manuscripts, or restore over an existing book. The only deletio
 retention of automatic snapshots (retention_forget); manual ones are never pruned.
 """
 import configparser
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import ctypes
 from datetime import datetime, timedelta, timezone
+import errno
 import fcntl
 import hashlib
 import json
@@ -24,11 +25,14 @@ import sys
 import tarfile
 import tempfile
 import threading
+import unicodedata
 import uuid
 
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+SNAPSHOT_PAGE = 50
+VERIFIED_LIMIT = 10_000  # about half of what the configuration has room for
 EPUB_MAX_BYTES = 128 * 1024**2
 EPUB_FREE_BYTES = 512 * 1024**2
 PDF_MAX_BYTES = 256 * 1024**2
@@ -115,10 +119,30 @@ def private_file(path):
     return path
 
 
+@contextmanager
+def open_regular(path):
+    """An ordinary file and its details, both from the same open, so nothing can take its place in
+    between."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), f'Refusing {Path(path).name}: it is not an ordinary file.')
+        yield stream, info
+
+
+@contextmanager
+def open_private(path):
+    private_file(path)  # says plainly what is wrong with a link
+    with open_regular(path) as (stream, info):
+        require(info.st_uid == os.geteuid() and not info.st_mode & 0o077,
+                'Recovery/configuration file must be private and owned by you.')
+        yield stream
+
+
 def read_json(path):
-    private_file(path)
-    require(path.stat().st_size <= MAX_JSON, 'Configuration is too large; original preserved.')
-    return json.loads(path.read_text(encoding='utf-8'))
+    with open_private(path) as stream:
+        data = stream.read(MAX_JSON + 1)
+    require(len(data) <= MAX_JSON, 'Configuration is too large; original preserved.')
+    return json.loads(data.decode('utf-8'))
 
 
 def write_private(path, contents, exclusive=False):
@@ -161,7 +185,9 @@ def run(program, arguments, env, cwd=None, setup=False):
                 raise ValueError(detail)
         require(result.returncode == 0,
                 f'{Path(program).name} did not complete. Check connectivity, recovery key, free space and repository locks; retry explicitly.')
-        require(output.tell() <= MAX_JSON, 'Tool response exceeded the supported size; no verification claimed.')
+        # Restic returns the entire catalogue, including staging paths and tags.
+        limit = 16 * 1024**2 if program == '/usr/bin/restic' and 'snapshots' in arguments else MAX_JSON
+        require(output.tell() <= limit, 'Tool response exceeded the supported size; no verification claimed.')
         output.seek(0)
         return output.read()
 
@@ -416,14 +442,154 @@ def publish_directory(source, target):
         os.close(fd)
 
 
-def inventory(root, copy_to=None):
+class DifferentProject(ValueError):
+    pass
+
+
+def scene_directory(root, folder):
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in folder.parts:
+            require(name not in ('.', '..', '/'), 'Unsafe history folder.')
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)
+                os.fsync(fd)
+            except FileExistsError:
+                pass
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def place_copy(source, name, folder):
+    """Give `source` a new name in the open `folder`, never over an existing one. A project on its
+    own drive can't be linked into from staging beside it, so its bytes are copied there first."""
+    try:
+        os.link(source, name, dst_dir_fd=folder, follow_symlinks=False)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    temporary = '.wros-restore-' + secrets.token_hex(8)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, 'wb') as copy, open(source, 'rb') as saved:
+            shutil.copyfileobj(saved, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+        os.link(temporary, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+    finally:
+        os.unlink(temporary, dir_fd=folder)
+
+
+def project_label(root):
+    """The name a backup is given. The app compares it with the open project's (`backup_label`)."""
+    return ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+
+
+def drive_project(root):
+    """The Drive identity saved with a project or a backup of it, or None."""
+    for name in ('sync.json', 'restore-sync.json'):
+        path = root / '.grimoire' / name
+        try:
+            with open_regular(path) as (stream, _):
+                data = stream.read(65537)
+            if len(data) <= 65536:
+                return str(uuid.UUID(json.loads(data.decode('utf-8'))['project_id']))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
+@contextmanager
+def recorded_origins(target, origins):
+    """Write the Trash's origin records, and keep the app from changing them until the copies they
+    are for are in place. The app takes the same lock (`TrashLock` in project.rs)."""
+    if not origins:
+        yield
+        return
+    fd = scene_directory(target, Path('.grimoire/trash'))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass  # a drive without locks
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open('.origins', flags, 0o600, dir_fd=fd), 'a+b') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unsafe Trash origin record.')
+            stream.seek(0)
+            existing = stream.read()
+            if existing and not existing.endswith(b'\n'):
+                stream.write(b'\n')  # a record cut short must not swallow the next one
+            known = set(existing.splitlines(keepends=True))
+            stream.writelines(line for line in origins if line not in known)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+        yield
+    finally:
+        os.close(fd)
+
+
+def merge_saved_scenes(stage, target, snapshot, actual):
+    current = inventory(target)
+    stamp = restic_time(snapshot['time']).astimezone().strftime('%Y-%m-%d_%H%M%S')
+    in_trash, in_history, origins = [], [], []
+    for relative, entry in actual['files'].items():
+        scene = Path(relative)
+        if (scene.suffix.lower() != '.md' or any(part.startswith('.') for part in scene.parts)
+                or current['files'].get(relative) == entry):
+            continue
+        require(not any(ord(c) < 32 for c in relative), 'Invalid scene name in backup.')
+        missing = relative not in current['files']
+        key = hashlib.sha256((relative + entry['sha256']).encode()).hexdigest()[:20]
+        if missing:
+            folder = Path('.grimoire/trash')
+            name = f'{stamp}-{scene.stem[:38]}-from-backup-{key}.md'
+            origins.append(f'{name}\t{relative}\n'.encode())
+        else:
+            folder = Path('.grimoire/history') / unicodedata.normalize('NFC', str(scene.with_suffix('')))
+            name = f'{stamp}-from-backup-{key}.md'
+        (in_trash if missing else in_history).append((relative, entry, folder, name))
+    # Before the copies: a Trash copy must always know which scene it was, even if this stops and
+    # the writer has made that scene again by the next try.
+    with recorded_origins(target, origins):
+        place_scenes(stage, target, in_trash)
+    place_scenes(stage, target, in_history)
+    return (f'From backup: {len(in_history)} scene versions in history, {len(in_trash)} scenes in Trash. '
+            'Current files kept.')
+
+
+def place_scenes(stage, target, scenes):
+    for relative, entry, folder, name in scenes:
+        fd = scene_directory(target, folder)
+        try:
+            try:
+                place_copy(stage / relative, name, fd)
+            except FileExistsError:
+                # A retry must never replace a previous recovery copy.
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as saved:
+                    require(stat.S_ISREG(os.fstat(saved.fileno()).st_mode)
+                            and hashlib.file_digest(saved, 'sha256').hexdigest() == entry['sha256'],
+                            'An existing recovery copy differs.')
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def inventory(root, copy_to=None, *, brain=False):
     files, directories, total = {}, [], 0
     def visit(directory, prefix='', depth=0):
         nonlocal total
         require(depth <= 64, 'Project nesting exceeds the supported backup depth.')
         for name in sorted(os.listdir(directory)):
             relative = prefix + name
-            require(len(files) + len(directories) < MAX_FILES, 'Project exceeds 100,000 backup entries.')
+            require(len(files) + len(directories) < MAX_FILES + (2 if brain else 0), 'Project exceeds 100,000 backup entries.')
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             require(not stat.S_ISLNK(info.st_mode), 'Project contains a symbolic link; resolve it before backup. No partial backup is verified.')
             if stat.S_ISDIR(info.st_mode):
@@ -592,7 +758,19 @@ class Service:
         self._load_drive_browser()
 
     def save(self):
+        verified = self.current['verified'] if self.current else {}
+        if len(verified) > VERIFIED_LIMIT:
+            # Years of checks would grow past what can be read back, and backups would stop. The
+            # first ones made go, whatever the clock said, except each project's latest.
+            keep = set(list(verified)[-VERIFIED_LIMIT:])
+            keep |= {entry['id'] for entry in self.latest().values()}
+            self.current['verified'] = {i: when for i, when in verified.items() if i in keep}
         atomic_private(self.config, (json.dumps(self.current) + '\n').encode())
+
+    def mark_verified(self, identifier):
+        self.current['verified'].pop(identifier, None)  # last in the list, even if checked before
+        self.current['verified'][identifier] = now()
+        self.save()
 
     def save_account(self):
         if self.google_meta is None:
@@ -751,7 +929,7 @@ class Service:
             return []
         tags = kind + (',queue:' + queue_id if queue_id else '')
         rows = json.loads(self.restic(['snapshots', '--tag', tags], setup=setup)) or []
-        require(isinstance(rows, list) and len(rows) <= 1000, 'Repository exceeds 1,000 supported snapshots; use Restic maintenance tools.')
+        require(isinstance(rows, list), 'Invalid snapshot list.')
         result = []
         for row in rows:
             identifier = row.get('id', '')
@@ -764,7 +942,7 @@ class Service:
                            'restore_checked_at': self.current['verified'].get(identifier, '')})
         return sorted(result, key=lambda item: item['time'], reverse=True)
 
-    def status(self, notice='', refresh=True, setup=False):
+    def status(self, notice='', refresh=True, setup=False, page=0):
         google_connected = (self.google.is_file() and not self.google.is_symlink()
                             and not (self.google.lstat().st_mode & 0o077))
         if not google_connected:
@@ -779,6 +957,14 @@ class Service:
             google_state = 'connected'
             google_verified_at = ''
             google_expiry = ''
+        books = self.named_snapshots(setup=setup) if refresh else self.latest_snapshots()
+        brain = self.named_snapshots(setup=setup, kind=BRAIN_TAG) if refresh else self.latest_snapshots(kind=BRAIN_TAG)
+        # Offline status is also used to check the open book before updating.
+        # Keep every local latest record available for that check.
+        count = max(len(books), len(brain))
+        page = min(page, max(0, count - 1) // SNAPSHOT_PAGE)
+        start = page * SNAPSHOT_PAGE
+        end = start + SNAPSHOT_PAGE if refresh else count
         return {'configured': self.current is not None,
                 'repository': self.current['repository'] if self.current else '',
                 'recovery_key': self.current['key'] if self.current else '',
@@ -791,9 +977,11 @@ class Service:
                 'queued_backups': list(self.queue),
                 'drive_folder': self.drive_folder,
                 'drive_entries': list(self.drive_entries),
-                'snapshots': self.named_snapshots(setup=setup) if refresh else self.latest_snapshots(),
-                'brain_snapshots': self.named_snapshots(setup=setup, kind=BRAIN_TAG) if refresh
-                                   else self.latest_snapshots(kind=BRAIN_TAG),
+                'snapshots': books[start:end],
+                'brain_snapshots': brain[start:end],
+                'snapshot_page': page,
+                'more_snapshots': end < count,
+                'newest_snapshot': max((row['time'] for row in books), default=''),
                 'brain_revisions': {root: entry['revision'] for root, entry in self.latest().items()
                                     if self.current and entry.get('kind') == BRAIN_TAG
                                     and entry['id'] in self.current['verified'] and entry.get('revision')},
@@ -836,7 +1024,7 @@ class Service:
                         and entry.get('kind', TAG) == kind),
                       key=lambda item: item['time'], reverse=True)
 
-    def restore_into(self, snapshot, target, phase='Checking the snapshot by restoring it'):
+    def restore_into(self, snapshot, target, phase='Checking the snapshot by restoring it', *, brain=False):
         self.restic(['restore', snapshot['id'] + ':' + snapshot['path'], '--target', str(target), '--verify', '--overwrite', 'never'],
                     phase=phase)
         manifest = target/MANIFEST
@@ -855,7 +1043,7 @@ class Service:
             require(inventory(profile) == expected['profile'],
                     'The settings saved with this backup differ; restore is not verified.')
         progress('Comparing every restored file')
-        actual = inventory(target)
+        actual = inventory(target, brain=brain)
         require(actual == expected['inventory'], 'Restored file names, bytes or SHA-256 hashes differ; restore is not verified.')
         return actual, profile
 
@@ -947,7 +1135,7 @@ class Service:
 
     def enqueue_project(self, root, inv, error_note=''):
         digest = inventory_digest(inv)
-        label = ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+        label = project_label(root)
         project_str = str(root)
         for item in self.queue:
             if item['project'] == project_str:
@@ -1025,8 +1213,8 @@ class Service:
                         restored.mkdir(mode=0o700)
                         actual, _ = self.restore_into(candidate, restored)
                         if inventory_digest(actual) == digest:
-                            self.current['verified'][candidate['id']] = now()
-                            self.save()
+                            self.mark_verified(candidate['id'])
+                            self.record_latest(root, candidate)
                             self.dequeue_project(root)
                             recovered = True
                             break
@@ -1093,7 +1281,7 @@ class Service:
             if self.write_profile(stage/PROFILE):
                 manifest['profile'] = inventory(stage/PROFILE)
             (stage/MANIFEST).write_text(json.dumps(manifest), encoding='utf-8')
-            label = ''.join(c for c in root.name if c.isprintable())[:80] or 'Book'
+            label = project_label(root)
             tags = ['--tag', TAG, '--tag', 'project:' + label, '--tag', 'queue:' + queued['id']]
             if 'profile' in manifest:
                 tags += ['--tag', 'profile']
@@ -1122,8 +1310,7 @@ class Service:
                 require(self.restore_into(snapshot, restored)[0] == original, 'Restore check differs from the saved project.')
                 full_at = now()
             self.record_check(root, snapshot, original, full_at)
-            self.current['verified'][snapshot['id']] = now()
-            self.save()
+            self.mark_verified(snapshot['id'])
             self.record_latest(root, snapshot)
             self.dequeue_project(root)
         if changed is None:
@@ -1203,8 +1390,7 @@ class Service:
             require(snapshot is not None, 'Commonplace snapshot could not be found for verification.')
             progress('Reading back the Commonplace backup without a disk copy')
             self.verify_brain_stream(snapshot, original)
-            self.current['verified'][snapshot['id']] = now()
-            self.save()
+            self.mark_verified(snapshot['id'])
             self.record_latest(root, snapshot, kind=BRAIN_TAG, revision=revision)
         if automatic:
             self.prune(kind=BRAIN_TAG)
@@ -1289,9 +1475,10 @@ class Service:
             message += ' Skipped settings that no longer apply on this system: ' + ', '.join(skipped) + '.'
         return message
 
-    def restore(self, identifier, destination, settings=False):
+    def restore(self, identifier, destination, settings=False, project=None):
         require(re.fullmatch('[a-f0-9]{64}', identifier or ''), 'Choose an exact snapshot from the refreshed list.')
-        target = safe_new_path(destination)
+        merge = bool(project and destination == project)
+        target = self.validate_project_root(project) if merge else safe_new_path(destination)
         require(not target.is_relative_to(self.state.resolve()), 'Restore outside backup state/credentials.')
         if self.current and not self.current['repository'].startswith('drive:'):
             require(not target.is_relative_to(Path(self.repository(self.current['repository']))), 'Restore outside the repository.')
@@ -1300,6 +1487,9 @@ class Service:
         if brain:
             snapshot = next((row for row in self.snapshots(kind=BRAIN_TAG) if row['id'] == identifier), None)
         require(snapshot is not None, 'Snapshot no longer available; refresh the list.')
+        if merge:
+            require(not brain and snapshot['project'] == project_label(target),
+                    'Choose the matching project or a new folder.')
         if brain:
             for name in ('Commonplace', 'Brain'):
                 live = (Path.home()/'Documents'/name).resolve()
@@ -1310,19 +1500,38 @@ class Service:
         profile = None
         try:
             try:
-                actual, profile = self.restore_into(snapshot, stage, phase="Restoring the snapshot")
+                actual, profile = self.restore_into(snapshot, stage, phase="Restoring the snapshot", brain=brain)
                 if brain:
                     require(profile is None and brain_inventory(stage) == actual, 'Invalid Commonplace backup layout.')
                     device = secrets.randbelow((1 << 64) - 2) + 1
                     write_private(stage/'device-id', (str(device) + '\n').encode(), exclusive=True)
-                publish_directory(stage, target)
+                if merge:
+                    # Two projects can share a folder name. Their Drive identities can't match.
+                    saved, here = drive_project(stage), drive_project(target)
+                    if saved and here and saved != here:
+                        shutil.rmtree(stage)
+                        raise DifferentProject('That backup is from another project with the same name. '
+                                               'Nothing changed. Restore it to a new folder.')
+                    message = merge_saved_scenes(stage, target, snapshot, actual)
+                    shutil.rmtree(stage)
+                else:
+                    link = stage / '.grimoire/sync.json'
+                    if not brain and link.exists():
+                        # Keep a hint for explicit relinking, never an active identity. A backup
+                        # taken while a restored copy was being reconnected can hold both. The
+                        # link is the newer of the two, so it replaces the hint.
+                        link.replace(link.with_name('restore-sync.json'))
+                    publish_directory(stage, target)
+                    message = 'Restore verified and saved in ' + str(target) + '. Open that folder explicitly to review it.'
+            except DifferentProject:
+                raise
             except Exception:
+                if merge:
+                    raise ValueError('Restore incomplete. Current scenes kept. Check history, Trash and ' + str(stage)) from None
                 # Preserve interrupted/failed restores under an explicit incomplete
                 # name. Nothing is opened as a verified restored book automatically.
                 raise ValueError('Restore incomplete; original book unchanged. Review ' + str(stage)) from None
-            self.current['verified'][identifier] = now()
-            self.save()
-            message = 'Restore verified and saved in ' + str(target) + '. Open that folder explicitly to review it.'
+            self.mark_verified(identifier)
             if settings:
                 message += self.apply_profile(profile) if profile else ' This backup has no settings saved with it.'
         finally:
@@ -1940,6 +2149,8 @@ class Service:
             elif raw_size > library_media_max_bytes(kind):
                 limit_mib = library_media_max_bytes(kind) // (1024**2)
                 status, reason = 'oversized', f'File exceeds the {limit_mib} MiB limit.'
+            elif not md5:
+                status, reason = 'unreadable', 'No Drive checksum. Refresh when the upload finishes.'
             else:
                 status, reason = 'ready', ''
             entries.append({
@@ -1955,6 +2166,19 @@ class Service:
             })
         entries.sort(key=lambda e: (e['name'].casefold(), e['id'], e['modified'], e['size']))
         total = len(entries)
+        # The next request runs in a new process. An offset only makes sense
+        # against the same sorted inbox, including files removed since page one.
+        stamp = self.state / 'library-drop.sha256'
+        digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).digest()
+        if offset:
+            try:
+                with open_private(stamp) as stream:
+                    if stream.read(len(digest) + 1) != digest:
+                        offset = 0
+            except FileNotFoundError:
+                offset = 0
+        if not offset:
+            atomic_private(stamp, digest)
         page = entries[offset:offset + limit]
         return {
             'folder': 'drive:' + LIBRARY_DROP_FOLDER,
@@ -2022,9 +2246,8 @@ class Service:
             raise ValueError(changed)
         if expected_modified and modified != expected_modified:
             raise ValueError(changed)
-        if expected_md5 and digest and digest != expected_md5.lower():
-            raise ValueError(changed)
-        if expected_md5 and not digest:
+        require(digest, 'No Drive checksum. Refresh when the upload finishes.')
+        if expected_md5 and digest != expected_md5.lower():
             raise ValueError(changed)
         target = safe_new_path(destination)
         require(target.parent.parent == self.state.resolve()
@@ -2066,12 +2289,14 @@ class Service:
             if status != 0:
                 errors.seek(0)
                 self._record_google_failure(rclone_failure_kind(errors.read(65536).decode('utf-8', errors='replace')))
-            require(received == size and (not digest or hashed_md5.hexdigest() == digest),
+            require(received == size and hashed_md5.hexdigest() == digest,
                     'This Drive file changed while it was being downloaded. Refresh and review it again.')
             # Post-transfer source check: confirm the remote entry did not change or vanish mid-copy.
             try:
                 after = self._find_unique_drive_file(folder, name)
             except ValueError as err:
+                if self.google_meta and self.google_meta['state'] == 'reauthorization-required':
+                    raise
                 raise ValueError('This Drive file changed while it was being downloaded. Refresh and review it again.') from err
             after_id = str(after.get('ID') or '')[:128]
             after_size = after.get('Size')
@@ -2082,6 +2307,9 @@ class Service:
                     'This Drive file changed while it was being downloaded. Refresh and review it again.')
             staging.flush()
             os.fsync(staging.fileno())
+            if self.google_meta and self.google_meta['state'] == 'offline':
+                self.google_meta.update(state='connected', verified_at=now(), last_error='')
+                self.save_account()
             os.link(staging.name, target)
         return {
             'size': received,
@@ -2220,8 +2448,10 @@ def dispatch(service, request):
     operation = request.get('operation')
     if operation == 'status':
         return service.status(refresh=False)
-    if operation == 'list':
-        return service.status('Snapshot list refreshed.')
+    if operation in ('list', 'snapshot-page'):
+        page = request.get('page', 0)
+        require(type(page) is int and page >= 0, 'Choose a snapshot page.')
+        return service.status('Snapshot list refreshed.', page=page)
     if operation == 'unlock':
         service.restic(['unlock'])
         return service.status('Stale repository locks removed. Active operations remain protected; retry your backup explicitly.')
@@ -2245,11 +2475,12 @@ def dispatch(service, request):
     if operation == 'forget':
         return service.forget_project(request['project'])
     if operation == 'restore':
-        if request.get('project'):
+        if request.get('project') and request['destination'] != request['project']:
             target = safe_new_path(request['destination'])
             require(not target.is_relative_to(Path(request['project']).resolve(strict=True)),
                     'Restore outside the active project so the original book remains unchanged.')
-        return service.restore(request['snapshot'], request['destination'], settings=request.get('settings') is True)
+        return service.restore(request['snapshot'], request['destination'], settings=request.get('settings') is True,
+                               project=request.get('project'))
     if operation == 'export-key':
         return service.export_key(request['destination'])
     if operation == 'link-phone':

@@ -3,6 +3,8 @@
 Outline is your own notebook of notes, separate from the manuscript. It opens
 to **Today**. Press `P` for your named pages and `T` to come back to Today.
 
+If WrOS cannot verify the saves needed to recover your notes, it stops opening the library. Keep the whole folder and check your backups before trying to restore it.
+
 ## Moving around
 
 Use `↑` and `↓` to choose a note. `→` opens its children and `←` goes back.
@@ -25,7 +27,8 @@ shows the fix.
 - **Edit › Place existing item…** (or `Ctrl-K`, then type *Place existing*)
   asks for a note by its title or ID. Leave it empty to use the note you
   chose. Then move to the spot with the arrows and press `Enter`. The note
-  goes below the row you picked.
+  goes below the row you picked. Once in a while two rows share the same spot
+  after a sync. Then the note goes to the end of the list, and you can move it.
   While you are placing a note, `Ctrl-K` hides **Item locations**,
   **Remove this placement**, and **Delete item everywhere…** until you press
   `Enter` to place or `Esc` to cancel. **Edit** still lists them and rejects
@@ -82,8 +85,9 @@ answer, write `front ::` and put each answer line in a child note.
   when you quit (or closes cleanly if left blank).
   Pasting into a card draft turns line breaks and tabs into spaces and
   drops control characters.
-- Quotes captured from a PDF never turn into accidental cards, even if the
-  quoted text contains `::`, `:::` or `{{...}}`.
+- PDF and EPUB captures stay out of Study when you edit the note and keep
+  its source record. Saving a correction also clears cards made from the
+  quote by older versions. Use **Make card…** to study it separately.
 - Open **Study** (`Super+4`) to review due cards. Press `Enter` or `Space` to
   reveal the answer, `0` to `5` to grade it, `F` to filter by a `#tag` or saved
   search, `↑` and `↓` to scroll, `R` to refresh, and `Esc` for the menu.
@@ -91,7 +95,8 @@ answer, write `front ::` and put each answer line in a child note.
   once. Child-supplied answers follow the live child order. Deleted cards hide
   from Study until you restore them, keeping their review history.
 - If two devices edited the same card, Study shows the competing versions
-  numbered `1`, `2`, and so on with their device and time. Press a number to
+  numbered `1` to `9` with their device and time. For more versions,
+  press `]` for the next page or `[` for the previous page. Press a number to
   load a version into the draft, `E` to edit freely, or `S` to set the conflict
   aside for this session so you can keep studying other ready cards. Press `S`
   again to bring back set-aside conflicts that match your current filter, or
@@ -123,15 +128,21 @@ answer, write `front ::` and put each answer line in a child note.
 
 ## Exporting to Markdown
 
+PDF and EPUB captures include your note, the quoted text and a readable source citation. WrOS leaves out the internal source record. If the destination moves inside your project or Commonplace while the export is being prepared, the export stops.
+
 Choose **File › Export Commonplace… › Markdown files** while Outline, read or Study is showing (or with the Commonplace side pane open), or open **Find anything** (`Ctrl-K`) from anywhere and choose **Export Markdown…**.
 
 WrOS pre-fills the destination box with `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, which you can edit before pressing `Enter`; `Esc` closes the box without exporting. The Markdown files land in a numbered folder inside it, such as `export-0001`, and the status line shows that folder when the export finishes. If that folder holds an earlier Markdown export, WrOS asks before replacing it (`Enter` replaces it, `Esc` keeps it), and replaces only the export: a file you saved beside the numbered export folders stays, while anything saved inside an older numbered export folder is removed with it. It asks too when an interrupted export left an earlier one set aside next to that folder. If another export is saved to that folder after you choose it, the new export stops, keeps that one, and asks again. A folder that holds anything else, or a `LATEST.txt` WrOS did not write, is refused, so your own files are never replaced; choose an empty or new folder. Paths equal to, inside, or above Commonplace (`~/Documents/Commonplace`, `store/`, `files/`) or the open project folder are refused.
+
+If WrOS cannot verify an older export, choose a new folder. The old export stays in place.
 
 The export runs in the background so you can keep working, and `Esc` in Outline cancels it while leaving any earlier export untouched, up until WrOS starts finishing `LATEST.txt`. While the Markdown export box is open, view switches wait until you finish or cancel. Pasting, `Ctrl-Z` and `Ctrl-Y` work in the destination path box, while confirming a replace ignores undo and paste. If you're editing a source note in Outline (the *Edit PDF source note* box for a PDF, or *Edit Brain note* for an EPUB), finish or cancel it (`Enter` to save or `Esc` to cancel) before quitting or switching projects. While the export runs, paste goes to the active view, so keep your cursor out of any open editor or card draft. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes. If a top-level note contains a fenced code block, WrOS keeps the whole body and closes any unfinished fence so later links still work. When a field has validation warnings, the export shows those diagnostics beside the agreed field values.
 
 ## Exporting and restoring Commonplace
 
 Use **File › Export Commonplace… › WrOS library bundle** (or `Ctrl-K`, then type *Export WrOS library*) to write a portable WrOS bundle of your notes, places, links, Library editions, PDF captures and Study review history. WrOS suggests `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD` (or `-2`, `-3` if that folder is taken) and refuses to overwrite an existing folder or write inside Commonplace.
+
+If another folder takes the name you chose during export, WrOS leaves it alone. If WrOS says the bundle was published but its folder could not be synced, inspect the bundle at the path shown before trying again.
 
 The export runs in the background so you can keep writing. When it finishes, the status line reports how many source files were included, any missing files by hash, and the history summary. Your encrypted backup in Settings remains the main recovery path.
 

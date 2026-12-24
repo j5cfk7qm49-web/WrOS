@@ -181,6 +181,10 @@ put the caret at the place, then press Enter to save the new target. Esc
 keeps the old one, and the note stays as it was. While you choose, **m** and
 **o** wait until you press Enter or Esc.
 
+A note you type stays editable even if it matches the source line WrOS
+would add to an empty note. If a source record is damaged, WrOS shows
+the full text so you can recover it.
+
 If the stored EPUB is missing, your note, quote and Library link stay
 readable in Outline, and the message names the file it needs. Bring the
 EPUB back with **Find the EPUB again…**, then press Shift-O again. WrOS

@@ -181,6 +181,7 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
 
     let covered = selected.map_or(0, |slot| slot.covered_through);
     let mut journal_tail = manifest.map_or(0, |m| m.active.covered_through);
+    crate::storage::require_replay(journal_root, covered, journal_tail)?;
     let updates_dir = journal_root.join(JOURNAL_DIR);
     let mut update_files = Vec::new();
     if updates_dir.is_dir() {
@@ -530,7 +531,10 @@ fn lock_publish_shared(journal_root: &Path) -> io::Result<SharedLockGuard> {
 fn read_manifest(root: &Path) -> Result<Option<Manifest>, JournalReadError> {
     let bytes = match read_checked(&root.join(CURRENT)) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            crate::storage::require_no_checkpoint(root)?;
+            return Ok(None);
+        }
         Err(err) => return Err(JournalReadError::Io(err)),
     };
     let manifest: Manifest = serde_json::from_slice(&bytes)?;

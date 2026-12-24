@@ -252,12 +252,27 @@ pub enum ParsedEpubNote {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+struct NoteRecord {
+    #[serde(flatten)]
+    reference: EpubSourceReference,
+    // Older readers ignore this extra field. Absence keeps the original inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generated_source_v1: Option<bool>,
+}
+
 pub fn compose_note_body(
     user_note: &str,
     reference: &EpubSourceReference,
 ) -> Result<String, &'static str> {
     reference.validate()?;
-    let json = serde_json::to_string(reference).map_err(|_| "Could not encode EPUB source")?;
+    let record = NoteRecord {
+        reference: reference.clone(),
+        generated_source_v1: trimmed_quote(reference)
+            .is_none()
+            .then_some(user_note.is_empty()),
+    };
+    let json = serde_json::to_string(&record).map_err(|_| "Could not encode EPUB source")?;
     let record_line = format!("{MARKER_V1_PREFIX}{json}");
     if record_line.len() > MAX_RECORD_BYTES {
         return Err("EPUB source record exceeds size limit");
@@ -326,7 +341,7 @@ pub fn parse_note_body(body: &str) -> ParsedEpubNote {
         format!("{before}\n\n{after}")
     };
     let invalid = |reason: &str| ParsedEpubNote::Invalid {
-        visible_text: visible_text.clone(),
+        visible_text: body.to_owned(),
         reason: reason.to_owned(),
     };
     if record_line.len() > MAX_RECORD_BYTES {
@@ -335,13 +350,21 @@ pub fn parse_note_body(body: &str) -> ParsedEpubNote {
     let Some(json) = record_line.strip_prefix(MARKER_V1_PREFIX) else {
         return invalid("EPUB source record header is malformed or unsupported");
     };
-    let Ok(reference) = serde_json::from_str::<EpubSourceReference>(json) else {
+    let Ok(NoteRecord {
+        reference,
+        generated_source_v1,
+    }) = serde_json::from_str(json)
+    else {
         return invalid("EPUB source record could not be parsed");
     };
     if let Err(reason) = reference.validate() {
         return invalid(reason);
     }
-    let user_note = extract_user_note(&visible_text, &reference);
+    let user_note = if generated_source_v1 == Some(false) && trimmed_quote(&reference).is_none() {
+        visible_text.clone()
+    } else {
+        extract_user_note(&visible_text, &reference)
+    };
     ParsedEpubNote::Valid {
         visible_text,
         user_note,
@@ -582,6 +605,36 @@ mod tests {
     }
 
     #[test]
+    fn rc36_cr251_004_literal_source_is_a_note() {
+        let reference = sample(false);
+        let line = reference.source_line();
+        let literal = compose_note_body(&line, &reference).unwrap();
+        let generated = compose_note_body("", &reference).unwrap();
+        assert_ne!(literal, generated);
+        assert!(
+            matches!(parse_note_body(&literal), ParsedEpubNote::Valid { user_note, .. } if user_note == line)
+        );
+        assert!(
+            matches!(parse_note_body(&generated), ParsedEpubNote::Valid { user_note, .. } if user_note.is_empty())
+        );
+        let legacy = format!(
+            "{line}\n\n{MARKER_V1_PREFIX}{}",
+            serde_json::to_string(&reference).unwrap()
+        );
+        assert!(
+            matches!(parse_note_body(&legacy), ParsedEpubNote::Valid { user_note, .. } if user_note.is_empty())
+        );
+    }
+
+    #[test]
+    fn rc36_cr251_005_broken_marker_preserves_every_line() {
+        let prose = "Notes\n\n[wros-epub-source is prose\n  Keep this line.  \n";
+        assert!(
+            matches!(parse_note_body(prose), ParsedEpubNote::Invalid { visible_text, .. } if visible_text == prose)
+        );
+    }
+
+    #[test]
     fn epub_and_pdf_markers_never_read_each_other() {
         let body = compose_note_body("Note", &sample(true)).unwrap();
         assert!(matches!(
@@ -652,13 +705,13 @@ mod tests {
         else {
             panic!("expected an invalid EPUB note");
         };
-        assert_eq!(visible_text, "Keep this.\n\n> The tide turned");
+        assert_eq!(visible_text, body);
         assert!(!reason.is_empty());
 
         let future = "Words\n\n[wros-epub-source v2] {}";
         assert!(matches!(
             parse_note_body(future),
-            ParsedEpubNote::Invalid { visible_text, .. } if visible_text == "Words"
+            ParsedEpubNote::Invalid { visible_text, .. } if visible_text == future
         ));
     }
 

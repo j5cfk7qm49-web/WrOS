@@ -1649,7 +1649,10 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<InspectedLatest>, Export
         Err(err) => return Err(ExportError::Io(err)),
     };
     if !is_exporter_folder(&target) {
-        return Err(foreign_latest_error(chosen));
+        return Err(ExportError::InvalidDestination(format!(
+            "The folder '{}' may contain an older export. WrOS cannot verify its contents. Choose a new folder.",
+            target.display()
+        )));
     }
     Ok(Some(InspectedLatest {
         name,
@@ -2584,6 +2587,21 @@ mod tests {
     /// Finding 3 (4941728254): a writer's own LATEST.txt saved after a cancelled
     /// first export (arbitrary text, missing target, unmarked target, or symlink)
     /// must cause the folder to be refused and leave LATEST.txt intact.
+    #[test]
+    fn rc36_cr253_034_old_export_without_inner_marker_is_preserved() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("old");
+        drop(StagingDir::create_for(&out)?);
+        fs::create_dir(out.join("export-0001"))?;
+        let file = out.join("export-0001/notes.md");
+        fs::write(&file, b"keep")?;
+        fs::write(out.join(LATEST_FILENAME), b"export-0001\n")?;
+        assert!(matches!(StagingDir::create_for(&out),
+            Err(ExportError::InvalidDestination(message)) if message.contains("older export")));
+        assert_eq!(fs::read(file)?, b"keep");
+        Ok(())
+    }
+
     #[test]
     fn r129_f3_foreign_latest_txt_is_refused_and_kept() -> TestResult {
         let tmp = TempDir::new()?;
