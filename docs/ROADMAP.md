@@ -1,6 +1,6 @@
 # WrOS roadmap and RC routine
 
-Planning baseline: origin/development at 3064103a and owner decisions through 2026-12-05. At each RC start, compare against the current development head, ongoing work and the owner's latest laptop version. The detailed briefs in [RC Forward Design Notes](RC-FORWARD-DESIGN-NOTES.md) are supporting material; where they conflict with the decisions below, this roadmap records the later conversation.
+Planning baseline: origin/development at 6300401d and owner decisions through 2026-12-24. At each RC start, compare against the current development head, ongoing work and the owner's latest laptop version. The detailed briefs in [RC Forward Design Notes](RC-FORWARD-DESIGN-NOTES.md) are supporting material; where they conflict with the decisions below, this roadmap records the later conversation.
 
 The owner approves the order. Each RC takes its row, along with confirmed carry-overs. Moving, splitting or renumbering an RC requires the owner's decision; update the tracked roadmap in the same change. A feature described here is a direction or acceptance goal, not evidence it is implemented. If a feature proves too large or depends on another RC, explain the trade-off and ask the owner before changing the schedule. Review this roadmap and the full update routine at the start of **every** RC, even if the previous RC just finished. Do not reset or retire existing data, backups or recovery keys merely because the owner currently has no Brain notes.
 
@@ -9,7 +9,7 @@ The owner approves the order. Each RC takes its row, along with confirmed carry-
 1. Read the latest tracked roadmap, `AGENTS.md`, [release checklist](RELEASE_CHECKLIST.md), [NixOS qualification](NIXOS_QUALIFICATION.md), relevant design specs, open issues and the prior release report. Confirm the real development commit, released version and changes since this draft; distinguish shipped features from in-progress work and stale issue text.
 2. Review the applicable row and its decisions with the owner, including carry-overs, scope, open questions, any hardware observations and any proposed changes. Confirm the issues the RC will take. Do not re-ask settled design choices unless evidence warrants revisiting them; clearly describe why. Preserve the owner's preference for flexible, adjustable features.
 3. Run `python3 -I tools/rc-upstream-report.py` for direct upstream sources. Merge only clean, behavior-preserving upstream changes; for Grimoire follow `docs/UPSTREAM.md`. Report and wait for the owner on conflicts, overlapping local changes or writer-visible changes, including keys, saving, formats, sync, lock and updates.
-4. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Keep crates Grimoire locks at its versions. Identify newest compatible versions on the existing NixOS branch, required pins and reasons. The owner decides any branch move. Review license and release-note changes as appropriate.
+4. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Keep crates Grimoire locks at its versions until Grimoire 0.10.1 is merged in RC37; the owner has retired that rule from then on. Identify newest compatible versions on the existing NixOS branch, required pins and reasons. The owner decides any branch move. Review license and release-note changes as appropriate.
 5. Confirm the version actually on the owner's laptop and cut the update from that version. Plan and verify the route from every version that laptops run, including boot, data preservation, update failure, recovery and Go back. Review update size, bandwidth, disk space and signature validity.
 6. Open or update the standing pull request from `development` to `main`; keep review on push enabled for CodeRabbit and Strix. Follow the coordinator, worktree and test-concurrency rules in the current `AGENTS.md`. The roadmap does not authorize publication or bypass review.
 7. For each task, provide a bounded brief: user outcome, settled decisions, files, exclusions, failure behavior, terminal and graphical flows, tests and exact evidence. Do research and real-size mock-ups first where specified. Report assumptions and obtain the owner's product decisions where genuinely unresolved.
@@ -35,33 +35,43 @@ The owner approves the order. Each RC takes its row, along with confirmed carry-
 | 33 | Per-machine firmware, pixel pointer (#176), update retry/resume (#179). | Released. |
 | 34 | Plymouth start, sway Wayland desk, night light, automatic brightness, startup tiles (#178), bar controls (#184), USB path hardening (#185, #187). | Released; check current issue status rather than assuming every reported problem is resolved. |
 | 35 | Fixes from the RC34 laptop trial (#199, #197, #195, #201, #196, #202). | Released. |
-| 36 | Carry-over fixes first (#200, #194, #193, #198, #204), current compatible dependencies (major bumps: fsrs, harper, loro), the EPUB reader with readable filing of EPUBs in Commonplace, Sway tiling with side-by-side views (#190) and broader window-management exploration. | In development; confirm candidate and scope at RC start. |
-| 37 | Text-containing PDF reader, Library and Drive import/metadata/renaming for other media. | Planned. |
-| 38 | Brain outliner, relationships, fields and search; visual work on Brain, Library and Review. | Planned; research architecture and prepare mock-ups first. |
-| 39 | Brain Drive sync and one recovery phrase. | Planned. |
-| 40 | OCR and reflow for scanned books. | Planned. |
-| Later | Typst editing and page views; Bluetooth; Spotify research; phone companion; optional plugins; standalone desktop application. General audio is shelved. | Not assigned to numbered RCs. |
+| 36 | The EPUB reader and the PDF reader, filed in the Library; Library Drop; the Sway desk with up to four views (#190); the Brain outliner with places, relationships, types, fields, queries and search; WrOS's own lock (#200); the start screen (#194), sign-in (#193) and update downloads (#198); the Drive sync race (#204); NixOS 26.11, FSRS-7, Harper and Loro; and a bug sweep of all of it. | Released. |
+| 37 | One big update: your writing kept in Brain, with a new editor on top. Also Grimoire 0.10.1, cleanup issues from RC36's review (from #268 to #286), and newer versions of everything else. | Being designed; no design is approved yet. |
+| 38 | OCR and reflow for scanned books. | Planned. |
+| Later | Bluetooth; Spotify research; phone companion; optional plugins; standalone desktop application. General audio is shelved. | Not assigned to numbered RCs. |
 
 Deferred issue #175 (black gap at lock) requires the laptop journal. Verify whether any other issue is still open or already fixed; an issue remaining open does not prove a fix has not landed.
 
-## RC36 — fixes, EPUB and the Sway-managed desk
+## RC36 — the development sprint
 
-**Fixes first:** carry-over work includes the WrOS lock appearance (#200), startup screen (#194), sign-in appearance (#193), faster downloads and progress (#198), and the Drive sync race (#204). Confirm the latest status and laptop results. Bring compatible dependencies current, including consideration of fsrs, Harper and Loro major updates; test changed behavior and older-version compatibility.
+The owner moved RC36 to a development sprint on 2026-12-11, so it also took the PDF reader, Library and Brain outliner that had been planned for later RCs. The sections below keep their full detail; each heading notes its old RC number. They describe the goals, not only what shipped: [the changelog](../CHANGELOG.md) says what RC36 does.
+
+**In the sprint's plan but not built.** None of these has an RC yet; the owner decides where each goes:
+
+- Brain sync through Google Drive, and one recovery phrase.
+- The rest of [the Sway desk design](superpowers/specs/2026-12-10-rc36-sway-desk-design.md): one shared bar, Help, the tutorial and Music as views, moving views between monitors, tabs, stacking and desks, and floating search boxes.
+- In Brain: the Inspector pane, the small-screen peek drawer, the side-by-side import table, saving an advanced query, types that extend other types, some field options, and search on the SQLite index (it searches in memory today, and #291 comes first).
+- The visual pass on Brain, Library and Review.
+- VM tests for the PDF reader and Library Drop.
+
+### EPUB and the Sway-managed desk
+
+**Carry-over fixes:** RC36 has all five (#200, #194, #193, #198, #204). They stay open until the owner has checked them on the laptop. The faster downloads do their first real run in the update from RC36 to RC37.
 
 **EPUB:** implement the approved EPUB design after checking whether its separate design branch has landed: readable import into Commonplace and duplicate detection; reading position and bookmarks local to the laptop for RC36; page images in the graphical session with text alternatives in the console; preserve structure while ignoring publisher styling; clearly handle fixed-layout books; use source page-list or numbered chapter for citation locators and never invent page numbers. The owner can edit the citation preview. Preserve older-version access and the exact accepted filing and collision rules in the approved spec. The approved design is [the EPUB reader and side-by-side design](superpowers/specs/2026-12-04-epub-reader-and-side-by-side-design.md); it shipped with PR #214. Avoid overwriting newer integration decisions.
 
-**Sway:** RC36 is also an exploratory step toward letting Sway manage the graphical desk's windows and layout, potentially replacing Grimoire's own graphical pane management. Implement the first useful two-view experience under #190 and investigate the broader use of Sway for splits, resizing, swapping, focus, tabs/stacking, more views and future multiple monitors. Compare one shared WrOS bar and Swaybar with real-size prototypes; no bar choice is final. Keep a single coherent application state, safe saves and recovery, accessible controls, focus mode and lock behavior. An approved two-view design calls for any view on either side, 50:50/60:40/70:30 presets, side-by-side or top/bottom, mouse and keyboard resizing, swap and per-project memory. Test actual available screen space; do not promise two 80-column panes on hardware too small to display them.
+**Sway:** RC36 is also an exploratory step toward letting Sway manage the graphical desk's windows and layout, potentially replacing Grimoire's own graphical pane management. The first two-view experience shipped under #190 and grew to four views. The exploration ([report](superpowers/specs/2026-12-10-sway-window-management-exploration.md), [bar mock-ups](mockups/rc36-bars/index.html)) covered every part of WrOS, and on 2026-12-10 the owner chose one shared WrOS bar. Keep a single coherent application state, safe saves and recovery, accessible controls, focus mode and lock behavior. An approved two-view design calls for any view on either side, 50:50/60:40/70:30 presets, side-by-side or top/bottom, mouse and keyboard resizing, swap and per-project memory. Test actual available screen space; do not promise two 80-column panes on hardware too small to display them.
 
-Sway is graphical: retain an independent terminal layout and the same core writing, reading and navigation capabilities, with keyboard and single-view fallbacks on small screens. Test console, Foot and graphical window behavior separately, including save, restart, compositor or app failure, modal focus, idle CPU, lock/sleep and recovery. The exploration should make later RCs easier to integrate; it does not require completing every possible window-manager feature in RC36.
+Sway is graphical: retain an independent terminal layout and the same core writing, reading and navigation capabilities, with keyboard and single-view fallbacks on small screens. RC36 drops the Foot session; the text console is the fallback. Test console and graphical window behavior separately, including save, restart, compositor or app failure, modal focus, idle CPU, lock/sleep and recovery. The exploration should make later RCs easier to integrate; it does not require completing every possible window-manager feature in RC36.
 
-## RC37 — PDF reader and Library
+### PDF reader and Library (was RC37)
 
-- For PDFs that already contain text, offer both the original visual page and fitted/reflowed text. The graphical view should preserve useful page appearance; terminal users get readable extracted text and navigation. Explain when reflow cannot preserve columns, tables, pictures or other layout. Image-only PDFs should be identified honestly; OCR belongs to RC40.
-- Store notes and highlights in Brain, linked to the source book and its page. Automatically capture available book and page details and let the writer edit them. Preserve original PDF bytes; define robust anchors that survive reopening and renaming and show when a reference can no longer be resolved. Coordinate with Brain's existing capabilities and RC38's future model.
+- For PDFs that already contain text, offer both the original visual page and fitted/reflowed text. The graphical view should preserve useful page appearance; terminal users get readable extracted text and navigation. Explain when reflow cannot preserve columns, tables, pictures or other layout. Image-only PDFs should be identified honestly; OCR belongs to RC38.
+- Store notes and highlights in Brain, linked to the source book and its page. Automatically capture available book and page details and let the writer edit them. Preserve original PDF bytes; define robust anchors that survive reopening and renaming and show when a reference can no longer be resolved. Coordinate with Brain's existing capabilities and the Brain outliner's future model.
 - Review imports before adding them. Read available PDF metadata and look for likely matches to prefill title, author and other details; show uncertainty and let the writer correct them. Decide a safe, explicit behavior for missing metadata, unavailable network, duplicates, multiple matches and collisions. Research which lookup sources and permissions are appropriate; do not promise automatic identification of every book.
 - Complete the Library/Drive drop folder, metadata editing and readable renaming for remaining media, respecting RC36's EPUB decisions. Keep references stable through corrected metadata and moves, retain originals and handle interrupted imports and offline files. Test graphical and terminal workflows, page navigation, source links, recovery and laptop resource use.
 
-## RC38 — Brain and its visual design
+### Brain and its visual design (was RC38)
 
 Brain is an adjustable outliner and connected knowledge system inspired by Tana and Logseq DB. The writer can keep the view clean or reveal more information and save preferences. Produce real-size mock-ups first for Brain, Library and Review, including terminal sizes and Write + Brain; obtain the owner's visual choices. Day themes remain proposed and need review for contrast and consistency.
 
@@ -71,21 +81,44 @@ Brain is an adjustable outliner and connected knowledge system inspired by Tana 
 - Allow user-defined acceptable values and field kinds, including links constrained to selected item types where useful; support one or several values. Changes to types, permitted values or field kinds should preview effects, preserve existing values and flag exceptions rather than silently changing or deleting them.
 - Links must survive rename and move. Plan safe behavior for deletion, recovery, export, conflicts and changes from different devices. Provide usable keyboard and terminal operations in addition to graphical views. Determine which complex relationship details can be delivered in this RC without silently changing the agreed schedule.
 
+**Decided for the sprint (owner, 2026-12-11):** no storage benchmark. Blocks are the basic unit. The same editable item can sit in more than one outline from the start. Saved searches get a full query language: filters, connections, recursive paths and custom rules. Loro stays the authoritative store. Searches run on a SQLite index that can be rebuilt from Loro, behind one interface, so a graph engine can replace it later. Saved queries are kept in WrOS's own form, not in an engine's language. The research below informed this and stays as background.
+
 **Storage research before choosing:** reassess the current Loro + SQLite architecture and credible alternatives, including embedded graph and local-first approaches, alone or in combination. Research current maintenance, licenses, Rust/Nix packaging, future phone support, performance on the HP Stream, searchable graph queries, offline edits and conflict recovery. Compare representative relationship-heavy workloads and failure/restart behavior fairly; report evidence and unknowns before recommending a choice. The owner currently has no Brain notes, so migrating those notes is not a deciding constraint. Preserve unrelated data and review shipped-release, rollback and backup requirements. The detailed research prompt is in [RC Forward Design Notes](RC-FORWARD-DESIGN-NOTES.md).
 
-## RC39 — Brain sync and recovery
+### Brain sync and recovery (was RC39)
 
 Sync projects, Brain notes, outliner, cards, connections, highlights, source metadata and associated media through Google Drive, supporting offline work, reconnection and recovery on another device. Prefer automatic sync of written material and metadata with selective per-device download of books and other media. Notes, cards and highlights must remain usable when the original file is not downloaded; show when opening it needs a download. Investigate and test this with the desktop app and phone companion. If it cannot be made reliable without breaking those items, show the evidence and fall back to syncing everything, as the owner has accepted. Design and test concurrent edits, interrupted uploads, duplicate or missing remote files, long-offline devices, corruption and storage limits; surface recoverable conflicts instead of silently losing data.
 
 Replace the separate backup-key experience with one recovery phrase, subject to a proven migration and restore. The owner wants an option to keep a clearly named copy in Google Drive so the phrase can be recovered by signing in there. Explain that access to the Drive copy can grant access to the encrypted backup, and offer a separately saved or printed copy in case the account is unavailable. Define precisely which backups and data the phrase unlocks, storage permissions, download/recovery, loss, rotation, revocation, existing-key transition and older-version behavior. Independently restore and verify before retiring any old key or data. The owner's preference for a Drive copy is settled; implementation details and tested security properties are not.
 
-## RC40 — scanned books
+## RC37 — one big update
+
+The owner decided on 2026-12-23 that RC37 is one big update, shipped together rather than in pieces. It is being designed now, one part at a time. Nothing is built until the owner approves the design.
+
+**Decided (owner, 2026-12-23):**
+
+- **Writing moves into Brain**, with a new editor on top. Editor features so far: Typst source, distraction-free writing, page editing and page view, live preview, references and citations, side-by-side preview, bigger headings and pictures, and new shapes such as poetry and non-fiction (#163).
+- **Grimoire 0.10.1** is merged, and is probably the last merge from Grimoire. About 90 files conflict, including saving, sync, history and recovery, so those parts are reviewed line by line.
+- **Newer versions of everything.** Once 0.10.1 is in, WrOS stops holding libraries at Grimoire's versions. Small updates go in together and major jumps one at a time.
+- **The review issues** #268 to #286 are in RC37's scope. The owner has yet to decide which of them, if any, wait until later.
+- **The drop shadow** on menus and panels goes.
+- **RC36 need not read what RC37 writes.** It must still start after going back, as for every release. The changelog must say plainly what it cannot read, and the Go back check in the [release checklist](RELEASE_CHECKLIST.md) needs rewording.
+
+**Still open:**
+
+- How a book is stored in Brain. The choices were tested on 2026-12-23 and 24, and the review of them is under way.
+- Whether existing projects are converted and their old folders kept. The design assumes yes to both.
+- The order of the work, and which of RC36's unbuilt items above go in.
+
+**Also carried from RC36:** the EPUB points left in #234, the PDF point left in #246, and anything the owner finds while using RC36.
+
+**The editor:** design three switchable ways to work on the same document: (1) a capable Typst source editor, (2) distraction-free, pageless and line-free text, and (3) an editable page-centered WYSIWYG view with formatting controls comparable in intent to a word processor. Also support page preview and side-by-side where useful. Changes in the visual editor should update underlying Typst. Preserve source and constructs a visual mode cannot yet represent; disclose limitations rather than losing formatting. Source editing and a useful distraction-free view remain available in the terminal. Research how all three modes retain cursor, undo, file safety, formatting and layout.
+
+## RC38 — scanned books
 
 Offer OCR to make image-only pages searchable and readable as fitted text, while retaining the original pages. The writer can change the default between asking first and automatic processing, and choose per book; start with ask first. Show language choices, progress and resource use; support cancellation and, if feasible, pause/resume. Keep text connected to the original book and page, make uncertainty visible, and preserve notes and highlights in Brain. Assess columns, tables, images and imperfect scans, and make limitations clear. Test processing, errors, offline operation, terminal reading, storage and battery/CPU impact on the HP Stream.
 
-## Later — Typst, Bluetooth, Spotify, phone, plugins and desktop app
-
-**Typst:** design three switchable ways to work on the same document: (1) a capable Typst source editor, (2) distraction-free, pageless and line-free text, and (3) an editable page-centered WYSIWYG view with formatting controls comparable in intent to a word processor. Also support page preview and side-by-side where useful. Changes in the visual editor should update underlying Typst. Preserve source and constructs a visual mode cannot yet represent; disclose limitations rather than losing formatting. Source editing and a useful distraction-free view remain available in the terminal. Research how all three modes retain cursor, undo, file safety, formatting and layout. The roadmap currently places page view before live formatting; decide implementation slices with the owner without diminishing the goal of all three modes.
+## Later — Bluetooth, Spotify, phone, plugins and desktop app
 
 **Bluetooth (#172):** offer a simple flow to find, pair, connect, disconnect and remove devices, with advanced controls available. Remember whether Bluetooth was on or off across restart. Research automatic reconnection, audio fallback, headset and keyboard support, hardware firmware and recovery; test on actual hardware. Terminal controls remain usable.
 
