@@ -25,6 +25,13 @@ pkgs.testers.runNixOSTest {
     systemd.services."getty@tty1".enable = false;
     systemd.services."autovt@tty1".enable = false;
     virtualisation.memorySize = 1024;
+    # The font folder the start screen's program finds in the boot image.
+    environment.etc."start-fonts.conf".text = ''
+      <?xml version="1.0"?>
+      <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+      <fontconfig><dir>/etc/plymouth/fonts</dir></fontconfig>
+    '';
+    environment.systemPackages = [ pkgs.fontconfig.bin ];
   };
 
   testScript = ''
@@ -160,8 +167,15 @@ pkgs.testers.runNixOSTest {
         plymouth.wait_for_unit("multi-user.target")
         plymouth.wait_until_fails("plymouth --ping")
         plymouth.succeed("chvt 1")
+        # #194: the captions ask for Unifont. Without it Plymouth quietly draws another font.
+        fonts = "FONTCONFIG_FILE=/etc/start-fonts.conf"
+        family = plymouth.succeed(f"{fonts} fc-match -f '%{{family}}' 'Unifont:size=21'")
+        assert family == "Unifont", f"the start screen's captions would be drawn in {family}"
+        shown = set("█*") | {chr(c) for c in range(0x20, 0x7F)}
+        for char in sorted(shown):
+            plymouth.succeed(f"{fonts} fc-list ':charset={ord(char):x}' family | grep -qx Unifont")
         plymouth.succeed(
-            "plymouthd --mode=boot --tty=/dev/tty1 "
+            f"{fonts} plymouthd --mode=boot --tty=/dev/tty1 "
             "--kernel-command-line='splash plymouth.ignore-serial-consoles plymouth.force-scale=1'"
         )
         plymouth.succeed("plymouth show-splash")

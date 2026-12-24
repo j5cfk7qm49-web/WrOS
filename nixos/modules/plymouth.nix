@@ -22,7 +22,13 @@ in
       enable = true;
       theme = "wros";
       themePackages = [ wrosPlymouthTheme ];
+      # The captions' font (#194). NixOS puts one font file in the boot image, DejaVu Sans by
+      # default, and Plymouth draws in that whatever the script asks for.
+      font = "${wrosPkgs.wros-start-font}/unifont-start.otf";
     };
+    # The same Plymouth goes on drawing after the switch to the installed system, where it finds
+    # the font under the same name. The desk's own font list doesn't include this folder.
+    environment.etc."plymouth/fonts".source = wrosPkgs.wros-start-font;
 
     boot.initrd.systemd.extraBin = {
       wros-plymouth-plan = "${wrosPlymouthPlan}/bin/wros-plymouth-plan";
