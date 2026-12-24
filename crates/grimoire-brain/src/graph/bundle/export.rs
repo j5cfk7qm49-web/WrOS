@@ -20,8 +20,8 @@ use crate::graph::bundle::format::{
     AUTHORITY_DIR, AttachmentEntry, AttachmentInventory, AttachmentStatus, AuthorityInventory,
     BLOBS_DIR, BUNDLE_FORMAT_VERSION, BundleManifest, BundleRecord, CHECKPOINT_PENDING_REL,
     CHECKPOINT_SNAPSHOT_REL, COMPLETE_MARKER, EXCLUDED_CATEGORIES, FileDigest, MANIFEST_FILE,
-    MANIFEST_HASH_FILE, MissingBlob, RECORD_STREAM_VERSION, RECORDS_FILE, load_store_readonly,
-    read_optional_device_id, sha256_hex, staging_dir_for,
+    MANIFEST_HASH_FILE, MAX_MANIFEST_BYTES, MissingBlob, RECORD_STREAM_VERSION, RECORDS_FILE,
+    load_store_readonly, read_optional_device_id, sha256_hex, staging_dir_for,
 };
 use crate::graph::publication::{ENVELOPE_VERSION, History};
 use crate::loro_store::PagedLoroStore;
@@ -384,6 +384,7 @@ fn write_staged_bundle(
     };
 
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    check_manifest_size(manifest_bytes.len())?;
     let manifest_hash = sha256_hex(&manifest_bytes);
     write_synced(&staging.join(MANIFEST_FILE), &manifest_bytes)?;
     write_synced(
@@ -396,6 +397,16 @@ fn write_staged_bundle(
     )?;
 
     Ok((manifest, included_blobs, missing_blobs))
+}
+
+fn check_manifest_size(bytes: usize) -> Result<(), BundleError> {
+    if bytes as u64 > MAX_MANIFEST_BYTES {
+        return Err(BundleError::BadInventory(
+            "This library names more source files than one bundle can list (64 MiB of names)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn write_record_stream(path: &Path, history: &History) -> Result<FileDigest, BundleError> {
@@ -602,5 +613,17 @@ mod tests {
             error.contains("size") && error.contains("expected 999") && error.contains("actual 4"),
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_too_long_to_read_back_is_not_written() {
+        let most = usize::try_from(MAX_MANIFEST_BYTES).unwrap();
+        assert!(check_manifest_size(most).is_ok());
+        assert!(check_manifest_size(most + 1).is_err());
     }
 }

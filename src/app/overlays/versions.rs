@@ -7,6 +7,7 @@ impl App {
         let Overlay::History {
             scene,
             versions,
+            older,
             sel,
             scroll,
             ..
@@ -26,6 +27,14 @@ impl App {
             }
             *sel = next;
             *scroll = 0;
+            // The last row asks for the next page of saved copies.
+            if next + 1 == versions.len()
+                && let Some(last) = older.take()
+            {
+                let (copies, next_older) = saved_copies(&self.project.root, scene, Some(&last));
+                versions.extend(copies);
+                *older = next_older;
+            }
             return;
         }
         match key {
@@ -53,6 +62,7 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         scene,
         title,
         versions,
+        older,
         timeline,
         sel,
         scroll,
@@ -71,9 +81,14 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         .filter(|item| matches!(item, HistoryItem::Version { .. }))
         .count();
     let head = format!(
-        "HISTORY · {} · {count} version{}",
+        "HISTORY · {} · {count}{} version{}",
         title.to_uppercase(),
-        if count == 1 { "" } else { "s" }
+        if older.is_some() { "+" } else { "" },
+        if count == 1 && older.is_none() {
+            ""
+        } else {
+            "s"
+        }
     );
     let block = pane_block(&head, true, t);
     let inner = block.inner(box_area);
@@ -355,6 +370,7 @@ mod tests {
                 text: "---\ntitle: Opening\nsynopsis: Old synopsis\ncompile: true\n---\n\nThe rain tapped on the glass.\n".into(),
                 from_timeline: false,
             }],
+            older: None,
             timeline: HistoryTimeline::Off,
             sel: 0,
             scroll: 0,
@@ -379,6 +395,7 @@ mod tests {
                 text: "The rain tapped on the glass.\n".into(),
                 from_timeline: false,
             }],
+            older: None,
             timeline: HistoryTimeline::Off,
             sel: 0,
             scroll: 0,
@@ -401,6 +418,7 @@ mod tests {
                 text: "---\ntitle: Opening\nsynopsis: Updated synopsis\ncompile: false\n---\n\nThe rain tapped on the glass.\n".into(),
                 from_timeline: true,
             }],
+            older: None,
             timeline: HistoryTimeline::Ready,
             sel: 0,
             scroll: 0,
@@ -422,6 +440,7 @@ mod tests {
                 text: "---\ntitle: Opening\nsynopsis: Updated synopsis\ncompile: true\n---\n\nThe rain tapped on the glass.\n".into(),
                 from_timeline: false,
             }],
+            older: None,
             timeline: HistoryTimeline::Off,
             sel: 0,
             scroll: 0,
@@ -443,6 +462,7 @@ mod tests {
                 text: "---\ntitle: Opening\nsynopsis: Old synopsis\ncompile: false\n---\n\nThe wind shook the door.\n".into(),
                 from_timeline: false,
             }],
+            older: None,
             timeline: HistoryTimeline::Off,
             sel: 0,
             scroll: 0,
@@ -464,6 +484,7 @@ mod tests {
                 text: "---\ntitle: Missing\n---\n\nOld words.\n".into(),
                 from_timeline: false,
             }],
+            older: None,
             timeline: HistoryTimeline::Off,
             sel: 0,
             scroll: 0,

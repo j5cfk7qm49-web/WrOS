@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(feature = "runtime")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,7 +72,7 @@ pub type DurableStore = Journal<LoroStore>;
 
 pub struct Journal<S: Replica> {
     root: PathBuf,
-    _writer: File,
+    _writer: WriterLock,
     published: File,
     store: S,
     selected: Option<Slot>,
@@ -79,10 +80,25 @@ pub struct Journal<S: Replica> {
     journal_tail: u64,
     // Successfully imported files above the selected checkpoint, excluding torn saves.
     replay_count: usize,
+    /// A checkpoint was saved but the files it covers couldn't all be cleared.
+    unpruned: bool,
+    /// When a note was last saved before the library was opened.
+    #[cfg(feature = "runtime")]
+    last_saved: Option<SystemTime>,
     recovery: RecoveryReport,
     failed: bool,
     #[cfg(feature = "runtime")]
     active_pins: Arc<AtomicUsize>,
+}
+
+/// Held while a library is open. A program WrOS starts has every open file for an instant, so closing
+/// this one isn't enough to let the library be opened again at once.
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 struct PublishGuard<'a>(&'a File);
@@ -132,6 +148,11 @@ impl<S: Replica> Journal<S> {
             Err(TryLockError::WouldBlock) => return Err(StorageError::WriterBusy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
+        let writer = WriterLock(writer);
+        // Now that no one else can save, and before opening does.
+        #[cfg(feature = "runtime")]
+        let (saves_before, checkpoint_before) =
+            (saves(root).collect::<Vec<_>>(), checkpoint_time(root));
         let published = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -227,6 +248,17 @@ impl<S: Replica> Journal<S> {
         for path in damaged {
             quarantine(root, &path, &mut recovery)?;
         }
+        // What a clean-up that failed or was put off has left.
+        let unpruned = match manifest.and_then(|manifest| manifest.previous) {
+            Some(previous) => {
+                let updates = numbered_files(&journal, "", ".update")?;
+                let mut checkpoints = numbered_files(root, "checkpoint-", ".snapshot")?;
+                checkpoints.extend(numbered_files(root, "checkpoint-", ".pending")?);
+                updates.iter().any(|(n, _)| *n <= previous.covered_through)
+                    || checkpoints.iter().any(|(n, _)| *n < previous.generation)
+            }
+            None => false,
+        };
         drop(guard);
         Ok(Self {
             root: root.to_owned(),
@@ -237,11 +269,25 @@ impl<S: Replica> Journal<S> {
             generation,
             journal_tail,
             replay_count,
+            unpruned,
+            // A damaged save that was set aside above isn't one.
+            #[cfg(feature = "runtime")]
+            last_saved: saves_before
+                .into_iter()
+                .filter(|(path, _)| path.exists())
+                .map(|(_, time)| time)
+                .max()
+                .or(checkpoint_before),
             recovery,
             failed: false,
             #[cfg(feature = "runtime")]
             active_pins: shared_active_pins(root)?,
         })
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn last_saved(&self) -> Option<SystemTime> {
+        self.last_saved
     }
 
     pub fn recovery(&self) -> &RecoveryReport {
@@ -319,6 +365,26 @@ impl<S: Replica> Journal<S> {
 
     pub fn checkpoint(&mut self) -> Result<(), StorageError> {
         self.require_healthy()?;
+        self.published.lock()?;
+        self.checkpoint_locked()
+    }
+
+    /// A checkpoint nobody asked for, which shouldn't hold anyone up. It isn't taken, and this
+    /// returns false, while something else is reading or writing the library's files, in another
+    /// process say.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn checkpoint_if_free(&mut self) -> Result<bool, StorageError> {
+        self.require_healthy()?;
+        match self.published.try_lock() {
+            Ok(()) => self.checkpoint_locked().map(|()| true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// With `published` locked, which this unlocks however it ends.
+    fn checkpoint_locked(&mut self) -> Result<(), StorageError> {
+        let _guard = PublishGuard(&self.published);
         let checkpoint = self.store.checkpoint()?;
         let generation = next_number(self.generation)?;
         let previous = self.selected;
@@ -331,10 +397,11 @@ impl<S: Replica> Journal<S> {
             },
             has_pending: checkpoint.pending.is_some(),
         };
-        let _guard = PublishGuard::lock(&self.published)?;
         if let Err(error) = publish_checkpoint(&self.root, active, previous, &checkpoint, S::ENGINE)
         {
             self.failed = true;
+            // Best effort: the next open sets aside whatever is left.
+            let _ = discard_unpublished(&self.root, generation);
             return Err(error);
         }
         self.generation = generation;
@@ -346,10 +413,31 @@ impl<S: Replica> Journal<S> {
         let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
         #[cfg(not(feature = "runtime"))]
         let skip_prune = false;
+        self.unpruned = true;
         if !skip_prune {
             prune_before(&self.root, previous)?;
+            self.unpruned = false;
         }
         Ok(())
+    }
+
+    /// Saved edits that opening the library still has to replay, since the last checkpoint
+    /// that covered everything.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn edits_to_replay(&self) -> usize {
+        self.replay_count
+    }
+
+    /// The last checkpoint couldn't clear up, so another is due however few edits there are.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn unpruned(&self) -> bool {
+        self.unpruned
+    }
+
+    /// An export is reading the current files, so a checkpoint could not tidy them yet.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn pinned(&self) -> bool {
+        self.active_pins.load(Ordering::Acquire) > 0
     }
 
     fn save_update(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
@@ -611,6 +699,29 @@ fn open_slot<S: Replica>(root: &Path, slot: Slot, device: u64) -> Result<S, Stor
     Ok(S::restore(device, &Checkpoint { snapshot, pending })?)
 }
 
+/// The saves that are still separate, and when each was made.
+pub(crate) fn saves(root: &Path) -> impl Iterator<Item = (PathBuf, SystemTime)> {
+    // Without its folder there are no separate saves.
+    fs::read_dir(root.join(JOURNAL))
+        .into_iter()
+        .flatten()
+        // What a save that was cut off left isn't one.
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let info = entry.metadata().ok()?;
+            if path.extension()? != "update" || !info.is_file() {
+                return None;
+            }
+            Some((path, info.modified().ok()?))
+        })
+}
+
+/// Checkpoints can leave no separate saves. The current one has the date of the last save it holds.
+pub(crate) fn checkpoint_time(root: &Path) -> Option<SystemTime> {
+    fs::metadata(root.join(CURRENT)).ok()?.modified().ok()
+}
+
 fn publish_checkpoint(
     root: &Path,
     active: Slot,
@@ -632,7 +743,36 @@ fn publish_checkpoint(
         active,
         previous,
     };
-    write_checked(&root.join(CURRENT), &serde_json::to_vec(&manifest)?)?;
+    // This can clear away the last separate save. Study asks about the date by when that was, so
+    // tidying up mustn't pass for one.
+    let saved = saves(root).map(|(_, time)| time).max();
+    write_checked_dated(
+        &root.join(CURRENT),
+        &serde_json::to_vec(&manifest)?,
+        saved.or_else(|| checkpoint_time(root)),
+    )?;
+    Ok(())
+}
+
+/// Give back the space a failed checkpoint took, unless it did become the current one. The saves
+/// it was made from are all still there.
+fn discard_unpublished(root: &Path, generation: u64) -> Result<(), StorageError> {
+    if read_manifest(root)?.is_some_and(|now| now.active.generation == generation) {
+        return Ok(());
+    }
+    // The unpublished manifest goes first, and for certain: in a new library, one that names files
+    // which are gone would keep it from opening. Without it, any of them can be missing.
+    let unpublished = root.join("CURRENT.new");
+    if unpublished.is_file() {
+        fs::remove_file(&unpublished)?;
+        sync_directory(root)?;
+    }
+    for kind in ["pending", "snapshot", "new"] {
+        match fs::remove_file(checkpoint_file(root, generation, kind)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -747,6 +887,10 @@ fn next_number(number: u64) -> io::Result<u64> {
 }
 
 fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_checked_dated(path, bytes, None)
+}
+
+fn write_checked_dated(path: &Path, bytes: &[u8], date: Option<SystemTime>) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing Brain storage directory"))?;
@@ -757,6 +901,9 @@ fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(&Sha256::digest(bytes))?;
     file.write_all(bytes)?;
+    if let Some(date) = date {
+        let _ = file.set_modified(date); // the words matter more
+    }
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, path)?;
@@ -920,6 +1067,43 @@ mod r129_f8_tests {
     use crate::model::{Change, Edit, OpId, Place};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn only_a_checkpoint_that_never_became_current_is_discarded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let mut journal = Journal::<PagedLoroStore>::open(root, 1).unwrap();
+        journal.checkpoint().unwrap();
+        journal.checkpoint().unwrap();
+        drop(journal);
+        let files = || {
+            let mut names: Vec<_> = fs::read_dir(root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("checkpoint-") || name.starts_with("CURRENT"))
+                .collect();
+            names.sort();
+            names
+        };
+        let all = files();
+        discard_unpublished(root, 2).unwrap();
+        assert_eq!(files(), all);
+
+        // The next one stopped with its manifest written and not yet in place.
+        for kind in ["snapshot", "pending", "new"] {
+            fs::write(checkpoint_file(root, 3, kind), "third").unwrap();
+        }
+        fs::copy(root.join(CURRENT), root.join("CURRENT.new")).unwrap();
+        discard_unpublished(root, 3).unwrap();
+        assert_eq!(files(), all);
+
+        // Which one is current can't be told, so nothing goes.
+        fs::write(checkpoint_file(root, 3, "snapshot"), "third").unwrap();
+        fs::write(root.join(CURRENT), "damaged").unwrap();
+        let before = files();
+        assert!(discard_unpublished(root, 3).is_err());
+        assert_eq!(files(), before);
+    }
 
     #[test]
     fn r129_f8_pinned_graph_history_read_does_not_block_on_live_loro_txn_lock() {
@@ -1184,5 +1368,22 @@ mod r129_f8_tests {
             matches!(err, StorageError::Io(ref io_err) if io_err.kind() == io::ErrorKind::NotFound),
             "expected NotFound error, got {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_library_opens_again_while_a_starting_program_still_has_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Journal::<LoroStore>::open(folder.path(), 1);
+        let first = open().unwrap();
+        assert!(matches!(open(), Err(StorageError::WriterBusy)));
+        let inherited = first._writer.0.try_clone().unwrap();
+        drop(first);
+        open().unwrap();
+        drop(inherited);
     }
 }

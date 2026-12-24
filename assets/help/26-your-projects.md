@@ -21,6 +21,8 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 *Project › This project › Save a copy (one file)* makes a ZIP of the project. You can also choose *Save a copy of this project* in `Ctrl-K` or run `grimoire copy [folder]`. The copy goes in `~/Documents/Copies` and is named for the project and the date, like `The Long Night 2026-11-16.zip`. More copies from the same day get numbers. If an edit is waiting to be saved, WrOS keeps the words for recovery and asks you to wait before making the copy. WrOS refuses to save a copy while a linked file or folder that would go into the copy is inside the project, regardless of file extension (it may still appear in the outline until you remove the link or replace it with a real file), or when the unpacked project is over 4 GiB. WrOS also refuses to save a copy into the project's own folder or a folder inside it. Only move the project outside `~/Documents/Copies` if saving there would land inside it; a project at `~/Documents/Copies/Novel` can save to its parent folder without moving.
 
+A copy can hold up to 100,000 files and folders. Past that, WrOS won't save it or open it.
+
 To open one, choose *File › Open another project…*, then *Open a copy…* and enter the ZIP's path. From a terminal, run `grimoire "The Long Night 2026-11-16.zip"`. WrOS unpacks the archive into the projects folder and opens it as a project of its own. The ZIP stays intact and WrOS adds a number if the folder name is taken. The opened project starts local, with its own Google Drive setup. You can also unpack it by hand and open the resulting folder.
 
 ## Starting a project
@@ -36,7 +38,7 @@ Type a name and press `Enter`. Choose a folder outside any other project. `Tab` 
 
 You can add, rename and delete draft items later. WrOS saves the open project before switching. Novel, Short story and Essay include a **Project Format** guide.
 
-A plain name goes in your projects folder. *The Long Night* becomes `~/Documents/The Long Night`. The box shows exactly where before you press `Enter`, and a path (like `~/Writing/The Long Night`) puts it anywhere you like.
+A plain name goes in your projects folder. *The Long Night* becomes `~/Documents/The Long Night`. The box shows exactly where before you press `Enter`, and a path (like `~/Writing/The Long Night`) puts it anywhere you like. If a folder in the path doesn't exist yet, WrOS makes it, but `..` can't come after one that doesn't.
 
 If there's already a project by that name, `Enter` opens it instead of making a second one. A folder that already has other things in it is left alone, so try another name.
 
@@ -58,6 +60,7 @@ Here's how it's split up:
 - *Italics* and **bold** come across.
 - Anything before the first chapter, like a title page, is kept in **Notes**, so it doesn't turn into a chapter.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
+- A draft with more than 64 MB of text, or more than 10,000 chapters or scenes, is left alone. So is a text file larger than 64 MB, or a Word file with a part that large inside. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.
 
 The draft itself is never changed. When you import from the shelf, the new project goes in *~/Documents*, named after the draft file, and opens straight away. If that folder name is taken, WrOS adds a number. It tells you how many chapters, scenes and words came across, and every word lands somewhere.
 

@@ -10,6 +10,43 @@ pub mod epub;
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 pub mod filing;
 
+/// Take a library's staging lock, or say that a file is `busy` being added. A helper program that
+/// starts elsewhere in WrOS holds a copy of every open lock until it becomes that program, so a
+/// lock just let go can look taken for a moment.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+fn take_staging_lock(lock: &std::fs::File, busy: &str) -> std::io::Result<()> {
+    use std::fs::TryLockError;
+    let mut tries = 0;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if tries < 10 => tries += 1,
+            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other(busy.to_owned())),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(all(test, feature = "runtime", target_os = "linux"))]
+#[test]
+fn a_staging_lock_waits_out_a_moment_but_not_a_real_import() {
+    use std::time::{Duration, Instant};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let held = file.reopen().unwrap();
+    held.lock().unwrap();
+    let start = Instant::now();
+    let refused = take_staging_lock(file.as_file(), "busy").unwrap_err();
+    assert_eq!(refused.to_string(), "busy");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        drop(held);
+    });
+    take_staging_lock(file.as_file(), "busy").unwrap();
+    release.join().unwrap();
+}
+
 pub const EPUB_FILING_FIELD: &str = "x-wros-epub-filing-v1";
 pub const MEDIA_FILING_FIELD: &str = "x-wros-media-filing-v1";
 

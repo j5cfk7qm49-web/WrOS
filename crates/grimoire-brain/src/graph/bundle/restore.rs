@@ -16,7 +16,7 @@ use crate::graph::bundle::BundleError;
 use crate::graph::bundle::authority::{CausalFrontier, enumerate_required_blobs};
 use crate::graph::bundle::format::{
     AttachmentStatus, BUNDLE_FORMAT_VERSION, BundleManifest, BundleRecord, COMPLETE_MARKER,
-    FileDigest, MANIFEST_FILE, MANIFEST_HASH_FILE, ManifestHeader, MissingBlob,
+    FileDigest, MANIFEST_FILE, MANIFEST_HASH_FILE, MAX_MANIFEST_BYTES, ManifestHeader, MissingBlob,
     RECORD_STREAM_VERSION, StreamLine, UnknownRecordSummary, extract_records_by_id,
     generate_fresh_device_id, is_valid_sha256_hex, sha256_hex, staging_dir_for,
     verify_relative_bundle_path,
@@ -27,6 +27,58 @@ use crate::graph::{LibraryId, Lifecycle};
 use crate::loro_store::PagedLoroStore;
 use crate::replica::{Checkpoint, Engine, Replica, StoreError};
 use crate::storage::{Journal, sync_directory};
+
+/// Someone else may have made this bundle. Checking it holds these files and what they decode to
+/// in memory, so refuse one that would leave too little for the writing app.
+fn check_memory(bytes: u64, available: Option<u64>) -> Result<(), BundleError> {
+    const MIB: u64 = 1024 * 1024;
+    match available {
+        Some(available) if bytes.saturating_mul(3) > available => {
+            Err(BundleError::BadInventory(format!(
+                "Checking this bundle needs about {} MiB of free memory, and {} MiB is free",
+                bytes.saturating_mul(3).div_ceil(MIB),
+                available / MIB
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Memory that can be used without pushing anything out, where the system says.
+fn available_memory() -> Option<u64> {
+    let info = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
+/// Read a small member whole, or refuse it by its length before reading any of it.
+fn read_small(file: File, name: &str, limit: u64) -> Result<Vec<u8>, BundleError> {
+    let mut bytes = Vec::new();
+    let known = file.metadata()?.len();
+    // It can grow while it is read.
+    if known <= limit {
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+    }
+    if known > limit || bytes.len() as u64 > limit {
+        return Err(BundleError::BadInventory(format!(
+            "Bundle file '{name}' is too large"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Open a member the manifest gives a size for, and refuse any other size before reading it.
+fn open_sized(bundle_dir: &Path, relative: &str, bytes: u64) -> Result<File, BundleError> {
+    let file = open_member(bundle_dir, relative)?;
+    let actual = file.metadata()?.len();
+    if actual != bytes {
+        return Err(BundleError::BadInventory(format!(
+            "Bundle file '{relative}' size mismatch: expected {bytes}, got {actual}"
+        )));
+    }
+    Ok(file)
+}
 
 #[derive(Clone, Debug)]
 pub struct RestoreOptions {
@@ -384,17 +436,15 @@ pub(super) fn validate_bundle_with_checkpoint(
             .map_err(|_| BundleError::InterruptedExport(bundle_dir.to_owned()))
     };
     required(COMPLETE_MARKER)?;
-    let mut hash = String::new();
-    required(MANIFEST_HASH_FILE)?.read_to_string(&mut hash)?;
-    let expected_manifest_hash = hash.trim().to_owned();
+    let hash = read_small(required(MANIFEST_HASH_FILE)?, MANIFEST_HASH_FILE, 1024)?;
+    let expected_manifest_hash = String::from_utf8_lossy(&hash).trim().to_owned();
     if !is_valid_sha256_hex(&expected_manifest_hash) {
         return Err(BundleError::BadInventory(
             "Invalid SHA-256 digest in manifest.sha256".into(),
         ));
     }
 
-    let mut manifest_bytes = Vec::new();
-    required(MANIFEST_FILE)?.read_to_end(&mut manifest_bytes)?;
+    let manifest_bytes = read_small(required(MANIFEST_FILE)?, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
     let actual_manifest_hash = sha256_hex(&manifest_bytes);
     if actual_manifest_hash != expected_manifest_hash {
         return Err(BundleError::ChecksumMismatch {
@@ -433,6 +483,16 @@ pub(super) fn validate_bundle_with_checkpoint(
         ));
     }
 
+    let held = [
+        Some(&manifest.authority.snapshot),
+        manifest.authority.pending.as_ref(),
+        Some(&manifest.records),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(0u64, |total, digest| total.saturating_add(digest.bytes));
+    check_memory(held, available_memory())?;
+
     // Verify authoritative checkpoint files.
     let snapshot_bytes = read_and_verify_digest(bundle_dir, &manifest.authority.snapshot)?;
     let pending_bytes = manifest
@@ -461,7 +521,10 @@ pub(super) fn validate_bundle_with_checkpoint(
         }
         match &entry.availability {
             AttachmentStatus::Included { relative_path } => {
-                let mut file = open_member(bundle_dir, relative_path)?;
+                let mut file = match entry.expected_size {
+                    Some(size) => open_sized(bundle_dir, relative_path, size)?,
+                    None => open_member(bundle_dir, relative_path)?,
+                };
                 let mut hasher = Sha256::new();
                 let actual_size = io::copy(&mut file, &mut hasher)?;
                 let actual_hash = format!("{:x}", hasher.finalize());
@@ -674,7 +737,9 @@ fn read_and_verify_digest(bundle_dir: &Path, digest: &FileDigest) -> Result<Vec<
         )));
     }
     let mut bytes = Vec::new();
-    open_member(bundle_dir, &digest.relative_path)?.read_to_end(&mut bytes)?;
+    open_sized(bundle_dir, &digest.relative_path, digest.bytes)?
+        .take(digest.bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 != digest.bytes {
         return Err(BundleError::BadInventory(format!(
             "Bundle file '{}' size mismatch: expected {}, got {}",
@@ -703,8 +768,8 @@ fn read_and_verify_records(
             "Invalid SHA-256 digest for record stream".into(),
         ));
     }
-    let file = open_member(bundle_dir, &digest.relative_path)?;
-    let mut reader = BufReader::new(file);
+    let file = open_sized(bundle_dir, &digest.relative_path, digest.bytes)?;
+    let mut reader = BufReader::new(file.take(digest.bytes.saturating_add(1)));
     let mut hasher = Sha256::new();
     let mut actual_bytes = 0u64;
     let mut records = Vec::new();
@@ -927,6 +992,61 @@ mod tests {
         let replica = PagedLoroStore::new(11).unwrap();
         export_replica(&replica, &bundle, &ExportOptions::default()).unwrap();
         bundle
+    }
+
+    #[test]
+    fn a_bundle_made_to_fill_memory_is_refused_before_it_is_read() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert!(check_memory(GIB, Some(4 * GIB)).is_ok());
+        assert!(check_memory(2 * GIB, Some(4 * GIB)).is_err());
+        assert!(check_memory(u64::MAX, Some(4 * GIB)).is_err());
+        assert!(check_memory(GIB, None).is_ok());
+        assert!(available_memory().unwrap() > 0);
+
+        // One that says truthfully that it is enormous.
+        let dir = tempfile::tempdir().unwrap();
+        let huge = bundle(dir.path());
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(huge.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest["authority"]["snapshot"]["bytes"] = i64::MAX.into();
+        let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(huge.join(MANIFEST_FILE), &manifest).unwrap();
+        fs::write(
+            huge.join(MANIFEST_HASH_FILE),
+            format!("{}\n", sha256_hex(&manifest)),
+        )
+        .unwrap();
+        let error = validate_bundle(&huge).err().unwrap().to_string();
+        assert!(error.contains("free memory"), "{error}");
+
+        // Sparse files a thousand times the size of any laptop's memory.
+        for relative in [
+            MANIFEST_FILE.to_owned(),
+            MANIFEST_HASH_FILE.to_owned(),
+            crate::graph::bundle::format::RECORDS_FILE.to_owned(),
+            "snapshot".into(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = bundle(dir.path());
+            let relative = if relative == "snapshot" {
+                validate_bundle(&bundle)
+                    .unwrap()
+                    .manifest
+                    .authority
+                    .snapshot
+                    .relative_path
+            } else {
+                relative
+            };
+            let file = OpenOptions::new()
+                .append(true)
+                .open(bundle.join(&relative))
+                .unwrap();
+            file.set_len(4096 * GIB).unwrap();
+            let start = std::time::Instant::now();
+            assert!(validate_bundle(&bundle).is_err(), "{relative}");
+            assert!(start.elapsed().as_secs() < 5, "{relative} was read");
+        }
     }
 
     #[test]

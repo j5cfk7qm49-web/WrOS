@@ -516,6 +516,8 @@ def recorded_origins(target, origins):
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+        except InterruptedError:
+            raise  # told to stop while it waited
         except OSError:
             pass  # a drive without locks
         flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK

@@ -452,6 +452,15 @@ def reader_scratch():
                 if re.fullmatch(r'wros-stick-[a-z0-9_]{8}', stale.name):
                     info = stale.lstat()
                     if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                        # Unpacked packages have read-only folders, which can't be emptied as they are.
+                        # Nobody else can swap these: the service has a user of its own for each run,
+                        # and a cache only that user can enter (stick_reader_command in the engine).
+                        os.chmod(stale, 0o700)
+                        for folder, inside, _ in os.walk(stale):
+                            for name in inside:
+                                path = os.path.join(folder, name)
+                                if not os.path.islink(path):
+                                    os.chmod(path, 0o700)
                         shutil.rmtree(stale)
         with tempfile.TemporaryDirectory(prefix='wros-stick-', dir=base) as tmp:
             yield Path(tmp)

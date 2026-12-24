@@ -1507,6 +1507,17 @@ impl DirLock {
     }
 }
 
+/// A program WrOS starts has every open file for an instant, so closing this one isn't enough to let
+/// go of the lock at once.
+#[cfg(unix)]
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self._file {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// A day's fold marker as found on disk.
 enum Marker {
     /// Parsed and validated; originals may already have moved.
@@ -2060,6 +2071,19 @@ mod tests {
         fs::create_dir_all(&p).unwrap();
         p
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_ledger_lock_is_gone_at_once_though_a_starting_program_has_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = || DirLock::acquire(dir.path(), true, false).unwrap();
+        let first = take().unwrap();
+        assert!(take().is_none());
+        let inherited = first._file.as_ref().unwrap().try_clone().unwrap();
+        drop(first);
+        assert!(take().is_some());
+        drop(inherited);
+    }
+
     #[test]
     fn only_observed_edit_pairs_get_time_no_startup_or_idle_tail() {
         let mut c = ActiveClock::default();

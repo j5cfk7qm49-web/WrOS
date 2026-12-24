@@ -1120,6 +1120,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
     }
 
     if let Event::Paste(text) = &ev {
+        app.note_input();
         if app.overlay == Overlay::Deck(app::wros::Page::Settings)
             && app.deck.shell.nav.current() == app::shell::Route::BackupForm
         {
@@ -1267,6 +1268,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
 /// then the focused pane. True when it means leave (everything is saved by
 /// then, or the second Ctrl-Q said to go anyway).
 fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
+    app.note_input();
     let leave = route_key(app, k, confirm_quit);
     app.capture_productivity();
     leave

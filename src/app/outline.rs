@@ -76,6 +76,18 @@ impl DeskView {
     }
 }
 
+/// When a note was last saved in each library before WrOS first opened it. It is kept for as long as
+/// WrOS runs: opening the library again, or switching projects, must not count this session's saves.
+fn first_saved()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Option<std::time::SystemTime>>>
+{
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static FIRST: LazyLock<
+        Mutex<std::collections::HashMap<PathBuf, Option<std::time::SystemTime>>>,
+    > = LazyLock::new(Mutex::default);
+    FIRST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Default)]
 pub struct CommonplaceDesk {
     pub(super) store: Option<PagedBrain>,
@@ -86,8 +98,12 @@ pub struct CommonplaceDesk {
     active_side: bool,
     pub(crate) side_visible: bool,
     pub(crate) side_area: Rect,
-    pub(super) backup_observed: Option<(String, std::time::Instant)>,
-    pub(super) backup_attempted: Option<std::time::Instant>,
+    pub(crate) backup_observed: Option<(String, std::time::Instant)>,
+    pub(crate) backup_attempted: Option<std::time::Instant>,
+    pub(crate) checkpoint_failed: Option<std::time::Instant>,
+    pub(crate) last_input: Option<std::time::Instant>,
+    #[cfg(test)]
+    pub(crate) fail_checkpoint: bool,
     paths: Option<(PathBuf, PathBuf)>,
     note_hits: Vec<(Rect, usize)>,
     /// A message from the last Outline action for the status line.
@@ -273,7 +289,7 @@ impl CommonplaceDesk {
         self.read.pdf.clear();
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn store_for_test(&mut self) -> &mut PagedBrain {
         self.open_store()
             .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
@@ -308,6 +324,95 @@ impl CommonplaceDesk {
 
     pub(super) fn backed_up_version(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::version_id)
+    }
+
+    /// Gather the edits saved one file at a time into a checkpoint, once `edits` of them wait.
+    /// A failure leaves every saved file in place and opens the library again from them.
+    pub(super) fn idle_checkpoint(&mut self, edits: usize) -> anyhow::Result<bool> {
+        #[cfg(test)]
+        if self.fail_checkpoint {
+            anyhow::bail!("no room");
+        }
+        let Some(store) = self
+            .store
+            .as_mut()
+            .filter(|store| store.checkpoint_due(edits))
+        else {
+            return Ok(false);
+        };
+        let done = store.idle_checkpoint();
+        // In a library that had no saves before, this is when the first one's time is taken. It has
+        // to outlive the store too.
+        let first = store.saved_before();
+        first_saved()
+            .entry(self.commonplace_path())
+            .and_modify(|known| *known = known.or(first));
+        match done {
+            Ok(taken) => Ok(taken),
+            Err(error) => {
+                self.reopen_failed_store();
+                self.open_store()?;
+                Err(anyhow::Error::msg(error))
+            }
+        }
+    }
+
+    /// An export holds the library's files still for a while, and a checkpoint would wait for it.
+    pub(super) fn is_exporting(&self) -> bool {
+        self.bundle_export_job.is_some() || self.is_markdown_export_running()
+    }
+
+    fn box_open(&self) -> bool {
+        self.outline.as_ref().is_some_and(|outline| {
+            outline.prompt.is_some() || outline.panel.is_some() || outline.confirm.is_some()
+        })
+    }
+
+    /// Close what is only being asked. A note or card being written stays.
+    fn close_boxes(&mut self) {
+        if let Some(outline) = &mut self.outline {
+            outline.prompt = None;
+            outline.panel = None;
+            outline.confirm = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prompt_for_test(&self) -> Option<String> {
+        let prompt = self.outline.as_ref()?.prompt.as_ref()?;
+        Some(prompt.editor.text())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_for_test(&self) -> Option<String> {
+        let draft = self.outline.as_ref()?.draft.as_ref()?;
+        Some(draft.editor.text())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asking_for_test(&self) -> bool {
+        self.study.has_input() || self.read.has_input()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_open_for_test(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Open the library again after a failed checkpoint that couldn't.
+    pub(super) fn reopen_store(&mut self) -> anyhow::Result<()> {
+        self.open_store().map(|_| ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_store_for_test(&mut self) {
+        self.store = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_session_for_test(&mut self) {
+        self.store = None;
+        first_saved().remove(&self.commonplace_path());
     }
 
     pub(super) fn next_copy_error(&self) -> Option<String> {
@@ -350,6 +455,11 @@ impl CommonplaceDesk {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_study_clock(&mut self, clock: Option<chrono::DateTime<chrono::Local>>) {
+        self.study.clock = clock;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_paths(&mut self, store: PathBuf, cache: PathBuf) {
         self.paths = Some((store, cache));
     }
@@ -385,7 +495,12 @@ impl CommonplaceDesk {
                 });
             migrate_commonplace(&path)?;
             move_legacy_folder(&cache.with_file_name("brain"), &cache)?;
-            self.store = Some(PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?);
+            let mut store = PagedBrain::open_library(&path, &cache).map_err(anyhow::Error::msg)?;
+            let first = *first_saved()
+                .entry(path)
+                .or_insert_with(|| store.saved_before());
+            store.keep_saved_before(first);
+            self.store = Some(store);
         }
         self.store.as_mut().context("Commonplace store unavailable")
     }
@@ -1624,6 +1739,7 @@ impl App {
     }
 
     pub fn paste_desk(&mut self, text: &str) {
+        self.note_input();
         if self
             .commonplace
             .markdown_export
@@ -1734,6 +1850,29 @@ impl App {
                     return;
                 }
                 _ => {}
+            }
+        }
+        // A tidy that failed can leave the library closed. Read, Study and a box open over the list
+        // do nothing without it. Drafts and forms don't need it to be typed in or left, and the
+        // list opens it again itself.
+        let other_view = matches!(self.desk_view, DeskView::Read | DeskView::Study);
+        let boxed = !other_view && self.commonplace.box_open();
+        if (boxed || other_view) && self.commonplace.store.is_none() {
+            if let Err(error) = self.commonplace.reopen_store() {
+                self.msg = format!("Could not open Commonplace · {error}");
+                if boxed {
+                    if key.code == KeyCode::Esc {
+                        self.commonplace.close_boxes();
+                    }
+                    return;
+                }
+            } else if self.desk_view == DeskView::Study
+                && let Some(store) = &mut self.commonplace.store
+                && let Err(error) = self.commonplace.study.refresh(store)
+            {
+                // The card can have changed while it was closed. This key is for the one that shows.
+                self.msg = format!("study · {error}");
+                return;
             }
         }
         if self.desk_view == DeskView::Read {
@@ -2512,6 +2651,38 @@ pub(super) fn draw_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_save_in_a_new_library_is_remembered_past_checkpoints_and_reopening() {
+        let home = tempfile::tempdir().unwrap();
+        let library = home.path().join("Commonplace");
+        let mut desk = CommonplaceDesk::default();
+        desk.set_paths(library.clone(), home.path().join("cache"));
+        let note = |desk: &mut CommonplaceDesk, text: &str| {
+            let store = desk.open_store().unwrap();
+            store
+                .create_note_with_text(grimoire_brain::model::Place::default(), text)
+                .unwrap();
+        };
+        note(&mut desk, "First");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        for entry in fs::read_dir(library.join("store/journal")).unwrap() {
+            let file = fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        for text in ["Second", "Third"] {
+            assert!(desk.idle_checkpoint(0).unwrap());
+            note(&mut desk, text);
+        }
+        assert!(desk.idle_checkpoint(0).unwrap());
+        desk.store = None;
+        let (last, graded) = desk.open_store().unwrap().last_studied().unwrap().unwrap();
+        let long_ago = chrono::DateTime::<chrono::Utc>::from(long_ago).timestamp();
+        assert_eq!((last, graded), (long_ago, false));
+    }
 
     #[test]
     fn old_brain_folder_moves_to_commonplace_once() {

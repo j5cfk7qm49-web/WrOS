@@ -1994,16 +1994,30 @@ fn palette_lock_enter_requests_lock_and_respects_busy() {
     d.key(KeyCode::Enter);
     assert!(
         !d.app.deck.lock_requested,
-        "pending system request (deck.busy) must block lock"
+        "a pending system request gets a moment to finish"
     );
     assert!(
-        d.app.msg.contains("a system request is pending")
-            && d.app.msg.contains("Try again in a moment"),
-        "refused busy lock must tell the writer why; msg={:?}",
+        d.app.msg.contains("Locking in a moment"),
+        "a lock that waits must say so; msg={:?}",
         d.app.msg
     );
-
     assert_eq!(d.app.overlay, Overlay::None);
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested);
+    // It locks by itself once the request has finished,
+    d.app.deck.busy = false;
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
+    d.app.tick_deck();
+    assert!(!d.app.deck.lock_requested, "once");
+    // and doesn't wait for one that takes long.
+    d.app.deck.busy = true;
+    d.app.request_console_lock();
+    assert!(!d.app.deck.lock_requested);
+    d.app.deck.lock_since =
+        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(4));
+    d.app.tick_deck();
+    assert!(std::mem::take(&mut d.app.deck.lock_requested));
     d.app.deck.busy = false;
     d.ctrl('k');
     d.typed("lock");
@@ -3456,6 +3470,195 @@ fn deciding_later_keeps_the_recovered_words() {
     assert_eq!(d.app.overlay, Overlay::None);
     let project = Project::load(&root).unwrap();
     assert_eq!(recovery::pending(&project).len(), 1);
+}
+
+#[test]
+fn recovered_words_left_for_later_outlive_an_edit_to_that_scene() {
+    let root = book("recover-later-edit", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "---\ntitle: Scene One\n---\nLater words.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    d.app.focus = d.app.editor_focus();
+    for c in "Typo fixed. ".chars() {
+        d.key(KeyCode::Char(c));
+    }
+    assert!(d.app.commit_saves());
+    let saved = fs::read_to_string(&scene).unwrap();
+    assert!(saved.contains("Typo fixed."));
+
+    // Next time they're offered again, and restoring them settles the matter.
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 1));
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Later words."));
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
+#[test]
+fn restoring_two_recovered_copies_keeps_the_older_one_in_history() {
+    let root = book("recover-two", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(&d.app.overlay, Overlay::Recover { items, .. } if items.len() == 2));
+    d.key(KeyCode::Enter);
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap()
+            .contains("Second crash.")
+    );
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text.contains("First crash."))
+    );
+    assert!(recovery::pending(&Project::load(&root).unwrap()).is_empty());
+}
+
+#[test]
+fn older_recovered_words_outlive_a_scene_that_goes_while_they_are_offered() {
+    let root = book("recover-scene-gone", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    // The one under the scene's own name, which a save of the scene clears, is the older.
+    let project = Project::load(&root).unwrap();
+    let listed = recovery::pending(&project);
+    let own = listed.iter().find(|item| !item.set_aside).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&own.file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    fs::remove_file(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    let mut words: Vec<_> = grimoire_core::history::versions(&root, &scene)
+        .into_iter()
+        .map(|v| v.text)
+        .collect();
+    words.extend(fs::read_to_string(&scene));
+    if let Ok(project) = Project::load(&root) {
+        words.extend(recovery::pending(&project).into_iter().map(|i| i.text));
+    }
+    let words = words.join("\n");
+    assert!(words.contains("First crash."), "{words}");
+    assert!(words.contains("Second crash."), "{words}");
+}
+
+#[test]
+fn a_recovered_copy_that_cannot_go_into_history_is_not_lost() {
+    let root = book("recover-no-history", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "First crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    recovery::keep(&root, &scene, "Second crash.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // A plain file where the history folder goes: nothing can be kept there.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
+    d.key(KeyCode::Enter);
+
+    // Neither can the saved version, so nothing replaces it, and both copies wait.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
+    let left = recovery::pending(&Project::load(&root).unwrap());
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["Second crash.", "First crash."]);
+    assert!(left.iter().all(|item| item.set_aside));
+    assert!(d.app.msg.contains("left in recovery"), "{}", d.app.msg);
+}
+
+#[test]
+fn restoring_words_keeps_those_another_window_kept_since() {
+    let root = book("recover-unlisted", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Listed.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    recovery::keep(&root, &scene, "From another window.\n").unwrap();
+    d.key(KeyCode::Enter);
+    assert!(fs::read_to_string(&scene).unwrap().contains("Listed."));
+    let left = recovery::pending(&Project::load(&root).unwrap());
+    let texts: Vec<_> = left.iter().map(|item| item.text.trim()).collect();
+    assert_eq!(texts, ["From another window."]);
+    assert!(left[0].set_aside);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_that_was_cut_off_is_mentioned_when_the_project_opens_where_it_was_left() {
+    let root = book("cut-off-save", true);
+    let scene = first_scene(&root);
+    let record = grimoire_core::resume::Resume {
+        scene: grimoire_core::resume::relative(&root, &scene),
+        line: 0,
+        column: 0,
+        machine: "elsewhere".into(),
+        when: chrono::Local::now(),
+    };
+    grimoire_core::resume::write(&root, &record, "Scene One", "").unwrap();
+    let name = scene.file_name().unwrap().to_str().unwrap();
+    let left = scene.with_file_name(format!(".~lock.{name}.4999991.tmp"));
+    fs::write(&left, "What the crash left.").unwrap();
+    let d = Desk::open(root.clone(), 120, 35);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("resuming"), "{}", d.app.msg);
+    assert!(!left.exists());
+    assert!(
+        grimoire_core::history::versions(&root, &scene)
+            .iter()
+            .any(|v| v.text == "What the crash left.")
+    );
+
+    // A warning about another scene doesn't take its place.
+    fs::write(&left, "What the next crash left.").unwrap();
+    let locked = scene.with_file_name("09-Locked.md");
+    fs::write(&locked, "Not readable.").unwrap();
+    let lock = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o000);
+    let d = Desk::open(root.clone(), 120, 35);
+    lock(0o644);
+    assert!(d.app.msg.contains("a save was cut off"), "{}", d.app.msg);
+    assert!(
+        d.app.msg.contains("can't be read right now"),
+        "{}",
+        d.app.msg
+    );
+}
+
+#[test]
+fn words_that_can_neither_come_back_nor_be_set_aside_come_with_a_warning() {
+    let root = book("recover-stuck", true);
+    let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Unsaved.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    // Plain files where the history goes, and where words wait to be decided about.
+    let _ = fs::remove_dir_all(root.join(".grimoire/history"));
+    fs::write(root.join(".grimoire/history"), "in the way").unwrap();
+    fs::write(root.join(".grimoire/recovery/.set-aside"), "in the way").unwrap();
+    let before = fs::read_to_string(&scene).unwrap();
+    d.key(KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&scene).unwrap(), before);
+    assert_eq!(
+        recovery::pending(&Project::load(&root).unwrap())[0].text,
+        "Unsaved.\n"
+    );
+    assert!(d.app.msg.contains("nothing was restored"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("before you edit"), "{}", d.app.msg);
 }
 
 // ---- lists ------------------------------------------------------------------
@@ -8031,7 +8234,9 @@ fn ctrl_b_and_ctrl_i_mark_the_word_at_the_cursor() {
 fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     let root = book("restore", true);
     let scene = first_scene(&root);
+    recovery::keep(&root, &scene, "Words to decide about later.").unwrap();
     let mut d = Desk::open(root.clone(), 150, 40);
+    d.key(KeyCode::Esc);
     // Delete Scene One (the tree starts on it after Project Format).
     for _ in 0..30 {
         if d.app
@@ -8060,6 +8265,11 @@ fn u_in_the_trash_puts_a_deleted_scene_back_where_it_was() {
     d.key(KeyCode::Char('u'));
     assert!(scene.exists(), "back where it was: {}", d.status());
     assert!(d.status().contains("restored"), "{}", d.status());
+    // The words left for later went with it and came back with it.
+    let waiting = recovery::pending(&Project::load(&root).unwrap());
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].scene, scene);
+    assert_eq!(waiting[0].text, "Words to decide about later.");
 }
 
 #[test]
@@ -14233,7 +14443,61 @@ fn the_trash_empties_after_asking_and_nothing_starts_in_it() {
     // Esc keeps everything.
     d.key(KeyCode::Esc);
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 2);
+    // A restore from backup puts another file at the same path before the answer.
     d.key(KeyCode::Char('d'));
+    let item = fs::read_dir(&trash)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .unwrap();
+    let restored = trash.join(".restored");
+    fs::write(&restored, "Restored just now.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(fs::read_to_string(&item).unwrap(), "Restored just now.");
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
+    let on = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(on.unwrap());
+    d.key(KeyCode::Char('d'));
+    fs::write(&restored, "Restored again.").unwrap();
+    fs::rename(&restored, &item).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert!(item.exists());
+    assert!(d.app.msg.contains("nothing was deleted"), "{}", d.app.msg);
+    // Another window saves a scene inside a folder that is there, however deep.
+    let deep = trash.join("1-act/chapter");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("01.md"), "Before.").unwrap();
+    let _ = d.app.reload_tree();
+    let onto_trash = |d: &mut Desk| {
+        d.app.sel = d
+            .app
+            .visible
+            .iter()
+            .position(|&i| d.app.project.nodes[i].path == trash)
+            .unwrap();
+        d.key(KeyCode::Char('d'));
+    };
+    onto_trash(&mut d);
+    fs::write(deep.join("new"), "Saved just now.").unwrap();
+    fs::rename(deep.join("new"), deep.join("01.md")).unwrap();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(
+        fs::read_to_string(deep.join("01.md")).unwrap(),
+        "Saved just now."
+    );
+    // An edit here that wasn't saved yet doesn't count as a change.
+    let item = trash.join("2-edited.md");
+    fs::write(&item, "Saved.").unwrap();
+    let _ = d.app.reload_tree();
+    let i = d.app.project.nodes.iter().position(|n| n.path == item);
+    d.app.reveal(i.unwrap());
+    d.app.project.nodes[i.unwrap()].body = "Typed.".into();
+    d.app.project.nodes[i.unwrap()].dirty = true;
+    d.key(KeyCode::Char('d'));
+    d.key(KeyCode::Char('y'));
+    assert!(!item.exists(), "{}", d.app.msg);
+    onto_trash(&mut d);
     d.key(KeyCode::Char('y'));
     assert_eq!(fs::read_dir(&trash).unwrap().flatten().count(), 0);
     assert!(trash.is_dir(), "the Trash itself stays");
@@ -14272,6 +14536,33 @@ fn empty_trash_deletes_only_what_the_prompt_named() {
         "Words parked by sync after the prompt."
     );
     assert!(d.app.msg.contains("other items remain in the Trash"));
+
+    // One of several that changes before the answer stays, and that is said.
+    let one = arrived_again(&trash_of(&root), "04-one.md", "One.");
+    let two = arrived_again(&trash_of(&root), "05-two.md", "Two.");
+    let mut d = Desk::open(root.clone(), 120, 44);
+    d.app.start_empty_trash();
+    arrived_again(&trash_of(&root), "05-two.md", "Two, once more.");
+    d.key(KeyCode::Char('y'));
+    assert!(!one.exists());
+    assert_eq!(fs::read_to_string(two).unwrap(), "Two, once more.");
+    assert!(
+        d.app.msg.contains("deleted the rest · 1 item changed"),
+        "{}",
+        d.app.msg
+    );
+}
+
+fn trash_of(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".grimoire/trash")
+}
+
+/// Another program puts a file there, as a new one.
+fn arrived_again(folder: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    let (new, file) = (folder.join(".arriving"), folder.join(name));
+    fs::write(&new, text).unwrap();
+    fs::rename(new, &file).unwrap();
+    file
 }
 
 /// The menu answers the mouse: a click on a row chooses it; and a

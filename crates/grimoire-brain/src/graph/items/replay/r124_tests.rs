@@ -2551,6 +2551,58 @@ fn rc36_cr250_007_restore_cannot_leave_orphaned_children() {
 }
 
 #[test]
+fn restoring_a_note_whose_parent_never_arrived_does_not_hide_it() {
+    use crate::graph::items::PlacementReplay;
+    let missing = NodeId::Note(OpId {
+        clock: 99,
+        device: DEV_A,
+    });
+    let mut edits = MemHistory::default();
+    let note = NodeId::Note(edits.append_v1(
+        DEV_A,
+        Change::CreateWithText {
+            place: Place::default(),
+            text: "note".into(),
+            tag: None,
+        },
+    ));
+    let mut graph = ItemGraph::replay(&edits.history()).unwrap();
+    let first = graph.children(Parent::Root)[0].clone();
+    let op = |clock| {
+        OperationId::Graph(GraphOpId {
+            clock,
+            device: DEV_A,
+        })
+    };
+    // Its only place left is under an item that isn't here.
+    let mut lost = first.clone();
+    lost.id = PlacementId::Created(Creation {
+        operation: GraphOpId {
+            clock: 3,
+            device: DEV_A,
+        },
+        slot: 0,
+    });
+    lost.position.parent = Parent::Item(missing);
+    for (clock, command) in [
+        (3, PlacementCommand::Place(lost)),
+        (4, PlacementCommand::Remove(first.id)),
+        (5, PlacementCommand::DeleteItem(note)),
+        (
+            6,
+            PlacementCommand::RestoreItem {
+                id: note,
+                deletion: op(5),
+            },
+        ),
+    ] {
+        graph.apply_placement(op(clock), &command).unwrap();
+    }
+    assert!(graph.children(Parent::Item(missing)).is_empty());
+    assert_eq!(graph.unfiled_roots(), [note]);
+}
+
+#[test]
 fn rc36_cr250_008_multi_change_requires_replay_without_mutation() {
     let mut mem = MemHistory::default();
     let mut note = |text: &str| {

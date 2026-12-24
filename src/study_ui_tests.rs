@@ -87,6 +87,270 @@ fn sample_pdf_ref(edition: grimoire_brain::library::EditionKey, quote: &str) -> 
 }
 
 #[test]
+fn a_failed_tidy_waits_and_never_holds_up_the_backup() {
+    use std::time::{Duration, Instant};
+    let mut h = harness("tidy-failed");
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Saved")
+        .unwrap();
+    let app = &mut h.d.app;
+    app.deck.shell.backup.status.configured = true;
+    app.commonplace.fail_checkpoint = true;
+    app.last_edit = None;
+    let ago = |minutes: u64| Instant::now().checked_sub(Duration::from_secs(minutes * 60));
+    app.tick_commonplace_backup(); // sees this version for the first time
+    let rest = |app: &mut crate::app::App| {
+        app.commonplace.backup_observed.as_mut().unwrap().1 = ago(11).unwrap();
+        app.commonplace.backup_attempted = None;
+        app.msg.clear();
+        app.tick_commonplace_backup();
+    };
+
+    // Typing in a note's draft counts, though nothing is saved yet.
+    app.note_input();
+    rest(app);
+    assert!(!app.msg.contains("tidy"), "{}", app.msg);
+    assert!(app.commonplace.backup_attempted.is_some());
+
+    // It fails once everything is quiet. The backup goes ahead all the same.
+    app.deck.shell.backup.job = None;
+    app.commonplace.last_input = ago(2);
+    rest(app);
+    assert!(app.msg.contains("tidy"), "{}", app.msg);
+    assert!(app.commonplace.backup_attempted.is_some());
+
+    // The next try waits an hour.
+    app.deck.shell.backup.job = None;
+    rest(app);
+    assert!(!app.msg.contains("tidy"), "{}", app.msg);
+    app.deck.shell.backup.job = None;
+    app.commonplace.checkpoint_failed = ago(61);
+    rest(app);
+    assert!(app.msg.contains("tidy"), "{}", app.msg);
+
+    // If the library couldn't be opened again either, that is tried again too.
+    app.deck.shell.backup.job = None;
+    app.commonplace.close_store_for_test();
+    app.commonplace.backup_observed = None;
+    app.tick_commonplace_backup();
+    assert!(app.commonplace.backup_observed.is_none());
+    app.commonplace.checkpoint_failed = ago(61);
+    app.note_input();
+    app.tick_commonplace_backup();
+    assert!(
+        app.commonplace.backup_observed.is_none(),
+        "not while typing"
+    );
+    app.commonplace.last_input = ago(2);
+    app.tick_commonplace_backup();
+    assert!(app.commonplace.backup_observed.is_some());
+}
+
+#[test]
+fn boxes_and_drafts_still_answer_when_commonplace_was_closed_under_them() {
+    let mut h = harness("prompt-closed");
+    h.d.key(KeyCode::Char('/'));
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some(""));
+    // It opens again by itself, and the key goes where it was meant to.
+    h.d.app.commonplace.close_store_for_test();
+    h.d.key(KeyCode::Char('a'));
+    assert!(h.d.app.commonplace.is_open_for_test());
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some("a"));
+
+    // If it can't open, Esc still closes the prompt.
+    let library = h.d.app.commonplace.commonplace_path();
+    let away = library.with_file_name("Away");
+    let lose = |h: &mut StudyHarness| {
+        h.d.app.commonplace.close_store_for_test();
+        std::fs::rename(&library, &away).unwrap();
+        std::fs::write(&library, "in the way").unwrap();
+    };
+    lose(&mut h);
+    h.d.key(KeyCode::Char('b'));
+    assert_eq!(h.d.app.commonplace.prompt_for_test().as_deref(), Some("a"));
+    assert!(h.d.app.msg.contains("Could not open"), "{}", h.d.app.msg);
+    h.d.key(KeyCode::Esc);
+    assert_eq!(h.d.app.commonplace.prompt_for_test(), None);
+    std::fs::remove_file(&library).unwrap();
+    std::fs::rename(&away, &library).unwrap();
+
+    // A note being written takes every key, and can be left.
+    h.d.key(KeyCode::Char('n'));
+    h.d.key(KeyCode::Char('a'));
+    assert_eq!(h.d.app.commonplace.draft_for_test().as_deref(), Some("a"));
+    lose(&mut h);
+    h.d.key(KeyCode::Char('b'));
+    assert_eq!(h.d.app.commonplace.draft_for_test().as_deref(), Some("ab"));
+    h.d.key(KeyCode::Esc);
+    assert_eq!(h.d.app.commonplace.draft_for_test(), None);
+    std::fs::remove_file(&library).unwrap();
+    std::fs::rename(&away, &library).unwrap();
+
+    // In Study and Read the next key opens it again, and Esc leaves a question while it can't.
+    for (view, ask) in [(DeskView::Study, 'f'), (DeskView::Read, '/')] {
+        h.d.app.switch_desk_view(view);
+        h.d.app.commonplace.close_store_for_test();
+        h.d.key(KeyCode::Char(ask));
+        assert!(h.d.app.commonplace.is_open_for_test());
+        assert!(h.d.app.commonplace.asking_for_test());
+        lose(&mut h);
+        h.d.key(KeyCode::Char('x'));
+        assert!(h.d.app.commonplace.asking_for_test());
+        assert!(h.d.app.msg.contains("Could not open"), "{}", h.d.app.msg);
+        h.d.key(KeyCode::Esc);
+        assert!(!h.d.app.commonplace.asking_for_test());
+        std::fs::remove_file(&library).unwrap();
+        std::fs::rename(&away, &library).unwrap();
+    }
+}
+
+#[test]
+fn the_date_question_remembers_the_last_session_when_commonplace_reopens() {
+    let mut h = harness("date-reopen");
+    let note = |h: &mut StudyHarness, text: &str| {
+        h.d.app
+            .commonplace
+            .store_for_test()
+            .create_note_with_text(Place::default(), text)
+            .unwrap();
+    };
+    note(&mut h, "Last session");
+    h.d.app.commonplace.new_session_for_test();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+    let mut folders = vec![h.d.app.commonplace.commonplace_path()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(past).unwrap();
+            }
+        }
+    }
+    let last = |h: &mut StudyHarness| {
+        h.d.app
+            .commonplace
+            .store_for_test()
+            .last_studied()
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let before = last(&mut h);
+    assert!(before < (chrono::Local::now() - chrono::Duration::days(89)).timestamp());
+    note(&mut h, "This session");
+    h.d.app.commonplace.close_store_for_test();
+    assert_eq!(last(&mut h), before);
+    // Nor does switching to another project, which starts with a new Commonplace view.
+    let (library, cache) = (
+        h.d.app.commonplace.commonplace_path(),
+        h._data.path().join("cache"),
+    );
+    h.d.app.commonplace = Default::default();
+    h.d.app.commonplace.set_paths(library, cache);
+    assert_eq!(last(&mut h), before);
+}
+
+#[test]
+fn a_far_off_date_is_questioned_before_a_grade_is_saved() {
+    let mut h = harness("date-jump");
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Largest ocean :: Pacific")
+        .unwrap();
+    let today = chrono::Local::now();
+    let reviews = |h: &mut StudyHarness| {
+        store(&mut h.d)
+            .study_session(i64::MAX / 2, StudyFilter::All)
+            .unwrap()
+            .due_count()
+    };
+    assert_eq!(reviews(&mut h), 1);
+
+    // The clock is ten years ahead. Saying no saves nothing.
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(3650)));
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    h.d.draw();
+    assert!(h.d.shows("Is today really"));
+    assert!(h.d.shows("You last saved a note on"));
+    // It can be scrolled where it doesn't fit, and stays until it is answered.
+    h.d.key(KeyCode::Down);
+    h.d.key(KeyCode::Up);
+    h.d.draw();
+    assert!(h.d.shows("Is today really"));
+    h.d.key(KeyCode::Char('5'));
+    h.d.key(KeyCode::Char('n'));
+    h.d.draw();
+    assert!(!h.d.shows("Is today really"));
+    assert!(h.d.app.msg.contains("Grade not saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+
+    // The date moves again while the question is up: yes was for the other date.
+    h.d.key(KeyCode::Char('4'));
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(7300)));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.app.msg.contains("check it again"));
+    h.d.draw();
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+
+    // The card changes elsewhere: the grade was not for this one.
+    let other = store(&mut h.d)
+        .due_cards(i64::MAX / 2, None)
+        .unwrap()
+        .next
+        .unwrap()
+        .key
+        .node;
+    store(&mut h.d)
+        .set_note(other, "Smallest ocean :: Arctic")
+        .unwrap();
+    h.d.app.switch_desk_view(DeskView::Outline);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(!h.d.shows("Is today really"));
+    assert!(h.d.shows("Smallest ocean"));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+    h.d.key(KeyCode::Enter);
+
+    // With the date put right, grading asks nothing.
+    h.d.app.commonplace.set_study_clock(None);
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("0 due"), "info: {}", h.d.info());
+
+    // Back after a long break: yes saves it, and the next grade doesn't ask.
+    h.d.app
+        .commonplace
+        .set_study_clock(Some(today + chrono::Duration::days(400)));
+    store(&mut h.d)
+        .create_note_with_text(Place::default(), "Longest river :: Nile")
+        .unwrap();
+    h.d.app.switch_desk_view(DeskView::Outline);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.info().contains("2 due"), "info: {}", h.d.info());
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    h.d.key(KeyCode::Char('y'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    h.d.draw();
+    assert!(h.d.info().contains("0 due"), "info: {}", h.d.info());
+}
+
+#[test]
 fn multi_placed_card_appears_once_in_study_and_grades_once() {
     let mut h = harness("multi");
     {

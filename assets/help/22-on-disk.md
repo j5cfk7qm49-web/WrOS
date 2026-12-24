@@ -135,9 +135,13 @@ Choosing **File › Export Commonplace… › Markdown files** (or **Export Mark
 
 **File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
 
+Every change to a note is saved in a small file of its own. When about five thousand have built up, WrOS waits until no note has been saved for ten minutes and nothing has been typed for a minute, then gathers them into one checkpoint. It keeps the checkpoint before that one too. If a checkpoint can't be saved, your notes stay as they are and WrOS tries again an hour later. If Commonplace couldn't open again after that, WrOS tries every hour, once nothing has been typed for a minute, and says *Could not open Commonplace* until it works. Opening it yourself tries at once.
+
 If checkpoint information is missing or a save needed for recovery cannot be verified, WrOS stops the export. Keep the original library folder intact, including its journal and checkpoints.
 
 Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and the separate `device-id` file stay out of the bundle. The manifest includes the exporting device ID as `exported_from_device` when available. A restored copy gets a fresh ID. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+Before it reads a bundle, WrOS checks its size, since it may come from someone else. The list of what's in it can be up to 64 MiB, and WrOS won't export a bundle with a longer one. If checking its notes looks likely to need more memory than the laptop has free, WrOS says about how much. That can change, so close other programs and try again.
 
 If WrOS reports that a restored library was activated but could not be verified or synced, keep the bundle and the new folder. Check the restored folder with `grimoire wros outline list NEW_DIR` before trying another restore.
 

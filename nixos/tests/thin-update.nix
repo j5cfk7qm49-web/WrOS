@@ -194,7 +194,7 @@ pkgs.testers.runNixOSTest {
         machine.fail("nix-store --check-validity ${pkgs.hello}")
         status, out = machine.execute("""(${fetch "/var/cache/wros-thin"}) 2>&1""")
         assert status != 0 and "SHA-256" in out and "files are kept" in out, out
-        left = [n for n in machine.succeed("ls -A /var/cache/wros-thin").splitlines() if n != ".fetch.lock"]
+        left = [n for n in machine.succeed("ls -A /var/cache/wros-thin").splitlines() if n != ".fetch-private.lock"]
         assert len(left) == 1 and left[0].startswith(".partial-"), left
 
     with subtest("a second fetch from a good cache finishes and imports the thin update"):
@@ -204,7 +204,7 @@ pkgs.testers.runNixOSTest {
         machine.fail("nix-store --check-validity ${pkgs.hello}")
         got = json.loads(machine.succeed("""${fetch "/var/cache/wros-thin"}""").strip().splitlines()[-1])
         assert got["status"] == "fetched", got
-        left = [n for n in machine.succeed("ls -A /var/cache/wros-thin").splitlines() if n != ".fetch.lock"]
+        left = [n for n in machine.succeed("ls -A /var/cache/wros-thin").splitlines() if n != ".fetch-private.lock"]
         assert left == [os.path.basename(got["path"])], left
         machine.succeed("nix-store --check-validity ${toplevel} ${pkgs.hello} ${pkgs.jq}")
         machine.succeed("journalctl -u cache2 | grep 'GET /nar/' >/dev/null")

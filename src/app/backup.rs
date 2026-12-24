@@ -237,6 +237,10 @@ pub struct AutoBackup {
     pub failure_noticed: bool,
 }
 pub const AUTO_PAUSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How long the manuscript rests before Commonplace may tidy its saved edits.
+const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long after a checkpoint fails before the next try, which reads the library again.
+const CHECKPOINT_RETRY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 pub const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const AUTO_RETRY: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(15 * 60),
@@ -960,7 +964,7 @@ impl App {
     }
 
     /// Collect replies and start any queued final pass. True if a reply was handled.
-    fn poll_sync(&mut self, enabled: bool) -> bool {
+    pub(crate) fn poll_sync(&mut self, enabled: bool) -> bool {
         let dirty = enabled && self.project.dirty_count() > 0;
         if enabled {
             self.deck
@@ -994,6 +998,7 @@ impl App {
                         sync.pending = reply.pending.clone();
                         // One that stopped early can have kept a copy that isn't ready to merge.
                         if reply.downloaded + reply.deleted > 0
+                            || !reply.changed.is_empty()
                             || !reply.pending.is_empty()
                             || reply.status == "refused"
                         {
@@ -1010,6 +1015,10 @@ impl App {
                                 timeline.upload();
                             }
                         }
+                    }
+                    if result.is_err() {
+                        // One that was stopped can have changed scenes before that, and can't say.
+                        self.tree_stale = true;
                     }
                     let synced = matches!(&result, Ok(reply) if reply.status == "synced");
                     let sync = &mut self.deck.shell.backup.sync;
@@ -1168,14 +1177,50 @@ impl App {
         }
     }
 
+    /// Someone is at the keyboard, whether or not it changes the manuscript.
+    pub(crate) fn note_input(&mut self) {
+        self.commonplace.last_input = Some(std::time::Instant::now());
+    }
+
+    /// Nothing is being typed anywhere, and no recent try has failed.
+    fn may_checkpoint(&self, now: std::time::Instant) -> bool {
+        let rested = |last: Option<std::time::Instant>, pause| {
+            last.is_none_or(|last| now.duration_since(last) >= pause)
+        };
+        !self.commonplace.is_exporting()
+            && rested(self.last_edit, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.last_input, CHECKPOINT_PAUSE)
+            && rested(self.commonplace.checkpoint_failed, CHECKPOINT_RETRY)
+    }
+
     pub(crate) fn tick_commonplace_backup(&mut self) {
         if let Some(error) = self.commonplace.next_copy_error() {
             self.msg = format!("Could not refresh readable Commonplace copies · {error}");
         }
+        let now = std::time::Instant::now();
+        // A checkpoint failed and the library didn't open again after it. Without this, backups
+        // would stop until someone opened Commonplace.
+        if self.commonplace.backed_up_version().is_none()
+            && self
+                .commonplace
+                .checkpoint_failed
+                .is_some_and(|failed| now.duration_since(failed) >= CHECKPOINT_RETRY)
+            // Opening it waits for a backup that is reading it.
+            && self.deck.shell.backup.job.is_none()
+            // Reading it again can take a moment.
+            && self
+                .commonplace
+                .last_input
+                .is_none_or(|input| now.duration_since(input) >= CHECKPOINT_PAUSE)
+        {
+            self.commonplace.checkpoint_failed = Some(now);
+            if let Err(error) = self.commonplace.reopen_store() {
+                self.msg = format!("Could not open Commonplace · {error}");
+            }
+        }
         let Some(revision) = self.commonplace.backed_up_version() else {
             return;
         };
-        let now = std::time::Instant::now();
         let library = self.commonplace_backup_path();
         let observed = self
             .commonplace
@@ -1184,11 +1229,33 @@ impl App {
         if observed.0 != revision {
             *observed = (revision.clone(), now);
         }
+        let unchanged_for = now.duration_since(observed.1);
+        if unchanged_for >= AUTO_PAUSE
+            && self.may_checkpoint(now)
+            && self.deck.shell.backup.job.is_none()
+        {
+            // Before the backup, so the copy it takes is the tidied one.
+            match self
+                .commonplace
+                .idle_checkpoint(grimoire_brain::bounded_store::IDLE_CHECKPOINT_EDITS)
+            {
+                Ok(_) => self.commonplace.checkpoint_failed = None,
+                Err(error) => {
+                    self.msg = format!("Could not tidy Commonplace's saved edits · {error}");
+                    self.commonplace.checkpoint_failed = Some(now);
+                    // The backup matters more than the tidying, as long as the same library opened
+                    // again.
+                    if self.commonplace.backed_up_version().as_ref() != Some(&revision) {
+                        return;
+                    }
+                }
+            }
+        }
         let backup = &mut self.deck.shell.backup;
         if !backup.status.configured
             || backup.job.is_some()
             || backup.status.brain_revisions.get(&library) == Some(&revision)
-            || now.duration_since(observed.1) < AUTO_PAUSE
+            || unchanged_for < AUTO_PAUSE
             || self
                 .commonplace
                 .backup_attempted

@@ -280,6 +280,9 @@ where
     let mut entries = entries_of_with(root, read_dir)?;
     // A portable copy must not claim the original project's Drive folder.
     entries.retain(|(_, inside, _)| !inside.eq_ignore_ascii_case(".grimoire/sync.json"));
+    if entries.len() > MOST_ENTRIES {
+        bail!("this project has too many files to save as a single copy (over 100,000)");
+    }
     let mut tmp = tempfile::Builder::new()
         .prefix(".copy-")
         .suffix(".tmp")
@@ -438,6 +441,28 @@ pub fn newest_copy(
 /// megabytes; this is only here so a file that isn't a project can't fill a disk.
 const MOST: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The most files and folders a copy may hold, the same as a backup or Drive sync.
+const MOST_ENTRIES: usize = 100_000;
+
+/// Whether these are more than `most` files and folders below `top`, with the folders that are only
+/// implied. It stops there: a few long paths can imply far more folders than fit in memory.
+fn too_many<'a>(paths: impl Iterator<Item = &'a Path>, top: &Path, most: usize) -> bool {
+    // Each is known by its own name and the number of the folder it is in. Its whole path would be
+    // read again at every level, which takes minutes for a deep enough one.
+    let mut all = std::collections::HashMap::new();
+    for path in paths.filter_map(|path| path.strip_prefix(top).ok()) {
+        let mut folder = 0;
+        for name in path {
+            let next = all.len() + 1;
+            folder = *all.entry((folder, name)).or_insert(next);
+            if all.len() > most {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Open a copy: unpack the book in `copy` into `home` as a book of its own,
 /// under its own folder name (numbered if that's taken). Nothing already
 /// there is touched, and the copy stays as it was. Returns the new book.
@@ -451,6 +476,9 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
     let file = fs::File::open(copy).with_context(|| format!("opening {}", copy.display()))?;
     let mut z = zip::ZipArchive::new(&file).with_context(not_ours)?;
     reject_duplicate_names(&file, z.central_directory_start())?;
+    if z.len() > MOST_ENTRIES {
+        bail!("{}: it holds far too many files", not_ours());
+    }
 
     // Every entry, by a path that can't climb out of where it's put.
     let mut entries = Vec::new();
@@ -480,6 +508,13 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         entries.push((path, e.is_dir(), e.name().to_string()));
     }
     let top = copy_root(&entries).with_context(not_ours)?;
+    // A copy made elsewhere can leave out the folders its files are in. They count all the same, or
+    // the project could be opened and never saved as a copy again.
+    let manuscript = top.join("manuscript"); // made below if it isn't there
+    let paths = entries.iter().map(|(path, ..)| path).chain([&manuscript]);
+    if too_many(paths.map(PathBuf::as_path), &top, MOST_ENTRIES) {
+        bail!("{}: it holds far too many files", not_ours());
+    }
     let name = match top.file_name() {
         Some(n) => n.to_string_lossy().to_string(),
         None => copy
@@ -530,7 +565,16 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
                 }
                 format!("writing {}", to.display())
             })?;
-        io::copy(&mut z.by_index(i)?, &mut file)?;
+        // The sizes added up above are only what the file says. Hold it to them.
+        let entry = z.by_index(i)?;
+        let size = entry.size();
+        if io::copy(
+            &mut io::Read::take(entry, size.saturating_add(1)),
+            &mut file,
+        )? > size
+        {
+            bail!("{}: {name:?} is larger than it says", not_ours());
+        }
     }
     // A hand-made archive can identify an empty project by its settings alone.
     fs::create_dir_all(staging.path().join("manuscript"))?;
@@ -704,6 +748,39 @@ mod tests {
     }
 
     #[test]
+    fn folders_a_copy_only_implies_count_too() {
+        let paths = [
+            "Book/project.toml",
+            "Book/manuscript/ch-1/scene.md",
+            "Book/manuscript/ch-1/other.md",
+            "Book/manuscript/ch-2/scene.md",
+            "Elsewhere/file",
+        ];
+        let paths = || paths.iter().map(Path::new);
+        for (top, count) in [("Book", 7), ("", 10)] {
+            assert!(!too_many(paths(), Path::new(top), count));
+            assert!(too_many(paths(), Path::new(top), count - 1));
+        }
+        // It doesn't count on once there are too many.
+        let deep = PathBuf::from("a/".repeat(30_000));
+        let mut seen = 0;
+        let hostile = std::iter::repeat_with(|| {
+            seen += 1;
+            deep.as_path()
+        });
+        assert!(too_many(hostile, Path::new(""), 100));
+        assert_eq!(seen, 1);
+        // Nor does one deep path take long.
+        let start = std::time::Instant::now();
+        assert!(!too_many(
+            [deep.as_path()].into_iter(),
+            Path::new(""),
+            30_000
+        ));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
     fn shelf_home_is_wros_projects_folder() {
         assert_eq!(home(), crate::paths::home().join("Documents"));
     }
@@ -769,6 +846,40 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
         assert!(copy.is_file());
+    }
+
+    #[test]
+    fn open_copy_holds_an_entry_to_the_size_it_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&copy).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("project.toml", opts).unwrap();
+        zip.start_file("manuscript/one.md", opts).unwrap();
+        let written = 3 * 1024 * 1024u32;
+        io::copy(
+            &mut io::Read::take(io::repeat(b'a'), written.into()),
+            &mut zip,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let home = dir.path().join("home");
+        assert!(open_copy(&copy, &home).is_ok());
+
+        // Say one byte wherever the real size is written.
+        let mut bytes = fs::read(&copy).unwrap();
+        let at: Vec<_> = (0..bytes.len() - 4)
+            .filter(|&i| bytes[i..i + 4] == written.to_le_bytes())
+            .collect();
+        assert!(!at.is_empty());
+        for i in at {
+            bytes[i..i + 4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        fs::write(&copy, bytes).unwrap();
+        let home = dir.path().join("second");
+        let err = format!("{:#}", open_copy(&copy, &home).unwrap_err());
+        assert!(err.contains("larger than it says"), "{err}");
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]

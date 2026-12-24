@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geometry::to_u16;
-use chrono::Local;
+use chrono::{DateTime, Local};
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::OperationId;
 use grimoire_brain::graph::study::{
@@ -262,8 +262,41 @@ fn origin_label(origin: OperationId) -> String {
     format!("device {device} · time {clock}")
 }
 
+/// A grade this long after the last one asks whether the date is right. A card graded on a wrong
+/// future date is scheduled from that date, and stays hidden until it comes round.
+const DATE_JUMP: i64 = 60 * 24 * 60 * 60;
+
+/// A grade waiting for the writer to say whether today's date is right.
+struct DateQuestion {
+    card: DueCard,
+    grade: u8,
+    now: DateTime<Local>,
+    last: DateTime<Local>,
+    /// `last` is when a card was graded, not just when a note was saved.
+    graded: bool,
+}
+
+impl DateQuestion {
+    fn text(&self) -> String {
+        let day = |date: &DateTime<Local>| date.format("%-d %B %Y").to_string();
+        format!(
+            "Is today really {}?\n\n{} on {}. Study counts from today's date, so a card graded on the wrong day can stay hidden for a long time.",
+            day(&self.now),
+            if self.graded {
+                "You last studied"
+            } else {
+                "You last saved a note"
+            },
+            day(&self.last)
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct StudyDesk {
+    date_question: Option<DateQuestion>,
+    #[cfg(test)]
+    pub(super) clock: Option<DateTime<Local>>,
     filter: Option<StudyFilterSource>,
     due: Vec<DueCard>,
     conflicted: Vec<CardConflict>,
@@ -278,7 +311,53 @@ pub(super) struct StudyDesk {
 
 impl StudyDesk {
     pub(super) fn has_input(&self) -> bool {
-        self.input.is_some() || self.conflict.as_ref().is_some_and(|c| c.editing)
+        self.input.is_some()
+            || self.date_question.is_some()
+            || self.conflict.as_ref().is_some_and(|c| c.editing)
+    }
+
+    /// Close what is only being asked or typed. It needs no library, so it works while that can't
+    /// be opened.
+    fn cancel(&mut self) -> Option<String> {
+        if self.date_question.take().is_some() {
+            return Some(
+                "Grade not saved · set the date in Settings › System › Date and time".into(),
+            );
+        }
+        if self.input.take().is_none()
+            && let Some(conflict) = &mut self.conflict
+        {
+            conflict.editing = false;
+        }
+        None
+    }
+
+    fn now(&self) -> DateTime<Local> {
+        #[cfg(test)]
+        if let Some(clock) = self.clock {
+            return clock;
+        }
+        Local::now()
+    }
+
+    /// `now` is the time that was checked, so a clock that moves meanwhile changes nothing.
+    fn save_grade(
+        &mut self,
+        store: &mut PagedBrain,
+        grade: u8,
+        now: DateTime<Local>,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(card) = self.due.first() else {
+            return Ok(None);
+        };
+        store
+            .study_grade_card(card.key, grade, now.fixed_offset())
+            .map_err(anyhow::Error::msg)?;
+        self.reviewed = self.reviewed.saturating_add(1);
+        self.revealed = false;
+        self.scroll = 0;
+        self.refresh(store)?;
+        Ok(Some(format!("Grade {grade} saved")))
     }
 
     fn deferred_count(&self) -> usize {
@@ -318,7 +397,7 @@ impl StudyDesk {
     }
 
     pub(super) fn refresh(&mut self, store: &mut PagedBrain) -> anyhow::Result<()> {
-        let now = Local::now().timestamp();
+        let now = self.now().timestamp();
         let all = store
             .study_session(now, StudyFilter::All)
             .map_err(anyhow::Error::msg)?;
@@ -346,6 +425,16 @@ impl StudyDesk {
             .retain(|item, versions| active_conflicts.get(item) == Some(versions));
         self.all_due = all.due_count() as u64;
         self.due = current.due_cards().to_vec();
+        // The grade was for one card. If that card changed or went, so does the question.
+        if let Some(question) = &self.date_question
+            && self.due.first().is_none_or(|due| {
+                due.key != question.card.key
+                    || due.prompt != question.card.prompt
+                    || due.answer != question.card.answer
+            })
+        {
+            self.date_question = None;
+        }
         self.conflicted = current.conflicted().to_vec();
         let next_conflict = self
             .conflicted
@@ -373,6 +462,10 @@ impl StudyDesk {
             None => {
                 self.conflict = None;
             }
+        }
+        // A conflict comes before any grade.
+        if self.conflict.is_some() {
+            self.date_question = None;
         }
         Ok(())
     }
@@ -559,10 +652,46 @@ impl StudyDesk {
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return Ok(None);
         }
+        if key.code == KeyCode::Esc && self.has_input() {
+            return Ok(self.cancel());
+        }
+        if let Some(question) = &self.date_question {
+            let grade = question.grade;
+            let (asked, last) = (question.now.date_naive(), question.last);
+            let now = self.now();
+            return match key.code {
+                // The date moved again while the question was up. Ask about the one it is now.
+                KeyCode::Char('y' | 'Y')
+                    if key.kind == KeyEventKind::Press
+                        && now.date_naive() != asked
+                        && now.timestamp().saturating_sub(last.timestamp()) > DATE_JUMP =>
+                {
+                    if let Some(question) = &mut self.date_question {
+                        question.now = now;
+                    }
+                    Ok(Some("The date has changed · check it again".into()))
+                }
+                KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
+                    // The card can have changed in the desk's other half. That drops the question.
+                    self.refresh(store)?;
+                    if self.date_question.take().is_none() {
+                        return Ok(Some(
+                            "Grade not saved · the card or the date has changed since".into(),
+                        ));
+                    }
+                    self.save_grade(store, grade, now)
+                }
+                KeyCode::Char('n' | 'N') => Ok(self.cancel()),
+                KeyCode::Up | KeyCode::Down => {
+                    self.scroll(key.code == KeyCode::Down);
+                    Ok(None)
+                }
+                _ => Ok(None),
+            };
+        }
         if let Some(input) = &mut self.input {
             match key.code {
                 KeyCode::Enter => self.set_filter(store)?,
-                KeyCode::Esc => self.input = None,
                 KeyCode::Char(c) if !c.is_control() => input.insert(c),
                 KeyCode::Left => input.left(),
                 KeyCode::Right => input.right(),
@@ -579,10 +708,6 @@ impl StudyDesk {
                 match key.code {
                     KeyCode::Enter => {
                         return Ok(Some(self.save_conflict_resolution(store)?));
-                    }
-                    KeyCode::Esc => {
-                        conflict.editing = false;
-                        return Ok(None);
                     }
                     KeyCode::Char(c) if !c.is_control() => conflict.editor.insert(c),
                     KeyCode::Left => conflict.editor.left(),
@@ -708,17 +833,25 @@ impl StudyDesk {
             KeyCode::Up => self.scroll(false),
             KeyCode::Down => self.scroll(true),
             KeyCode::Char(c @ '0'..='5') if key.kind == KeyEventKind::Press && self.revealed => {
-                if let Some(card) = self.due.first().cloned() {
-                    let grade = u8::try_from(u32::from(c) - u32::from('0')).unwrap_or(0);
-                    store
-                        .study_grade_card(card.key, grade, Local::now().fixed_offset())
-                        .map_err(anyhow::Error::msg)?;
-                    self.reviewed = self.reviewed.saturating_add(1);
-                    self.revealed = false;
+                let grade = u8::try_from(u32::from(c) - u32::from('0')).unwrap_or(0);
+                let now = self.now();
+                let last = store.last_studied().map_err(anyhow::Error::msg)?;
+                if let Some((last, graded)) = last
+                    && let Some(card) = self.due.first().cloned()
+                    && now.timestamp().saturating_sub(last) > DATE_JUMP
+                    && let Some(last) = DateTime::from_timestamp(last, 0)
+                {
                     self.scroll = 0;
-                    self.refresh(store)?;
-                    return Ok(Some(format!("Grade {grade} saved")));
+                    self.date_question = Some(DateQuestion {
+                        card,
+                        grade,
+                        now,
+                        last: last.with_timezone(&Local),
+                        graded,
+                    });
+                    return Ok(None);
                 }
+                return self.save_grade(store, grade, now);
             }
             _ => {}
         }
@@ -737,6 +870,8 @@ impl App {
                 Ok(message) => message.unwrap_or_default(),
                 Err(error) => format!("Study · {error}"),
             };
+        } else if key.code == KeyCode::Esc {
+            self.msg = self.commonplace.study.cancel().unwrap_or_default();
         }
     }
 
@@ -815,7 +950,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
     ])
     .areas(inner);
     let deferred = desk.deferred_count();
-    let message = if desk.input.is_some() {
+    let message = if desk.date_question.is_some() {
+        "Y Yes, save the grade · N No, I'll fix the date"
+    } else if desk.input.is_some() {
         "Enter a #tag or saved search title · empty for all"
     } else if let Some(conflict) = &desk.conflict {
         if conflict.editing {
@@ -859,7 +996,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
             true,
         );
     }
-    let text = if let Some(conflict) = &desk.conflict {
+    let text = if let Some(question) = &desk.date_question {
+        question.text()
+    } else if let Some(conflict) = &desk.conflict {
         conflict.summary_text()
     } else {
         match desk.due.first() {

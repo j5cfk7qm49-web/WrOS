@@ -19,15 +19,17 @@ On WrOS, every project keeps a timeline of small saves, writing sessions and cha
 - `PgUp` `PgDn` or `Space` scroll the differences.
 - `Enter` restores that full scene, including its front matter details such as synopsis and compile settings. When those details differ from now, the preview warns you before you restore. Restoring is itself undoable, and today's words go into the history first.
 
-Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
+Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A long history opens with the newest hundred copies or so, and a `+` after the count means there are more. Go down to the last one and WrOS reads the next lot. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
 
 ## Recovery
 
 If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
 
-- **Restore them**: the saved versions go into each scene's history first.
+- **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history. If the history can't be written, the scene stays as it is and the words wait.
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
-- **Decide later**: asked again next time.
+- **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move, rename or delete it, and come back with it if you restore it from the Trash. If the scene's name has changed since, WrOS shows both names.
+
+If another WrOS window closed badly while you kept writing in the same scene, its words are set aside too. WrOS offers them the next time you open the project.
 
 If the scene some of those words belonged to has gone since (deleted, or renamed on another computer), they're still offered. Restoring keeps them in the Trash as a file marked *recovered*, to read, copy from, or bring back with `u`.
 
@@ -35,6 +37,8 @@ Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keys
 
 If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there.
 
+If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history, or into the Trash if the scene is gone.
+
 ## The Trash
 
-Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first.
+Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first. If the item changes while it's asking, say because a backup is being restored, WrOS keeps it and says so. Look at it again, then delete it if you still want to.

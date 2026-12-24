@@ -64,6 +64,81 @@ pub fn versions(root: &Path, scene: &Path) -> Vec<Version> {
         .collect()
 }
 
+/// How many copies one page of history holds, and how much text it reads before it stops early.
+pub const PAGE: usize = 100;
+const PAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The next page of kept versions older than `after`, newest first, and whether older ones remain.
+/// Copies that can't be read are passed over, as in [`versions`].
+pub fn page(root: &Path, scene: &Path, after: Option<&Path>) -> (Vec<Version>, bool) {
+    page_within(root, scene, after, PAGE, PAGE_BYTES)
+}
+
+fn page_within(
+    root: &Path,
+    scene: &Path,
+    after: Option<&Path>,
+    count: usize,
+    bytes: usize,
+) -> (Vec<Version>, bool) {
+    let listed = stamped(root, scene);
+    let start = match after {
+        None => 0,
+        // By place in the order, so it still works if that copy has gone since.
+        Some(last) => {
+            let Some(when) = stamp_of(last) else {
+                return (Vec::new(), false);
+            };
+            let last = (last.to_path_buf(), when);
+            listed.partition_point(|copy| newest_first(copy, &last).is_le())
+        }
+    };
+    let mut out: Vec<Version> = Vec::new();
+    let mut read = 0;
+    for (file, when) in listed.into_iter().skip(start) {
+        if out.len() >= count || read >= bytes {
+            // Only another copy that can be read counts.
+            if is_text(&file) {
+                return (out, true);
+            }
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&file) {
+            read += text.len();
+            out.push(Version { file, when, text });
+        }
+    }
+    (out, false)
+}
+
+/// Whether `read_to_string` would work on this file, without holding all of it.
+fn is_text(file: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(file) else {
+        return false;
+    };
+    let mut buffer = [0u8; 16 * 1024];
+    let mut held = 0;
+    loop {
+        match file.read(&mut buffer[held..]) {
+            Ok(0) => return held == 0,
+            Ok(read) => {
+                let full = held + read;
+                let good = match std::str::from_utf8(&buffer[..full]) {
+                    Ok(_) => full,
+                    // Cut off part way through a character: the rest comes with the next read.
+                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                    Err(_) => return false,
+                };
+                buffer.copy_within(good..full, 0);
+                held = full - good;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 /// The newest kept version that can be read, reading no more than it must.
 #[cfg(test)]
 fn newest(root: &Path, scene: &Path) -> Option<Version> {
@@ -104,14 +179,28 @@ fn stamped(root: &Path, scene: &Path) -> Vec<(PathBuf, DateTime<Local>)> {
         .flat_map(|rd| rd.flatten())
         .filter_map(|e| {
             let file = e.path();
-            let stem = file.file_stem()?.to_string_lossy().to_string();
-            // `2026-09-16_214107` or, for two in one second, `…_214107-2`.
-            let stamp = stem.split('-').take(3).collect::<Vec<_>>().join("-");
-            let naive = NaiveDateTime::parse_from_str(&stamp, STAMP).ok()?;
-            let when = Local.from_local_datetime(&naive).earliest()?;
+            let when = stamp_of(&file)?;
             Some((file, when))
         })
         .collect();
+    out.sort_by(newest_first);
+    out
+}
+
+/// When a copy was kept, from its name.
+fn stamp_of(file: &Path) -> Option<DateTime<Local>> {
+    let stem = file.file_stem()?.to_string_lossy().to_string();
+    // `2026-09-16_214107` or, for two in one second, `…_214107-2`.
+    let stamp = stem.split('-').take(3).collect::<Vec<_>>().join("-");
+    let naive = NaiveDateTime::parse_from_str(&stamp, STAMP).ok()?;
+    Local.from_local_datetime(&naive).earliest()
+}
+
+/// The order copies are listed in.
+fn newest_first(
+    a: &(PathBuf, DateTime<Local>),
+    b: &(PathBuf, DateTime<Local>),
+) -> std::cmp::Ordering {
     let sequence = |file: &Path| {
         file.file_stem()
             .and_then(|s| s.to_str())
@@ -119,12 +208,9 @@ fn stamped(root: &Path, scene: &Path) -> Vec<(PathBuf, DateTime<Local>)> {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1)
     };
-    out.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then_with(|| sequence(&b.0).cmp(&sequence(&a.0)))
-            .then_with(|| b.0.cmp(&a.0))
-    });
-    out
+    b.1.cmp(&a.1)
+        .then_with(|| sequence(&b.0).cmp(&sequence(&a.0)))
+        .then_with(|| b.0.cmp(&a.0))
 }
 
 /// Keep a copy of `text` unless the newest copy already says exactly that, or
@@ -273,8 +359,12 @@ pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
 /// A new scene is starting at `scene`: any history left there by one that
 /// used the same path before is set aside (kept, never deleted), so the new
 /// scene's list starts empty.
-pub fn set_aside(root: &Path, scene: &Path) {
+/// The same goes for words kept for the older one. An error means those are still there, and
+/// a new scene would be offered them.
+pub fn set_aside(root: &Path, scene: &Path) -> Result<()> {
+    crate::recovery::release(root, scene)?;
     set_aside_dir(&dir_for(root, scene));
+    Ok(())
 }
 
 fn set_aside_dir(dir: &Path) {
@@ -611,6 +701,80 @@ mod tests {
     }
 
     #[test]
+    fn text_is_told_from_other_files_without_reading_it_whole() {
+        let d = root("history-is-text");
+        fs::create_dir_all(&d).unwrap();
+        let file = d.join("copy.md");
+        let accents = "é".repeat(20_000);
+        for (bytes, text) in [
+            (Vec::new(), true),
+            (accents.clone().into_bytes(), true),
+            (format!("x{accents}").into_bytes(), true),
+            ([accents.as_bytes(), &[0xc3]].concat(), false),
+            (vec![0xff, 0xfe], false),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            assert_eq!(is_text(&file), text);
+            assert_eq!(fs::read_to_string(&file).is_ok(), text);
+        }
+        assert!(!is_text(&d));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn long_histories_are_read_a_page_at_a_time() {
+        let d = root("risk-c-002");
+        let scene = d.join("manuscript/01-Gravel.md");
+        let t = Local.with_ymd_and_hms(2026, 9, 16, 21, 0, 0).unwrap();
+        for n in 0..7 {
+            let when = t + Span::minutes(n);
+            snapshot_at(&d, &scene, &format!("draft {n}"), None, when).unwrap();
+        }
+        // One copy in the middle can't be read. It is passed over and nothing is lost after it.
+        let blocked =
+            dir_for(&d, &scene).join(format!("{}.md", (t + Span::minutes(3)).format(STAMP)));
+        fs::remove_file(&blocked).unwrap();
+        fs::create_dir_all(&blocked).unwrap();
+
+        let mut seen = Vec::new();
+        let mut after = None;
+        loop {
+            let (kept, more) = page_within(&d, &scene, after.as_deref(), 2, usize::MAX);
+            assert!(kept.len() <= 2);
+            after = kept.last().map(|v| v.file.clone());
+            seen.extend(kept);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(seen, versions(&d, &scene));
+        assert_eq!(seen[0].text, "draft 6");
+        assert_eq!(seen[5].text, "draft 0");
+
+        // Big scenes end a page early instead of filling memory.
+        let (kept, more) = page_within(&d, &scene, None, 100, 8);
+        assert_eq!((kept.len(), more), (2, true));
+        // Something unreadable after the last copy isn't another page.
+        let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
+        assert_eq!((kept.len(), more), (3, false));
+        fs::create_dir_all(dir_for(&d, &scene).join("2020-01-01_000000.md")).unwrap();
+        fs::write(
+            dir_for(&d, &scene).join("2020-01-01_000001.md"),
+            [0xff, 0xfe],
+        )
+        .unwrap();
+        let (kept, more) = page_within(&d, &scene, Some(&seen[2].file), 3, usize::MAX);
+        assert_eq!((kept.len(), more), (3, false));
+
+        // The copy a page ended on can go before the next one is read.
+        let gone = seen[1].file.clone();
+        fs::remove_file(&gone).unwrap();
+        let (kept, more) = page_within(&d, &scene, Some(&gone), 2, usize::MAX);
+        assert_eq!((&kept[..], more), (&seen[2..4], true));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_newest_readable_copy_decides_without_reading_the_rest() {
         let d = root("rv-newest");
         let scene = d.join("manuscript/01-Gravel.md");
@@ -718,6 +882,28 @@ mod tests {
     }
 
     #[test]
+    fn versions_from_drive_and_from_a_backup_are_listed() {
+        // As wros-sync and wros-backup name them.
+        let d = root("helpers");
+        let scene = d.join("manuscript/01-sc\u{e8}ne.md");
+        let kept = d.join(".grimoire/history/manuscript/01-sc\u{e8}ne");
+        fs::create_dir_all(&kept).unwrap();
+        let sha = "a".repeat(64);
+        for (name, text) in [
+            (format!("2026-10-01_080000-from-drive-{sha}.md"), "Drive's"),
+            (
+                format!("2026-10-02_080000-from-backup-{sha}.md"),
+                "The backup's",
+            ),
+        ] {
+            fs::write(kept.join(name), text).unwrap();
+        }
+        let texts: Vec<_> = versions(&d, &scene).into_iter().map(|v| v.text).collect();
+        assert_eq!(texts, ["The backup's", "Drive's"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn history_follows_a_renamed_scene() {
         let d = root("follow");
         let from = d.join("manuscript/01-Gravel.md");
@@ -760,7 +946,7 @@ mod tests {
         let d = root("set-aside");
         let scene = d.join("manuscript/03-Untitled.md");
         snapshot(&d, &scene, "the deleted one's words", None).unwrap();
-        set_aside(&d, &scene);
+        set_aside(&d, &scene).unwrap();
         assert!(versions(&d, &scene).is_empty());
         let kept = d.join(".grimoire/history/manuscript/03-Untitled.orphaned-1");
         assert!(kept.is_dir(), "set aside, not deleted");

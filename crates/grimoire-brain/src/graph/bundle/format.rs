@@ -21,6 +21,9 @@ use crate::replica::{Checkpoint, Engine, Replica};
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
 pub const RECORD_STREAM_VERSION: u32 = 1;
 
+/// The manifest lists files and checks. Far more than any library needs, far less than memory. An
+/// export past it fails, so that every bundle WrOS writes is one it can read.
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const MANIFEST_HASH_FILE: &str = "manifest.sha256";
 pub const COMPLETE_MARKER: &str = "COMPLETE";

@@ -336,6 +336,8 @@ pub struct App {
     pre_snapshotted: HashSet<PathBuf>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
+    /// What was at each path when the writer was asked about deleting it for good.
+    asked_about: HashMap<PathBuf, Option<u64>>,
     /// What was done in the tree — deletes, renames, moves, new things — so
     /// Ctrl-Z outside the editor can take it back, and Ctrl-Y put it again.
     tree_undo: Vec<TreeStep>,
@@ -419,7 +421,7 @@ pub struct App {
     last_disk_check: Option<Instant>,
     /// Files were added, removed or parked on disk: re-read the tree as soon
     /// as nothing unsaved is at risk.
-    tree_stale: bool,
+    pub(crate) tree_stale: bool,
     /// Automatic Drive merges rolled back because the copy couldn't go to
     /// Trash. Not tried again until the scene or the copy is written again,
     /// so copies don't pile up.
@@ -619,6 +621,35 @@ pub enum HistoryItem {
         from_timeline: bool,
     },
     Session(String),
+}
+
+/// One page of a scene's saved copies for the history list, and where the next one starts.
+pub(crate) fn saved_copies(
+    root: &Path,
+    scene: &Path,
+    after: Option<&Path>,
+) -> (Vec<HistoryItem>, Option<PathBuf>) {
+    let (copies, more) = history::page(root, scene, after);
+    let older = copies.last().filter(|_| more).map(|v| v.file.clone());
+    let items = copies
+        .into_iter()
+        .map(|v| HistoryItem::Version {
+            when: v.when,
+            label: v.file.file_name().and_then(|name| {
+                let name = name.to_string_lossy();
+                if name.contains("-from-backup-") {
+                    Some("From backup".into())
+                } else if name.contains("-from-drive-") {
+                    Some("From Drive".into())
+                } else {
+                    None
+                }
+            }),
+            text: v.text,
+            from_timeline: false,
+        })
+        .collect();
+    (items, older)
 }
 
 #[derive(Debug, Clone)]
@@ -988,6 +1019,8 @@ pub enum Overlay {
         scene: PathBuf,
         title: String,
         versions: Vec<HistoryItem>,
+        /// The last saved copy read, when older ones are still on disk.
+        older: Option<PathBuf>,
         timeline: HistoryTimeline,
         sel: usize,
         scroll: usize,
@@ -1198,6 +1231,7 @@ impl App {
             last_attempt: None,
             pre_snapshotted: HashSet::new(),
             undo_stash: HashMap::new(),
+            asked_about: HashMap::new(),
             tree_undo: Vec::new(),
             tree_redo: Vec::new(),
             find_opts: search::Opts::default(),
@@ -1276,6 +1310,7 @@ impl App {
                     app.sessions_on = sessions::is_enabled(&app.project.root);
                 }
             }
+            let adopted = recovery::adopt_interrupted_saves(&app.project);
             let items = recovery::pending(&app.project);
             if !items.is_empty() {
                 app.overlay = Overlay::Recover { items, sel: 0 };
@@ -1314,6 +1349,15 @@ impl App {
                 app.msg = format!(
                     "{unreadable} file{} can't be read right now (not downloaded, or offline?) · shown, kept, and never saved over",
                     if unreadable == 1 { "" } else { "s" }
+                );
+            }
+            // After the warnings above, so that none of them takes its place.
+            if adopted > 0 {
+                let after = std::mem::take(&mut app.msg);
+                app.msg = format!(
+                    "a save was cut off · {adopted} version{} kept in the scene's history, or the Trash if it's gone{}{after}",
+                    if adopted == 1 { "" } else { "s" },
+                    if after.is_empty() { "" } else { " · " },
                 );
             }
             app.apply_handoff_startup();
@@ -2467,6 +2511,7 @@ impl App {
 
     /// Text pasted into the terminal arrives in one piece.
     pub fn paste(&mut self, text: &str) {
+        self.note_input();
         if matches!(self.overlay, Overlay::PaperDetails { .. }) {
             self.paste_paper_details(text);
             return;
@@ -4810,24 +4855,7 @@ impl App {
         // Keep what's there now, so the list always starts from here.
         self.commit_saves();
         let n = &self.project.nodes[idx];
-        let versions: Vec<_> = history::versions(&self.project.root, &n.path)
-            .into_iter()
-            .map(|v| HistoryItem::Version {
-                when: v.when,
-                label: v.file.file_name().and_then(|name| {
-                    let name = name.to_string_lossy();
-                    if name.contains("-from-backup-") {
-                        Some("From backup".into())
-                    } else if name.contains("-from-drive-") {
-                        Some("From Drive".into())
-                    } else {
-                        None
-                    }
-                }),
-                text: v.text,
-                from_timeline: false,
-            })
-            .collect();
+        let (versions, older) = saved_copies(&self.project.root, &n.path, None);
         if self.timeline.is_none() && versions.is_empty() {
             self.msg = format!("no history for {} yet · it's kept as you write", n.title);
             return;
@@ -4842,6 +4870,7 @@ impl App {
             scene: n.path.clone(),
             title: n.title.clone(),
             versions,
+            older,
             timeline,
             sel: 0,
             scroll: 0,
@@ -5050,7 +5079,11 @@ impl App {
         if !self.commit_saves() {
             return;
         }
-        let path = match project::create(&plan.dir, &name, plan.folder) {
+        // Brand new: nothing parked or kept for an older thing at this path
+        // (deleted before its history followed it) is this one's.
+        let root = self.project.root.clone();
+        let retire = |path: &Path| history::set_aside(&root, path);
+        let path = match project::create_with(&plan.dir, &name, plan.folder, &retire) {
             Ok(p) => p,
             Err(e) => {
                 self.msg = format!("couldn't create it: {e}");
@@ -5062,10 +5095,7 @@ impl App {
         } else {
             name.trim().to_string()
         };
-        // Brand new: nothing parked or kept for an older thing at this path
-        // (deleted before its history followed it) is this one's.
         self.undo_stash.retain(|p, _| !p.starts_with(&path));
-        history::set_aside(&self.project.root, &path);
         self.record(TreeStep::Created {
             what,
             path: path.clone(),
@@ -5236,10 +5266,18 @@ impl App {
             self.start_empty_trash();
             return;
         }
+        if self.selection_in_trash() {
+            // An edit saved after the question would make it a different file.
+            self.flush();
+            if !self.commit_saves() {
+                return;
+            }
+        }
         let Some(idx) = self.selected_file() else {
             return;
         };
         let n = &self.project.nodes[idx];
+        self.asked_about = HashMap::from([(n.path.clone(), project::identity(&n.path))]);
         self.overlay = Overlay::Confirm {
             path: n.path.clone(),
             name: n.title.clone(),
@@ -5252,6 +5290,10 @@ impl App {
 
     /// Ask before emptying the Trash: the one delete that can't be undone.
     pub fn start_empty_trash(&mut self) {
+        self.flush();
+        if !self.commit_saves() {
+            return;
+        }
         let trash = project::trash_dir(&self.project.root);
         let Some(idx) = self.project.nodes.iter().position(|n| n.path == trash) else {
             self.msg = "the Trash is already empty".into();
@@ -5268,6 +5310,10 @@ impl App {
             self.msg = "the Trash is already empty".into();
             return;
         }
+        self.asked_about = entries
+            .iter()
+            .map(|p| (p.clone(), project::identity(p)))
+            .collect();
         self.overlay = Overlay::Confirm {
             path: trash,
             name: match entries.len() {
@@ -5305,6 +5351,19 @@ impl App {
             return;
         }
         let root = self.project.root.clone();
+        let asked = std::mem::take(&mut self.asked_about);
+        // A restore from backup can put a scene back under the very name it had in the Trash.
+        // Another window can save a scene inside a folder there, too. `identity` covers everything
+        // in a folder: which file each is and when it last changed, however deep.
+        let same = |p: &Path| {
+            asked
+                .get(p)
+                .is_some_and(|seen| seen.is_some() && *seen == project::identity(p))
+        };
+        if permanent && trash_entries.is_none() && !same(&path) {
+            self.msg = "it changed while you were being asked · nothing was deleted".into();
+            return;
+        }
         self.close_document_views_under(&path);
         let emptying = trash_entries.is_some();
         let done = if let Some(entries) = trash_entries {
@@ -5314,7 +5373,12 @@ impl App {
                     std::fs::symlink_metadata(&path)?.is_dir(),
                     "the Trash folder changed"
                 );
+                let (all, mut changed) = (entries.len(), 0);
                 for entry in entries {
+                    if !same(&entry) {
+                        changed += usize::from(entry.symlink_metadata().is_ok());
+                        continue;
+                    }
                     if let Err(err) = project::destroy(&entry)
                         && !err
                             .downcast_ref::<std::io::Error>()
@@ -5326,6 +5390,18 @@ impl App {
                 }
                 Ok(if project::finish_emptying_trash(&path)? {
                     "the Trash is empty".into()
+                } else if changed == all {
+                    "it changed while you were being asked · nothing was deleted".into()
+                } else if changed > 0 {
+                    format!(
+                        "deleted the rest · {changed} item{} changed while you were being asked, so {} in the Trash",
+                        if changed == 1 { "" } else { "s" },
+                        if changed == 1 {
+                            "it stays"
+                        } else {
+                            "they stay"
+                        },
+                    )
                 } else {
                     "deleted the items named in the prompt · other items remain in the Trash".into()
                 })

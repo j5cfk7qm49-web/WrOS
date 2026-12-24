@@ -11,6 +11,7 @@
 //! is written and the caller is handed both versions to sort out — which is
 //! the one thing a writing app must never get wrong.
 
+#[cfg(not(target_os = "linux"))]
 use crate::project::write_atomic;
 use anyhow::{Context, Result};
 use std::fs;
@@ -43,7 +44,7 @@ impl Fingerprint {
     /// which is itself meaningful: a scene that has never been written. Bytes,
     /// not text, so a file that isn't UTF-8 still has a fingerprint.
     pub fn read(path: &Path) -> Option<Fingerprint> {
-        fs::read(path).ok().map(|b| Fingerprint::of_bytes(&b))
+        read_ordinary(path).ok().map(|b| Fingerprint::of_bytes(&b))
     }
 }
 
@@ -94,8 +95,35 @@ pub enum Probe {
     Bytes(Vec<u8>),
 }
 
+/// Open an ordinary file. Another program can put something else at the same path, and a pipe would
+/// wait for ever for someone to write to it.
+fn open_ordinary(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_ordinary(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open_ordinary(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn probe(path: &Path) -> Probe {
-    match fs::read(path) {
+    match read_ordinary(path) {
         Ok(b) => Probe::Bytes(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Probe::Missing,
         Err(e) => Probe::Unreadable(e),
@@ -140,6 +168,256 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
         let on_disk = fs::read_to_string(path).unwrap_or_default();
         return Ok(SaveOutcome::Conflict { on_disk });
     }
+    publish_guarded(path, text, seen, &|| {}, &|| {})
+}
+
+/// Swap two files in one step, so that neither is ever missing or lost.
+#[cfg(target_os = "linux")]
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))
+    };
+    let (a, b) = (name(a)?, name(b)?);
+    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The folder whose lock stands for `folder`. The project's own folder is locked for as long as a
+/// window owns a sprint, so for the files in it `.grimoire` is locked instead.
+#[cfg(target_os = "linux")]
+fn swap_folder(folder: &Path) -> PathBuf {
+    let inner = folder.join(".grimoire");
+    if inner.is_dir() {
+        inner
+    } else {
+        folder.to_path_buf()
+    }
+}
+
+/// Held while a scene in this folder is swapped, and swapped back if it has to be. Drive sync and
+/// other windows take the same lock (`swap_turn` in wros-sync), so that one can't be undoing a
+/// swap in the middle of another's. It takes moments. After a second this goes on without it:
+/// nothing is lost then either, but a version reported as set beside the scene can end up as it.
+#[cfg(target_os = "linux")]
+pub(crate) enum SwapTurn {
+    Held(#[allow(dead_code)] fs::File),
+    /// This drive has no locks, or the folder can't be opened.
+    Unsupported,
+    /// Something else still has it after a second.
+    Busy,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn swap_turn(path: &Path) -> SwapTurn {
+    let folder = path
+        .parent()
+        .and_then(|folder| fs::File::open(swap_folder(folder)).ok());
+    let Some(folder) = folder else {
+        return SwapTurn::Unsupported;
+    };
+    for _ in 0..20 {
+        match folder.try_lock() {
+            Ok(()) => return SwapTurn::Held(folder),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::Error(_)) => return SwapTurn::Unsupported,
+        }
+    }
+    SwapTurn::Busy
+}
+
+/// This drive has no such operation, as opposed to the operation failing.
+#[cfg(target_os = "linux")]
+fn unsupported(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    )
+}
+
+/// Put `text` at `path`, whose bytes matched `seen` a moment ago. Writing and flushing the new
+/// text takes long enough for Drive sync or another program to save there too, so the check is
+/// made again on whatever the new text replaced. If that was something unseen, it is put
+/// straight back and reported as the conflict it is. `staged` runs once the text is on disk and
+/// before it takes its place, and `swapped` before a replaced version goes back; tests use them
+/// to be the other program.
+#[cfg(target_os = "linux")]
+fn publish_guarded(
+    path: &Path,
+    text: &str,
+    seen: Option<Fingerprint>,
+    staged: &dyn Fn(),
+    swapped: &dyn Fn(),
+) -> Result<SaveOutcome> {
+    let replace = |tmp: &Path| -> Result<SaveOutcome> {
+        fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        crate::atomic::sync_parent(path);
+        Ok(SaveOutcome::Written)
+    };
+    let conflict = || {
+        let on_disk = read_ordinary(path).ok();
+        Ok(SaveOutcome::Conflict {
+            on_disk: on_disk
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default(),
+        })
+    };
+    let tmp = crate::atomic::stage(path, text.as_bytes())?;
+    let _turn = swap_turn(path);
+    staged();
+    let Some(seen) = seen else {
+        // Nothing was there. Anything that is now belongs to someone else.
+        return match publish_no_clobber(&tmp, path) {
+            Ok(()) => {
+                crate::atomic::sync_parent(path);
+                Ok(SaveOutcome::Written)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                conflict()
+            }
+            // No way to refuse an existing file here: look once more, then write as before.
+            Err(_) if fs::symlink_metadata(path).is_ok() => {
+                let _ = fs::remove_file(&tmp);
+                conflict()
+            }
+            Err(_) => replace(&tmp).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            }),
+        };
+    };
+    let ours = held(&tmp);
+    match exchange(&tmp, path) {
+        Ok(()) => {}
+        Err(e) if unsupported(&e) => {
+            // Look once more, then write as before.
+            if Fingerprint::read(path) != Some(seen) {
+                let _ = fs::remove_file(&tmp);
+                return conflict();
+            }
+            return replace(&tmp).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            });
+        }
+        // Deleted or moved since the first look.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() => {
+            let _ = fs::remove_file(&tmp);
+            return conflict();
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("replacing {}", path.display()));
+        }
+    }
+    // The new text is in place and `tmp` holds what it replaced.
+    if matches!(probe(&tmp), Probe::Bytes(b) if Fingerprint::of_bytes(&b) == seen) {
+        let _ = fs::remove_file(&tmp);
+        crate::atomic::sync_parent(path);
+        return Ok(SaveOutcome::Written);
+    }
+    // Someone else's version came out, so nothing here may be reported as saved.
+    let settled = put_back(&tmp, path, ours, swapped);
+    crate::atomic::sync_parent(path);
+    settled?;
+    conflict()
+}
+
+/// `tmp` holds a version that `ours` replaced at `path` before anyone had seen it. Put it back. A
+/// program that saves on top meanwhile has seen what it replaced, so its version is the newest
+/// and stays the scene. Whatever ends up in `tmp` gets a name beside the scene, even `ours`: it was
+/// the scene for an instant, and a program that opened it then may still write to it.
+/// `swapped` runs before each swap; tests use it to be the other program.
+#[cfg(target_os = "linux")]
+fn put_back(tmp: &Path, path: &Path, ours: Option<Held>, swapped: &dyn Fn()) -> Result<()> {
+    // It gets its name before anything else, and whatever comes out of the scene takes that name
+    // in turn. If this stops anywhere, each version is where the writer can see it.
+    let hidden = tmp;
+    let tmp = &preserve_exchanged_inode(hidden, path);
+    let mut placed = ours;
+    let mut settled = false;
+    let mut failed = None;
+    // Each round but the first is another save landing within an instant of the last.
+    for _ in 0..8 {
+        swapped();
+        let putting = held(tmp);
+        if let Err(e) = exchange(tmp, path) {
+            // The scene was taken away, so its name is free.
+            if publish_no_clobber(tmp, path).is_ok() {
+                return Ok(());
+            }
+            failed = Some(e);
+            break;
+        }
+        let out = held(tmp);
+        if out.is_some() && out == placed {
+            settled = true;
+            break;
+        }
+        placed = putting;
+    }
+    crate::atomic::sync_parent(path);
+    if let Some(e) = failed {
+        return Err(e).with_context(|| {
+            format!(
+                "another version of this scene couldn't be put back · it's in {}",
+                tmp.display()
+            )
+        });
+    }
+    anyhow::ensure!(
+        tmp != hidden,
+        "another version of this scene couldn't be given a name · it's in {}",
+        tmp.display()
+    );
+    anyhow::ensure!(
+        settled,
+        "another program keeps saving this scene · its newest version is in {}",
+        tmp.display()
+    );
+    Ok(())
+}
+
+/// Which file is at a path, and what it says. Another program can save the very same words as a
+/// file of its own, and can write other words into this one.
+#[cfg(target_os = "linux")]
+type Held = (u64, u64, Vec<u8>);
+
+#[cfg(target_os = "linux")]
+fn held(path: &Path) -> Option<Held> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let mut file = open_ordinary(path).ok()?;
+    let info = file.metadata().ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some((info.dev(), info.ino(), bytes))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publish_guarded(
+    path: &Path,
+    text: &str,
+    _seen: Option<Fingerprint>,
+    _staged: &dyn Fn(),
+    _swapped: &dyn Fn(),
+) -> Result<SaveOutcome> {
     write_atomic(path, text)?;
     Ok(SaveOutcome::Written)
 }
@@ -428,7 +706,7 @@ fn park_with(
 /// Publish a fully written private sibling `tmp` to `dest` without replacing
 /// any existing file. Retrying on `AlreadyExists` lets concurrent callers land
 /// under distinct names even where hard links are unavailable.
-fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::ffi::CString;
@@ -834,6 +1112,383 @@ mod tests {
             "the paragraph written on the sofa\n"
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Whether the drive the tests run on can swap two files. Asked of the system directly, so a
+    /// fault in `exchange` fails the tests that need it and doesn't skip them.
+    #[cfg(target_os = "linux")]
+    fn can_swap() -> bool {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let name = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        let (a, b) = (name(&a), name(&b));
+        // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            assert!(unsupported(&e), "{e}");
+        }
+        rc == 0
+    }
+
+    /// What `scene.md` and its folder hold after another program acts between check and save.
+    #[cfg(target_os = "linux")]
+    fn raced(
+        tag: &str,
+        before: Option<&str>,
+        other: &dyn Fn(&Path),
+    ) -> (SaveOutcome, Option<String>, usize) {
+        let d = scratch(tag);
+        let f = d.join("scene.md");
+        if let Some(before) = before {
+            fs::write(&f, before).unwrap();
+        }
+        let seen = Fingerprint::read(&f);
+        let out = publish_guarded(&f, "evening version\n", seen, &|| other(&f), &|| {}).unwrap();
+        let files = fs::read_dir(&d).unwrap().count();
+        let left = fs::read_to_string(&f).ok();
+        fs::remove_dir_all(&d).unwrap();
+        (out, left, files)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_that_lands_during_ours_is_kept_and_reported() {
+        let theirs = "the paragraph written on the sofa\n";
+        let clash = SaveOutcome::Conflict {
+            on_disk: theirs.into(),
+        };
+        // Replaced the way Drive sync does it, and written in place.
+        let replaced = raced("race-replace", Some("morning\n"), &|f| {
+            let new = f.with_extension("new");
+            fs::write(&new, theirs).unwrap();
+            fs::rename(new, f).unwrap();
+        });
+        // Ours was the scene for an instant, so it is kept beside it. On a drive that can't swap
+        // files it never was.
+        let files = if can_swap() { 2 } else { 1 };
+        assert_eq!(replaced, (clash, Some(theirs.into()), files));
+        let in_place = raced("race-write", Some("morning\n"), &|f| {
+            fs::write(f, theirs).unwrap()
+        });
+        assert_eq!(in_place, replaced);
+        // A new scene, where nothing was expected.
+        // A new scene never took anyone's place.
+        let created = raced("race-new", None, &|f| fs::write(f, theirs).unwrap());
+        assert_eq!(
+            (created.0, created.1, created.2),
+            (replaced.0, replaced.1, 1)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn saves_that_land_while_another_goes_back_are_all_kept() {
+        use std::cell::Cell;
+        // (what happens at each swap, the scene afterwards, the copies beside it)
+        type Case = (
+            &'static [Option<&'static str>],
+            &'static str,
+            &'static [&'static str],
+        );
+        let cases: [Case; 5] = [
+            // The same words as ours, but another program's file: it is the newest all the same.
+            (
+                &[Some("evening version\n")],
+                "evening version\n",
+                &["theirs\n"],
+            ),
+            (&[], "theirs\n", &["evening version\n"]),
+            // One more save on top of ours: it stays the scene, and theirs is kept beside it.
+            (&[Some("newer\n")], "newer\n", &["theirs\n"]),
+            (
+                &[Some("newer\n"), Some("newest\n")],
+                "newest\n",
+                &["newer\n"],
+            ),
+            // Taken away: theirs is what the folder should hold.
+            (&[None], "theirs\n", &[]),
+        ];
+        if !can_swap() {
+            return; // nothing is ever put back on such a drive
+        }
+        for (n, (steps, scene, beside)) in cases.into_iter().enumerate() {
+            let d = scratch(&format!("race-back-{n}"));
+            let f = d.join("scene.md");
+            fs::write(&f, "morning\n").unwrap();
+            let seen = Fingerprint::read(&f);
+            let at = Cell::new(0);
+            let out = publish_guarded(
+                &f,
+                "evening version\n",
+                seen,
+                &|| fs::write(&f, "theirs\n").unwrap(),
+                &|| match steps.get(at.replace(at.get() + 1)) {
+                    Some(Some(text)) => {
+                        let new = f.with_extension("new");
+                        fs::write(&new, text).unwrap();
+                        fs::rename(new, &f).unwrap();
+                    }
+                    Some(None) => fs::remove_file(&f).unwrap(),
+                    None => {}
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                out,
+                SaveOutcome::Conflict {
+                    on_disk: scene.into()
+                },
+                "case {n}"
+            );
+            let copies: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| *p != f)
+                .collect();
+            assert!(
+                copies.iter().all(|p| !crate::atomic::is_temp(p)),
+                "case {n}"
+            );
+            let texts: Vec<_> = copies
+                .iter()
+                .map(|p| fs::read_to_string(p).unwrap())
+                .collect();
+            assert_eq!(texts, beside, "case {n}");
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_stopped_while_another_goes_back_leaves_every_version_in_sight() {
+        if !can_swap() {
+            return;
+        }
+        for stop in 0..2 {
+            let d = scratch(&format!("race-stopped-{stop}"));
+            let f = d.join("scene.md");
+            fs::write(&f, "morning\n").unwrap();
+            let seen = Fingerprint::read(&f);
+            let round = std::cell::Cell::new(0);
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                publish_guarded(
+                    &f,
+                    "evening version\n",
+                    seen,
+                    &|| fs::write(&f, "theirs\n").unwrap(),
+                    &|| {
+                        if round.get() == stop {
+                            panic!("the power goes");
+                        }
+                        round.set(round.get() + 1);
+                        fs::write(f.with_extension("new"), "newer\n").unwrap();
+                        fs::rename(f.with_extension("new"), &f).unwrap();
+                    },
+                )
+            }));
+            assert!(stopped.is_err());
+            let visible: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| !p.file_name().unwrap().to_str().unwrap().starts_with('.'))
+                .map(|p| fs::read_to_string(p).unwrap())
+                .collect();
+            assert!(visible.contains(&"theirs\n".to_string()), "{visible:?}");
+            assert_eq!(visible.contains(&"newer\n".to_string()), stop == 1);
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_put_in_place_of_a_scene_is_put_back_and_never_waited_for() {
+        use std::os::unix::fs::FileTypeExt;
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-pipe");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let pipe = || {
+            fs::remove_file(&f).unwrap();
+            let name = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+            // SAFETY: the name is NUL-terminated.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        };
+        let saved = publish_guarded(&f, "evening\n", seen, &pipe, &|| {});
+        assert!(
+            matches!(saved, Ok(SaveOutcome::Conflict { .. })),
+            "{saved:?}"
+        );
+        assert!(f.symlink_metadata().unwrap().file_type().is_fifo());
+        assert!(matches!(probe(&f), Probe::Unreadable(_)));
+        assert_eq!(Fingerprint::read(&f), None);
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| *p != f)
+            .unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "evening\n");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_version_that_cannot_be_put_back_is_an_error_that_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-read-only");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let lock = |mode| fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+        let result = publish_guarded(
+            &f,
+            "evening version\n",
+            seen,
+            &|| fs::write(&f, "theirs\n").unwrap(),
+            &|| lock(0o555),
+        );
+        lock(0o755);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("couldn't be put back"), "{error}");
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| fs::read_to_string(p).unwrap() == "theirs\n")
+            .unwrap();
+        assert!(error.contains(kept.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "evening version\n");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_that_owns_a_sprint_does_not_hold_up_saves_at_the_top() {
+        let d = scratch("race-root-lock");
+        fs::create_dir(d.join(".grimoire")).unwrap();
+        let f = d.join("project.toml");
+        fs::write(&f, "a = 1\n").unwrap();
+        let sprint = fs::File::open(&d).unwrap();
+        sprint.lock().unwrap();
+        let start = std::time::Instant::now();
+        let turn = swap_turn(&f);
+        assert!(matches!(turn, SwapTurn::Held(_)));
+        assert!(start.elapsed().as_millis() < 500);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_never_stops_saving_is_reported() {
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-endless");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let saves = std::cell::Cell::new(0);
+        let save = || {
+            saves.set(saves.get() + 1);
+            let new = f.with_extension("new");
+            fs::write(&new, format!("save {}\n", saves.get())).unwrap();
+            fs::rename(new, &f).unwrap();
+        };
+        let error = publish_guarded(&f, "evening version\n", seen, &save, &save).unwrap_err();
+        assert!(format!("{error:#}").contains("keeps saving"), "{error:#}");
+        // Its newest words are in the file the message names.
+        let newest = format!("save {}\n", saves.get());
+        let kept = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| fs::read_to_string(p).unwrap() == newest)
+            .unwrap();
+        assert!(format!("{error:#}").contains(kept.to_str().unwrap()));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_opened_our_version_in_that_instant_loses_nothing() {
+        use std::cell::RefCell;
+        use std::io::Write;
+        if !can_swap() {
+            return;
+        }
+        let d = scratch("race-open");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning\n").unwrap();
+        let seen = Fingerprint::read(&f);
+        let opened = RefCell::new(None);
+        publish_guarded(
+            &f,
+            "evening version\n",
+            seen,
+            &|| fs::write(&f, "theirs\n").unwrap(),
+            &|| {
+                // Drive sync has to wait its turn.
+                let folder = fs::File::open(&d).unwrap();
+                assert!(matches!(
+                    folder.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                let file = fs::OpenOptions::new().append(true).open(&f).unwrap();
+                opened.borrow_mut().get_or_insert(file);
+            },
+        )
+        .unwrap();
+        assert!(fs::File::open(&d).unwrap().try_lock().is_ok());
+        // It writes long after the clash is settled.
+        let mut file = opened.into_inner().unwrap();
+        file.write_all(b"and one line more\n").unwrap();
+        drop(file);
+        let texts: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "theirs\n");
+        assert!(
+            texts.contains(&"evening version\nand one line more\n".to_string()),
+            "{texts:?}"
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_deleted_during_our_save_is_not_brought_back() {
+        let gone = raced("race-delete", Some("morning\n"), &|f| {
+            fs::remove_file(f).unwrap()
+        });
+        let nothing = SaveOutcome::Conflict {
+            on_disk: String::new(),
+        };
+        assert_eq!(gone, (nothing, None, 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_undisturbed_save_leaves_nothing_behind() {
+        let saved = Some("evening version\n".to_string());
+        for before in [Some("morning\n"), None] {
+            let quiet = raced("race-quiet", before, &|_| {});
+            assert_eq!(quiet, (SaveOutcome::Written, saved.clone(), 1));
+        }
     }
 
     #[test]

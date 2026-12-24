@@ -6,6 +6,33 @@
 
 - Restore earlier scenes into this project's history and Trash without replacing current text. A new-folder restore starts disconnected. Reconnect it in this version to protect newer Drive scenes. If the backup was made before Drive sync was on, WrOS takes the project's name on Drive, or that name with a number, like Project (2): the first that no WrOS project has used. If there's already an ordinary folder there, WrOS uses it, compares what's in it and keeps scenes that differ side by side. The copy isn't compared with the project's old folder. If you go back to rc35, it leaves a reconnected copy alone and says its sync link isn't valid. Drive sync for that copy works again on rc36. Don't switch sync off and on again for that copy in rc35. That makes a new link rc35 accepts, without the protection for newer Drive scenes.
 
+- After Sleep, WrOS waits for your password before it says the session is unlocked or shows your writing again behind the lock screen.
+
+- Scene history opens with a long scene's newest saved copies and reads older ones as you reach them, so opening it no longer loads years of copies at once. Nothing is removed.
+
+- Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
+- If another window closed badly and left recovered words for a scene, saving that scene no longer removes them. WrOS offers them the next time you open the project.
+
+- If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you. If it can't be moved there yet, it stays where it is and WrOS tries again the next time.
+
+- Lock now locks even if WrOS is busy with a system request, like downloading an update. Before, it said it was waiting and never locked. Closing the lid does the same if you've set it to lock.
+
+- If something in the Trash changes while WrOS is asking whether to delete it for good, WrOS keeps it and says so.
+
+- If Drive sync and the editor save the same scene in the same instant, WrOS notices and keeps both versions. This needs a drive that can swap two files in one step, which WrOS's own can.
+
+- Bringing in a draft refuses a Word or text file with more than 64 MB of text or 10,000 chapters or scenes, so a file built to be enormous can't use up the laptop's memory.
+
+- Opening a project copy stops if a file inside is larger than the copy says, or if it holds over 100,000 files. Linking a phone gives each connection over Wi-Fi five seconds, so a slow or stuck one can't hold it up for long. Linking through Drive works either way.
+
+- Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size before reading them, and notes and history that look too big for the memory that's free. Attachments are read a piece at a time, so a large one is fine.
+
+- Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
+
+- WrOS deletes an update's download once the new version has started properly, and clears older ones once the next has finished downloading. If there isn't room for both, the older one goes first. Going back doesn't use them.
+
+- Commonplace gathers its saved edits into a checkpoint by itself once enough have built up and you've stopped writing for a while. This keeps the number of saved files down over the years. An encrypted backup still holds up to 5 GiB, notes and media together.
+
 - WrOS refuses to start a project inside another one or delete a project containing another. Older nested projects can appear on the projects list.
 
 - Drive sync checks the folder owner and checks again for phone edits before replacing or deleting files. An unreadable folder or oversized sync record stops sync, and interrupted conflicts stay protected.

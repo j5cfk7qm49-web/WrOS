@@ -124,6 +124,12 @@ pkgs.testers.runNixOSTest {
         live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
         live.wait_until_succeeds("test -f /run/user/1000/wros-live-install-prompt", timeout=120)
         time.sleep(2)
+        # The console installer above asked for the layout too. Only this one's visits count.
+        def asked(step):
+            return int(live.succeed(
+                f"(journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step}$' -o cat || true) | wc -l"))
+
+        earlier = {step: asked(step) for step in ("keyboard-layout", "hostname")}
         # Live prompt starts on "Try it first"; Up selects "Install WrOS to disk", Enter launches it.
         live.send_key("up")
         time.sleep(0.5)
@@ -164,12 +170,13 @@ pkgs.testers.runNixOSTest {
 
         def wait_visit(step, visit):
             live.wait_until_succeeds(
-                f"test $(journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step}$' -o cat | wc -l) -ge {visit}",
+                f"test $(journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step}$' -o cat | wc -l) -ge {earlier[step] + visit}",
                 timeout=45,
             )
             time.sleep(0.8)
 
         # Only inspect visible hostname input. Back discards the probe.
+        wait_visit("keyboard-layout", 1)
         wait_installer_step(live, "keyboard-layout", "wayland-installer-01-layout", timeout=45)
         for visit, direction, letter in [(1, "down", "f"), (2, "up", "e")]:
             with subtest(f"Physical E types {letter} on hostname visit {visit}"):

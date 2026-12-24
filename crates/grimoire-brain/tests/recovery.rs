@@ -61,6 +61,38 @@ fn amend(device: u64) -> Edit {
 }
 
 #[test]
+fn a_checkpoint_that_fails_gives_back_its_space() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut disk = DurableStore::open(root, 1).unwrap();
+    disk.append(create(1)).unwrap();
+    disk.append(insert(1)).unwrap();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("checkpoint-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    // The checkpoint is written, and then can't become the current one.
+    fs::create_dir(root.join("CURRENT.new")).unwrap();
+    assert!(disk.checkpoint().is_err());
+    assert_eq!(names(), before);
+    drop(disk);
+    fs::remove_dir(root.join("CURRENT.new")).unwrap();
+    let mut disk = DurableStore::open(root, 1).unwrap();
+    assert!(disk.recovery().quarantined.is_empty());
+    assert_eq!(
+        disk.project().unwrap().body(page(1)).as_deref(),
+        Some("Words")
+    );
+    disk.checkpoint().unwrap();
+}
+
+#[test]
 fn interrupted_checkpoint_keeps_pending_update() {
     checkpoint_keeps_pending_update::<LoroStore>();
 }
@@ -237,6 +269,25 @@ fn first_checkpoint_stopped<S: Replica>(
     drop(disk);
     stop(root);
     folder
+}
+
+#[test]
+fn a_new_library_opens_however_far_a_failed_checkpoints_tidying_got() {
+    // The manifest goes first, then the updates still waiting, then the snapshot.
+    let files = ["CURRENT", "pending", "snapshot"].map(|kind| match kind {
+        "CURRENT" => kind.to_owned(),
+        kind => format!("checkpoint-00000000000000000001.{kind}"),
+    });
+    for done in 1..=files.len() {
+        let folder = first_checkpoint_stopped::<LoroStore>(true, |root| {
+            for file in &files[..done] {
+                fs::remove_file(root.join(file)).unwrap();
+            }
+        });
+        let disk = DurableStore::open(folder.path(), 2).unwrap();
+        assert!(disk.has_pending().unwrap(), "{done}");
+        assert_eq!(disk.project().unwrap().body(page(1)), Some("".into()));
+    }
 }
 
 fn a_stopped_first_checkpoint_replays<S: Replica>() {

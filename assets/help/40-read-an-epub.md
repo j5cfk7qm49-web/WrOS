@@ -226,11 +226,14 @@ in **Find anything**. In the works or editions list, lowercase **a** opens
 the same picker. On an edition, **m** accepts a full file path. Close any open PDF by returning to Library first. Finish any
 open Outline or Study edit before opening the picker from a pair.
 
+If WrOS can't open Commonplace while you add a book, what you've filled in stays until it can. Esc still goes back.
+
 Choose **This laptop**, a **USB stick**, or **Google Drive**. Use the arrows and Enter to browse. On Drive, put the book in the **WrOS** folder or a folder inside it. A Drive import brings down one book for offline use. If Drive is unavailable, go back and try the laptop or USB. Press Esc while copying to cancel and remove the unfinished copy.
 
 From the works list, choose an existing edition or **New work and edition**. Type to filter the existing editions. Review the title, authors and publication details before adding a new edition. Press **e** and enter a correction such as `title = Along the Estuary`, then press Enter to apply it. Press Enter again to file the EPUB.
 If the save fails, the review stays open so you can correct the details
 or try again.
+If another EPUB is still being added, WrOS waits a moment and then says *An EPUB is already being added*. Let the other one finish, then try again.
 
 If Commonplace already has the same bytes, open the existing edition or **Attach a reference to the same file**. A renamed download of the same book still counts as the same EPUB.
 Adding it again to its own edition opens the EPUB.

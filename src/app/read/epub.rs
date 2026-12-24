@@ -767,11 +767,17 @@ impl App {
         if !read.epub.project.as_os_str().is_empty() && read.epub.project != self.project.root {
             return Ok("Project changed. EPUB action cancelled.".into());
         }
-        let store = self
-            .commonplace
-            .store
-            .as_mut()
-            .context("Commonplace is unavailable")?;
+        let Some(store) = self.commonplace.store.as_mut() else {
+            // What was chosen or typed here stays until it can be saved. Esc still goes back.
+            read.epub.dialog = match (dialog, key) {
+                (Dialog::Review(staged, destination, Some(_)), KeyCode::Esc) => {
+                    Some(Dialog::Review(staged, destination, None))
+                }
+                (_, KeyCode::Esc) => None,
+                (dialog, _) => Some(dialog),
+            };
+            anyhow::bail!("Commonplace is unavailable");
+        };
         let selected = read.epub.selected;
         let mut msg = String::new();
         let next = match (dialog, key) {
@@ -1456,6 +1462,33 @@ mod tests {
             receipt_file.exists(),
             "opening existing edition from Duplicate dialog should record drop inbox receipt"
         );
+    }
+
+    #[test]
+    fn an_import_waits_while_the_library_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let staged = stage_test_epub(dir.path(), app.commonplace.store.as_mut().unwrap());
+        let target = EpubDestination::New(suggest_edition(&staged));
+        let editor = Editor::from_text("title: Test Tide, corrected");
+        let read = &mut app.commonplace.read;
+        read.epub.show(Dialog::Review(staged, target, Some(editor)));
+        app.commonplace.store = None;
+        for key in [KeyCode::Char('a'), KeyCode::Enter] {
+            assert!(app.epub_dialog_key(key).is_err());
+            let Some(Dialog::Review(_, _, Some(editor))) = &app.commonplace.read.epub.dialog else {
+                panic!("the import is gone");
+            };
+            assert_eq!(editor.text(), "title: Test Tide, corrected");
+        }
+        // Esc goes back one step at a time, as ever.
+        let _ = app.epub_dialog_key(KeyCode::Esc);
+        assert!(matches!(
+            app.commonplace.read.epub.dialog,
+            Some(Dialog::Review(_, _, None))
+        ));
+        let _ = app.epub_dialog_key(KeyCode::Esc);
+        assert!(app.commonplace.read.epub.dialog.is_none());
     }
 
     #[test]

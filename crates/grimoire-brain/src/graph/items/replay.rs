@@ -282,6 +282,22 @@ impl ItemGraph {
         plan_position(parent, &siblings, after, moving)
     }
 
+    /// A placement is only shown while what it places, and the item it is under, are there.
+    fn has_live_ends(&self, placement: &Placement) -> bool {
+        let live = |node| {
+            !self.active_item_deletions.contains_key(&node)
+                && self
+                    .items
+                    .get(&node)
+                    .is_some_and(|item| item.lifecycle == Lifecycle::Live)
+        };
+        live(placement.child)
+            && match placement.position.parent {
+                Parent::Item(parent) => live(parent),
+                _ => true,
+            }
+    }
+
     /// Check whether placing or moving `child` under `parent` (ignoring
     /// `moving_placement`'s existing edge if any) would create a cycle.
     pub fn would_cycle(
@@ -695,6 +711,7 @@ impl PlacementReplay for ItemGraph {
                         self.active_placement_removals.remove(id);
                         self.explicitly_removed.remove(id);
                         if let Some(placement) = self.placements.get(id).cloned()
+                            && self.has_live_ends(&placement)
                             && !self.would_cycle(placement.child, placement.position.parent, None)
                         {
                             self.admitted.insert(*id, placement.position.clone());
@@ -724,9 +741,7 @@ impl PlacementReplay for ItemGraph {
                         for placement_id in candidates {
                             let placement = &self.placements[&placement_id];
                             if self.explicitly_removed.contains(&placement_id)
-                                || self.active_item_deletions.contains_key(&placement.child)
-                                || matches!(placement.position.parent, Parent::Item(parent)
-                                    if self.active_item_deletions.contains_key(&parent))
+                                || !self.has_live_ends(placement)
                                 || self.would_cycle(
                                     placement.child,
                                     placement.position.parent,

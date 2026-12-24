@@ -63,6 +63,30 @@ impl PagedBrain {
         Ok(history_revision(&history))
     }
 
+    /// When a card was last graded here or on another device, in UTC seconds, and `true`. Before
+    /// the first grade, when a note was last saved on this one, and `false`: before the library was
+    /// opened, or since then in one that had none before. `None` when neither is known.
+    pub fn last_studied(&mut self) -> Result<Option<(i64, bool)>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let graded = self
+            .current_study(&history)?
+            .all_review_events()
+            .values()
+            .map(|review| review.effective_at)
+            .max();
+        if let Some(graded) = graded {
+            return Ok(Some((graded, true)));
+        }
+        // From before this library was opened if there is one: opening the Outline can save today's
+        // note, with the very date that is in question. In a new library, what was saved since is
+        // all there is, and the first of it still shows a clock that jumps ahead later.
+        let saved = self
+            .saved_before
+            .or_else(|| super::first_saved(&self.store_root));
+        Ok(saved.map(|time| (DateTime::<chrono::Utc>::from(time).timestamp(), false)))
+    }
+
     /// Open a deduplicated `StudySession` at the current revision.
     pub fn study_session(&mut self, now: i64, filter: StudyFilter) -> Result<StudySession> {
         self.journal.require_healthy()?;
@@ -434,6 +458,28 @@ mod tests {
             here.set_linked_note(node, "Something else", BTreeSet::new(), false)
                 .is_err()
         );
+        // Works can still be linked, however many at once. Both versions of the text stay.
+        let versions = |brain: &mut PagedBrain| {
+            let conflicts = brain.study_conflicts().unwrap();
+            let texts: Vec<_> = conflicts
+                .iter()
+                .flat_map(|conflict| conflict.text_alternatives.iter().flatten())
+                .map(|version| version.value.clone())
+                .collect();
+            texts
+        };
+        let both = versions(&mut here);
+        assert_eq!(both.len(), 2);
+        let works = [(); 2].map(|()| here.create_note(Place::default()).unwrap());
+        assert!(
+            here.set_linked_note(node, &shown, BTreeSet::from(works), false)
+                .unwrap()
+        );
+        for work in works {
+            assert_eq!(here.backlink_count(work).unwrap(), 1);
+        }
+        assert_eq!(here.note(node).unwrap().unwrap(), shown);
+        assert_eq!(versions(&mut here), both);
     }
 
     #[test]

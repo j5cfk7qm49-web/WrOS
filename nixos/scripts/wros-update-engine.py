@@ -340,14 +340,22 @@ def compare_versions(left, relation, right):
 
 
 def current_installed_version(version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM):
+    """None if nothing says, as on a system that isn't WrOS. A record that is there and says nothing
+    stops what needs it: without a version, an older update would pass for a newer one."""
+    unreadable = None
     for candidate in (Path(version_file), Path(current_system) / 'etc/wros/version'):
         try:
             if candidate.exists():
-                text = candidate.read_text(encoding='utf-8').splitlines()[0].strip()
+                text = candidate.read_text(encoding='utf-8').partition('\n')[0].strip()
                 if text:
                     return text
+                unreadable = candidate
+        except UnicodeDecodeError:
+            unreadable = candidate
         except OSError:
             pass
+    if unreadable is not None:
+        fail(f'the installed WrOS version can not be read from {unreadable}')
     return None
 
 
@@ -976,7 +984,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
     when = clock(now)
     run = runner or _base.default_runner
     firmware_missing = []
-    with store.exclusive(), UpdateProgress(store.public_dir / 'stage-progress.json') as progress:
+    with (bundle_in_use(bundle_dir, download_cache), store.exclusive(),
+          UpdateProgress(store.public_dir / 'stage-progress.json') as progress):
         if os.path.lexists(trigger_path):
             fail('another offline update is already pending; original preserved')
         clear_partials(store)
@@ -1877,15 +1886,27 @@ def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=
         if deleted.returncode == 0:
             generations, number = system_generations(profile)
             top = current_toplevel(current_system)
-            if top and generations.get(number) == top:
-                json_write(pending, {'generation': number, 'toplevel': top})
+            record = {'generation': number, 'toplevel': top}
+            noted = not top or generations.get(number) != top
+            if not noted:
+                # A full disk must not stop the cleanup that makes room on it.
+                with suppress(OSError):
+                    json_write(pending, record)
+                    noted = True
             if run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)]).returncode == 0:
-                pending.unlink(missing_ok=True)
-                fsync_dir(store.dir)
-        run(['nix-collect-garbage'])
+                noted = True
+                with suppress(OSError):
+                    pending.unlink(missing_ok=True)
+                    fsync_dir(store.dir)
+            run(['nix-collect-garbage'])
+            if not noted:
+                json_write(pending, record)
+        else:
+            run(['nix-collect-garbage'])
 
 
-def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
+def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                  state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                   profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
                   current_system=DEFAULT_CURRENT_SYSTEM, runner=None):
     res = _base.report_health(what, state_dir=state_dir, trigger_path=trigger_path)
@@ -1895,10 +1916,26 @@ def report_health(what, *, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRI
                 Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
                 current_system=current_system, trigger_path=trigger_path, run=runner,
                 retry_only=res['status'] == 'none')
-        except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
+        except (OSError, ValueError, subprocess.SubprocessError, StateBusy) as error:
             # A failed firmware prune must not change the healthy boot result.
-            pass
+            print(f'Could not remove old versions; WrOS tries again later: {error}', file=sys.stderr)
+        if res['status'] == 'none':
+            # The app only asks while the public status says a version is still proving itself. That
+            # can be left from a time when the status couldn't be written.
+            store = Store(state_dir)
+            with suppress(OSError, StateBusy), store.exclusive():
+                store.publish(Path(trigger_path))
+        if res['status'] == 'ready':
+            clear_or_report(cache=download_cache, version_file=version_file, current_system=current_system)
     return res
+
+
+def clear_or_report(**where):
+    """A download that can't be cleared must not change a healthy result. The next start tries again."""
+    try:
+        clear_installed_downloads(**where)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Could not clear the finished update download: {error}', file=sys.stderr)
 
 
 def stage_rollback(*, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS, state_dir=DEFAULT_STATE_DIR,
@@ -2148,7 +2185,7 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
               version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
               store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR,
               profile=DEFAULT_PROFILE, runner=None, now=None, booted_system=DEFAULT_BOOTED_SYSTEM,
-              **_unused):
+              download_cache=None, **_unused):
     store = Store(state_dir)
     if not os.path.lexists(store.dir):
         return {'status': 'idle', 'message': 'No update state.'}
@@ -2226,6 +2263,10 @@ def reconcile(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                                      run=runner, retry_only=True)
     except (OSError, ValueError, subprocess.SubprocessError, StateBusy):
         pass  # it stays recorded for the next start
+    # The same goes for its download, once the version has proved itself.
+    if probation is None and not going_back_by_itself(store):
+        clear_or_report(cache=download_cache or ONLINE_CACHE, version_file=version_file,
+                        current_system=current_system)
     return {'status': 'idle', 'message': 'Update state is consistent.'}
 
 
@@ -2321,7 +2362,7 @@ FETCH_WORKERS = 4
 FETCH_TRIES = 4
 RETRY_PAUSE = 5  # seconds, doubled after each failed try
 FETCH_KEPT = 'Downloaded files are kept so the next try can continue.'
-FETCH_LOCK_NAME = '.fetch.lock'
+FETCH_LOCK_NAME = '.fetch-private.lock'  # an older WrOS's .fetch.lock could be opened by anyone
 
 
 class IncompleteDownload(ValueError):
@@ -2655,12 +2696,165 @@ def _fetch_files(files, partial, base_url, mirror, opener, progress):
             stop()
 
 
+def open_fetch_lock(cache):
+    """Held while downloads are fetched, cleared or staged from. None if something else has it.
+    Anyone who can open the file could hold the lock, so nobody else can."""
+    lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        return None
+    return lock
+
+
+def finished_downloads(cache):
+    """Complete online downloads, as fetch_online names them. Never a link, and never anything
+    else that happens to be in the folder. The caller holds the fetch lock."""
+    for entry in sorted(cache.iterdir()):
+        if re.fullmatch('[0-9a-f]{16}', entry.name):
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == TRUSTED_UID and not info.st_mode & 0o022:
+                yield entry
+
+
+BUNDLE_WAIT = 10  # seconds; clearing downloads takes far less
+
+
+@contextmanager
+def bundle_in_use(bundle, cache=ONLINE_CACHE):
+    """Staging reads its bundle for minutes. Nothing is fetched into the cache or cleared from it
+    meanwhile. A bundle from anywhere else needs no lock."""
+    cache = Path(cache)
+    if Path(bundle).parent != cache or not cache.is_dir() or cache.is_symlink():
+        yield
+        return
+    for attempt in range(BUNDLE_WAIT * 10):
+        lock = open_fetch_lock(cache)
+        if lock is not None:
+            break
+        time.sleep(0.1)
+    else:
+        fail('another WrOS update is being downloaded right now; try again when that has finished')
+    try:
+        yield
+    finally:
+        os.close(lock)
+
+
+def clear_installed_downloads(*, cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
+                              current_system=DEFAULT_CURRENT_SYSTEM):
+    """The running version has proved itself: its own download, and any older one, is finished
+    with. Going back uses the generation kept in the system profile, never these files. A newer
+    download is an update still to be installed, so it stays."""
+    cache = Path(cache)
+    if not cache.is_dir() or cache.is_symlink():
+        return
+    try:
+        installed = current_installed_version(version_file=version_file, current_system=current_system)
+        if installed is not None:
+            compare_versions(installed, 'eq', installed)  # one that makes no sense is newer than nothing
+    except ValueError as error:
+        print(f'Could not clear old update downloads: {error}', file=sys.stderr)
+        return
+    if installed is None:
+        return
+    _make_fetch_dir(cache)
+    lock = open_fetch_lock(cache)
+    if lock is None:
+        return  # a download is running; the next update clears them
+    try:
+        remove_installed_downloads(cache, installed)
+    finally:
+        os.close(lock)
+
+
+def newer_download(entry, version):
+    """Is this finished download of a later version? One that can't be read never is."""
+    try:
+        manifest = json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))
+        return compare_versions(manifest['version'], 'gt', version)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def remove_download(entry):
+    """Clearing up must not stop an update. What can't be removed is tried again next time."""
+    try:
+        shutil.rmtree(entry)
+    except OSError as error:
+        print(f'Could not remove an old update download: {error}', file=sys.stderr)
+
+
+def going_back_by_itself(store):
+    """Has the installed version failed to start, with the one before it waiting for a restart? Its
+    probation is over then, but it has not proved itself."""
+    try:
+        staged = json.loads(read_regular_bytes(store.staged / 'manifest.json', 262144))
+        return staged.get('automatic') is True and staged.get('rollback') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def version_on_probation(store, running):
+    """The version that hasn't proved itself, if any. The writer can have started the one before it."""
+    if not os.path.lexists(store.probation_path) and not going_back_by_itself(store):
+        return None
+    try:
+        return json.loads(read_regular_bytes(store.installed / 'manifest.json', 262144))['wros_version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return running
+
+
+def download_version(entry):
+    try:
+        return json.loads(read_regular_bytes(entry / CLOSURE_MANIFEST_NAME, LIMIT))['version']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove_installed_downloads(cache, installed, keep=None, proving=None):
+    """Remove the finished downloads that are no newer than this version, other than `keep` and the
+    one of the version that is still `proving` itself."""
+    for entry in finished_downloads(cache):
+        if (entry != keep and not newer_download(entry, installed)
+                and not (proving and download_version(entry) == proving)):
+            remove_download(entry)
+
+
+def make_room(cache, needed, version, target, proving=None):
+    """An earlier download can still be installed without a network, so it stays until the new one
+    is ready, unless there isn't room for both. Then it goes, or no update could ever arrive. One
+    newer than what the channel offers goes last, the one of a version still `proving` itself never
+    does, and nothing goes unless it makes enough room."""
+    try:
+        return require_free_space(cache, needed)
+    except ValueError as error:
+        short = error
+    others = [entry for entry in finished_downloads(cache)
+              if entry != target and not (proving and download_version(entry) == proving)]
+    older = [entry for entry in others if not newer_download(entry, version)]
+    for chosen in (older, others):
+        chosen = [entry for entry in chosen if entry.exists()]  # the first round can have cleared some
+        space = os.statvfs(cache)
+        held = sum(item.lstat().st_blocks * 512 for entry in chosen for item in entry.rglob('*'))
+        if space.f_bavail * space.f_frsize + held < needed + MIN_FREE_BYTES:
+            continue
+        for entry in chosen:
+            remove_download(entry)
+        try:
+            return require_free_space(cache, needed)
+        except ValueError as error:
+            short = error
+    raise short
+
+
 def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                  keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                  version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
                  store_dir=Path("/nix/store"), package_keyring=None, opener=None,
                  upstream_file=DEFAULT_UPSTREAM_FILE, firmware_sets_dir=FIRMWARE_SETS,
-                 runner=None, **_unused):
+                 runner=None, state_dir=DEFAULT_STATE_DIR, **_unused):
     previous = os.umask(0o022)
     keyring = resolve_trust_anchor(keyring)
     signers = resolve_trust_anchor(signers)
@@ -2669,13 +2863,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
     try:
         # One fetch at a time: every attempt for a release shares one partial folder (#179).
         _make_fetch_dir(cache, parents=True)
-        lock = os.open(cache / FETCH_LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(lock)
-            lock = None
-            fail('Another WrOS update download is already running.')
+        lock = open_fetch_lock(cache)
+        if lock is None:
+            fail('Another WrOS update is already being downloaded or installed.')
         UpdateProgress.clear(cache / FETCH_PROGRESS_NAME)  # a killed fetch may have left one
         inrelease, manifest_raw, closure = read_online_manifest(
             base_url, now, keyring, signers, package_keyring, opener)
@@ -2687,7 +2877,13 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         partial = cache / ('.partial-' + target.name)
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
-                shutil.rmtree(old)
+                remove_download(old)
+        # Until the installed version has proved itself, its own download stays: after going back, it
+        # can be tried again without a network.
+        proving = version_on_probation(Store(state_dir), installed)
+        if installed is not None and not proving:
+            remove_installed_downloads(cache, installed)
+
         prefix = firmware_prefix(closure)
         directories = [partial, partial / 'cache', partial / 'cache/nar']
         if prefix:
@@ -2726,7 +2922,7 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
                 done += _saved_download_size(part, size, sha256, allow_short=True)
                 to_download.append(item)
 
-        require_free_space(cache, total - done)
+        make_room(cache, total - done, closure['version'], target, proving)
         progress = UpdateProgress(cache / FETCH_PROGRESS_NAME, closure['version'], total)
         progress.done = done
         progress.write('download', force=True)
@@ -2743,6 +2939,9 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         if target.exists():
             shutil.rmtree(target)
         os.replace(partial, target)
+        # Staging copies what it needs, so an update already waiting for its restart does not read
+        # from here.
+        remove_installed_downloads(cache, closure['version'], keep=target, proving=proving)
         return {'status': 'fetched', 'path': str(target), 'version': closure['version']}
     finally:
         if lock is not None:
@@ -3178,7 +3377,8 @@ def launcher_main(verb, argv, pkexec_uid, *, euid=None, runner=None, **paths):
             fail('usage: wros-update-healthy started|ready')
         return report_health(argv[0], runner=runner, **{
             k: v for k, v in paths.items()
-            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system')
+            if k in ('state_dir', 'trigger_path', 'profile', 'gcroots_dir', 'current_system', 'version_file',
+                     'download_cache')
         })
     if verb == 'fetch':
         if argv:

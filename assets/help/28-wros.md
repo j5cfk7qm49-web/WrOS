@@ -100,6 +100,10 @@ update bundle by path** for an offline NixOS update bundle. Settings shows how
 much has downloaded and when WrOS is checking the files. WrOS retries temporary
 connection problems during a download. If the download still stops partway,
 choose **Check for WrOS updates** again to carry on where it stopped.
+WrOS clears downloads by itself. Once a new version has started properly, its
+download goes. An older one you haven't installed goes when a newer one has finished
+downloading, or before that if there isn't room for both. An update that's already
+staged for a restart isn't affected.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is
@@ -179,8 +183,8 @@ typing your password after the laptop wakes. In the console session, a separate
 text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
-minutes WrOS locks it too. Press a key to wake the display. If a system task
-is still running when you ask to lock, wait a moment and try again.
+minutes WrOS locks it too. Press a key to wake the display. You can lock while
+a system task is running. WrOS gives the task a moment to finish first.
 
 ## Interactive tutorial
 
@@ -204,7 +208,8 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
 (Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. On the graphical desk, WrOS drops stray keys
+Lock saves and locks right away. If WrOS is in the middle of a system request, it
+waits up to three seconds first. On the graphical desk, WrOS drops stray keys
 typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair
 keeps the keys you typed there.

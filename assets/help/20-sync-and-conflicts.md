@@ -49,7 +49,27 @@ remain unavailable.
 
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
-Sync again to compare the versions. Each sync record for the project (the file
+Sync again to compare the versions.
+Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
+that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
+If there isn't enough, sync tells you which file has to wait and sends the rest.
+Drive can hold two files with the same name, or a name this laptop can't use, like
+one that's too long. Sync skips those files, says how many, and carries on with the
+rest. Rename them on Drive and sync again. If a scene with a very long name changed on
+both sides, sync skips it too, because there's no room in the name to mark a copy. Give it
+a shorter name here and sync again.
+
+If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS
+can find words it can't safely put back. It keeps them beside the scene as
+*Scene (from WrOS, date)*, or *Recovered from an interrupted sync date* if it
+can't tell which scene they're from or that scene's name is very long. Read that copy before you delete it.
+If another program saves a scene in the same instant as WrOS or sync, you can find an
+extra copy beside it. It can hold your own words, that program's, or the version from
+Drive. Its name says *from Drive*, *from WrOS* or *from* this computer's name, and the
+date. WrOS keeps it in case that program is still writing to it. Once that program is
+done and you've read the copy, you can delete it.
+
+Each sync record for the project (the file
 list and the list of unresolved copies) must fit within 2 MiB. If either is
 too large, keep both copies and make an encrypted backup before reorganizing.
 If an older WrOS already made one larger than that, sync carries on as long as it

@@ -111,11 +111,16 @@ sibling_esp() {
 
 # Whether the selected disk has an EFI system partition, labelled or not. Unknown counts as yes.
 has_esp() {
-    local disk types
+    local disk rows kind type
     disk=$(lsblk -dnro PKNAME -- "$device") || return 0
     [[ -n $disk && $disk != */* && $disk != *[[:space:]]* ]] || return 0
-    types=$(lsblk -nro PARTTYPE "/dev/$disk") || return 0
-    [[ ${types,,} == *c12a7328-f81f-11d2-ba4b-00a0c93ec93b* ]]
+    rows=$(lsblk -nro TYPE,PARTTYPE "/dev/$disk") || return 0
+    while read -r kind type; do
+        [[ $kind == part ]] || continue
+        # A partition whose type can't be told may be one.
+        [[ -n $type && ${type,,} != c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]] || return 0
+    done <<<"$rows"
+    return 1
 }
 
 while (($# > 0)); do

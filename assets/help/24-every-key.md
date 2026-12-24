@@ -19,7 +19,7 @@ Hold an editing key to repeat it.
 | `Super+2` | switch to read |
 | `Super+3` | switch to Outline |
 | `Super+4` | switch to Study |
-| `Tab` | the next pane; `Shift-Tab` the one before (in an open EPUB, choose links) |
+| `Tab` | the next pane; `Shift-Tab` the one before (in an open EPUB, choose links; in fullscreen Write, both stay in the page) |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
 | `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, a Markdown export destination box, or a source editor, or undo an outline change |
@@ -209,7 +209,8 @@ each answer line in a child note. Press `Shift-C` (**Make card…**) on any note
 capture to start a separate linked card draft without changing the note.
 When a card has conflicting versions from sync, Study lists them numbered
 with device and time. Press `1` to `9` to pick a version (which opens it for
-editing), `e` to edit the draft directly, or `s` to set the conflict aside
+editing), `]` and `[` to see the next and previous versions when there are more
+than nine, `e` to edit the draft directly, or `s` to set the conflict aside
 for this session and study ready cards. While editing a conflict, press
 `Enter` or `Ctrl-S` to save the resolution and `Esc` to return to version
 selection. Press `s` again to bring back set-aside conflicts that match your
@@ -226,7 +227,8 @@ If the hint doesn't
 offer `b`, press `e` and save your draft as usual. If Study kept your
 unchanged blank draft when a no-cards version was replaced, `b` can
 save it. If Study refuses a blank draft, add text or pick a fresh
-version.
+version. When Study asks if today's date is right, press `y` to save the
+grade, or `n` or `Esc` to cancel it and set the date first.
 
 | Key | Does |
 |---|---|
@@ -235,7 +237,7 @@ version.
 | `f` | filter by #tag or saved search title. Enter an empty filter for all cards |
 | `↑` `↓` | scroll long cards |
 | `r` | check for cards that have come due |
-| `Esc` | return to version selection during conflict editing, cancel the filter, or open the menu |
+| `Esc` | return to version selection during conflict editing, cancel the filter or a question about the date, or open the menu |
 
 ## The outline
 
