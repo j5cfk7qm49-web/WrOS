@@ -750,9 +750,16 @@ class Service:
                     projected.pop(path, None)
             check('base.json', projected)
             downloads = {path for path, action in work if action == 'download'}
-            # Text that is downloaded is kept twice: the copy to merge with later is beside the state.
-            arriving = sum(self.sizes.get(path, 0) * (2 if path in downloads and is_text(path, self.sizes.get(path, 0))
-                                                      else 1)
+
+            def beside(path, action):
+                """What the copy to merge with takes, beside the state: new text, or the last agreed one."""
+                if action == 'park':
+                    with suppress(OSError):
+                        return (home / 'base' / path).stat().st_size
+                size = self.sizes.get(path, 0)
+                return size if action == 'download' and is_text(path, size) else 0
+
+            arriving = sum(self.sizes.get(path, 0) + beside(path, action)
                            for path, action in work
                            if action in ('park', 'history')
                            or action == 'download' and not blocked(root, path, downloads))

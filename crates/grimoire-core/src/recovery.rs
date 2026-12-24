@@ -475,16 +475,19 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
         return Ok(rel);
     }
     let nodes = Project::load(root)?.nodes;
-    let mut scenes = nodes.iter().filter(|n| n.kind == Kind::Scene);
+    let scenes = nodes.iter().filter(|n| n.kind == Kind::Scene);
     // A save makes the scene a new file, and so does deleting it and making another with the same
     // name and title. The two can't be told apart, so neither counts as the scene.
     if item.scene_is.is_some() {
         // These include the ones in the Trash. The words go along there, and come back with it.
-        if let Some(moved) = scenes.find(|n| which(&n.path) == item.scene_is) {
+        let mut same = scenes.filter(|n| which(&n.path) == item.scene_is);
+        let (moved, other) = (same.next(), same.next());
+        if let (Some(moved), None) = (moved, other) {
             return Ok(moved.path.strip_prefix(root)?.to_path_buf());
         }
-        // Nothing is there now, so nothing can be given them by mistake.
-        if now.is_none() {
+        // Nothing is there now, so nothing can be given them by mistake. Two names for one file
+        // can't be told apart.
+        if now.is_none() && other.is_none() {
             return Ok(rel);
         }
     }
@@ -1341,6 +1344,31 @@ mod tests {
         let kept_at = found[0].when;
         decide_later(&d, &found[0]).unwrap();
         assert!(!found[0].file.exists());
+
+        // A file with two names in the project doesn't say which of them the words were for.
+        #[cfg(unix)]
+        {
+            let (moved, twin) = (
+                scene.with_file_name("03-Moved.md"),
+                scene.with_file_name("02-Twin.md"),
+            );
+            keep(
+                &d,
+                &scene,
+                "Whose are these?
+",
+            )
+            .unwrap();
+            let listed = pending(&Project::load(&d).unwrap());
+            let item = listed.iter().find(|i| !i.set_aside).unwrap();
+            fs::hard_link(&scene, &twin).unwrap();
+            fs::rename(&scene, &moved).unwrap();
+            assert!(place_now(&d, item).unwrap().starts_with(NO_SCENE));
+            fs::remove_file(&twin).unwrap();
+            assert_eq!(d.join(place_now(&d, item).unwrap()), moved);
+            fs::rename(&moved, &scene).unwrap();
+            clear(&d, &scene);
+        }
 
         // Another window can settle it while the question is still open here. It is kept again, once.
         let listed = pending(&p).remove(0);

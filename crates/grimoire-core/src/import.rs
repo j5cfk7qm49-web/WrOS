@@ -1061,9 +1061,13 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
-        // A heading's references are written out below it.
-        let references = notes.len() * "[^docx-1] ".len();
-        within_limit(&mut stored, text.len() + references)?;
+        // A heading's references are written out below it. Any others are in the text already.
+        let each = if style.is_some() {
+            "[^docx-1] ".len()
+        } else {
+            0
+        };
+        within_limit(&mut stored, text.len() + notes.len() * each)?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
