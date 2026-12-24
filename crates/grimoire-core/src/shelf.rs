@@ -476,7 +476,8 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
     let file = fs::File::open(copy).with_context(|| format!("opening {}", copy.display()))?;
     let mut z = zip::ZipArchive::new(&file).with_context(not_ours)?;
     reject_duplicate_names(&file, z.central_directory_start())?;
-    if z.len() > MOST_ENTRIES {
+    // The project's own folder can have an entry too. What is in it is counted below.
+    if z.len() > MOST_ENTRIES + 1 {
         bail!("{}: it holds far too many files", not_ours());
     }
 

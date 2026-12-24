@@ -41,6 +41,17 @@ pkgs.testers.runNixOSTest {
     COMPANION = VIEW_1
     ALL_VIEWS = (PRIMARY, VIEW_1, VIEW_2, VIEW_3)
 
+    def lid(closed):
+        # A lid switch the way logind sees a laptop's: an input device that udev marks as a switch.
+        if desk.execute("systemctl is-active test-lid")[0] != 0:
+            desk.succeed("modprobe uinput; echo 0 > /run/test-lid")
+            desk.succeed("systemd-run --unit=test-lid ${pkgs.python3}/bin/python3 ${./lid-switch.py} /run/test-lid")
+            desk.wait_until_succeeds("journalctl -b -u systemd-logind --grep 'Watching system buttons.*WrOS test lid'")
+        desk.succeed(f"echo {int(closed)} > /run/test-lid")
+        desk.wait_until_succeeds(
+            "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
+            f"org.freedesktop.login1.Manager LidClosed | grep -w {str(closed).lower()}")
+
     def sway(arguments):
         # Derive the socket from the live writer sway PID. SIGKILL can leave a stale socket.
         path = f"/run/user/1000/sway-ipc.1000.{desk.succeed(SWAY).strip()}.sock"
@@ -508,6 +519,28 @@ pkgs.testers.runNixOSTest {
             time.sleep(2)
             journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
             assert "writing display resumed" not in journal, journal
+
+            # Still locked, the lid closes: it sleeps again behind the same lock (#289).
+            desk.succeed(f"rm -f {reached} {release}")
+            again = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+            lid(closed=True)
+            desk.wait_until_succeeds(f"test -f {reached}", timeout=30)
+            assert desk.succeed(LOCKER + " -o").strip() == pid
+            check_lock_scanout()
+            lid(closed=False)
+            desk.succeed(f"touch {release}")
+            desk.wait_until_succeeds(
+                f"journalctl -b -k --after-cursor={shlex.quote(again)} --grep 'PM: suspend exit'", timeout=35,
+            )
+            # Open again, it stays awake for the password.
+            desk.succeed(f"rm -f {reached}")
+            time.sleep(5)
+            desk.fail(f"test -f {reached}")
+            assert desk.succeed(LOCKER + " -o").strip() == pid
+            journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
+            assert "asking for sleep behind the lock" in journal, journal
+            assert "writing display resumed" not in journal, journal
+
             desk.send_chars(PASSWORD + "\n")
             desk.wait_until_fails(LOCKER, timeout=30)
             desk.wait_until_succeeds(

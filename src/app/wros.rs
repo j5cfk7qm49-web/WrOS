@@ -22,6 +22,7 @@ mod draw;
 mod input;
 mod lessons;
 mod power;
+pub(crate) use power::SLEPT;
 mod session;
 mod shortcuts;
 mod system;
@@ -131,6 +132,20 @@ pub struct Deck {
     pub lock_since: Option<std::time::Instant>,
     pub suspend_available: bool,
     pub suspend_requested: bool,
+    /// Whether the laptop can still go to sleep once the lock screen is up.
+    pub sleeps_while_locked: bool,
+    /// Sleep was asked for, but something runs: lock now, and sleep when that is done.
+    pub sleep_when_free: bool,
+    /// Sleep was asked for behind the lock: `slept_so_far` before that, and when to ask again if it
+    /// hasn't gone up.
+    sleep_asked: Option<(u64, std::time::Instant)>,
+    lid_closed: bool,
+    /// `slept_so_far` when the lock screen came up.
+    slept_at_lock: Option<u64>,
+    /// Since when the laptop has been awake behind the lock with its lid closed.
+    awake_closed: Option<std::time::Instant>,
+    /// A system request's answer that came behind the lock. The desk takes it after the unlock.
+    late_reply: Option<(wros_sys::Request, Result<wros_sys::Reply, String>)>,
     /// What closing the lid does, and where the writer's choice is kept.
     pub lid_close: crate::lid::LidClose,
     pub lid_settings: Option<PathBuf>,
@@ -292,6 +307,13 @@ impl Deck {
                 }
             },
             suspend_requested: false,
+            sleeps_while_locked: background && crate::session::wayland(),
+            sleep_when_free: false,
+            sleep_asked: None,
+            lid_closed: false,
+            slept_at_lock: None,
+            awake_closed: None,
+            late_reply: None,
             lid_close,
             lid_settings,
             gauges: crate::gauges::Gauges::default(),
