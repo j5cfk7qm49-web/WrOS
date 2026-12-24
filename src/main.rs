@@ -912,7 +912,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 };
                 let lid = watch.lid_closed.load(std::sync::atomic::Ordering::Relaxed);
                 let battery = watch.battery.lock().map(|r| *r).unwrap_or_default();
-                let slept = console_lock::times_slept();
+                let slept = console_lock::slept_so_far();
                 let now = Instant::now();
                 if app.sleep_while_locked(lid, battery, now, slept, &mut handled_sleep) {
                     console_lock::sleep_behind_lock();

@@ -22,6 +22,7 @@ mod draw;
 mod input;
 mod lessons;
 mod power;
+pub(crate) use power::SLEPT;
 mod session;
 mod shortcuts;
 mod system;
@@ -135,9 +136,9 @@ pub struct Deck {
     pub sleeps_while_locked: bool,
     /// Sleep was asked for, but something runs: lock now, and sleep when that is done.
     pub sleep_when_free: bool,
-    /// Sleep was asked for behind the lock: how often the laptop had slept before that, and when to
-    /// ask again if it still hasn't.
-    sleep_asked: Option<(Option<u64>, std::time::Instant)>,
+    /// Sleep was asked for behind the lock: `slept_so_far` before that, and when to ask again if it
+    /// hasn't gone up.
+    sleep_asked: Option<(u64, std::time::Instant)>,
     lid_closed: bool,
     /// Since when the laptop has been awake behind the lock with its lid closed.
     awake_closed: Option<std::time::Instant>,

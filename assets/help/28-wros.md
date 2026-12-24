@@ -222,6 +222,8 @@ Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. After a yes to Sleep, you wake and unlock straight back
 into your writing. If a backup or a system task is running, WrOS locks after a
 few seconds and sleeps when it's done. Unlock before that and it stays awake.
+The plain-text console stays unlocked until it's done, so choose Lock there if
+you're walking away.
 If sleep can't happen, you stay in Settings,
 which says why. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open

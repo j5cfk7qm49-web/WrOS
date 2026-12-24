@@ -1,5 +1,6 @@
 //! The editor never reads unlock credentials. Debian's independent locker owns
 //! another VT while this main-thread handoff holds an input-retirement proof.
+use crate::app::wros::SLEPT;
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::{
     cursor::{Hide, MoveTo},
@@ -289,7 +290,7 @@ fn wait_for_coverage(
 }
 
 /// Ask for sleep while the lock screen is already up. The sleep unit checks by itself that the lock
-/// covers the desk, and refuses if it doesn't. This doesn't wait for that: see `times_slept`.
+/// covers the desk, and refuses if it doesn't. This doesn't wait for that: see `slept_so_far`.
 pub fn sleep_behind_lock() {
     log_lock_event("asking for sleep behind the lock");
     let asked = Command::new(wros_sys::paths::SYSTEMCTL)
@@ -300,10 +301,25 @@ pub fn sleep_behind_lock() {
     }
 }
 
-/// How often this laptop has gone to sleep and woken since it started, as the kernel counts it.
-pub fn times_slept() -> Option<u64> {
-    let count = fs::read_to_string("/sys/power/suspend_stats/success").ok()?;
-    count.trim().parse().ok()
+/// A number that goes up by at least `SLEPT` each time this laptop sleeps and wakes, and otherwise
+/// stays where it is. The kernel counts its sleeps. Where it doesn't say, the time spent asleep is
+/// the difference between two of its clocks, in milliseconds.
+pub fn slept_so_far() -> u64 {
+    let count = fs::read_to_string("/sys/power/suspend_stats/success");
+    if let Some(count) = count.ok().and_then(|n| n.trim().parse::<u64>().ok()) {
+        return count.saturating_mul(SLEPT);
+    }
+    let read = |clock| {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is a valid timespec for the call to fill in.
+        unsafe { libc::clock_gettime(clock, &raw mut time) };
+        i128::from(time.tv_sec) * 1000 + i128::from(time.tv_nsec) / 1_000_000
+    };
+    let asleep = read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC);
+    u64::try_from(asleep).unwrap_or(0)
 }
 
 fn wayland_lock_handoff(

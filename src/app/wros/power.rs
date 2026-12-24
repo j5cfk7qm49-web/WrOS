@@ -32,6 +32,8 @@ impl PowerWait {
 const LOCK_WAIT: Duration = Duration::from_secs(3);
 /// Behind the lock, how long until sleep is asked for again if the laptop is still awake.
 const SLEEP_RETRY: Duration = Duration::from_secs(30);
+/// `sleep_while_locked` takes this much more in `slept` for a sleep.
+pub(crate) const SLEPT: u64 = 500;
 /// Something other than the lid can wake a laptop. With its lid still closed, and nobody unlocking
 /// it, it goes back to sleep after this long.
 const AWAKE_CLOSED: Duration = Duration::from_secs(60);
@@ -444,15 +446,15 @@ impl App {
     }
 
     /// Whether to ask for sleep now, while the lock screen is up. The main loop waits for the unlock
-    /// then, so nothing else looks at the lid and the battery. `slept` is how often the laptop has
-    /// slept so far, if that can be told: asking only starts it, and it can still be refused.
+    /// then, so nothing else looks at the lid and the battery. `slept` goes up by `SLEPT` or more when
+    /// the laptop has slept: asking only starts it, and it can still be refused.
     /// `handled` is whether this closing of the lid has had its sleep.
     pub(crate) fn sleep_while_locked(
         &mut self,
         lid_closed: bool,
         battery: crate::battery::Reading,
         now: std::time::Instant,
-        slept: Option<u64>,
+        slept: u64,
         handled: &mut bool,
     ) -> bool {
         if !self.deck.sleeps_while_locked || !self.deck.suspend_available {
@@ -465,7 +467,7 @@ impl App {
         if self
             .deck
             .sleep_asked
-            .is_some_and(|(before, _)| slept.is_none() || slept != before)
+            .is_some_and(|(before, _)| slept >= before.saturating_add(SLEPT))
         {
             self.forget_sleep();
             *handled = true;
