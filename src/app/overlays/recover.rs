@@ -96,8 +96,9 @@ impl App {
                     }
                     if it.set_aside {
                         settled.push(it);
+                    } else {
+                        grimoire_core::recovery::taken_up(&root, it);
                     }
-                    grimoire_core::recovery::taken_up(&root, it);
                     let (front, body) = grimoire_core::project::split_frontmatter(&it.text);
                     self.project.nodes[idx].front = front;
                     self.project.nodes[idx].body = body;

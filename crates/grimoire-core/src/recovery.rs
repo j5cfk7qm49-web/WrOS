@@ -356,24 +356,10 @@ fn ours() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, S
     OURS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Copies set aside whose words the writer took back into a scene, by its recovery name.
-fn taken_back() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Vec<Pending>>>
-{
-    use std::sync::{LazyLock, Mutex, PoisonError};
-    static TAKEN: LazyLock<Mutex<std::collections::HashMap<PathBuf, Vec<Pending>>>> =
-        LazyLock::new(Mutex::default);
-    TAKEN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The writer took these words back into the scene, so its next save settles the copy, however many
-/// tries that save takes.
+/// The writer took these words back into the scene, so its next save settles the copy.
 pub fn taken_up(root: &Path, item: &Pending) {
     if let Some(file) = file_for(root, &item.scene) {
-        if item.set_aside {
-            taken_back().entry(file).or_default().push(item.clone());
-        } else {
-            ours().insert(file, item.text.clone());
-        }
+        ours().insert(file, item.text.clone());
     }
 }
 
@@ -384,20 +370,11 @@ pub fn clear(root: &Path, scene: &Path) {
     let Some(file) = file_for(root, scene) else {
         return;
     };
-    let saved = fs::read_to_string(scene).ok();
-    for item in taken_back().remove(&file).unwrap_or_default() {
-        // If the save that took these words back failed, they can have been written over before this
-        // one. The scene's history has them then, or the copy stays.
-        if saved.as_ref() == Some(&item.text)
-            || crate::history::snapshot(root, scene, &item.text, None).is_ok()
-        {
-            let _ = settle(root, &item);
-        }
-    }
     let kept = ours().remove(&file);
     if matches!(file.symlink_metadata(), Err(e) if absent(&e)) {
         return;
     }
+    let saved = fs::read_to_string(scene).ok();
     for text in kept.iter().chain(&saved) {
         let _ = try_remove_safe_recovery_file(root, &file, Some(text));
     }
@@ -1347,16 +1324,6 @@ mod tests {
         clear(&d, &scene);
         assert!(!file.exists());
         assert_eq!(offered(), ["Theirs."]);
-        // One that was set aside goes the same way, and only its own scene's save does that.
-        let listed = pending(&Project::load(&d).unwrap());
-        taken_up(&d, &listed[0]);
-        clear(&d, &d.join("manuscript/01-Act-One/02-Other.md"));
-        assert_eq!(offered(), ["Theirs."]);
-        clear(&d, &scene);
-        assert!(offered().is_empty());
-        // The scene doesn't say that, so its history does.
-        let past = crate::history::versions(&d, &scene);
-        assert!(past.iter().any(|v| v.text == "Theirs."));
         // Words the writer took back into the scene are settled by saving it.
         fs::write(&file, "Taken up.").unwrap();
         let listed = pending(&Project::load(&d).unwrap());
@@ -1364,7 +1331,7 @@ mod tests {
         taken_up(&d, item);
         clear(&d, &scene);
         assert!(!file.exists());
-        assert!(offered().is_empty());
+        assert_eq!(offered(), ["Theirs."]);
     }
 
     #[test]
