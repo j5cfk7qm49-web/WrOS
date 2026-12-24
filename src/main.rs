@@ -906,6 +906,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 driver.publish_lock_handoff();
             }
             let theme = animate.then(|| app.theme.clone());
+            app.about_to_lock(suspend, console_lock::slept_so_far());
             let mut locked = || {
                 let Some(watch) = &power_watch else {
                     return;

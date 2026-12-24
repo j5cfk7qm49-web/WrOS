@@ -209,6 +209,9 @@ fn locked_at_another_screen_with_the_lid_closed_it_stays_awake() {
                 .sleep_while_locked(true, power, now, 7, &mut handled)
         );
     }
+    // It can also have slept and woken before the first look at it.
+    desk.app.on_unlocked();
+    desk.app.about_to_lock(true, 7);
     // Asked to sleep there, then woken by the keyboard: unless someone unlocks it, it sleeps again.
     let slept = 7 + crate::app::wros::SLEPT;
     let asks = |desk: &mut Desk, after: u64, handled: &mut bool| {
@@ -355,6 +358,17 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
             .app
             .sleep_while_locked(false, power, later, 0, &mut handled)
     );
+
+    // Something else can lock it in that moment. The sleep is still to come.
+    for (suspend, waits) in [(false, true), (true, false)] {
+        desk.app.deck.shell.backup.job = running();
+        assert!(desk.app.request_suspend());
+        desk.app.about_to_lock(suspend, 0);
+        assert!(desk.app.deck.power_wait.is_none());
+        assert_eq!(desk.app.deck.sleep_when_free, waits);
+        desk.app.on_unlocked();
+        desk.app.deck.shell.backup.job = None;
+    }
 
     // From the lid. It has to be asked again behind the lock, unless it was opened.
     desk.app.deck.shell.backup.job = running();

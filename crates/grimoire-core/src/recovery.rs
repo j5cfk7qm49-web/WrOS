@@ -384,14 +384,20 @@ pub fn clear(root: &Path, scene: &Path) {
     let Some(file) = file_for(root, scene) else {
         return;
     };
+    let saved = fs::read_to_string(scene).ok();
     for item in taken_back().remove(&file).unwrap_or_default() {
-        let _ = settle(root, &item);
+        // If the save that took these words back failed, they can have been written over before this
+        // one. The scene's history has them then, or the copy stays.
+        if saved.as_ref() == Some(&item.text)
+            || crate::history::snapshot(root, scene, &item.text, None).is_ok()
+        {
+            let _ = settle(root, &item);
+        }
     }
     let kept = ours().remove(&file);
     if matches!(file.symlink_metadata(), Err(e) if absent(&e)) {
         return;
     }
-    let saved = fs::read_to_string(scene).ok();
     for text in kept.iter().chain(&saved) {
         let _ = try_remove_safe_recovery_file(root, &file, Some(text));
     }
@@ -1348,6 +1354,9 @@ mod tests {
         assert_eq!(offered(), ["Theirs."]);
         clear(&d, &scene);
         assert!(offered().is_empty());
+        // The scene doesn't say that, so its history does.
+        let past = crate::history::versions(&d, &scene);
+        assert!(past.iter().any(|v| v.text == "Theirs."));
         // Words the writer took back into the scene are settled by saving it.
         fs::write(&file, "Taken up.").unwrap();
         let listed = pending(&Project::load(&d).unwrap());

@@ -440,6 +440,18 @@ impl App {
         }
     }
 
+    /// The lock screen comes up now, and the laptop goes to sleep right after if `suspend`. `slept` is
+    /// as for `sleep_while_locked`.
+    pub(crate) fn about_to_lock(&mut self, suspend: bool, slept: u64) {
+        self.deck.slept_at_lock = Some(slept);
+        // Sleep can have been waiting for a backup when something else asked for the lock.
+        let waiting = self.deck.power_wait.map(|pending| pending.kind);
+        if self.deck.sleeps_while_locked && waiting == Some(PowerWait::Sleep) {
+            self.deck.power_wait = None;
+            self.deck.sleep_when_free = !suspend;
+        }
+    }
+
     /// Whether a closed lid is asking for sleep.
     fn lid_sleeps(&self) -> bool {
         self.deck.lid_closed && self.deck.lid_close == crate::lid::LidClose::LockAndSleep
