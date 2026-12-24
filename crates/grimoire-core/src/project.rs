@@ -2663,16 +2663,11 @@ fn note_origin(
     // It waits in a file of its own first, behind any others, and counts from then on. The last line
     // about a name is the one that holds. If the power goes while they join the record, those still
     // waiting are read again after it, and this one is still the last.
-    let last = read_origins(&trash).waiting.pop().and_then(|file| {
-        let name = file.file_name()?.to_str()?.strip_prefix(".origins-")?;
-        name.split('-').next()?.parse::<u128>().ok()
-    });
+    let last = read_origins(&trash).last;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let place = now
-        .as_nanos()
-        .max(last.map_or(0, |last| last.saturating_add(1)));
+    let place = now.as_nanos().max(last.saturating_add(1));
     let own = trash.join(format!(
         "{ORIGINS}-{place:020}-{}-{:06}",
         std::process::id(),
@@ -2693,6 +2688,8 @@ struct Origins {
     text: String,
     /// The files those lines are in.
     waiting: Vec<PathBuf>,
+    /// The highest number any such file has, even one that can't be read.
+    last: u128,
     /// Whether the record itself could be read. One that couldn't must not be replaced.
     whole: bool,
     /// Whether the waiting lines could be looked for and read. If not, one may be missing from
@@ -2734,6 +2731,11 @@ fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
         }
     }
     waiting.sort();
+    let number = |file: &PathBuf| {
+        let name = file.file_name()?.to_str()?.strip_prefix(".origins-")?;
+        name.split('-').next()?.parse::<u128>().ok()
+    };
+    let last = waiting.iter().filter_map(number).max().unwrap_or(0);
     let mut text = String::new();
     let mut add = |lines: &str| {
         text.push_str(lines);
@@ -2765,6 +2767,7 @@ fn read_origins_once(trash: &Path, listed: &dyn Fn()) -> Option<Origins> {
     (!gone).then_some(Origins {
         text,
         waiting,
+        last,
         whole,
         complete,
     })
@@ -2985,6 +2988,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         waiting,
         whole,
         complete,
+        ..
     } = read_origins(&trash);
     if lock.may_rewrite() && whole && complete && !text.is_empty() {
         write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
@@ -4223,6 +4227,17 @@ mod tests {
             assert!(lines() > 1);
             assert_eq!(trashed_from(&root, &dust), Some(newer.clone()));
         }
+        // Nor can one that can't be read now come after it later, whatever number it has.
+        let unread = trash.join(format!(".origins-{:020}-1-0", u128::from(u64::MAX) * 2));
+        fs::write(&unread, b"\xff").unwrap();
+        note_trash_origin(&root, &dust, &newer);
+        fs::write(
+            &unread,
+            "1-Dust.md	notes/Dust.md
+",
+        )
+        .unwrap();
+        assert_eq!(trashed_from(&root, &dust), Some(newer.clone()));
         // The next change tidies up, and nothing about it is different.
         note_trash_origin(&root, &trash.join("2-Ash.md"), &root.join("notes/Ash.md"));
         assert_eq!(lines(), 1);

@@ -948,6 +948,13 @@ fn docx_paragraph(
     styles: &Styles,
     inline_notes: bool,
 ) -> Result<(String, Vec<i64>)> {
+    // A text box holds paragraphs inside a paragraph, and each is read again with every one around it.
+    const MAX_AROUND: usize = 4;
+    let around = p.ancestors().skip(1).filter(|a| a.has_tag_name((W, "p")));
+    ensure!(
+        around.take(MAX_AROUND + 1).count() <= MAX_AROUND,
+        "the Word file has text boxes nested too deeply"
+    );
     let mut out = String::new();
     let mut notes = Vec::new();
     let mut open: (bool, bool) = (false, false);
@@ -1054,7 +1061,9 @@ fn docx_blocks(path: &Path) -> Result<(Vec<Block>, WordFootnotes)> {
                     .or_else(|| builtin_heading(id))
             });
         let (text, notes) = docx_paragraph(p, &styles, style.is_none())?;
-        within_limit(&mut stored, text.len())?;
+        // A heading's references are written out below it.
+        let references = notes.len() * "[^docx-1] ".len();
+        within_limit(&mut stored, text.len() + references)?;
         if style.is_none() && !notes.is_empty() {
             out.push(Block::Footnoted(text, notes));
             continue;
@@ -1395,6 +1404,19 @@ mod tests {
         zip.finish().unwrap();
         assert!(path.metadata().unwrap().len() < 1024 * 1024);
         assert!(format!("{:#}", read(&path).unwrap_err()).contains("64 MB"));
+
+        // Text boxes in text boxes are read once for each one around them.
+        let boxes = |n: usize| "<w:p>".repeat(n) + &para("Text.") + &"</w:p>".repeat(n);
+        assert_eq!(word(&boxes(4), ""), Ok(()));
+        assert!(word(&boxes(5), "").unwrap_err().contains("nested"));
+        let note = |body: &str| format!(r#"<w:footnote w:id="1">{body}</w:footnote>"#);
+        let noted = r#"<w:p><w:r><w:t>A</w:t><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+        assert_eq!(word(noted, &note(&boxes(4))), Ok(()));
+        assert!(
+            word(noted, &note(&boxes(5)))
+                .unwrap_err()
+                .contains("nested")
+        );
 
         // Tags inside tags, without end.
         let deep = "<w:p>".repeat(50_000) + &"</w:p>".repeat(50_000);

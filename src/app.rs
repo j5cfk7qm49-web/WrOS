@@ -421,7 +421,7 @@ pub struct App {
     last_disk_check: Option<Instant>,
     /// Files were added, removed or parked on disk: re-read the tree as soon
     /// as nothing unsaved is at risk.
-    tree_stale: bool,
+    pub(crate) tree_stale: bool,
     /// Automatic Drive merges rolled back because the copy couldn't go to
     /// Trash. Not tried again until the scene or the copy is written again,
     /// so copies don't pile up.

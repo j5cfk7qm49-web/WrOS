@@ -2050,6 +2050,27 @@ fn sync_log(dir: &std::path::Path) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn the_project_is_read_again_after_a_sync_gave_a_scene_back_or_was_stopped() {
+    let mut desk = Desk::open(book("sync-reread", true), 120, 40);
+    std::fs::create_dir_all(desk.root.join(".grimoire")).unwrap();
+    std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
+    let nothing = r#"{"ok":true,"data":{"status":"synced","uploaded":0,"downloaded":0,"deleted":0,"message":"Synced."}}"#;
+    let gave_back = r#"{"ok":true,"data":{"status":"synced","uploaded":1,"downloaded":0,"deleted":0,"changed":["notes/a.md"],"message":"Synced."}}"#;
+    let stopped = r#"{"ok":false,"error":"Sync unavailable."}"#;
+    for (reply, again) in [(nothing, false), (gave_back, true), (stopped, true)] {
+        sync_stub(&mut desk, reply);
+        desk.app.tree_stale = false;
+        desk.app.request_sync_run(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while desk.app.deck.shell.backup.sync.job.is_some() && std::time::Instant::now() < end {
+            desk.app.poll_sync(true);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(desk.app.tree_stale, again, "{reply}");
+    }
+}
+
+#[test]
 fn switching_sync_on_enables_the_book_then_syncs_and_shows_the_result() {
     let mut desk = Desk::open(book("sync-on", true), 120, 40);
     let dir = sync_stub(

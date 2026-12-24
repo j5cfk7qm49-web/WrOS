@@ -1094,9 +1094,11 @@ class Service:
                 on_drive = (not here() and own and digest == remote.get(path)
                             and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest)
                 if on_drive or here():
-                    if in_use(temp):
-                        continue
-                    with swap_turn(temp.parent):  # the editor can have saved over the other one since
+                    with swap_turn(temp.parent):
+                        if in_use(temp):
+                            continue
+                        # Nobody has it open, so it stays like this. The editor can have saved over the
+                        # other one since. Drive keeps earlier versions itself.
                         if held(temp) == seen and (on_drive or here()):
                             temp.unlink()
                             continue

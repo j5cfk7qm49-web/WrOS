@@ -964,7 +964,7 @@ impl App {
     }
 
     /// Collect replies and start any queued final pass. True if a reply was handled.
-    fn poll_sync(&mut self, enabled: bool) -> bool {
+    pub(crate) fn poll_sync(&mut self, enabled: bool) -> bool {
         let dirty = enabled && self.project.dirty_count() > 0;
         if enabled {
             self.deck
@@ -998,6 +998,7 @@ impl App {
                         sync.pending = reply.pending.clone();
                         // One that stopped early can have kept a copy that isn't ready to merge.
                         if reply.downloaded + reply.deleted > 0
+                            || !reply.changed.is_empty()
                             || !reply.pending.is_empty()
                             || reply.status == "refused"
                         {
@@ -1014,6 +1015,10 @@ impl App {
                                 timeline.upload();
                             }
                         }
+                    }
+                    if result.is_err() {
+                        // One that was stopped can have changed scenes before that, and can't say.
+                        self.tree_stale = true;
                     }
                     let synced = matches!(&result, Ok(reply) if reply.status == "synced");
                     let sync = &mut self.deck.shell.backup.sync;
