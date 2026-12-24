@@ -129,7 +129,8 @@ For a writer this means:
 - **Node.** A node is a view leaf, or a container with an orientation and 2 to 4 children.
   - Orientation: left-right or top-bottom.
   - Each container keeps its share for each child in permille.
-  - Each container also has a display mode: split, tabs or stack.
+  - Each container also has a display mode: split, tabs or stack. With tabs or a stack it saves
+    which child is showing, since the focused view may be in another container.
   - At most 4 leaves in the tree, and at most one container inside another.
 - **Leaves.** A leaf is a `DeskView`. `DeskView` gains Help, Tutorial, Music, Second editor
   (F11), Project notes (Outline beside Write) and Pins.
@@ -169,7 +170,11 @@ For a writer this means:
   - A mismatch retries once, then falls back to the last confirmed layout.
 - **Desks** map to sway workspaces, up to four on each output. Sway looks workspace names up across
   all outputs, so each name includes its output (such as `eDP-1:1`), and the desk keys pick the
-  workspace of the focused output. **Music** lives in the scratchpad.
+  workspace of the focused output.
+  - When an output is unplugged and the one that's left has no room for its desks, they go past
+    the four-desk limit for a while: each keeps its layout and can be reached, but can't be saved
+    as part of this screen setup. They return to their own output when it's plugged in again.
+- **Music** lives in the scratchpad.
 - **Floating boxes.** Find anything and catalogue search open in a floating window,
   `wros.grimoire.box`, centred on the focused output.
   - Closing the box returns focus to the view that opened it, without dropping a key.

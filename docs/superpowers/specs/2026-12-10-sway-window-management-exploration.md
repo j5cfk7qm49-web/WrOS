@@ -121,7 +121,7 @@ All figures below are **estimates derived from the current code** (`crates/wros-
   - *Menu row & key:* `View › Tabbed views`, `View › Stacked views`, `View › Next tab` (`Ctrl+Alt+PageDown` / `PageUp`).
   - *Terminal representation:* Switching views with tiles or `Ctrl-K` is already conceptually a full-screen tab strip!
   - *Per-project persistence:* Store container layout mode (`splith | splitv | tabbed | stacking`) in the project layout tree.
-  - *Isolation:* Unaffected (`sway-writing.conf` only); however, enabling sway titlebars globally would conflict with `default_border none`, so titlebars would need to be restricted to tabbed/stacked containers or drawn by WrOS itself.
+  - *Isolation:* Unaffected (`sway-writing.conf` only); sway draws titlebars on tabbed and stacked containers even with `default_border none`, and on nothing else, so the current border setting can stay.
 - **Risks:**
   - *Memory/CPU on HP Stream:* Every background tab in a sway `tabbed` container is a mapped `xdg_toplevel` holding `~16 MB` (1366×768) or `~31 MB` (1080p) `[assumption from code constants]`. Three background tabs on 1080p would add `~93 MB` for views the writer isn't even looking at.
   - *Visual clash:* Sway's native Pango titlebars do not match WrOS's Unifont bevelled-tile look unless carefully themed, and they reintroduce a second strip of chrome alongside WrOS's bars (see Deliverable A).
@@ -209,7 +209,7 @@ Per the owner's 2026-12-10 addendum, this section evaluates **every part of WrOS
 
 ### 4.5 Multiple Monitors
 
-- **What Sway would do `[checked in sway 1.12 docs]`:** Drive each connected display as an independent `output` with its own resolution, integer `scale`, and workspace(s). A second monitor could display:
+- **What Sway would do `[checked in sway 1.12 docs]`:** Drive each connected display as an independent `output` with its own resolution, `scale` (whole or fractional), and workspace(s). A second monitor could display:
   1. **Reference / Research desk:** `Write` full-screen on the laptop panel (1366×768) + `read` (EPUB or RC37 PDF original page) or `Brain` full-screen on the external 1080p monitor.
   2. **Three-view desk:** `Write` on laptop + `read | Brain` split on the external monitor.
   3. **Drafting + Outline/Help:** `Write` on the larger external monitor + `Outline` or `Help`/`Tutorial` on the laptop screen.
