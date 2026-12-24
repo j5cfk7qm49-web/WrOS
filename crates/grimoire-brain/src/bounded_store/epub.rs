@@ -1964,6 +1964,88 @@ mod tests {
         );
     }
 
+    /// The record as RC36 writes it, byte for byte, and what finishing it does. RC36 can leave
+    /// one behind for a later version to finish.
+    #[test]
+    fn an_interrupted_rc36_move_is_finished_on_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let file = fixture(temp.path());
+        let staged = stage(&library, &file);
+        let (key, media) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("Before", "Rao")),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        let current = brain.edition(key).unwrap().unwrap();
+        let mut updated = current.clone();
+        updated.bibliography.insert("title".into(), json!("After"));
+        let EpubPaths { moves, .. } = brain.preview_epub_edition(key, &updated).unwrap();
+        set_filing(&mut updated, &media.sha256, &moves[0].after);
+        let old = library.join("Books/Rao_Mira/Before.epub");
+        let new = library.join("Books/Rao_Mira/After.epub");
+        let bytes = fs::read(&old).unwrap();
+        let entry = fs::metadata(&old).unwrap();
+        let OpId { clock, device } = key.edition;
+        let record = format!(
+            concat!(
+                r#"{{"key":{{"work":{{"Note":{{"clock":{clock},"device":{device}}}}},"#,
+                r#""edition":{{"clock":{clock},"device":{device}}}}},"#,
+                r#""before":"{before}","after":"{after}","links":[],"moves":[{{"#,
+                r#""media":{{"sha256":"{hash}","size":{size},"name":"{name}","kind":"Epub"}},"#,
+                r#""before":"Books/Rao_Mira/Before.epub","after":"Books/Rao_Mira/After.epub","#,
+                r#""inode":{{"device":{disk},"number":{number}}}}}]}}"#
+            ),
+            clock = clock,
+            device = device,
+            before = fingerprint(&current).unwrap(),
+            after = fingerprint(&updated).unwrap(),
+            hash = media.sha256,
+            size = media.size,
+            name = media.name,
+            disk = entry.dev(),
+            number = entry.ino(),
+        );
+        let intent = Intent {
+            key,
+            before: Some(fingerprint(&current).unwrap()),
+            after: fingerprint(&updated).unwrap(),
+            links: Vec::new(),
+            moves,
+        };
+        assert_eq!(serde_json::to_string(&intent).unwrap(), record);
+
+        // The edition was saved, but the file hadn't moved yet.
+        let edit = brain
+            .local_edit(Change::PutEdition {
+                key,
+                edition: updated.clone(),
+            })
+            .unwrap();
+        let guard = brain.journal.lock_library_publication().unwrap();
+        brain.journal.append_with_publication(edit, &guard).unwrap();
+        drop(guard);
+        drop(brain);
+        let marker = library.join(".wros-epub-publication-v1");
+        fs::write(&marker, record).unwrap();
+
+        let mut reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(!marker.exists());
+        assert!(!old.exists());
+        assert_eq!(fs::read(&new).unwrap(), bytes);
+        let backup = library.join("files").join(&media.sha256);
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        assert_eq!(fs::metadata(&new).unwrap().ino(), entry.ino());
+        assert_eq!(fs::metadata(&backup).unwrap().ino(), entry.ino());
+        assert_eq!(reopened.edition(key).unwrap(), Some(updated));
+    }
+
     #[test]
     fn backup_bytes_recreate_a_missing_name_and_repair_preserves_a_replacement() {
         let temp = tempfile::tempdir().unwrap();
