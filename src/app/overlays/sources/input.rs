@@ -591,7 +591,7 @@ impl SourceDialog {
         ) || matches!(&self.page, Page::Quote(quote)
                 if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None);
         if page && input.trim().contains(char::is_control) {
-            self.notice = "That has more than one line. Paste one page or range.".into();
+            self.notice = "That has a tab or a line break in it. Paste one label at a time.".into();
             return;
         }
         let target = match &mut self.page {
