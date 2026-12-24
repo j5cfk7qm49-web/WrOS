@@ -221,16 +221,8 @@ impl PagedBrain {
     }
 
     fn open_at(root: &Path, view_file: &Path, device: u64) -> Result<Self> {
-        // Looked at first, as opening can save. A damaged save that opening sets aside isn't one.
-        let saves: Vec<_> = saves(root).collect();
-        let checkpoint = checkpoint_time(root);
         let journal = Journal::open(root, device)?;
-        let saved_before = saves
-            .into_iter()
-            .filter(|(path, _)| path.exists())
-            .map(|(_, time)| time)
-            .max()
-            .or(checkpoint);
+        let saved_before = journal.last_saved();
         let view = open_database(view_file)?;
         // The checked Loro journal already makes the edit durable. A power
         // loss can lose recent view transactions, which the version check

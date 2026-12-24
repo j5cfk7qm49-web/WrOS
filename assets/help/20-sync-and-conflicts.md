@@ -50,7 +50,9 @@ remain unavailable.
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
-If the files on Drive wouldn't fit on this laptop, sync stops before copying any.
+Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
+that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
+If there isn't enough, sync tells you which file has to wait and sends the rest.
 Drive can hold two files with the same name, or a name this laptop can't use, like
 one that's too long. Sync skips those files, says how many, and carries on with the
 rest. Rename them on Drive and sync again. If a scene with a very long name changed on

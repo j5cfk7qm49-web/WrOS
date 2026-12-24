@@ -1477,9 +1477,19 @@ class Sync(unittest.TestCase):
                         saved = [p for p in history_files(self.drive) if 'big (' in str(p)]
                         self.assertEqual(len(saved), 1)
                     else:
-                        with self.assertRaisesRegex(ValueError, 'free space'):
-                            self.sync(timeline=False)
+                        result = self.sync(timeline=False)
+                        self.assertEqual(result['skipped'], ['notes/big.bin'])
+                        self.assertIn('Not enough free space on this laptop to send notes/big.bin.',
+                                      result['message'])
+                        self.assertNotIn('Sync again', result['message'])
                         self.assertEqual(big.read_bytes(), kept)
+            # Nor does one that can't be sent hold up the scenes after it.
+            big.write_bytes(kept + b'y')
+            (self.book / 'notes/later.md').write_text('Small.')
+            with full:
+                result = self.sync(timeline=False)
+            self.assertEqual((result['uploaded'], result['skipped']), (1, ['notes/big.bin']))
+            self.assertEqual((self.remote / 'notes/later.md').read_text(), 'Small.')
         self.assertEqual([p for p in home.rglob('.upload-*')], [])
 
     def test_hidden_words_come_back_if_their_scene_was_saved_during_the_scan(self):
@@ -1551,6 +1561,27 @@ class Sync(unittest.TestCase):
         result = self.sync()
         self.assertEqual((result['uploaded'], result['changed']), (1, ['notes/ideas.md']))
         self.assertEqual(note.read_text(), words + 'More.')
+
+    def test_told_to_stop_it_stops_and_the_scene_keeps_its_name(self):
+        with mock.patch.object(module.os.path, 'samestat', side_effect=module.Stopped), \
+                self.assertRaises(module.Stopped):
+            module.in_use(Path(__file__))
+        self.service.enable(str(self.book))
+        self.sync()
+        note, real = self.book / 'notes/ideas.md', module.Service.unchanged
+        words = note.read_text()
+
+        def stop(service, path, expected):
+            if path.name.startswith(module.ASIDE):
+                raise module.Stopped
+            return real(service, path, expected)
+
+        for change in (lambda file: file.write_text('From the phone.'), lambda file: file.unlink()):
+            change(self.remote / 'notes/ideas.md')
+            with mock.patch.object(module.Service, 'unchanged', stop), self.assertRaises(module.Stopped):
+                self.sync()
+            self.assertEqual(note.read_text(), words)
+            self.assertEqual([p.name for p in note.parent.glob(module.ASIDE + '*')], [])
 
     def test_a_replaced_file_is_reported_even_if_what_follows_fails(self):
         self.service.enable(str(self.book))

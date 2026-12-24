@@ -1438,7 +1438,7 @@ mod tests {
         // A text file longer than any draft.
         std::fs::File::create(&text)
             .unwrap()
-            .set_len(MAX_DRAFT_BYTES * 1024)
+            .set_len(MAX_DRAFT_BYTES + 1)
             .unwrap();
         assert!(format!("{:#}", read(&text).unwrap_err()).contains("64 MB"));
 

@@ -141,10 +141,6 @@ fn try_remove_safe_recovery_file(
     }
 }
 
-fn remove_safe_recovery_file(root: &Path, file: &Path) {
-    let _ = try_remove_safe_recovery_file(root, file, None);
-}
-
 /// The folder `dirs` below `root`, opened one real directory at a time.
 #[cfg(unix)]
 fn open_real_dirs(
@@ -347,15 +343,43 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("checking {}", file.display())),
     }
-    project::write_atomic(&file, text)
+    project::write_atomic(&file, text)?;
+    ours().insert(file, text.to_owned());
+    Ok(())
 }
 
-/// The scene saved properly, so any copy kept for it is out of date.
+/// The words this window kept last under each recovery name, or took up from there.
+fn ours() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, String>> {
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static OURS: LazyLock<Mutex<std::collections::HashMap<PathBuf, String>>> =
+        LazyLock::new(Mutex::default);
+    OURS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The writer took these words back into the scene, so its next save settles the copy.
+pub fn taken_up(root: &Path, item: &Pending) {
+    if let Some(file) = file_for(root, &item.scene) {
+        ours().insert(file, item.text.clone());
+    }
+}
+
+/// The scene saved properly, so the copy this window kept for it is out of date. Words that are
+/// neither those nor what the scene says now are another window's, left there when it closed. They
+/// are set aside, to be offered the next time.
 pub fn clear(root: &Path, scene: &Path) {
     let Some(file) = file_for(root, scene) else {
         return;
     };
-    remove_safe_recovery_file(root, &file);
+    let kept = ours().remove(&file);
+    if matches!(file.symlink_metadata(), Err(e) if absent(&e)) {
+        return;
+    }
+    let saved = fs::read_to_string(scene).ok();
+    for text in kept.iter().chain(&saved) {
+        let _ = try_remove_safe_recovery_file(root, &file, Some(text));
+    }
+    // One that can't be set aside stays where it is.
+    let _ = keep_unlisted(root, scene, &[]);
 }
 
 /// Where copies the writer chose to decide about later are kept, each under the time it was set
@@ -504,6 +528,9 @@ pub fn keep_unlisted(root: &Path, scene: &Path, listed: &[Pending]) -> Result<()
     let Some(file) = file_for(root, scene) else {
         return Ok(());
     };
+    // Taken before the words are read: if a move brings another scene here after that, they don't
+    // seem to be that one's.
+    let is = which(scene);
     let Some((text, when)) = read_safe_recovery_file(root, &file) else {
         anyhow::ensure!(
             matches!(file.symlink_metadata(), Err(e) if absent(&e)),
@@ -516,7 +543,7 @@ pub fn keep_unlisted(root: &Path, scene: &Path, listed: &[Pending]) -> Result<()
         return Ok(());
     }
     let mut found = orphan(scene.to_path_buf(), file, text, when);
-    found.scene_is = which(scene);
+    found.scene_is = is;
     decide_later(root, &found)
 }
 
@@ -656,11 +683,10 @@ fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay, fol
         }
     }
     // The scenes have to be on disk where they are now before their words follow. After a power cut
-    // those would be another scene's otherwise.
-    if !staged.is_empty() {
-        for rel in moves.iter().flat_map(|(from, to)| [from, to]) {
-            let _ = make_sure(root, root.join(rel).parent().unwrap_or(root));
-        }
+    // those would be another scene's otherwise. If they can't be, the words are offered without one.
+    let sure = |rel: &&Path| make_sure(root, root.join(rel).parent().unwrap_or(root)).is_ok();
+    if !staged.is_empty() && !moves.iter().flat_map(|(from, to)| [from, to]).all(sure) {
+        return;
     }
     for (own, to) in staged {
         carry(root, &own, &fresh_set_aside(root).join(to));
@@ -1252,6 +1278,43 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    #[test]
+    fn a_save_only_clears_the_words_its_own_window_kept() {
+        let d = book("clear-own");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        fs::write(&scene, "Saved.").unwrap();
+        let file = file_for(&d, &scene).unwrap();
+        let offered = || -> Vec<String> {
+            let mut all: Vec<_> = pending(&Project::load(&d).unwrap())
+                .into_iter()
+                .map(|item| item.text)
+                .collect();
+            all.sort();
+            all
+        };
+        // Its own go, and so do any the scene has.
+        keep(&d, &scene, "Mine.").unwrap();
+        clear(&d, &scene);
+        assert!(!file.exists() && offered().is_empty());
+        fs::write(&file, "Saved.").unwrap();
+        clear(&d, &scene);
+        assert!(!file.exists() && offered().is_empty());
+        // Those another window left when it crashed are still offered, even over its own.
+        keep(&d, &scene, "Mine again.").unwrap();
+        fs::write(&file, "Theirs.").unwrap();
+        clear(&d, &scene);
+        assert!(!file.exists());
+        assert_eq!(offered(), ["Theirs."]);
+        // Words the writer took back into the scene are settled by saving it.
+        fs::write(&file, "Taken up.").unwrap();
+        let listed = pending(&Project::load(&d).unwrap());
+        let item = listed.iter().find(|item| item.text == "Taken up.").unwrap();
+        taken_up(&d, item);
+        clear(&d, &scene);
+        assert!(!file.exists());
+        assert_eq!(offered(), ["Theirs."]);
     }
 
     #[test]

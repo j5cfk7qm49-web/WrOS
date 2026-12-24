@@ -82,6 +82,9 @@ pub struct Journal<S: Replica> {
     replay_count: usize,
     /// A checkpoint was saved but the files it covers couldn't all be cleared.
     unpruned: bool,
+    /// When a note was last saved before the library was opened.
+    #[cfg(feature = "runtime")]
+    last_saved: Option<SystemTime>,
     recovery: RecoveryReport,
     failed: bool,
     #[cfg(feature = "runtime")]
@@ -146,6 +149,10 @@ impl<S: Replica> Journal<S> {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         let writer = WriterLock(writer);
+        // Now that no one else can save, and before opening does.
+        #[cfg(feature = "runtime")]
+        let (saves_before, checkpoint_before) =
+            (saves(root).collect::<Vec<_>>(), checkpoint_time(root));
         let published = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -263,11 +270,24 @@ impl<S: Replica> Journal<S> {
             journal_tail,
             replay_count,
             unpruned,
+            // A damaged save that was set aside above isn't one.
+            #[cfg(feature = "runtime")]
+            last_saved: saves_before
+                .into_iter()
+                .filter(|(path, _)| path.exists())
+                .map(|(_, time)| time)
+                .max()
+                .or(checkpoint_before),
             recovery,
             failed: false,
             #[cfg(feature = "runtime")]
             active_pins: shared_active_pins(root)?,
         })
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn last_saved(&self) -> Option<SystemTime> {
+        self.last_saved
     }
 
     pub fn recovery(&self) -> &RecoveryReport {

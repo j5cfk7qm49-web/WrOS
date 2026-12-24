@@ -11,6 +11,7 @@
 - Scene history opens with a long scene's newest saved copies and reads older ones as you reach them, so opening it no longer loads years of copies at once. Nothing is removed.
 
 - Choosing Decide later for recovered words now keeps them safe while you write. Before, the next save of that scene removed them. If you go back to rc35, it offers the same words as belonging to a scene that's gone, and can put them in the Trash.
+- If another window closed badly and left recovered words for a scene, saving that scene no longer removes them. WrOS offers them the next time you open the project.
 
 - If WrOS is cut off in the middle of a save, say by a power cut, it looks for what was left behind when you next open the project. That goes into the scene's history, or the Trash if the scene is gone, and WrOS tells you. If it can't be moved there yet, it stays where it is and WrOS tries again the next time.
 

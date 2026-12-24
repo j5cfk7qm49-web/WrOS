@@ -321,6 +321,14 @@ class Offline(Exception):
     pass
 
 
+class NoRoom(ValueError):
+    """There is no room for the copy of a large file that sending it takes."""
+
+
+class Stopped(BaseException):
+    """Told to stop. Not an OSError, or whatever carries on after one would carry on after this."""
+
+
 def explain(error):
     if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError):
         return str(error)
@@ -338,6 +346,7 @@ class Service:
         self.sizes = {}  # path -> bytes on Drive, from the last full listing
         self.busy = []  # copies holding the newest save of a scene that something keeps saving
         self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
+        self.no_room = []  # files too large to send until this laptop has more room
         self.replaced = False  # whether the file at hand was changed on this laptop
         self.before_replace = None  # test seam: called just before a local file is replaced
 
@@ -596,7 +605,7 @@ class Service:
                 path.parent.mkdir(exist_ok=True)
                 self.rclone('copyto', f'{location}/{machine}/{name}', str(path))
                 fetched.append({'machine': machine, 'number': number, 'path': str(path)})
-        except Exception:
+        except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         return {'bundles': fetched}
@@ -605,7 +614,7 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
-        self.listings, self.busy, self.landed = {}, [], []
+        self.listings, self.busy, self.landed, self.no_room = {}, [], [], []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
         folder, project_id = identity['drive_folder'], identity['project_id']
@@ -789,13 +798,15 @@ class Service:
                              and not os.path.lexists(root / path))
                     # Drive allows a file and a folder with one name. That one can't be kept here,
                     # and mustn't stop the rest.
-                    if not moved and not (isinstance(exc, OSError) and exc.errno in (
+                    if isinstance(exc, NoRoom):
+                        self.no_room.append(path)
+                    elif not moved and not (isinstance(exc, OSError) and exc.errno in (
                             errno.ENAMETOOLONG, errno.ENOTDIR, errno.EISDIR, errno.EEXIST)):
                         if unnoted:
                             record('base.json', base)
                         raise
                     done = 'skipped'
-                    if not moved:
+                    if not moved and not isinstance(exc, NoRoom):
                         unverifiable.append(path)  # syncing again won't help: one needs a new name
                 if done == 'skipped':
                     summary['skipped'].append(path)
@@ -834,8 +845,6 @@ class Service:
                     record('restored.json', protected)
         except Offline as exc:
             return summary | {'status': 'offline', 'message': str(exc) + self.busy_note()}
-        except InterruptedError:
-            raise
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             if not (summary['changed'] or summary['parked'] or self.busy or self.landed):
                 raise
@@ -856,7 +865,7 @@ class Service:
         if unverifiable:
             summary['message'] += f" Skipped {len(unverifiable)} without a Google Drive checksum, or with a name that's used twice or this laptop can't use."
         summary['message'] += self.busy_note()
-        changed = len(summary['skipped']) - len(unverifiable)
+        changed = len(summary['skipped']) - len(unverifiable) - len(self.no_room)
         if changed:
             summary['message'] += f' Skipped {changed} changed files. Sync again to compare them.'
         return summary
@@ -865,7 +874,9 @@ class Service:
         return ''.join(
             [f' Another program keeps saving a scene. Its newest version is in {name}.' for name in self.busy]
             + [f' {name} has the version from Drive now. A newer save of it is in {aside}.'
-               for name, aside in self.landed])
+               for name, aside in self.landed]
+            + [f' Not enough free space on this laptop to send {name}.' for name in self.no_room[:3]]
+            + [f' Nor to send {len(self.no_room) - 3} more.' for _ in self.no_room[3:4]])
 
     # ------------------------------------------------------------- actions
 
@@ -903,8 +914,8 @@ class Service:
                 info = os.fstat(source.fileno())
                 require(stat.S_ISREG(info.st_mode), f'Only ordinary files sync; refusing {local.name}.')
                 # A scene is small enough to send even from a full laptop.
-                require(info.st_size <= TEXT_LIMIT or shutil.disk_usage(home).free - info.st_size >= FREE_AFTER,
-                        f'Not enough free space to send {local.name} to Google Drive.')
+                if info.st_size > TEXT_LIMIT and shutil.disk_usage(home).free - info.st_size < FREE_AFTER:
+                    raise NoRoom(f'Not enough free space to send {local.name} to Google Drive.')
                 with snapshot.open('xb') as destination:
                     shutil.copyfileobj(source, destination)
             yield snapshot
@@ -983,7 +994,7 @@ class Service:
             known.clear()
             try:
                 replaced = self.unchanged(temp, expected)
-            except OSError:
+            except BaseException:
                 self.replaced = not self.put_back(temp, local, fresh)
                 raise
             if replaced:
@@ -1133,7 +1144,7 @@ class Service:
                 if not in_use(temp) and self.unchanged(temp, expected):
                     temp.unlink()
                     return True
-            except OSError:
+            except BaseException:
                 self.replaced = self.return_name(temp, local) is not None
                 raise
             self.replaced = self.return_name(temp, local) is not None
@@ -1287,7 +1298,7 @@ class Service:
 def main():
     require(os.geteuid() != 0, 'Run sync as your normal writing account, never root.')
     def interrupted(signum, frame):
-        raise InterruptedError('Sync interrupted')
+        raise Stopped('Sync interrupted')
     signal.signal(signal.SIGTERM, interrupted)
     request = json.loads(sys.stdin.buffer.read(65537))
     data_home = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
@@ -1326,6 +1337,6 @@ if __name__ == '__main__':
     except BlockingIOError:
         print(json.dumps({'ok': False, 'error': 'A sync is already running.'}), flush=True)
         sys.exit(1)
-    except Exception as error:
+    except (Exception, Stopped) as error:
         print(json.dumps({'ok': False, 'error': explain(error)}), flush=True)
         sys.exit(1)

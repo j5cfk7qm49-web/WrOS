@@ -1918,7 +1918,7 @@ def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VER
                 retry_only=res['status'] == 'none')
         except (OSError, ValueError, subprocess.SubprocessError, StateBusy) as error:
             # A failed firmware prune must not change the healthy boot result.
-            print(f'Could not remove old versions; the next start tries again: {error}', file=sys.stderr)
+            print(f'Could not remove old versions; WrOS tries again later: {error}', file=sys.stderr)
         if res['status'] == 'none':
             # The app only asks while the public status says a version is still proving itself. That
             # can be left from a time when the status couldn't be written.
@@ -2835,6 +2835,7 @@ def make_room(cache, needed, version, target, proving=None):
               if entry != target and not (proving and download_version(entry) == proving)]
     older = [entry for entry in others if not newer_download(entry, version)]
     for chosen in (older, others):
+        chosen = [entry for entry in chosen if entry.exists()]  # the first round can have cleared some
         space = os.statvfs(cache)
         held = sum(item.lstat().st_blocks * 512 for entry in chosen for item in entry.rglob('*'))
         if space.f_bavail * space.f_frsize + held < needed + MIN_FREE_BYTES:

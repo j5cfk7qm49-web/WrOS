@@ -29,6 +29,8 @@ If a save fails or WrOS catches an application crash, it tries to keep unsaved w
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
 - **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move, rename or delete it, and come back with it if you restore it from the Trash. If the scene's name has changed since, WrOS shows both names.
 
+If another WrOS window closed badly while you kept writing in the same scene, its words are set aside too. WrOS offers them the next time you open the project.
+
 If the scene some of those words belonged to has gone since (deleted, or renamed on another computer), they're still offered. Restoring keeps them in the Trash as a file marked *recovered*, to read, copy from, or bring back with `u`.
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.
