@@ -36,7 +36,7 @@ The owner approves the order. Each RC takes its row, along with confirmed carry-
 | 34 | Plymouth start, sway Wayland desk, night light, automatic brightness, startup tiles (#178), bar controls (#184), USB path hardening (#185, #187). | Released; check current issue status rather than assuming every reported problem is resolved. |
 | 35 | Fixes from the RC34 laptop trial (#199, #197, #195, #201, #196, #202). | Released. |
 | 36 | The EPUB reader and the PDF reader, filed in the Library; Library Drop; the Sway desk with up to four views (#190); the Brain outliner with places, relationships, types, fields, queries and search; WrOS's own lock (#200); the start screen (#194), sign-in (#193) and update downloads (#198); the Drive sync race (#204); NixOS 26.11, FSRS-7, Harper and Loro; and a bug sweep of all of it. | Released. |
-| 37 | One big update: your writing kept in Brain, with a new editor on top. Also Grimoire 0.10.1, the cleanup issues from RC36's review (#268 to #286), and newer versions of everything else. | Being designed; no design is approved yet. |
+| 37 | One big update: your writing kept in Brain, with a new editor on top. Also Grimoire 0.10.1, cleanup issues from RC36's review (from #268 to #286), and newer versions of everything else. | Being designed; no design is approved yet. |
 | 38 | OCR and reflow for scanned books. | Planned. |
 | Later | Bluetooth; Spotify research; phone companion; optional plugins; standalone desktop application. General audio is shelved. | Not assigned to numbered RCs. |
 
@@ -100,14 +100,14 @@ The owner decided on 2026-12-23 that RC37 is one big update, shipped together ra
 - **Writing moves into Brain**, with a new editor on top. Editor features so far: Typst source, distraction-free writing, page editing and page view, live preview, references and citations, side-by-side preview, bigger headings and pictures, and new shapes such as poetry and non-fiction (#163).
 - **Grimoire 0.10.1** is merged, and is probably the last merge from Grimoire. About 90 files conflict, including saving, sync, history and recovery, so those parts are reviewed line by line.
 - **Newer versions of everything.** Once 0.10.1 is in, WrOS stops holding libraries at Grimoire's versions. Small updates go in together and major jumps one at a time.
-- **The review issues** #268 to #286 are fixed. Which of them wait until after RC37 is not settled.
+- **The review issues** #268 to #286 are in RC37's scope. The owner has yet to decide which of them, if any, wait until later.
 - **The drop shadow** on menus and panels goes.
-- **RC36 need not read what RC37 writes.** The changelog must say plainly what it cannot read, and the Go back check in the [release checklist](RELEASE_CHECKLIST.md) needs rewording.
+- **RC36 need not read what RC37 writes.** It must still start after going back, as for every release. The changelog must say plainly what it cannot read, and the Go back check in the [release checklist](RELEASE_CHECKLIST.md) needs rewording.
 
 **Still open:**
 
 - How a book is stored in Brain. The choices were tested on 2026-12-23 and 24, and the review of them is under way.
-- Whether RC36 must still start after going back, existing projects are converted, and their old folders are kept. The design assumes yes to all three.
+- Whether existing projects are converted and their old folders kept. The design assumes yes to both.
 - The order of the work, and which of RC36's unbuilt items above go in.
 
 **Also carried from RC36:** the EPUB points left in #234, the PDF point left in #246, and anything the owner finds while using RC36.
