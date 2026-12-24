@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# NixOS-WSL. Build a release's installed system and its unsigned update bundle WITH WrOS's Google
+# clients (WROS_GOOGLE_CLIENTS, --impure), check the clients are in the system, and copy the
+# unsigned bundle plus the baseline's store paths out for signing in Ubuntu.
+# usage: release-build.sh OUTDIR BASELINE_TOPLEVEL
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS
+out="$1"; baseline="$2"
+# shellcheck disable=SC2034  # read by sync_src
+src=$WROS_SRC
+work=$WROS_BUILD_TREE
+clients=$WROS_CLIENTS
+test -r "$clients"
+. "$here/sync-src.sh"; sync_src || exit 1
+cd "$work"
+cp "$WROS_LOCK" flake.lock
+export NIX_CONFIG="experimental-features = nix-command flakes"
+export WROS_GOOGLE_CLIENTS="$clients"
+logs="$HOME/build-release"; mkdir -p "$logs"
+# Lines "Ns what" time each step (qualify.sh collects them).
+last=$(date +%s)
+lap() { local now; now=$(date +%s); echo "$(( now - last ))s $1"; last=$now; }
+top=$(nix build --impure .#nixosConfigurations.wros.config.system.build.toplevel --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/toplevel.log")
+echo "toplevel: $top"
+lap toplevel
+# The release must carry the clients, readable, with both entries (contents never printed).
+cl="$top/etc/wros/google-client.json"
+test -r "$cl" || { echo "release system lacks /etc/wros/google-client.json" >&2; exit 1; }
+nix-shell -p jq --run "jq -e '.linking.client_id and .linking.client_secret and .mailbox.client_id and .mailbox.client_secret' '$cl' >/dev/null" \
+  || { echo "client file incomplete" >&2; exit 1; }
+echo "google clients: present in $top"
+grep -q '^0.1.0~rc' "$top/etc/wros/version" && echo "version: $(cat "$top/etc/wros/version")"
+bundle=$(nix build --impure .#wros-update-bundle --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/bundle.log")
+echo "bundle: $bundle"
+lap bundle
+btop=$(nix-shell -p jq --run "jq -r .toplevel '$bundle/closure-manifest.json'")
+[ "$btop" = "$top" ] || { echo "bundle toplevel $btop is not the release system $top" >&2; exit 1; }
+rm -rf "$out"; mkdir -p "$out"
+if [ "${WITH_ISO:-0}" = 1 ]; then
+  # The ISO installs this same system, clients included.
+  isodir=$(nix build --impure .#wros-iso --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/iso.log")
+  iso=$(ls "$isodir"/iso/*.iso)
+  echo "iso store: $isodir"
+  installed=$(nix eval --impure --raw .#nixosConfigurations.wros-live.config.environment.etc.\"wros/installed-system-path\".text | tr -d '\n')
+  [ "$installed" = "$top" ] || { echo "ISO installs $installed, not the release system $top" >&2; exit 1; }
+  cp "$iso" "$out/"
+  (cd "$out" && sha256sum "$(basename "$iso")" > "$(basename "$iso").sha256")
+  echo "iso: $(basename "$iso") $(cut -d' ' -f1 "$out/$(basename "$iso").sha256")"
+  lap iso
+fi
+cp -r "$bundle" "$out/unsigned"; chmod -R u+w "$out/unsigned"
+# ALSO_PRESENT: more toplevels every laptop taking this bundle still holds (the engine keeps the
+# previous generation too). Their paths are left out like the baseline's: the engine skips a
+# missing archive whose store path is already present (allow_skipped_present). rc30: rc29 laptops
+# came from rc28, and rc28's prose runtime is rc30's again (53 MB not resent).
+nix-store -qR "$baseline" ${ALSO_PRESENT:-} | sort -u > "$out/baseline-paths.txt"
+echo "$baseline" > "$out/baseline-toplevel.txt"
+echo "$top" > "$out/toplevel.txt"
+du -sh "$out/unsigned"
+echo DONE

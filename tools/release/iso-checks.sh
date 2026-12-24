@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# NixOS-WSL. Boot checks for a WrOS ISO: (1) a stick written the way Rufus's "ISO image mode"
+# writes it (FAT32 copy of the files) under UEFI as USB (#132); (2) the ISO as a UEFI CD on SATA (#130).
+# usage: iso-checks.sh ISO_STORE_PATH OUTDIR
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/settings.sh" WROS_BUILD_TREE
+iso=$(ls "$1"/iso/*.iso); out="$2"
+echo "iso: $iso"
+mkdir -p "$HOME/rufus"
+bash "$here/rufus-stick.sh" "$iso" "$HOME/rufus/stick16.img" 2>&1 | tail -2 \
+  || { echo "FAIL: could not make the USB stick" >&2; exit 1; }
+rm -rf "$out"; mkdir -p "$out"
+bad=0
+MODES=uefi-usb bash "$here/iso-boot-check.sh" "$HOME/rufus/stick16.img" "$out/rufus" 2>&1 | tail -2 || { echo "FAIL: the USB boot check"; bad=1; }
+MODES=uefi bash "$here/iso-boot-check.sh" "$iso" "$out/cd" 2>&1 | tail -2 || { echo "FAIL: the CD boot check"; bad=1; }
+# Each boot must have run (a serial log) and shown no boot failure; the pictures are for a person.
+trouble="emergency|Failed to mount|failure reading|load the kernel|Kernel panic"
+for f in "$out/rufus/serial-uefi-usb.log" "$out/cd/serial-uefi.log"; do
+  if [ ! -s "$f" ]; then echo "FAIL $f: the boot did not run"; bad=1
+  elif grep -a -q -i -E "$trouble" "$f"; then
+    echo "FAIL $f:"; grep -a -i -E "$trouble" "$f" | tail -3; bad=1
+  else echo "ok $f"; fi
+done
+exit $bad

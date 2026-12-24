@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# NixOS-WSL. Check a worktree offline, uncommitted changes included, with its own flake.lock.
+# usage: SRC=<worktree> [CHECK=python-suite] check.sh py       one flake check
+#        SRC=<worktree> check.sh gates                       the repository gates
+#        SRC=<worktree> TARGET=<cargo folder> check.sh all   fmt, clippy and the Rust tests
+set -euo pipefail
+case "${1:-}" in
+    py|gates|all) ;;
+    *) echo "usage: SRC=<worktree> check.sh py|gates|all" >&2; exit 2 ;;
+esac
+export NIX_CONFIG="experimental-features = nix-command flakes"
+export CARGO_NET_OFFLINE=true
+src=${SRC:?SRC=the worktree to check}
+dst=${DST:-$HOME/check-$(basename "$src")}
+mkdir -p "$dst"
+rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
+    --exclude __pycache__ "$src/" "$dst/"
+cd "$dst"
+case "$1" in
+    py)
+        nix build --offline --no-write-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
+        ;;
+    gates)
+        nix develop --offline --no-write-lock-file "path:$dst" -c bash tools/nix-gates.sh
+        ;;
+    all)
+        export CARGO_TARGET_DIR=${TARGET:?TARGET}
+        export GRIMOIRE_BINARY=$CARGO_TARGET_DIR/debug/grimoire
+        # Flushes to disk do nothing during the tests, as in nixos/pkgs/rust-packages.nix.
+        eatmydata=$(nix build --offline --no-link --print-out-paths --inputs-from "path:$dst" nixpkgs#libeatmydata)
+        nix develop --offline --no-write-lock-file "path:$dst" -c env TMPDIR=/tmp bash -c '
+            set -eu
+            printf "== fmt\n"
+            (cd "$1" && cargo fmt --all -- --check)
+            export LD_PRELOAD=$2/lib/libeatmydata.so
+            printf "== clippy\n"
+            cargo clippy --locked -j4 --workspace --all-targets -- -D warnings
+            printf "== tests\n"
+            cargo test --locked --no-fail-fast -j4 --workspace
+        ' bash "$src" "$eatmydata"
+        ;;
+esac

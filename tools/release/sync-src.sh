@@ -1,0 +1,36 @@
+# shellcheck shell=bash disable=SC2154
+# Sourced after settings.sh by build.sh, release-build.sh and qualify.sh: fill $work from $src.
+# With WROS_REV (a commit, tag or HEAD), the tree is `git archive` of that revision: exactly git's
+# files and modes. A plain rsync from /mnt/c marks every file executable (drvfs), and the executable bit is part of a Nix source's hash, so rc29 rebuilt
+# wros-prose-runtime (53 MB) and wros-boot, and so the initrd (36 MB), with no real change (rc30).
+# Without WROS_REV, the working tree is rsynced as before (for checks of uncommitted work).
+
+# Filling $work deletes what was there, so it must be new, empty, or an earlier copy: WrOS's files
+# with no git history (qualify.sh's `git init` has none; a worktree or a clone does).
+has_history() {
+  local git=$work/.git
+  [ -e "$git" ] || return 1
+  [ -f "$git" ] || [ -e "$git/logs/HEAD" ] || [ -e "$git/packed-refs" ] || [ -e "$git/reftable" ] ||
+    ! grep -q '^ref: ' "$git/HEAD" || [ -n "$(find "$git/refs" -type f 2>/dev/null)" ]
+}
+build_folder_ok() {
+  if [ -e "$work" ] && [ -n "$(ls -A "$work" 2>&1)" ]; then
+    if [ ! -f "$work/os/VERSION" ] || [ ! -f "$work/flake.nix" ] || has_history; then
+      echo "$work is not a copy WrOS made: check WROS_BUILD_TREE" >&2
+      return 1
+    fi
+  fi
+}
+
+sync_src() {
+  build_folder_ok || return 1
+  if [ -n "${WROS_REV:-}" ]; then
+    rm -rf "$work" && mkdir -p "$work" || return 1
+    repo_git "$src" archive --format=tar "$WROS_REV" | tar -x -C "$work" || return 1
+    echo "source: git archive $WROS_REV of $src ($(repo_git "$src" rev-parse --short "$WROS_REV"))"
+  else
+    nix-shell -p rsync --run "rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock '$src/' '$work/'" 2>/dev/null \
+      || { echo "could not copy $src to $work" >&2; return 1; }
+    echo "source: rsync of the working tree $src"
+  fi
+}

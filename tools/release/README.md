@@ -1,0 +1,71 @@
+# Checking and releasing WrOS (NixOS-WSL)
+
+These scripts check a change, build a release, sign it and test the update as a laptop will
+receive it. They run in NixOS-WSL. Builds take the committed tree (`git archive`), so commit
+first.
+
+## Settings
+
+The scripts have no built-in folders. Put yours in `~/.config/wros-release.env` in NixOS-WSL,
+one `NAME=value` on a line, or set them when you run a script. A script that is missing a setting
+says which one and stops before it does anything. Keep the settings file, the keys and the Google
+clients out of the repository.
+
+| Setting | What it is |
+|---|---|
+| `WROS_WORK` | The folder with each release's source (`rc37`) and results (`rc37-release`) |
+| `WROS_SRC` | The source tree to build, for `build.sh` and `release-build.sh` (`qualify.sh` sets it) |
+| `WROS_BUILD_TREE` | The folder the source is copied to and built in. Its contents are replaced each time |
+| `WROS_LOCK` | The `flake.lock` the release must match |
+| `WROS_BASELINES` | Links to each released system, named `rc36`. They keep those systems from garbage collection |
+| `WROS_KEYS` | The folder with the release signing key (`gnupg/`) and `update-signers` |
+| `WROS_CLIENTS` | The file with WrOS's Google clients |
+| `WROS_TAGS_REPO` | A checkout that has the release tags |
+| `WROS_GIT` | The git to use: `git`, or the full path of Windows's `git.exe` for checkouts it made under `/mnt` |
+
+From Windows, run a script with
+`MSYS_NO_PATHCONV=1 wsl -d NixOS -- bash /mnt/c/.../tools/release/SCRIPT`. Set variables inside a
+script file, because `wsl.exe` changes `$names` on its command line.
+
+## Checking a change
+
+`check.sh` checks a worktree as it is, uncommitted changes included, without the network:
+
+```sh
+SRC=/path/to/worktree bash check.sh gates
+SRC=/path/to/worktree CHECK=python-suite bash check.sh py
+SRC=/path/to/worktree TARGET=/path/to/cargo-target bash check.sh all
+```
+
+`all` is formatting, clippy and the Rust tests. It doesn't include the other two, so run all three
+before you push.
+
+## Releasing
+
+1. **Qualify and build:** `RC=37 LAPTOP=36 ALSO=35 WITH_ISO=1 bash qualify.sh`
+   - Runs the gates; a failure stops it.
+   - Fetches what the builds need, so the checks' times compare.
+   - Runs every check in `flake.nix`, one at a time (`ONLY=` or `SKIP=` to choose).
+   - Builds the release system and the unsigned bundle, with the changes since `LAPTOP`, the
+     version laptops run. With `WITH_ISO=1` it also builds the ISO and checks that it boots
+     (`iso-checks.sh`: a stick as Rufus writes it and a SATA CD, both under UEFI).
+   - Step times go to `~/build-rc37q/steps.txt`.
+2. **Sign:** `sign-thin.sh OUT SRC` signs the bundle offline. `OUT` is `rc37-release/build` and
+   `SRC` is the source tree.
+3. **Check the update:** `NEW=37 LAPTOP=36 HOLDS="35" bash channel-check.sh OUT/signed`
+   - The laptop's own version of the updater fetches and verifies the update.
+   - Run it once for every version a laptop may run.
+   - Without the folder it checks the live update site instead, for after publishing.
+4. **Publish:**
+   - Push the branch to `main`, `development`, `rc37` and `rc37-build`.
+   - `gh release create vX --draft --target rc37-build` with the thin tar, the ISO and their
+     `.sha256` files.
+   - Push the annotated tag, then set `draft=false`. `release-updates.yml` deploys the update site.
+5. **Finish:** run `channel-check.sh` on the live site, then link the release's system in
+   `WROS_BASELINES`.
+
+The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the procedure.
+
+`build.sh`, `release-build.sh`, `sync-src.sh`, `iso-checks.sh`, `iso-boot-check.sh` and
+`rufus-stick.sh` are what these call. `steps.sh`, `space.sh` and `nix-cleanup.sh` show step times,
+show what the store uses, and free space.
