@@ -184,7 +184,7 @@ text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. You can lock while
-a system task is running. It takes three seconds at most.
+a system task is running. WrOS gives the task a moment to finish first.
 
 ## Interactive tutorial
 
@@ -208,8 +208,8 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
 (Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away, or within three seconds if WrOS is in the middle
-of a system request. On the graphical desk, WrOS drops stray keys
+Lock saves and locks right away. If WrOS is in the middle of a system request, it
+waits up to three seconds first. On the graphical desk, WrOS drops stray keys
 typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair
 keeps the keys you typed there.

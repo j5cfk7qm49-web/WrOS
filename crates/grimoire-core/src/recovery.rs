@@ -655,6 +655,13 @@ fn follow(root: &Path, renames: &[(PathBuf, PathBuf)], under_way: &UnderWay, fol
             release_from(root, folder, to);
         }
     }
+    // The scenes have to be on disk where they are now before their words follow. After a power cut
+    // those would be another scene's otherwise.
+    if !staged.is_empty() {
+        for rel in moves.iter().flat_map(|(from, to)| [from, to]) {
+            let _ = make_sure(root, root.join(rel).parent().unwrap_or(root));
+        }
+    }
     for (own, to) in staged {
         carry(root, &own, &fresh_set_aside(root).join(to));
     }

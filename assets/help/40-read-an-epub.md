@@ -226,7 +226,7 @@ in **Find anything**. In the works or editions list, lowercase **a** opens
 the same picker. On an edition, **m** accepts a full file path. Close any open PDF by returning to Library first. Finish any
 open Outline or Study edit before opening the picker from a pair.
 
-If WrOS can't open Commonplace while you add a book, what you've filled in stays until it can. Esc still closes the box.
+If WrOS can't open Commonplace while you add a book, what you've filled in stays until it can. Esc still goes back.
 
 Choose **This laptop**, a **USB stick**, or **Google Drive**. Use the arrows and Enter to browse. On Drive, put the book in the **WrOS** folder or a folder inside it. A Drive import brings down one book for offline use. If Drive is unavailable, go back and try the laptop or USB. Press Esc while copying to cancel and remove the unfinished copy.
 

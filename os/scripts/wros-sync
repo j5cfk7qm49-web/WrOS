@@ -198,10 +198,12 @@ def held(path):
     return info.st_dev, info.st_ino, md5
 
 
-def blocked(root, path):
-    """Is there a folder here with this file's name, or a file with the name of a folder it is in?"""
+def blocked(root, path, arriving):
+    """Is there a folder here with this file's name, or a file with the name of a folder it is in? That
+    file can be one of those `arriving`, too."""
     return os.path.isdir(root / path) or any(
-        os.path.lexists(root / above) and not os.path.isdir(root / above) for above in Path(path).parents)
+        above.as_posix() in arriving or os.path.lexists(root / above) and not os.path.isdir(root / above)
+        for above in Path(path).parents)
 
 
 def in_use(path):
@@ -666,7 +668,8 @@ class Service:
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
             local = scan_local(root)
             remote = self.scan_remote(folder)
-            if self.rescue_aside(root, folder, local, remote, base):
+            self.rescue_aside(root, folder, local, remote, base, summary['changed'])
+            if summary['changed']:
                 local = scan_local(root)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
@@ -737,9 +740,10 @@ class Service:
                 elif action == 'forget':
                     projected.pop(path, None)
             check('base.json', projected)
+            downloads = {path for path, action in work if action == 'download'}
             arriving = sum(self.sizes.get(path, 0) for path, action in work
                            if action in ('park', 'history')
-                           or action == 'download' and not blocked(root, path))
+                           or action == 'download' and not blocked(root, path, downloads))
             require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
                     'Not enough free space for the files on Google Drive; nothing changed.')
             # Before any version is copied into History, so a record that can't grow leaves nothing.
@@ -1036,15 +1040,15 @@ class Service:
             if seen[2] in known and not in_use(temp) and held(temp) == seen:
                 temp.unlink()
 
-    def rescue_aside(self, root, folder, local, remote, base):
+    def rescue_aside(self, root, folder, local, remote, base, rescued):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
         or on Drive is kept there. What it held when they last agreed is the version that run was
         replacing, but only if the replacement is in place. Both sides are looked at again, as they
         can have been saved since they were listed. Another
         file that once held the same words proves nothing: they may be gone from it. One that a
         program still has open waits, as more words can come. Anything else
-        is a save. It gets its own name back if that is free and was synced. True if any came back."""
-        rescued = False
+        is a save. It gets its own name back if that is free and was synced. The files that came back
+        are added to `rescued`."""
         settled = {}
         for path, md5 in local.items():
             if remote.get(path) == md5:
@@ -1084,11 +1088,10 @@ class Service:
                         temp.unlink()
                         continue
                 if path in base:
-                    self.return_name(temp, original)
+                    back = self.return_name(temp, original) or original
                 else:
-                    self.keep_beside(temp, original)
-                rescued = True
-        return rescued
+                    back = self.keep_beside(temp, original)
+                rescued.append(back.relative_to(root).as_posix())
 
     def keep_beside(self, temp, local=None, source='WrOS'):
         """Move `temp` to a new visible name next to `local`, and return it. Without a scene, or
@@ -1211,6 +1214,9 @@ class Service:
             base.pop(relative, None)
             return 'deleted'
         if action == 'delete_local':
+            # Looked at again below. This only saves sending it to History every time until then.
+            if in_use(local):
+                return 'skipped'
             if not timeline and not self.keep_in_history(home, local, local_md5, folder, relative, stamp):
                 return 'skipped'
             if self.before_replace:

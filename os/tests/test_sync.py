@@ -1054,7 +1054,8 @@ class Sync(unittest.TestCase):
         # Drive can hold a file where this laptop has a folder, and names no folder here can hold.
         rows = [{'Path': 'notes/' + 'n' * 300 + '.md', 'Size': 1, 'Hashes': {'md5': 'a' * 32}},
                 {'Path': 'notes/ideas.md/inside.md', 'Size': 1 << 30, 'Hashes': {'md5': 'b' * 32}},
-                {'Path': 'manuscript/01-Part', 'Size': 1 << 30, 'Hashes': {'md5': 'c' * 32}}]
+                {'Path': 'manuscript/01-Part', 'Size': 1 << 30, 'Hashes': {'md5': 'c' * 32}},
+                {'Path': 'notes/new.md/inside.md', 'Size': 1 << 30, 'Hashes': {'md5': 'd' * 32}}]
         real = self.service.rclone
 
         def rclone(*args, **kwargs):
@@ -1069,8 +1070,8 @@ class Sync(unittest.TestCase):
                 mock.patch.object(module.shutil, 'disk_usage', return_value=space):
             result = self.sync()
         self.assertEqual((result['status'], result['downloaded']), ('synced', 2))
-        self.assertEqual(len(result['skipped']), 3)
-        self.assertIn('Skipped 3 without', result['message'])
+        self.assertEqual(len(result['skipped']), 4)
+        self.assertIn('Skipped 4 without', result['message'])
         self.assertNotIn('Sync again', result['message'])
         # rclone lists a line break as a look-alike, and that is the name it has here.
         odd = [p for p in (self.book / 'notes').iterdir() if p.name.startswith('two')]
@@ -1530,8 +1531,12 @@ class Sync(unittest.TestCase):
         self.sync()
         note, words = self.book / 'notes/ideas.md', (self.book / 'notes/ideas.md').read_text()
         (self.remote / 'notes/ideas.md').unlink()
-        with mock.patch.object(module, 'in_use', return_value=True):
-            # Something has it open, so it stays, and nothing changed here.
+        with mock.patch.object(module, 'in_use', return_value=True), \
+                mock.patch.object(self.service, 'keep_in_history') as sent:
+            self.assertEqual(self.sync()['skipped'], ['notes/ideas.md'])
+        sent.assert_not_called()  # or it would be, at every sync until the program closes it
+        with mock.patch.object(module, 'in_use', lambda path: path.name.startswith(module.ASIDE)):
+            # Something opened it just now, so it stays, and nothing changed here.
             result = self.sync()
             self.assertEqual((result['skipped'], result['changed']), (['notes/ideas.md'], []))
             self.assertEqual(note.read_text(), words)
@@ -1543,7 +1548,8 @@ class Sync(unittest.TestCase):
         [hidden] = note.parent.glob(module.ASIDE + '*')
         self.assertEqual(hidden.read_text(), words)
         hidden.write_text(words + 'More.')
-        self.sync()
+        result = self.sync()
+        self.assertEqual((result['uploaded'], result['changed']), (1, ['notes/ideas.md']))
         self.assertEqual(note.read_text(), words + 'More.')
 
     def test_a_replaced_file_is_reported_even_if_what_follows_fails(self):
