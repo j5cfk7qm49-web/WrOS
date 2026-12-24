@@ -165,13 +165,13 @@ fn a_locked_laptop_sleeps_each_time_its_lid_closes() {
     use std::time::{Duration, Instant};
     let mut desk = sleepy("lid-locked");
     let (power, start) = (crate::battery::Reading::default(), Instant::now());
-    let mut handled = false;
+    let (mut handled, mut slept) = (false, 0);
     let mut asks = |desk: &mut Desk, lid: bool, after: u64| {
         let now = start + Duration::from_secs(after);
-        let asks = desk.app.sleep_while_locked(lid, power, now, &mut handled);
-        if asks {
-            desk.app.slept_while_locked(&mut handled);
-        }
+        let asks = desk
+            .app
+            .sleep_while_locked(lid, power, now, Some(slept), &mut handled);
+        slept += u64::from(asks);
         asks
     };
     // Locked from the menu, then closed. Woken, and closed again without an unlock.
@@ -201,24 +201,43 @@ fn sleep_behind_the_lock_waits_for_what_runs_and_tries_again_when_refused() {
     let (power, now) = (crate::battery::Reading::default(), Instant::now());
     let mut handled = false;
     desk.app.deck.shell.backup.job = running();
-    assert!(!desk.app.sleep_while_locked(true, power, now, &mut handled));
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(true, power, now, Some(0), &mut handled)
+    );
     desk.app.deck.shell.backup.job = None;
     // A system request's answer is seen here, and kept for the desk.
     desk.app.deck.request(wros_sys::Request::Refresh);
     assert!(desk.app.deck.busy);
     let end = Instant::now() + Duration::from_secs(10);
-    while !desk.app.sleep_while_locked(true, power, now, &mut handled) {
+    while !desk
+        .app
+        .sleep_while_locked(true, power, now, Some(0), &mut handled)
+    {
         assert!(Instant::now() < end, "the request never finished");
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(desk.app.deck.busy);
     // Refused: not again at once, but again.
-    assert!(!desk.app.sleep_while_locked(true, power, now, &mut handled));
-    let later = now + Duration::from_secs(11);
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(true, power, now, Some(0), &mut handled)
+    );
+    let later = now + Duration::from_secs(31);
     assert!(
         desk.app
-            .sleep_while_locked(true, power, later, &mut handled)
+            .sleep_while_locked(true, power, later, Some(0), &mut handled)
     );
+    // It took that one.
+    let later = now + Duration::from_secs(62);
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(true, power, later, Some(1), &mut handled)
+    );
+    assert!(handled);
     desk.app.on_unlocked();
     desk.app.tick_deck();
     assert!(!desk.app.deck.busy && desk.app.deck.snapshot.is_some());
@@ -235,24 +254,29 @@ fn a_locked_laptop_sleeps_at_the_battery_reserve() {
     };
     let (now, mut handled) = (std::time::Instant::now(), false);
     desk.app.deck.shell.backup.job = running();
-    assert!(!desk.app.sleep_while_locked(false, low, now, &mut handled));
     assert!(
         !desk
             .app
-            .sleep_while_locked(false, low, now + GRACE, &mut handled)
+            .sleep_while_locked(false, low, now, Some(0), &mut handled)
+    );
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(false, low, now + GRACE, Some(0), &mut handled)
     );
     // It is asked for once, and remembered until the backup is done.
     desk.app.deck.shell.backup.job = None;
     assert!(
         desk.app
-            .sleep_while_locked(false, low, now + GRACE, &mut handled)
+            .sleep_while_locked(false, low, now + GRACE, Some(0), &mut handled)
     );
-    desk.app.slept_while_locked(&mut handled);
+    // Where that can't be counted, asking has to do.
     assert!(
         !desk
             .app
-            .sleep_while_locked(false, low, now + GRACE, &mut handled)
+            .sleep_while_locked(false, low, now + GRACE, None, &mut handled)
     );
+    assert!(!desk.app.deck.sleep_when_free);
 }
 
 #[test]
@@ -278,16 +302,23 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
     assert!(std::mem::take(&mut desk.app.deck.lock_requested));
     assert!(!desk.app.deck.suspend_requested, "the backup still runs");
     let mut handled = false;
-    assert!(!desk.app.sleep_while_locked(false, power, now, &mut handled));
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(false, power, now, Some(0), &mut handled)
+    );
     desk.app.deck.shell.backup.job = None;
-    assert!(desk.app.sleep_while_locked(false, power, now, &mut handled));
+    assert!(
+        desk.app
+            .sleep_while_locked(false, power, now, Some(0), &mut handled)
+    );
     // Unlocked before that, it stays awake.
     desk.app.on_unlocked();
     let later = now + std::time::Duration::from_secs(60);
     assert!(
         !desk
             .app
-            .sleep_while_locked(false, power, later, &mut handled)
+            .sleep_while_locked(false, power, later, Some(0), &mut handled)
     );
 
     // From the lid. It has to be asked again behind the lock, unless it was opened.
@@ -301,15 +332,26 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
     );
     assert!(std::mem::take(&mut desk.app.deck.lock_requested));
     desk.app.deck.shell.backup.job = None;
-    assert!(!desk.app.sleep_while_locked(false, power, now, &mut handled));
-    assert!(desk.app.sleep_while_locked(true, power, now, &mut handled));
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(false, power, now, Some(0), &mut handled)
+    );
+    assert!(
+        desk.app
+            .sleep_while_locked(true, power, now, Some(0), &mut handled)
+    );
 
     // From the battery, which asks once.
     desk.app.on_unlocked();
     desk.app.deck.shell.backup.job = running();
-    desk.app.power_event(false, power, now);
-    assert!(desk.app.request_power_lock(true));
-    assert!(desk.app.deck.power_wait.is_some());
+    // Also with the lid closed at another screen, where the lid itself asks for nothing.
+    for (lid, choice) in [(false, LidClose::LockAndSleep), (true, LidClose::Nothing)] {
+        desk.app.deck.lid_close = choice;
+        desk.app.power_event(lid, power, now);
+        assert!(desk.app.request_power_lock(true));
+        assert!(desk.app.deck.power_wait.take().is_some());
+    }
 }
 
 #[test]

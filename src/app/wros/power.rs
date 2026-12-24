@@ -30,8 +30,8 @@ impl PowerWait {
 
 /// How long a lock waits for what is running.
 const LOCK_WAIT: Duration = Duration::from_secs(3);
-/// Behind the lock, how long until sleep is tried again after it was refused.
-const SLEEP_RETRY: Duration = Duration::from_secs(10);
+/// Behind the lock, how long until sleep is asked for again if the laptop is still awake.
+const SLEEP_RETRY: Duration = Duration::from_secs(30);
 /// Something other than the lid can wake a laptop. With its lid still closed, and nobody unlocking
 /// it, it goes back to sleep after this long.
 const AWAKE_CLOSED: Duration = Duration::from_secs(60);
@@ -79,7 +79,7 @@ impl App {
                 self.deck.shell.notices.push(&self.deck.note);
                 return false;
             }
-            if !self.deck.lid_closed {
+            if !self.lid_sleeps() {
                 // The battery asks once, so the wait has to remember it.
                 self.power_hold(PowerWait::Sleep, what);
                 return true;
@@ -89,6 +89,9 @@ impl App {
                 return false;
             }
             self.lock_now();
+            if self.deck.lock_requested {
+                self.start_final_sync();
+            }
             return !self.deck.lock_requested;
         }
         self.request_console_lock();
@@ -435,14 +438,21 @@ impl App {
         }
     }
 
-    /// Whether the laptop should go to sleep now, while the lock screen is up. The main loop waits
-    /// for the unlock then, so nothing else looks at the lid and the battery. `handled` is whether
-    /// this closing of the lid has had its sleep.
+    /// Whether a closed lid is asking for sleep.
+    fn lid_sleeps(&self) -> bool {
+        self.deck.lid_closed && self.deck.lid_close == crate::lid::LidClose::LockAndSleep
+    }
+
+    /// Whether to ask for sleep now, while the lock screen is up. The main loop waits for the unlock
+    /// then, so nothing else looks at the lid and the battery. `slept` is how often the laptop has
+    /// slept so far, if that can be told: asking only starts it, and it can still be refused.
+    /// `handled` is whether this closing of the lid has had its sleep.
     pub(crate) fn sleep_while_locked(
         &mut self,
         lid_closed: bool,
         battery: crate::battery::Reading,
         now: std::time::Instant,
+        slept: Option<u64>,
         handled: &mut bool,
     ) -> bool {
         if !self.deck.sleeps_while_locked || !self.deck.suspend_available {
@@ -452,7 +462,15 @@ impl App {
             self.deck.sleep_when_free = true;
         }
         self.deck.lid_closed = lid_closed;
-        let lid = lid_closed && self.deck.lid_close == crate::lid::LidClose::LockAndSleep;
+        if self
+            .deck
+            .sleep_asked
+            .is_some_and(|(before, _)| slept.is_none() || slept != before)
+        {
+            self.forget_sleep();
+            *handled = true;
+        }
+        let lid = self.lid_sleeps();
         *handled &= lid;
         if !*handled {
             self.deck.awake_closed = None;
@@ -462,19 +480,19 @@ impl App {
             *handled = false;
         }
         let wanted = self.deck.sleep_when_free || (lid && !*handled);
-        if !wanted || self.deck.sleep_retry.is_some_and(|at| now < at) || self.runs_while_locked() {
+        let asked = self.deck.sleep_asked;
+        if !wanted || asked.is_some_and(|(_, again)| now < again) || self.runs_while_locked() {
             return false;
         }
-        self.deck.sleep_retry = Some(now + SLEEP_RETRY);
+        self.deck.sleep_asked = Some((slept, now + SLEEP_RETRY));
         true
     }
 
-    /// The laptop took the sleep `sleep_while_locked` asked for.
-    pub(crate) fn slept_while_locked(&mut self, handled: &mut bool) {
+    /// Nothing is asking for sleep behind the lock any more.
+    fn forget_sleep(&mut self) {
         self.deck.sleep_when_free = false;
-        self.deck.sleep_retry = None;
+        self.deck.sleep_asked = None;
         self.deck.awake_closed = None;
-        *handled = true;
     }
 
     /// `sleep_blocker` for when the main loop isn't there to take a finished request's answer.
@@ -487,9 +505,7 @@ impl App {
     /// The console lock handed the session back after the writer's password.
     pub(crate) fn on_unlocked(&mut self) {
         // Whoever unlocked it is here, and wants it awake.
-        self.deck.sleep_when_free = false;
-        self.deck.sleep_retry = None;
-        self.deck.awake_closed = None;
+        self.forget_sleep();
         self.deck.note = self
             .deck
             .battery

@@ -538,7 +538,7 @@ pkgs.testers.runNixOSTest {
             desk.fail(f"test -f {reached}")
             assert desk.succeed(LOCKER + " -o").strip() == pid
             journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
-            assert journal.count("asking for sleep behind the lock") == 1, journal
+            assert "asking for sleep behind the lock" in journal, journal
             assert "writing display resumed" not in journal, journal
 
             desk.send_chars(PASSWORD + "\n")

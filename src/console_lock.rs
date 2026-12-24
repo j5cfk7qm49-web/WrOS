@@ -289,17 +289,21 @@ fn wait_for_coverage(
 }
 
 /// Ask for sleep while the lock screen is already up. The sleep unit checks by itself that the lock
-/// covers the desk, and refuses if it doesn't.
-pub fn sleep_behind_lock() -> bool {
+/// covers the desk, and refuses if it doesn't. This doesn't wait for that: see `times_slept`.
+pub fn sleep_behind_lock() {
     log_lock_event("asking for sleep behind the lock");
     let asked = Command::new(wros_sys::paths::SYSTEMCTL)
         .arg("suspend")
         .status();
-    let slept = asked.as_ref().is_ok_and(|status| status.success());
-    if !slept {
+    if !asked.as_ref().is_ok_and(|status| status.success()) {
         log_lock_event(&format!("sleep behind the lock was refused ({asked:?})"));
     }
-    slept
+}
+
+/// How often this laptop has gone to sleep and woken since it started, as the kernel counts it.
+pub fn times_slept() -> Option<u64> {
+    let count = fs::read_to_string("/sys/power/suspend_stats/success").ok()?;
+    count.trim().parse().ok()
 }
 
 fn wayland_lock_handoff(

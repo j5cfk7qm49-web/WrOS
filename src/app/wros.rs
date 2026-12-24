@@ -135,8 +135,9 @@ pub struct Deck {
     pub sleeps_while_locked: bool,
     /// Sleep was asked for, but something runs: lock now, and sleep when that is done.
     pub sleep_when_free: bool,
-    /// Not before this, after a try behind the lock.
-    sleep_retry: Option<std::time::Instant>,
+    /// Sleep was asked for behind the lock: how often the laptop had slept before that, and when to
+    /// ask again if it still hasn't.
+    sleep_asked: Option<(Option<u64>, std::time::Instant)>,
     lid_closed: bool,
     /// Since when the laptop has been awake behind the lock with its lid closed.
     awake_closed: Option<std::time::Instant>,
@@ -305,7 +306,7 @@ impl Deck {
             suspend_requested: false,
             sleeps_while_locked: background && crate::session::wayland(),
             sleep_when_free: false,
-            sleep_retry: None,
+            sleep_asked: None,
             lid_closed: false,
             awake_closed: None,
             late_reply: None,
