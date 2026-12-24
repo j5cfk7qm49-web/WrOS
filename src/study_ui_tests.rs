@@ -1727,6 +1727,45 @@ fn deferred_conflict_resolving_or_changing_externally_updates_session() {
     assert!(h.d.shows("Settled externally"));
 }
 
+#[cfg(unix)]
+#[test]
+fn rc36_cr252_002_a_card_saves_with_enter_after_a_save_that_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = harness("card-draft-retry");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for a retry",
+        )
+        .unwrap();
+    h.d.key(KeyCode::Char('t'));
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.typed("Retry front :: Retry back");
+    let journal = h.d.app.commonplace.commonplace_path().join("store/journal");
+    let allow = |mode| {
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    h.d.key(KeyCode::Enter);
+    allow(0o755);
+    assert!(
+        h.d.app.msg.contains("Could not save card"),
+        "{}",
+        h.d.app.msg
+    );
+    assert!(h.d.app.has_active_outline_draft());
+    h.d.key(KeyCode::Enter);
+    assert!(h.d.app.msg.contains("Card note saved"), "{}", h.d.app.msg);
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 1, "once, not twice");
+}
+
 #[test]
 fn card_draft_saved_on_ctrl_q_quit() {
     let mut h = harness("card-draft-ctrl-q");

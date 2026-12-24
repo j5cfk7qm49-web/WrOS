@@ -220,7 +220,7 @@ disabled. Use its text alternative if a suitable rasteriser is unavailable. The 
 fixed-page wrapper can be recognized in XHTML/SVG parsing without invoking a vector renderer.
 
 Use a killable, unprivileged decode worker, exchanging capped bytes and results with no
-network or archive-path access. Give each job 500 ms wall time. On timeout or cancellation
+network or archive-path access. Ask each job to stop after 500 ms. Ending it can take a little longer. On timeout or cancellation
 terminate and reap the worker before starting another. Count actual inflated entry bytes as
 well as headers. Check both source and returned dimensions, stride, pixel count and allocation
 arithmetic. Put a per-process memory ceiling on the worker as a backstop to its decode budget.

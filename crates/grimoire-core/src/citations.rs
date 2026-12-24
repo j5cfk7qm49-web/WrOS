@@ -140,6 +140,7 @@ fn parse(source: &str) -> Result<Vec<Cite<'_>>, &'static str> {
 pub fn valid_page(page: &str) -> bool {
     !page.is_empty()
         && page.len() <= 64
+        && !page.chars().any(char::is_control)
         && page.split(',').all(|item| {
             let item = item.trim();
             !item.is_empty()
@@ -505,6 +506,10 @@ mod tests {
             format_citation_with_locator("rao2023", false, Some(&CiteLocator::Page("1\n2".into())))
                 .is_err()
         );
+        // CR214-015: not between the pages of a list either.
+        let list = |pages: &str| CiteLocator::Page(pages.into());
+        assert!(format_citation_with_locator("rao2023", false, Some(&list("1,\n2"))).is_err());
+        assert!(format_citation_with_locator("rao2023", false, Some(&list("1, 2"))).is_ok());
         assert_eq!(
             parse_wros_locator_note(r#"wros-locator v1 page "1\n2""#),
             None

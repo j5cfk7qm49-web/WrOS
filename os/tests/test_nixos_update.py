@@ -2125,6 +2125,43 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(sum('prune' in c for c in calls), 2)
             self.assertEqual(sum('--delete-generations' in c for c in calls), 1)
 
+    def test_the_cleanup_waits_for_another_request(self):
+        for busy, removed in ((2, 1), (99, 0)):
+            with self.subTest(busy=busy), tempfile.TemporaryDirectory() as tmp:
+                args, store, tops = self._rc36_generations(Path(tmp))
+                calls, waits, held = [], [], contextlib.ExitStack()
+
+                def run(cmd):
+                    calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                def ended(store):
+                    end(store)
+                    # The lock is free again once this returns, and then someone else has it.
+                    waits.append('held')
+
+                def wait(seconds):
+                    waits.append(seconds)
+                    if len(waits) > busy:
+                        held.close()
+
+                end, prune = self.engine._base.end_probation, self.engine.prune_old_generations_and_gc
+
+                def cleanup(store, **kwargs):
+                    if waits == ['held']:
+                        held.enter_context(store.exclusive())
+                    prune(store, **kwargs)
+
+                with mock.patch.object(self.engine._base, 'end_probation', ended),                         mock.patch.object(self.engine, 'prune_old_generations_and_gc', cleanup),                         mock.patch.object(self.engine, 'current_toplevel', return_value=tops[2]),                         mock.patch.object(self.engine.time, 'sleep', wait):
+                    status = self.engine.report_health('ready', state_dir=store.dir, profile=args['profile'],
+                        current_system=args['current_system'], gcroots_dir=args['gcroots_dir'],
+                        trigger_path=args['trigger_path'], runner=run)['status']
+                held.close()
+                self.assertEqual(status, 'ready')
+                self.assertIsNone(self.engine.read_probation(store))
+                self.assertEqual(sum('--delete-generations' in c for c in calls), removed)
+                self.assertLess(len(waits), self.engine.CLEANUP_WAIT + 1)
+
     def test_a_failed_firmware_prune_is_tried_again_at_the_next_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             args, store, tops = self._rc36_generations(Path(tmp))

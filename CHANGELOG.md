@@ -27,6 +27,16 @@
 
 - Drive sync stops before downloading if a project on Drive is over 5 GiB or wouldn't leave room on the laptop. Checking a Commonplace bundle refuses files that are the wrong size before reading them, and notes and history that look too big for the memory that's free. Attachments are read a piece at a time, so a large one is fine.
 
+- A book with an editor and no author now shows its title when you tick **Author named in my sentence**. Before, the citation lost it.
+
+- Pasting page numbers from two lines into a page box no longer joins them into one number. WrOS asks for one page or range. The quote box also shows a long page label in full before you press Enter.
+
+- If a study card can't be saved, pressing Enter again works once the problem is gone.
+
+- Markdown export leaves your last good export alone if its new folder is moved while it finishes, and never clears away a file of yours that an interrupted export left in its folder.
+
+- If something else is using the updater when a new version proves itself, WrOS now waits a moment and then removes old versions. Before, they could stay until the next update.
+
 - Study asks if today's date is right before it saves the first grade after a long gap. A card graded with the clock set years ahead stayed hidden until then.
 
 - WrOS deletes an update's download once the new version has started properly, and clears older ones once the next has finished downloading. If there isn't room for both, the older one goes first. Going back doesn't use them.
