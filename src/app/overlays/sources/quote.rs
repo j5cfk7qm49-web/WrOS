@@ -1067,7 +1067,8 @@ fn whole_rows(text: &str, width: usize, room: usize) -> Vec<String> {
     if rows.len() > room.max(1) {
         rows.truncate(room.max(1));
         if let Some(row) = rows.last_mut() {
-            row.pop();
+            let last = row.graphemes(true).next_back().map_or(0, str::len);
+            row.truncate(row.len() - last);
             row.push('…');
         }
     }
@@ -1877,6 +1878,7 @@ mod tests {
         assert_eq!(super::whole_rows(&family, 58, 3)[1], "👩‍💻");
         let cut = super::whole_rows(&"x".repeat(300), 58, 2);
         assert!(cut.len() == 2 && cut[1].ends_with('…'));
+        assert_eq!(super::whole_rows("abcde\u{301}x", 5, 1), ["abcd…"]);
     }
 
     #[test]

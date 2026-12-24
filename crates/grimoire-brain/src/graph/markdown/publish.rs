@@ -1438,8 +1438,13 @@ fn commit_latest_renameat2(
     };
     // Whether what came out of `LATEST.txt` again is the pointer that went in. If not, another program
     // saved there in that instant, and what it saved belongs there.
-    let went_in = pointer();
-    let got_ours_back = || went_in.is_some() && pointer() == went_in;
+    let Some(went_in) = pointer() else {
+        return Err(ExportError::Io(io::Error::other(format!(
+            "Temporary pointer file '{}' was changed before commit",
+            version_path.join(tmp_name).display()
+        ))));
+    };
+    let got_ours_back = || pointer().as_ref() == Some(&went_in);
 
     match inspected_latest {
         None => match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE) {

@@ -476,10 +476,6 @@ impl App {
         if !self.deck.sleeps_while_locked || !self.deck.suspend_available {
             return false;
         }
-        if self.power_event(false, battery, now) == Some(true) {
-            self.deck.sleep_when_free = true;
-        }
-        self.deck.lid_closed = lid_closed;
         if self
             .deck
             .sleep_asked
@@ -488,6 +484,11 @@ impl App {
             self.forget_sleep();
             *handled = true;
         }
+        // After that, or what the battery asks for now would go with the sleep that is over.
+        if self.power_event(false, battery, now) == Some(true) {
+            self.deck.sleep_when_free = true;
+        }
+        self.deck.lid_closed = lid_closed;
         let lid = self.lid_sleeps();
         *handled &= lid;
         // One that hasn't slept since it was locked wasn't woken either: with its lid closed it can
