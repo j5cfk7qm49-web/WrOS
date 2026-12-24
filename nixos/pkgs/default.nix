@@ -36,6 +36,7 @@ let
   };
 
   wros-branding = import ./branding.nix { inherit pkgs lib src; };
+  wros-start-font = import ./start-font.nix { inherit pkgs; };
 
   hayroBench = pkgs.rustPlatform.buildRustPackage {
     pname = "wros-hayro-bench";
@@ -109,6 +110,7 @@ in
     wros-console-reset
     wros-display-hw
     wros-keymaps
+    wros-start-font
     wros-prose-runtime
     wros-media-key
     wros-helpers

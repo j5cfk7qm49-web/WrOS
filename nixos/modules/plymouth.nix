@@ -12,13 +12,6 @@ let
     mkdir -p "$out/bin"
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-plymouth-plan"} "$out/bin/wros-plymouth-plan"
   '';
-  # The captions' font (#194). NixOS puts one font file in the boot image, DejaVu Sans by default,
-  # and Plymouth draws in that whatever the script asks for. Unifont whole is 5 MB: keep Latin
-  # letters, the dashes and quotes a message may hold, and the block the script cuts its bars from.
-  startFont = pkgs.runCommand "wros-start-font" { nativeBuildInputs = [ pkgs.python3Packages.fonttools ]; } ''
-    mkdir -p "$out"
-    pyftsubset ${pkgs.unifont.out}/share/fonts/opentype/unifont/unifont.otf       --unicodes=U+0020-007E,U+00A0-00FF,U+2010-2026,U+2588       --output-file="$out/unifont-start.otf"
-  '';
 in
 {
   options.wros.boot.plymouth.enable = lib.mkEnableOption
@@ -29,11 +22,13 @@ in
       enable = true;
       theme = "wros";
       themePackages = [ wrosPlymouthTheme ];
-      font = "${startFont}/unifont-start.otf";
+      # The captions' font (#194). NixOS puts one font file in the boot image, DejaVu Sans by
+      # default, and Plymouth draws in that whatever the script asks for.
+      font = "${wrosPkgs.wros-start-font}/unifont-start.otf";
     };
     # The same Plymouth goes on drawing after the switch to the installed system, where it finds
     # the font under the same name. The desk's own font list doesn't include this folder.
-    environment.etc."plymouth/fonts".source = startFont;
+    environment.etc."plymouth/fonts".source = wrosPkgs.wros-start-font;
 
     boot.initrd.systemd.extraBin = {
       wros-plymouth-plan = "${wrosPlymouthPlan}/bin/wros-plymouth-plan";
