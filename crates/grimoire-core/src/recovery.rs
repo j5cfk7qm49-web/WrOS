@@ -356,10 +356,24 @@ fn ours() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, S
     OURS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The writer took these words back into the scene, so its next save settles the copy.
+/// Copies set aside whose words the writer took back into a scene, by its recovery name.
+fn taken_back() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Vec<Pending>>>
+{
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static TAKEN: LazyLock<Mutex<std::collections::HashMap<PathBuf, Vec<Pending>>>> =
+        LazyLock::new(Mutex::default);
+    TAKEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The writer took these words back into the scene, so its next save settles the copy, however many
+/// tries that save takes.
 pub fn taken_up(root: &Path, item: &Pending) {
     if let Some(file) = file_for(root, &item.scene) {
-        ours().insert(file, item.text.clone());
+        if item.set_aside {
+            taken_back().entry(file).or_default().push(item.clone());
+        } else {
+            ours().insert(file, item.text.clone());
+        }
     }
 }
 
@@ -370,6 +384,9 @@ pub fn clear(root: &Path, scene: &Path) {
     let Some(file) = file_for(root, scene) else {
         return;
     };
+    for item in taken_back().remove(&file).unwrap_or_default() {
+        let _ = settle(root, &item);
+    }
     let kept = ours().remove(&file);
     if matches!(file.symlink_metadata(), Err(e) if absent(&e)) {
         return;
@@ -413,7 +430,7 @@ fn set_aside_scene(rel: &Path) -> Option<PathBuf> {
 pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     // Another window can have dealt with a copy that was listed as set aside, or moved it along with
     // its scene.
-    if item.set_aside && still_set_aside(root, item) {
+    if item.set_aside && item.file.symlink_metadata().is_ok() {
         return Ok(());
     }
     // Another window that saves the scene clears the file. The words listed are still here.
@@ -426,6 +443,9 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
     // No move can start or be under way from here on, so where the scene is now is where it stays.
     let _turn = take_turn(root)?;
     let rel = place_now(root, item)?;
+    if item.set_aside && is_set_aside(root, &rel, &item.text) {
+        return Ok(());
+    }
     for _ in 1..1000 {
         let to = fresh_set_aside(root).join(&rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
@@ -495,15 +515,13 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
     Ok(Path::new(NO_SCENE).join(name))
 }
 
-fn still_set_aside(root: &Path, item: &Pending) -> bool {
-    if item.file.symlink_metadata().is_ok() {
-        return true;
-    }
-    let mut files = Vec::new();
-    let _ = collect(&dir(root).join(SET_ASIDE), &mut files);
-    files
+/// Whether these very words are set aside for the scene at `rel`.
+fn is_set_aside(root: &Path, rel: &Path, words: &str) -> bool {
+    set_aside_folders(root)
+        .unwrap_or_default()
         .iter()
-        .any(|file| read_safe_recovery_file(root, file).is_some_and(|(text, _)| text == item.text))
+        .filter_map(|folder| read_safe_recovery_file(root, &folder.join(rel)))
+        .any(|(text, _)| text == words)
 }
 
 /// Held while scenes move with the words kept for them, and while words are set aside. Another window
@@ -1323,6 +1341,13 @@ mod tests {
         clear(&d, &scene);
         assert!(!file.exists());
         assert_eq!(offered(), ["Theirs."]);
+        // One that was set aside goes the same way, and only its own scene's save does that.
+        let listed = pending(&Project::load(&d).unwrap());
+        taken_up(&d, &listed[0]);
+        clear(&d, &d.join("manuscript/01-Act-One/02-Other.md"));
+        assert_eq!(offered(), ["Theirs."]);
+        clear(&d, &scene);
+        assert!(offered().is_empty());
         // Words the writer took back into the scene are settled by saving it.
         fs::write(&file, "Taken up.").unwrap();
         let listed = pending(&Project::load(&d).unwrap());
@@ -1330,7 +1355,7 @@ mod tests {
         taken_up(&d, item);
         clear(&d, &scene);
         assert!(!file.exists());
-        assert_eq!(offered(), ["Theirs."]);
+        assert!(offered().is_empty());
     }
 
     #[test]
@@ -1379,6 +1404,27 @@ mod tests {
         decide_later(&d, &listed).unwrap();
         decide_later(&d, &listed).unwrap();
         assert_eq!(pending(&p).len(), 1);
+        // The same words kept for another scene aren't this one's.
+        let one = pending(&p).remove(0);
+        let other = scene.with_file_name("09-Other.md");
+        fs::write(&other, "Another.").unwrap();
+        keep(&d, &other, &one.text).unwrap();
+        let theirs = pending(&Project::load(&d).unwrap());
+        decide_later(&d, theirs.iter().find(|i| i.scene == other).unwrap()).unwrap();
+        fs::remove_file(&one.file).unwrap();
+        decide_later(&d, &one).unwrap();
+        let mut scenes: Vec<_> = pending(&Project::load(&d).unwrap())
+            .into_iter()
+            .map(|i| i.scene)
+            .collect();
+        scenes.sort();
+        assert_eq!(scenes, [scene.clone(), other.clone()]);
+        for item in pending(&Project::load(&d).unwrap()) {
+            if item.scene == other {
+                settle(&d, &item).unwrap();
+            }
+        }
+        fs::remove_file(&other).unwrap();
 
         // An ordinary save clears its own copy, and a second crash writes a new one.
         clear(&d, &scene);

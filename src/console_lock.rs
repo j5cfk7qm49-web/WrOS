@@ -288,7 +288,25 @@ fn wait_for_coverage(
     }
 }
 
-fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) -> Result<()> {
+/// Ask for sleep while the lock screen is already up. The sleep unit checks by itself that the lock
+/// covers the desk, and refuses if it doesn't.
+pub fn sleep_behind_lock() -> bool {
+    log_lock_event("asking for sleep behind the lock");
+    let asked = Command::new(wros_sys::paths::SYSTEMCTL)
+        .arg("suspend")
+        .status();
+    let slept = asked.as_ref().is_ok_and(|status| status.success());
+    if !slept {
+        log_lock_event(&format!("sleep behind the lock was refused ({asked:?})"));
+    }
+    slept
+}
+
+fn wayland_lock_handoff(
+    terminal: &mut crate::display::Terminal,
+    suspend: bool,
+    locked: &mut dyn FnMut(),
+) -> Result<()> {
     let t0 = std::time::Instant::now();
     log_lock_event(&format!("wayland_lock_handoff entered (suspend={suspend})"));
     crate::display::suspend(terminal)?;
@@ -350,7 +368,7 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
         }
     }
     // The helper succeeds only after the real unlock, for Lock and for Sleep.
-    let status = crate::display::wait_for(terminal, &mut child)?;
+    let status = crate::display::wait_with(terminal, &mut child, locked)?;
     log_lock_event(&format!(
         "locker exited with {status} (+{}ms)",
         t0.elapsed().as_millis()
@@ -375,12 +393,14 @@ pub fn handoff(
     input: &mut Option<wros_input::Input>,
     suspend: bool,
     transition_theme: Option<&crate::theme::Theme>,
+    // Called several times a second until the unlock, in the graphical session.
+    locked: &mut dyn FnMut(),
 ) -> Result<()> {
     if !available() || (suspend && !suspend_available()) {
         bail!("Console locking is unavailable in this session");
     }
     if crate::session::wayland() {
-        return wayland_lock_handoff(terminal, suspend);
+        return wayland_lock_handoff(terminal, suspend, locked);
     }
     if input.is_none() && !crate::display::windowed(terminal) {
         bail!("Writing input could not be retired");

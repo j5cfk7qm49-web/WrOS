@@ -131,6 +131,17 @@ pub struct Deck {
     pub lock_since: Option<std::time::Instant>,
     pub suspend_available: bool,
     pub suspend_requested: bool,
+    /// Whether the laptop can still go to sleep once the lock screen is up.
+    pub sleeps_while_locked: bool,
+    /// Sleep was asked for, but something runs: lock now, and sleep when that is done.
+    pub sleep_when_free: bool,
+    /// Not before this, after a try behind the lock.
+    sleep_retry: Option<std::time::Instant>,
+    lid_closed: bool,
+    /// Since when the laptop has been awake behind the lock with its lid closed.
+    awake_closed: Option<std::time::Instant>,
+    /// A system request's answer that came behind the lock. The desk takes it after the unlock.
+    late_reply: Option<(wros_sys::Request, Result<wros_sys::Reply, String>)>,
     /// What closing the lid does, and where the writer's choice is kept.
     pub lid_close: crate::lid::LidClose,
     pub lid_settings: Option<PathBuf>,
@@ -292,6 +303,12 @@ impl Deck {
                 }
             },
             suspend_requested: false,
+            sleeps_while_locked: background && crate::session::wayland(),
+            sleep_when_free: false,
+            sleep_retry: None,
+            lid_closed: false,
+            awake_closed: None,
+            late_reply: None,
             lid_close,
             lid_settings,
             gauges: crate::gauges::Gauges::default(),

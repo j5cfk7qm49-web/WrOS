@@ -186,6 +186,11 @@ In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. You can lock while
 a system task is running. WrOS gives the task a moment to finish first.
 
+If the lid is set to lock and sleep, closing it on a locked laptop puts it to
+sleep too. If something else wakes it while the lid is closed, it goes back to
+sleep after a minute. Unlock it with the lid closed, say at another screen, and
+it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+
 ## Interactive tutorial
 
 Choose **Help › Interactive tutorial…** to see all 50 lessons. Press `d` to open the safe demo project: the first time it is made beside your project (Tutorial-1), and after that the same one opens again. Its name shows at the top of the tutorial page, and lessons you have already done carry into it. Your project saves first and is not overwritten. To remove a demo project you no longer want, use Open another project… and press `x` on it. Enter opens a lesson, then launches the actual feature. Progress is verified by application events; a Next button cannot fake completion. Writing exercises only complete in the demo project. `s` skips a lesson; any implemented lesson can be replayed. Help is searchable offline with F1.
@@ -215,7 +220,9 @@ you left off. Once the desk is back, switching to the other side of a pair
 keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. After a yes to Sleep, you wake and unlock straight back
-into your writing. If sleep has to wait or can't happen, you stay in Settings,
+into your writing. If a backup or a system task is running, WrOS locks after a
+few seconds and sleeps when it's done. Unlock before that and it stays awake.
+If sleep can't happen, you stay in Settings,
 which says why. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
