@@ -1486,8 +1486,11 @@ fn commit_latest_renameat2(
                     hook(destination);
                 }
                 match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE) {
+                    // Someone saved there again meanwhile. That goes back, but who else is at it can't
+                    // be known now: this counts as not put back, so that nothing is cleaned up.
                     Ok(()) if !got_ours_back() => {
-                        renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE)
+                        renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE)?;
+                        Err(io::Error::other("another program keeps saving it"))
                     }
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {
                         renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE)
@@ -3259,6 +3262,34 @@ mod tests {
             !out.join("export-0001").exists(),
             "unreferenced promoted folder is cleaned up on refusal"
         );
+        Ok(())
+    }
+
+    /// Someone saves over LATEST.txt just before the export, and again while it is put back.
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn nothing_is_cleaned_up_while_another_program_keeps_saving() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"v1")?;
+        staging.publish(&cancel)?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"v2")?;
+        let save = |dest: &Path, text: &str| {
+            fs::write(dest.join("theirs"), text).unwrap();
+            fs::rename(dest.join("theirs"), dest.join(LATEST_FILENAME)).unwrap();
+        };
+        test_hooks::set_before_latest_rename(move |dest: &Path| save(dest, "first"));
+        test_hooks::set_before_rollback(move |dest: &Path| save(dest, "second"));
+        let err = staging.publish(&cancel).expect_err("the file isn't WrOS's");
+        assert!(!err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(fs::read(out.join(LATEST_FILENAME))?, b"second");
+        let kept: Vec<_> = fs::read_dir(out.join("export-0002"))?
+            .filter_map(|entry| fs::read(entry.ok()?.path()).ok())
+            .collect();
+        assert!(kept.contains(&b"first".to_vec()) && kept.contains(&b"v2".to_vec()));
         Ok(())
     }
 

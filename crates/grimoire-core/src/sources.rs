@@ -415,13 +415,11 @@ pub fn import_preview(path: &Path, existing: &Sources) -> Result<ImportPreview> 
                 .push(format!("{key} already matches a project source."));
             return false;
         }
-        if staged.get(&key).is_some() {
-            let stem = key.clone();
-            let n = next.entry(stem.clone()).or_insert(2);
-            while staged.get(&key).is_some() {
-                key = format!("{stem}-{n}");
-                *n += 1;
-            }
+        let stem = key.clone();
+        let mut n = next.get(&stem).copied().unwrap_or(2);
+        while staged.get(&key).is_some() {
+            key = format!("{stem}-{n}");
+            n += 1;
         }
         if old != key {
             preview.notes.push(format!(
@@ -435,7 +433,10 @@ pub fn import_preview(path: &Path, existing: &Sources) -> Result<ImportPreview> 
             record.insert("id".into(), json!(key));
         }
         match staged.add(record.clone()) {
-            Ok(()) => true,
+            Ok(()) => {
+                next.insert(stem, n);
+                true
+            }
             Err(e) => {
                 preview.notes.push(format!("{key}: {e}"));
                 false
@@ -591,6 +592,13 @@ mod tests {
         assert_eq!(preview.records[0]["id"], "source");
         assert_eq!(preview.records[1]["id"], "source-2");
         assert_eq!(preview.records[19_999]["id"], "source-20000");
+        // One that can't be used doesn't use up a number.
+        let some =
+            r#"[{"type":"book","title":"A"},{"title":"No type"},{"type":"book","title":"B"}]"#;
+        fs::write(&file, some).unwrap();
+        let preview = import_preview(&file, &Sources::default()).unwrap();
+        assert_eq!(preview.records.len(), 2);
+        assert_eq!(preview.records[1]["id"], "source-2");
     }
 
     #[test]
