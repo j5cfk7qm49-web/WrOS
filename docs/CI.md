@@ -1,15 +1,35 @@
 # WrOS continuous integration
 
-WrOS has one software workflow. [Nix CI](../.github/workflows/nix-ci.yml)
-evaluates every package and check, runs the Rust workspace tests in both audio configurations, the driven app tests (terminal and an OpenGL window under headless sway), the full Python app suite and the repository gates
+WrOS's software workflow is [Nix CI](../.github/workflows/nix-ci.yml).
+It evaluates every package and check, runs the Rust workspace tests in both audio configurations, the driven app tests (terminal and an OpenGL window under headless sway), the full Python app suite and the repository gates
 (`tools/nix-gates.sh`), and builds the WrOS packages and installed system from the
 pinned flake. Each test run is a flake check (`rust-suite`, `rust-suite-no-audio`,
 `rust-driven-suite`, `app-suite`, `python-suite`), so `nix build` runs the same thing
 locally. [tools/nix-python-suite.py](../tools/nix-python-suite.py) lists the
-Debian-only Python tests NixOS does not run, each with its reason. VM checks and the
-ISO run in local qualification. The Debian workflow (`ci.yml`, M7b in Debian 13) was
+Debian-only Python tests NixOS does not run, each with its reason. The ISO runs in
+local qualification. The Debian workflow (`ci.yml`, M7b in Debian 13) was
 retired in rc17, once Nix CI ran the same Rust and Python tests with the same counts; its
 runs up to rc17 remain in the repository's Actions history.
+
+## VM tests
+
+[Nix VM](../.github/workflows/nix-vm.yml) runs the tests that boot WrOS in a virtual
+machine, each on its own runner. Every push to `development` runs a core set:
+`boot-unlock-login`, `wayland-session`, `desk-session`, `wayland-lock`,
+`brain-backup`, `update-goback` and `update-apply-fails`. The result comes after the
+merge, so the next merge waits until a failure is fixed or shown to be flaky. When two
+merges come close together, the first run finishes before the second starts.
+
+Any branch can run others by name, or every VM test in `flake.nix` with `all`:
+
+```sh
+gh workflow run nix-vm.yml --ref my-branch -f checks="import-book epub-reader"
+gh workflow run nix-vm.yml --ref development -f checks=all
+```
+
+Run `all` at the end of each part of a big release candidate, and before release. A name
+that `flake.nix` doesn't have fails the run. Virtual machines don't replace the checks on
+a real laptop.
 
 The NixOS installer uses `nixos/scripts/wros-install-session`, `wros-installer-backend`
 and `wros-install-core`. The [NixOS qualification guide](NIXOS_QUALIFICATION.md)

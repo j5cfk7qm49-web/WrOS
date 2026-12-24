@@ -97,7 +97,7 @@ let
       test_recovery_menu test_boot_settings test_boot_unlock test_session_launcher \
       test_display_manager test_nixos_update test_nixos_install_core test_nixos_installer \
       test_wros_firmware \
-      test_update_reply_contract test_update_workflow test_nixos_bundle_tool test_unifont_preview \
+      test_update_reply_contract test_update_workflow test_vm_workflow test_nixos_bundle_tool test_unifont_preview \
       test_check_wros test_rc_upstream_report test_rc_nixpkgs_report test_session_lock test_console_lock
     mkdir -p "$out"
     echo "pass" > "$out/result"
