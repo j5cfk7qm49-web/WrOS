@@ -590,8 +590,7 @@ impl SourceDialog {
             }
         ) || matches!(&self.page, Page::Quote(quote)
                 if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None);
-        let input = if page { input.trim() } else { input };
-        if page && input.contains(char::is_control) {
+        if page && input.trim().contains(char::is_control) {
             self.notice = "That has more than one line. Paste one page or range.".into();
             return;
         }
