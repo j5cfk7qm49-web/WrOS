@@ -775,7 +775,9 @@ impl StagingDir {
             }
             return Err(err);
         }
-        storage::sync_directory(&self.destination)?;
+        // The export is there now, whatever this says. If it may not outlast a power cut, the one
+        // before it stays as well.
+        let durable = storage::sync_directory(&self.destination).is_ok();
 
         if hooks.stop == PublishStop::AfterStep5 {
             return Err(ExportError::Io(io::Error::other(
@@ -784,7 +786,9 @@ impl StagingDir {
         }
 
         // Step 6: best-effort cleanup of old exports and leftovers.
-        cleanup_old_exports(&self.destination, &version_name);
+        if durable {
+            cleanup_old_exports(&self.destination, &version_name);
+        }
 
         Ok(version_path)
     }
@@ -998,6 +1002,7 @@ pub(crate) mod test_hooks {
         static AFTER_STAGING_MKDIR: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static BEFORE_SINK_WRITE: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static BEFORE_LATEST_RENAME: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BEFORE_ROLLBACK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
 
     pub(super) fn set_before_sink_write(hook: impl FnOnce(&Path) + 'static) {
@@ -1009,6 +1014,14 @@ pub(crate) mod test_hooks {
     }
 
     #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(super) fn set_before_rollback(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_ROLLBACK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_before_rollback() -> Option<Hook> {
+        BEFORE_ROLLBACK.with(|slot| slot.borrow_mut().take())
+    }
+
     pub(super) fn set_before_latest_rename(hook: impl FnOnce(&Path) + 'static) {
         BEFORE_LATEST_RENAME.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
@@ -1234,6 +1247,7 @@ fn commit_latest_pointer(
     };
     #[cfg(unix)]
     let tmp_id = identity(&file.metadata()?);
+    let contents = format!("{version_name}\n");
     let remove_if_ours = |path: &Path| {
         #[cfg(unix)]
         let ours = path
@@ -1241,11 +1255,12 @@ fn commit_latest_pointer(
             .is_ok_and(|meta| meta.is_file() && identity(&meta) == tmp_id);
         #[cfg(not(unix))]
         let ours = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
-        if ours {
+        // While it was `LATEST.txt`, another program can have written into it. A write of WrOS's own
+        // that was cut short is the beginning of what it should say.
+        if ours && pointer_text(path).is_some_and(|text| contents.as_bytes().starts_with(&text)) {
             let _ = fs::remove_file(path);
         }
     };
-    let contents = format!("{version_name}\n");
     if let Err(err) = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
@@ -1298,6 +1313,7 @@ fn commit_latest_pointer(
     let rename_result = commit_latest_renameat2(
         destination,
         version_held,
+        version_path,
         &tmp_name,
         &tmp_in_held,
         inspected_latest,
@@ -1387,6 +1403,7 @@ fn exchanged_file_matches(path: &Path, expected: &InspectedLatest) -> bool {
 fn commit_latest_renameat2(
     destination: &Path,
     version_held: &HeldFolder,
+    version_path: &Path,
     tmp_name: &str,
     tmp_in_held: &Path,
     inspected_latest: Option<&InspectedLatest>,
@@ -1405,9 +1422,43 @@ fn commit_latest_renameat2(
         .map_err(|err| ExportError::Io(io::Error::new(io::ErrorKind::InvalidInput, err)))?;
     let src_fd = version_held.folder.as_raw_fd();
     let dst_fd = dest_dir.as_raw_fd();
+    // The renames go by the open folder, so they work even if another program moved it just now.
+    // `LATEST.txt` would name a folder that isn't there, and the last good export would be cleaned up.
+    let moved = || !version_held.is_at(version_path).unwrap_or(false);
+    let moved_error = || {
+        ExportError::Io(io::Error::other(format!(
+            "Export folder '{}' was moved before the export finished",
+            version_path.display()
+        )))
+    };
+
+    let pointer = || {
+        let meta = tmp_in_held.symlink_metadata().ok()?;
+        Some((identity(&meta), pointer_text(tmp_in_held)?))
+    };
+    // Whether what came out of `LATEST.txt` again is the pointer that went in. If not, another program
+    // saved there in that instant, and what it saved belongs there.
+    let Some(went_in) = pointer() else {
+        return Err(ExportError::Io(io::Error::other(format!(
+            "Temporary pointer file '{}' was changed before commit",
+            version_path.join(tmp_name).display()
+        ))));
+    };
+    let got_ours_back = || pointer().as_ref() == Some(&went_in);
 
     match inspected_latest {
         None => match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE) {
+            Ok(()) if moved() => {
+                #[cfg(test)]
+                if let Some(hook) = test_hooks::take_before_rollback() {
+                    hook(destination);
+                }
+                let out = renameat2(dst_fd, &c_latest, src_fd, &c_tmp, libc::RENAME_NOREPLACE);
+                if out.is_ok() && !got_ours_back() {
+                    let _ = renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE);
+                }
+                Err(moved_error())
+            }
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 Err(replaced_after_choice_error(destination))
@@ -1429,7 +1480,36 @@ fn commit_latest_renameat2(
                 Err(err) => return Err(ExportError::Io(err)),
             }
 
+            let back = || {
+                #[cfg(test)]
+                if let Some(hook) = test_hooks::take_before_rollback() {
+                    hook(destination);
+                }
+                match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE) {
+                    // Someone saved there again meanwhile. That goes back, but who else is at it can't
+                    // be known now: this counts as not put back, so that nothing is cleaned up.
+                    Ok(()) if !got_ours_back() => {
+                        renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE)?;
+                        Err(io::Error::other("another program keeps saving it"))
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE)
+                    }
+                    done => done,
+                }
+            };
+            // What came out of `LATEST.txt` stays in the new export then. Cleaning up leaves it be.
+            let stuck = |err: io::Error| {
+                ExportError::Io(io::Error::other(format!(
+                    "Could not put the earlier LATEST.txt back ({err}). It is kept as '{}'",
+                    version_path.join(tmp_name).display()
+                )))
+            };
+
             if exchanged_file_matches(tmp_in_held, expected) {
+                if moved() {
+                    return Err(back().map_or_else(stuck, |()| moved_error()));
+                }
                 // Confirmed: the exchanged file now at `tmp_in_held` is the
                 // exact old `LATEST.txt` pointer consent expected, inside our
                 // owned `export-NNNN` folder.
@@ -1445,13 +1525,7 @@ fn commit_latest_renameat2(
             // Another program replaced or modified `LATEST.txt` after
             // validation: exchange back at once so the newcomer returns to
             // `LATEST.txt` untouched.
-            if let Err(rollback_err) =
-                renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE)
-                && rollback_err.kind() == io::ErrorKind::NotFound
-            {
-                let _ = renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE);
-            }
-            Err(replaced_after_choice_error(destination))
+            Err(back().map_or_else(stuck, |()| replaced_after_choice_error(destination)))
         }
     }
 }
@@ -1508,7 +1582,11 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
         };
         let path = entry.path();
         if let Some(number) = parse_export_dir_number(name) {
-            if number < keep_number && readers.is_some() && file_type.is_dir() {
+            if number < keep_number
+                && readers.is_some()
+                && file_type.is_dir()
+                && !holds_displaced_file(&path)
+            {
                 remove_owned_folder(&path);
             }
         } else if let Some(pid) = leftover_pid(name, STAGING_PREFIX)
@@ -1519,6 +1597,37 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
         }
     }
     let _ = storage::sync_directory(destination);
+}
+
+/// Whether an export that stopped halfway left someone else's file in this folder. For an instant,
+/// what was `LATEST.txt` has the name of the temporary pointer, before WrOS knows whose it is.
+fn holds_displaced_file(folder: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        name.to_str()
+            .is_some_and(|name| name.starts_with(LATEST_TMP_PREFIX))
+            && !is_own_pointer(&entry.path())
+    })
+}
+
+/// Whether this says what a pointer of WrOS's says: the name of an export, and nothing else.
+fn is_own_pointer(path: &Path) -> bool {
+    pointer_text(path)
+        .and_then(|text| String::from_utf8(text).ok())
+        .is_some_and(|text| is_valid_export_dir_name(strip_single_trailing_newline(&text)))
+}
+
+/// What a file says, up to a little more than any pointer does.
+fn pointer_text(path: &Path) -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    let file = open_regular_no_follow(path).ok()?;
+    file.take(MAX_LATEST_POINTER_BYTES + 1)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(text)
 }
 
 /// Write [`EXPORT_FOLDER_MARKER`] into a staging folder just made, through
@@ -3156,6 +3265,34 @@ mod tests {
         Ok(())
     }
 
+    /// Someone saves over LATEST.txt just before the export, and again while it is put back.
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn nothing_is_cleaned_up_while_another_program_keeps_saving() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"v1")?;
+        staging.publish(&cancel)?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"v2")?;
+        let save = |dest: &Path, text: &str| {
+            fs::write(dest.join("theirs"), text).unwrap();
+            fs::rename(dest.join("theirs"), dest.join(LATEST_FILENAME)).unwrap();
+        };
+        test_hooks::set_before_latest_rename(move |dest: &Path| save(dest, "first"));
+        test_hooks::set_before_rollback(move |dest: &Path| save(dest, "second"));
+        let err = staging.publish(&cancel).expect_err("the file isn't WrOS's");
+        assert!(!err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(fs::read(out.join(LATEST_FILENAME))?, b"second");
+        let kept: Vec<_> = fs::read_dir(out.join("export-0002"))?
+            .filter_map(|entry| fs::read(entry.ok()?.path()).ok())
+            .collect();
+        assert!(kept.contains(&b"first".to_vec()) && kept.contains(&b"v2".to_vec()));
+        Ok(())
+    }
+
     /// Round 136 B (thread 4943793356): when `LATEST.txt` existed at
     /// validation time and another program replaces it right before commit,
     /// `RENAME_EXCHANGE` detects the identity/content mismatch, exchanges it
@@ -3199,6 +3336,108 @@ mod tests {
             !out.join("export-0002").exists(),
             "unreferenced promoted folder is cleaned up on refusal"
         );
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn rc36_maj_b_014_a_file_left_by_a_stopped_export_is_never_cleaned_up() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+        let publish = |text: &[u8]| -> TestResult {
+            let mut staging = StagingDir::create_for(&out)?;
+            stage_file(&mut staging, "INDEX.md", text)?;
+            staging.publish(&cancel)?;
+            Ok(())
+        };
+        publish(b"v1")?;
+        // The power went just after the writer's file came out of LATEST.txt.
+        let left = out
+            .join("export-0001")
+            .join(format!("{LATEST_TMP_PREFIX}1-1"));
+        fs::write(&left, b"writer's own notes\n")?;
+        publish(b"v2")?;
+        assert_eq!(fs::read(&left)?, b"writer's own notes\n");
+        // One with a pointer of WrOS's own goes like any other.
+        fs::write(&left, b"export-0001\n")?;
+        publish(b"v3")?;
+        assert!(!out.join("export-0001").exists() && !out.join("export-0002").exists());
+        assert!(out.join("export-0003").exists());
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn a_file_saved_while_the_pointer_goes_back_stays_latest() -> TestResult {
+        for (earlier, in_place) in [(true, false), (false, false), (true, true), (false, true)] {
+            let tmp = TempDir::new()?;
+            let out = tmp.path().join("export");
+            let cancel = CancelHandle::default();
+            if earlier {
+                let mut staging = StagingDir::create_for(&out)?;
+                stage_file(&mut staging, "INDEX.md", b"v1")?;
+                staging.publish(&cancel)?;
+            }
+            let mut staging = StagingDir::create_for(&out)?;
+            stage_file(&mut staging, "INDEX.md", b"v2")?;
+            let name = if earlier {
+                "export-0002"
+            } else {
+                "export-0001"
+            };
+            test_hooks::set_before_latest_rename(move |dest: &Path| {
+                fs::rename(dest.join(name), dest.join("moved-away")).unwrap();
+            });
+            test_hooks::set_before_rollback(move |dest: &Path| {
+                let latest = dest.join(LATEST_FILENAME);
+                if in_place {
+                    fs::write(&latest, b"writer's own notes\n").unwrap();
+                } else {
+                    fs::write(dest.join("theirs"), b"writer's own notes\n").unwrap();
+                    fs::rename(dest.join("theirs"), &latest).unwrap();
+                }
+            });
+            assert!(staging.publish(&cancel).is_err());
+            assert_eq!(
+                fs::read(out.join(LATEST_FILENAME))?,
+                b"writer's own notes
+"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn rc36_maj_b_015_a_moved_export_leaves_the_last_good_one() -> TestResult {
+        for earlier in [true, false] {
+            let tmp = TempDir::new()?;
+            let out = tmp.path().join("export");
+            let cancel = CancelHandle::default();
+            if earlier {
+                let mut staging = StagingDir::create_for(&out)?;
+                stage_file(&mut staging, "INDEX.md", b"v1")?;
+                staging.publish(&cancel)?;
+            }
+            let mut staging = StagingDir::create_for(&out)?;
+            stage_file(&mut staging, "INDEX.md", b"v2")?;
+            let name = if earlier {
+                "export-0002"
+            } else {
+                "export-0001"
+            };
+            test_hooks::set_before_latest_rename(move |dest: &Path| {
+                fs::rename(dest.join(name), dest.join("moved-away")).unwrap();
+            });
+            assert!(staging.publish(&cancel).is_err());
+            assert_eq!(out.join(LATEST_FILENAME).exists(), earlier);
+            if earlier {
+                assert_eq!(fs::read(out.join(LATEST_FILENAME))?, b"export-0001\n");
+                assert_eq!(fs::read(out.join("export-0001/INDEX.md"))?, b"v1");
+            }
+            assert_eq!(fs::read(out.join("moved-away/INDEX.md"))?, b"v2");
+        }
         Ok(())
     }
 }

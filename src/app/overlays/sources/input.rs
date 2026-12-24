@@ -580,6 +580,20 @@ impl App {
 
 impl SourceDialog {
     fn paste(&mut self, input: &str) {
+        // Joined, the pages on two lines would be a third one.
+        let page = matches!(
+            &self.page,
+            Page::Pick {
+                chosen: Some(_),
+                field: 0,
+                ..
+            }
+        ) || matches!(&self.page, Page::Quote(quote)
+                if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None);
+        if page && input.trim().contains(char::is_control) {
+            self.notice = "That has more than one line. Paste one page or range.".into();
+            return;
+        }
         let target = match &mut self.page {
             Page::List
             | Page::OutlinePick(_)

@@ -1083,13 +1083,18 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
             Line::from(Span::styled(
                 if empty_manuscript {
                     "Esc › Project › New scene… starts a scene."
+                } else if app.rect_tree.is_empty() {
+                    "Press Ctrl-K and type a scene's name to open it."
                 } else {
                     "Select a scene on the left and press Enter."
                 },
                 Style::default().fg(t.dim),
             )),
         ];
-        f.render_widget(Paragraph::new(hint), inner);
+        f.render_widget(
+            Paragraph::new(hint).wrap(ratatui::widgets::Wrap { trim: true }),
+            inner,
+        );
         return;
     }
 

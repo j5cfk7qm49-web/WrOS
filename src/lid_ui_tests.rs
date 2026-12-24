@@ -318,6 +318,25 @@ fn a_locked_laptop_sleeps_at_the_battery_reserve() {
 }
 
 #[test]
+fn the_battery_can_ask_just_as_a_sleep_ends() {
+    use crate::battery::{GRACE, Reading};
+    let mut desk = sleepy("battery-after-lid");
+    let low = Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    let (now, mut handled) = (std::time::Instant::now(), false);
+    // The lid sleeps it while the battery counts down, and it wakes as that runs out.
+    assert!(desk.app.sleep_while_locked(true, low, now, 0, &mut handled));
+    let slept = crate::app::wros::SLEPT;
+    assert!(
+        desk.app
+            .sleep_while_locked(false, low, now + GRACE, slept, &mut handled)
+    );
+}
+
+#[test]
 fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
     use wros_sys::PowerAction;
     let past = || std::time::Instant::now().checked_sub(std::time::Duration::from_secs(4));

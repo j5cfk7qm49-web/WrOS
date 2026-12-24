@@ -991,19 +991,21 @@ pub(super) fn draw_quote<'a>(
         },
     ));
 
-    let value_row = if quote.locator_kind == LocatorKind::None {
-        Line::styled(truncate("Value: (none)", width), dim)
+    if quote.locator_kind == LocatorKind::None {
+        lines.push(Line::styled(truncate("Value: (none)", width), dim));
     } else {
-        Line::styled(
-            truncate(&format!("Value: [{}]", quote.locator_value), width),
-            if quote.field == 2 {
-                active
-            } else {
-                Style::default()
-            },
-        )
-    };
-    lines.push(value_row);
+        let style = if quote.field == 2 {
+            active
+        } else {
+            Style::default()
+        };
+        // The tick, the citation, the quote, the keys and a notice each need a row after it.
+        let after = 4 + usize::from(has_notice);
+        let room = usize::from(inner.height).saturating_sub(lines.len() + after);
+        for row in whole_rows(&format!("Value: [{}]", quote.locator_value), width, room) {
+            lines.push(Line::styled(row, style));
+        }
+    }
 
     lines.push(Line::styled(
         truncate(
@@ -1024,7 +1026,12 @@ pub(super) fn draw_quote<'a>(
         Ok(marker) => format!("Citation: {marker}"),
         Err(reason) => format!("Citation: ({reason})"),
     };
-    lines.push(Line::styled(truncate(&cite_preview, width), dim));
+    // The keys, a notice and a row of the quote have to fit below it.
+    let below = 2 + usize::from(has_notice);
+    let room = usize::from(inner.height).saturating_sub(lines.len() + below);
+    for row in whole_rows(&cite_preview, width, room) {
+        lines.push(Line::styled(row, dim));
+    }
 
     let reserved = lines.len() + 1 + usize::from(has_notice);
     let room = usize::from(inner.height).saturating_sub(reserved).max(1);
@@ -1041,6 +1048,34 @@ pub(super) fn draw_quote<'a>(
         3 => "Tab field   Space tick or untick   ↑/↓ scroll   Enter insert   Esc cancel",
         _ => "Tab field   ←/→/Space change   ↑/↓ scroll   Enter insert   Esc cancel",
     }
+}
+
+/// All of `text`, on as many rows as it takes: Enter puts all of it in the draft. If there is no `room`
+/// for that, the last row says so.
+fn whole_rows(text: &str, width: usize, room: usize) -> Vec<String> {
+    use grimoire_core::unicode_width::UnicodeWidthStr;
+    let mut rows = vec![String::new()];
+    let mut used = 0;
+    for letter in text.graphemes(true) {
+        let wide = letter.width();
+        if used + wide > width.max(2) {
+            rows.push(String::new());
+            used = 0;
+        }
+        used += wide;
+        if let Some(row) = rows.last_mut() {
+            row.push_str(letter);
+        }
+    }
+    if rows.len() > room.max(1) {
+        rows.truncate(room.max(1));
+        if let Some(row) = rows.last_mut() {
+            let last = row.graphemes(true).next_back().map_or(0, str::len);
+            row.truncate(row.len() - last);
+            row.push('…');
+        }
+    }
+    rows
 }
 
 pub(super) fn append_locator(
@@ -1832,6 +1867,21 @@ mod tests {
                 text_step: None,
             },
         }
+    }
+
+    #[test]
+    fn rc36_cr214_043_a_long_locator_shows_in_full() {
+        let long = format!("Value: [{}]", "x".repeat(64));
+        let rows = super::whole_rows(&long, 58, 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.concat(), long);
+        assert_eq!(super::whole_rows("Value: [12]", 58, 3), ["Value: [12]"]);
+        // A letter made of several is never split, and what doesn't fit isn't hidden.
+        let family = format!("{}👩‍💻", "x".repeat(57));
+        assert_eq!(super::whole_rows(&family, 58, 3)[1], "👩‍💻");
+        let cut = super::whole_rows(&"x".repeat(300), 58, 2);
+        assert!(cut.len() == 2 && cut[1].ends_with('…'));
+        assert_eq!(super::whole_rows("abcde\u{301}x", 5, 1), ["abcd…"]);
     }
 
     #[test]

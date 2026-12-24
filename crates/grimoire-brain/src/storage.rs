@@ -162,6 +162,9 @@ impl<S: Replica> Journal<S> {
         let guard = PublishGuard::lock(&published)?;
         let journal = root.join(JOURNAL);
         fs::create_dir_all(&journal)?;
+        // A save can have failed just after its file got its name. What is read from here on counts as
+        // saved, so that name has to outlast a power cut.
+        sync_directory(&journal)?;
         sync_directory(root)?;
 
         let manifest = read_manifest(root)?;

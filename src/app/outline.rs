@@ -2089,6 +2089,8 @@ impl App {
             self.msg.clear();
             return;
         }
+        // After a save that failed, what is open can't be written to any more.
+        self.commonplace.reopen_failed_store();
         let result = (|| -> anyhow::Result<usize> {
             self.commonplace.open_store()?;
             let store = self

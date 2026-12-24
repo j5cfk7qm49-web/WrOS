@@ -1905,20 +1905,34 @@ def prune_old_generations_and_gc(store, *, profile=DEFAULT_PROFILE, gcroots_dir=
             run(['nix-collect-garbage'])
 
 
+# How many seconds the cleanup after an update waits for another request to finish. The app gives all of
+# it READY_TIMEOUT_SECS (crates/wros-sys/src/linux/invocation.rs).
+CLEANUP_WAIT = 30
+
+
 def report_health(what, *, download_cache=ONLINE_CACHE, version_file=DEFAULT_VERSION_FILE,
                   state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                   profile=DEFAULT_PROFILE, gcroots_dir=DEFAULT_GCROOTS_DIR,
                   current_system=DEFAULT_CURRENT_SYSTEM, runner=None):
     res = _base.report_health(what, state_dir=state_dir, trigger_path=trigger_path)
     if what == 'ready' and res.get('status') in ('ready', 'none'):
-        try:
-            prune_old_generations_and_gc(
-                Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
-                current_system=current_system, trigger_path=trigger_path, run=runner,
-                retry_only=res['status'] == 'none')
-        except (OSError, ValueError, subprocess.SubprocessError, StateBusy) as error:
-            # A failed firmware prune must not change the healthy boot result.
-            print(f'Could not remove old versions; WrOS tries again later: {error}', file=sys.stderr)
+        for left in reversed(range(CLEANUP_WAIT)):
+            try:
+                prune_old_generations_and_gc(
+                    Store(state_dir), profile=profile, gcroots_dir=gcroots_dir,
+                    current_system=current_system, trigger_path=trigger_path, run=runner,
+                    retry_only=res['status'] == 'none')
+            except StateBusy as error:
+                # Another request took the state just after probation ended. Skipped now, the old
+                # versions would stay until the next update.
+                if left:
+                    time.sleep(1)
+                    continue
+                print(f'Could not remove old versions; the next update does: {error}', file=sys.stderr)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # A failed firmware prune must not change the healthy boot result.
+                print(f'Could not remove old versions; WrOS tries again later: {error}', file=sys.stderr)
+            break
         if res['status'] == 'none':
             # The app only asks while the public status says a version is still proving itself. That
             # can be left from a time when the status couldn't be written.

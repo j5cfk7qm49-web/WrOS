@@ -9,6 +9,8 @@ pub const REVIEW_TIMEOUT_SECS: u64 = 180;
 pub const STAGE_TIMEOUT_SECS: u64 = 900;
 pub const REPAIR_TIMEOUT_SECS: u64 = 900;
 pub const CANCEL_TIMEOUT_SECS: u64 = 60;
+/// Telling the updater that this version starts also removes old ones, which can take a while.
+pub const READY_TIMEOUT_SECS: u64 = 300;
 pub const APPLY_TIMEOUT_SECS: u64 = 900;
 pub const MEDIA_TIMEOUT_SECS: u64 = 60;
 pub const ONLINE_CHECK_TIMEOUT_SECS: u64 = 30;
@@ -275,7 +277,7 @@ pub fn invocation(request: &Request) -> Result<Invocation> {
         Request::ReportUpdateReady => Invocation::update_launcher(
             crate::paths::WROS_UPDATE_HEALTHY,
             &["ready"],
-            CANCEL_TIMEOUT_SECS,
+            READY_TIMEOUT_SECS,
         ),
         Request::RecoverUpdates => {
             Invocation::update_launcher(crate::paths::WROS_UPDATE_REPAIR, &[], REPAIR_TIMEOUT_SECS)
