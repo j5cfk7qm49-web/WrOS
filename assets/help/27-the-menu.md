@@ -15,7 +15,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Sleep**, **Restart…** and **Shut down…** ask first, as in Settings › System › Battery and power.
   Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If a backup or a
   system task has to finish first, WrOS locks after a few seconds and sleeps when it's done. `Esc`
-  before that cancels. The plain-text console stays unlocked until it's done, so lock it first. If sleep isn't possible, you stay in Settings and it says why. If the laptop won't sleep once it's locked, it stays locked and WrOS tries again every half minute.
+  before that cancels. The plain-text console stays unlocked until it's done. If you lock it yourself before that, it stays awake. If sleep isn't possible, you stay in Settings and it says why. If the laptop won't sleep once it's locked, it stays locked.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File

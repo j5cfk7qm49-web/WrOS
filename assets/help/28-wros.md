@@ -222,11 +222,11 @@ Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. After a yes to Sleep, you wake and unlock straight back
 into your writing. If a backup or a system task is running, WrOS locks after a
 few seconds and sleeps when it's done. Unlock before that and it stays awake.
-The plain-text console stays unlocked until it's done, so choose Lock there if
-you're walking away.
+The plain-text console stays unlocked until it's done. If you lock it yourself
+before that, it stays awake.
 If sleep can't happen, you stay in Settings,
-which says why. If the laptop won't sleep once it's locked, it stays locked and
-WrOS tries again every half minute. On a live USB, Power also offers Install WrOS to disk….
+which says why. If the laptop won't sleep once it's locked, it stays locked.
+On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
 
