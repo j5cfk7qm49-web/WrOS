@@ -480,6 +480,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
 
         return invoke, asked, commands, packages, boot
 
+    def test_a_healthy_start_clears_the_downloads_it_was_told_about(self):
+        with mock.patch.object(self.engine, 'report_health') as report:
+            self.engine.launcher_main('healthy', ['ready'], '1000', euid=0,
+                                      download_cache=Path('elsewhere'), state_dir=Path('state'))
+        self.assertEqual(report.call_args.kwargs['download_cache'], Path('elsewhere'))
+
     def test_a_stick_package_matching_the_table_is_added(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
             root = Path(tmp)

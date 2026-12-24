@@ -411,7 +411,9 @@ fn set_aside_scene(rel: &Path) -> Option<PathBuf> {
 /// they are on disk under the new name before the old one goes, and a folder swapped for a link
 /// meanwhile can't have a live scene moved out from under the writer.
 pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
-    if item.set_aside {
+    // Another window can have dealt with a copy that was listed as set aside, or moved it along with
+    // its scene.
+    if item.set_aside && still_set_aside(root, item) {
         return Ok(());
     }
     // Another window that saves the scene clears the file. The words listed are still here.
@@ -488,6 +490,17 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
     }
     let name = rel.file_name().context("the recovery copy has no name")?;
     Ok(Path::new(NO_SCENE).join(name))
+}
+
+fn still_set_aside(root: &Path, item: &Pending) -> bool {
+    if item.file.symlink_metadata().is_ok() {
+        return true;
+    }
+    let mut files = Vec::new();
+    let _ = collect(&dir(root).join(SET_ASIDE), &mut files);
+    files
+        .iter()
+        .any(|file| read_safe_recovery_file(root, file).is_some_and(|(text, _)| text == item.text))
 }
 
 /// Held while scenes move with the words kept for them, and while words are set aside. Another window
@@ -1328,6 +1341,16 @@ mod tests {
         let kept_at = found[0].when;
         decide_later(&d, &found[0]).unwrap();
         assert!(!found[0].file.exists());
+
+        // Another window can settle it while the question is still open here. It is kept again, once.
+        let listed = pending(&p).remove(0);
+        assert!(listed.set_aside);
+        decide_later(&d, &listed).unwrap();
+        assert_eq!(pending(&p).len(), 1);
+        fs::remove_file(&listed.file).unwrap();
+        decide_later(&d, &listed).unwrap();
+        decide_later(&d, &listed).unwrap();
+        assert_eq!(pending(&p).len(), 1);
 
         // An ordinary save clears its own copy, and a second crash writes a new one.
         clear(&d, &scene);

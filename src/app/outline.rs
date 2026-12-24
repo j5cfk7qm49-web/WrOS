@@ -1857,15 +1857,21 @@ impl App {
         // list opens it again itself.
         let other_view = matches!(self.desk_view, DeskView::Read | DeskView::Study);
         let boxed = !other_view && self.commonplace.box_open();
-        if (boxed || other_view)
-            && self.commonplace.store.is_none()
-            && let Err(error) = self.commonplace.reopen_store()
-        {
-            self.msg = format!("Could not open Commonplace · {error}");
-            if boxed {
-                if key.code == KeyCode::Esc {
-                    self.commonplace.close_boxes();
+        if (boxed || other_view) && self.commonplace.store.is_none() {
+            if let Err(error) = self.commonplace.reopen_store() {
+                self.msg = format!("Could not open Commonplace · {error}");
+                if boxed {
+                    if key.code == KeyCode::Esc {
+                        self.commonplace.close_boxes();
+                    }
+                    return;
                 }
+            } else if self.desk_view == DeskView::Study
+                && let Some(store) = &mut self.commonplace.store
+                && let Err(error) = self.commonplace.study.refresh(store)
+            {
+                // The card can have changed while it was closed. This key is for the one that shows.
+                self.msg = format!("study · {error}");
                 return;
             }
         }

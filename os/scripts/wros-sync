@@ -750,7 +750,10 @@ class Service:
                     projected.pop(path, None)
             check('base.json', projected)
             downloads = {path for path, action in work if action == 'download'}
-            arriving = sum(self.sizes.get(path, 0) for path, action in work
+            # Text that is downloaded is kept twice: the copy to merge with later is beside the state.
+            arriving = sum(self.sizes.get(path, 0) * (2 if path in downloads and is_text(path, self.sizes.get(path, 0))
+                                                      else 1)
+                           for path, action in work
                            if action in ('park', 'history')
                            or action == 'download' and not blocked(root, path, downloads))
             require(not arriving or shutil.disk_usage(root).free - arriving >= FREE_AFTER,
@@ -1081,23 +1084,22 @@ class Service:
                 path = original.relative_to(root).as_posix() if own else None
                 seen = held(temp)
                 digest = seen[2]
-                if not own:
-                    known = {digest} if any(self.unchanged(root / p, digest) for p in settled.get(digest, ())) else ()
-                else:
-                    known = set()
-                    if self.unchanged(original, local.get(path)):
-                        known.add(local.get(path))
-                        if local.get(path) == remote.get(path):
-                            known.add(base.get(path))
-                    if (digest not in known and digest == remote.get(path)
-                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest):
-                        known.add(digest)
-                if digest in known:
+                def here():
+                    """Does this laptop have these words elsewhere, or newer ones from both sides?"""
+                    if not own:
+                        return any(self.unchanged(root / p, digest) for p in settled.get(digest, ()))
+                    return ((digest == local.get(path) or local.get(path) == remote.get(path)
+                             and digest == base.get(path)) and self.unchanged(original, local.get(path)))
+
+                on_drive = (not here() and own and digest == remote.get(path)
+                            and self.remote_digest(REMOTE + f'{LIVE}/{folder}/{path}') == digest)
+                if on_drive or here():
                     if in_use(temp):
                         continue
-                    if held(temp) == seen:  # nobody has it open, so it stays like this
-                        temp.unlink()
-                        continue
+                    with swap_turn(temp.parent):  # the editor can have saved over the other one since
+                        if held(temp) == seen and (on_drive or here()):
+                            temp.unlink()
+                            continue
                 if path in base:
                     back = self.return_name(temp, original) or original
                 else:
@@ -1141,12 +1143,18 @@ class Service:
                 return False  # moved or deleted since the check
             self.replaced = True  # until it has its name back, whatever stops this
             try:
-                if not in_use(temp) and self.unchanged(temp, expected):
+                gone = not in_use(temp) and self.unchanged(temp, expected)
+                if gone:
                     temp.unlink()
-                    return True
             except BaseException:
-                self.replaced = self.return_name(temp, local) is not None
+                if os.path.lexists(temp):
+                    self.replaced = self.return_name(temp, local) is not None
                 raise
+            if gone:
+                # On disk before the record says so. Or after a power cut the scene could be back,
+                # look new, and go to Drive again.
+                sync_directory(local.parent)
+                return True
             self.replaced = self.return_name(temp, local) is not None
             return False
 

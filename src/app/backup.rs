@@ -1200,6 +1200,8 @@ impl App {
                 .commonplace
                 .checkpoint_failed
                 .is_some_and(|failed| now.duration_since(failed) >= CHECKPOINT_RETRY)
+            // Opening it waits for a backup that is reading it.
+            && self.deck.shell.backup.job.is_none()
             // Reading it again can take a moment.
             && self
                 .commonplace

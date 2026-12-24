@@ -2682,7 +2682,7 @@ fn note_origin(
     // If something else has the lock, the writer goes on. The next change that has it takes the
     // line into the record.
     let origins = read_origins(&trash);
-    if lock.may_rewrite() && origins.whole {
+    if lock.may_rewrite() && origins.whole && origins.complete {
         write_origins(&trash, &origins.text, &origins.waiting, clear);
     }
 }
@@ -2695,7 +2695,8 @@ struct Origins {
     waiting: Vec<PathBuf>,
     /// Whether the record itself could be read. One that couldn't must not be replaced.
     whole: bool,
-    /// Whether the waiting lines could be looked for. If not, one may be missing from `text`.
+    /// Whether the waiting lines could be looked for and read. If not, one may be missing from
+    /// `text`, and the others wait with it: read on its own later, it would seem to be the newest.
     complete: bool,
 }
 
@@ -2983,9 +2984,9 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         text,
         waiting,
         whole,
-        ..
+        complete,
     } = read_origins(&trash);
-    if lock.may_rewrite() && whole && !text.is_empty() {
+    if lock.may_rewrite() && whole && complete && !text.is_empty() {
         write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
             fs::remove_file(file)
         });
@@ -4307,6 +4308,14 @@ mod tests {
                 trashed_from(&root, &trash.join("after.md")),
                 Some(root.join("notes/after.md"))
             );
+            // Once it can be read, it still comes before what was noted after it.
+            if name != ORIGINS {
+                fs::write(trash.join(name), "after.md\tresearch/after.md\n").unwrap();
+                assert_eq!(
+                    trashed_from(&root, &trash.join("after.md")),
+                    Some(root.join("notes/after.md"))
+                );
+            }
             fs::write(trash.join(ORIGINS), readable).unwrap();
         }
         let held = fs::File::open(&trash).unwrap();

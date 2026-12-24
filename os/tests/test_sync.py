@@ -1583,6 +1583,24 @@ class Sync(unittest.TestCase):
             self.assertEqual(note.read_text(), words)
             self.assertEqual([p.name for p in note.parent.glob(module.ASIDE + '*')], [])
 
+    def test_hidden_words_stay_if_the_scene_with_them_is_saved_over_during_the_check(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        note = self.book / 'notes/ideas.md'
+        note.write_text('Only here.')
+        (self.remote / 'notes/ideas.md').write_text('From the phone.')
+        hidden = note.with_name(module.ASIDE + 'c' * 16 + '-ideas.md')
+        hidden.write_text('Only here.')
+
+        def saves_now(path):
+            note.write_text('Something else.')
+            return False
+
+        with mock.patch.object(module, 'in_use', saves_now):
+            self.sync()
+        texts = {file.read_text() for file in note.parent.glob('*.md')}
+        self.assertLessEqual({'Only here.', 'Something else.'}, texts)
+
     def test_a_replaced_file_is_reported_even_if_what_follows_fails(self):
         self.service.enable(str(self.book))
         self.sync()
