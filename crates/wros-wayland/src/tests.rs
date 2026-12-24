@@ -553,3 +553,40 @@ fn layer_book_removes_only_the_unplugged_outputs_surfaces() {
     assert!(!book.remove(ids[2]));
     assert!(book.is_empty());
 }
+
+/// The raster's own clear fills with navy. A cell the theme leaves alone then stayed blue until
+/// something redrew it: at sign-in, and after every unlock (#196).
+#[test]
+fn a_cleared_window_is_black_where_nothing_is_drawn() {
+    use ratatui::backend::ClearType;
+    let mut table = SurfaceTable::new();
+    let size = PixelSize {
+        width: (CELL_WIDTH * 4) as u32,
+        height: (CELL_HEIGHT * 2) as u32,
+    };
+    let window = table
+        .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+        .unwrap();
+    let slot = table.window_mut(window).unwrap();
+    let mut lit = Cell::new("█");
+    lit.set_fg(Color::Red);
+    for kind in [
+        ClearType::All,
+        ClearType::AfterCursor,
+        ClearType::BeforeCursor,
+        ClearType::CurrentLine,
+        ClearType::UntilNewLine,
+    ] {
+        slot.clear_region(kind);
+        let blue = slot
+            .raster
+            .get_pixmap_data()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[2] > 0)
+            .count();
+        assert_eq!(blue, 0, "{kind:?} left blue pixels");
+        slot.raster.draw([(0, 0, &lit)].into_iter()).unwrap();
+    }
+}
