@@ -295,7 +295,7 @@ fn ebook_details_are_saved_and_a_cover_from_elsewhere_comes_along() {
     assert!(d.shows("EBOOK DETAILS"));
     fill(&mut d, "A keeper,\r\na storm.\n");
     d.key(KeyCode::Enter);
-    assert!(d.shows("None yet. Type where a JPEG or a PNG is"));
+    assert!(d.shows("None yet. Type or paste where a JPEG or a PNG is"));
     fill(&mut d, &away.join("Sea at night.jpg").to_string_lossy());
     assert!(
         d.shows("A copy goes in the project's folder"),
@@ -441,7 +441,7 @@ fn the_ebook_box_fits_a_short_terminal() {
         assert!(d.shows(words), "{words}\n{}", d.screen());
     }
     d.key(KeyCode::Down);
-    assert!(d.shows("None yet. Type where a JPEG or a PNG is"));
+    assert!(d.shows("None yet. Type or paste where a JPEG or a PNG is"));
     d.key(KeyCode::Esc);
     d.app.open_author(None);
     d.draw();
