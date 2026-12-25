@@ -152,3 +152,31 @@ fn the_power_going_as_the_new_folder_appears_doesnt_make_a_second() {
     assert_eq!(moved_to(&old), Some(new));
     assert!(go(&old).is_err());
 }
+
+/// In two windows, or two at once in one.
+#[test]
+fn projects_moved_at_the_same_moment_are_all_in_the_list() {
+    own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|s| {
+        for n in 0..8 {
+            let (dir, start) = (dir.path(), &start);
+            s.spawn(move || {
+                for i in 0..10 {
+                    start.wait();
+                    remember(&Moved {
+                        old: dir.join(format!("old {n} {i}")),
+                        id: None,
+                        new: dir.join(format!("new {n} {i}")),
+                        trying: false,
+                    })
+                    .unwrap();
+                }
+            });
+        }
+    });
+    let all = list().unwrap().1;
+    let here = all.iter().filter(|m| m.new.starts_with(dir.path()));
+    assert_eq!(here.count(), 80);
+}
