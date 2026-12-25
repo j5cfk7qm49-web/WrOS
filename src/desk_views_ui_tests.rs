@@ -45,7 +45,10 @@ fn help_stays_beside_the_page_and_f1_goes_to_it() {
     let mut d = beside_write("rc37-view-help", DeskView::Help);
     assert_eq!(d.app.overlay, Overlay::None);
     let shown = tile(&mut d);
-    assert!(shown.contains("HELP") && shown.contains("search"), "{shown}");
+    assert!(
+        shown.contains("HELP") && shown.contains("search"),
+        "{shown}"
+    );
     for c in "sprint".chars() {
         key(&mut d, KeyCode::Char(c));
     }

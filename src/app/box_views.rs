@@ -39,10 +39,7 @@ impl BoxViews {
 impl DeskView {
     /// Is it a box everywhere else?
     pub(crate) fn is_box(self) -> bool {
-        matches!(
-            self,
-            Self::Help | Self::Tutorial | Self::Music | Self::Pins
-        )
+        matches!(self, Self::Help | Self::Tutorial | Self::Music | Self::Pins)
     }
 }
 
@@ -93,7 +90,11 @@ impl App {
 
     /// Get it ready to show. One that is open keeps its place.
     pub(crate) fn prepare_box_view(&mut self, view: DeskView) {
-        if self.box_views.state(view).is_none_or(|state| state.is_some()) {
+        if self
+            .box_views
+            .state(view)
+            .is_none_or(|state| state.is_some())
+        {
             return;
         }
         let over = std::mem::replace(&mut self.overlay, Overlay::None);
@@ -122,8 +123,8 @@ impl App {
     /// Forget what the closed ones showed.
     pub(crate) fn forget_closed_box_views(&mut self) {
         for view in DeskView::ALL {
-            let open = self.desk_view == view
-                || self.pair.saved.as_ref().is_some_and(|l| l.holds(view));
+            let open =
+                self.desk_view == view || self.pair.saved.as_ref().is_some_and(|l| l.holds(view));
             if !open && let Some(state) = self.box_views.state(view) {
                 *state = None;
             }
@@ -226,7 +227,8 @@ impl App {
 
     /// The player keeps its list fresh while it shows.
     pub(crate) fn tick_music_view(&mut self) {
-        if self.overlay == Overlay::None && self.pair.shown(self.desk_view).contains(&DeskView::Music)
+        if self.overlay == Overlay::None
+            && self.pair.shown(self.desk_view).contains(&DeskView::Music)
         {
             self.box_input(DeskView::Music, Self::tick_player);
         }

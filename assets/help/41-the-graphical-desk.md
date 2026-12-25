@@ -25,6 +25,26 @@ A box keeps the keyboard even if you click another view. Close the box
 with Esc and carry on in the same view. If a new view cannot open, your
 current arrangement stays where it is.
 
+## Help, the tutorial, Music, pins and the second editor
+
+These can have a place on the desk too. **View › Open a view** has **Open Help
+beside**, **Open the tutorial beside**, **Open Music beside**, **Open the pins
+beside** and **Open the second editor beside**. To put one under the view
+you're in, type its name in Ctrl-K: **Open Help below**, **Open the tutorial
+below**, **Open Music below**, **Open the pins below**, **Open the second
+editor below**.
+
+Each works as it does in its box, with the same keys, and it keeps its place
+while you write. Esc closes it when the box would have closed. With Help open
+beside the page, F1 goes to it and shows the topic for where you were.
+
+F11 gives the second editor a view of its own. From Write, F11 goes there. In
+it, F11 closes it and keeps the document, the selection and undo. Tab goes back
+to Write. If four views are open already, it opens inside Write as before.
+
+**Outline beside Write** opens the project notes as a view too. While one of
+these views shows, it has a tile on the bar beside the four.
+
 ## Tabs and stacks
 
 When there isn't room for everything side by side, let views share one place.
@@ -69,7 +89,7 @@ If a view becomes narrower than 34 columns or shorter than 10 rows, it shows
 Ctrl-D or **Toggle focus mode** gives the active view the whole screen. Press
 Ctrl-D again to restore your views. Tab still belongs to the controls inside
 each view. In fullscreen Write, Tab and Shift-Tab stay in the visible editor.
-F11 still opens Write's independent second pane.
+F11 opens the second editor. Leave focus mode first.
 
 If WrOS cannot save a layout or remember the open EPUB, it retries while
 this project is open and the same screen setup is connected. You can keep writing.

@@ -36,8 +36,8 @@ use grimoire_core::spell;
 use grimoire_core::timeline::Entry;
 
 mod aids;
-mod box_views;
 pub(crate) mod backup;
+mod box_views;
 pub(crate) mod checks;
 pub(crate) mod continuity;
 mod day_words;
@@ -2973,9 +2973,7 @@ impl App {
             && !(self.desk_view == outline::DeskView::Second
                 && matches!(
                     action,
-                    Action::ToggleSecondary
-                        | Action::SecondaryPicker
-                        | Action::EditSecondary(_)
+                    Action::ToggleSecondary | Action::SecondaryPicker | Action::EditSecondary(_)
                 ))
         {
             return Some("Switch to Write to use this project command.");

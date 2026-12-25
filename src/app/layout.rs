@@ -1107,9 +1107,9 @@ impl State {
     /// many as a menu has room for: Ctrl-K has the rest.
     pub fn open_choices(&self, current: DeskView) -> Vec<Command> {
         let mut rows = self.openings(current);
-        rows.retain(|row| {
-            !matches!(row, Command::OpenBelow(view) if !DeskView::MAIN.contains(view))
-        });
+        rows.retain(
+            |row| !matches!(row, Command::OpenBelow(view) if !DeskView::MAIN.contains(view)),
+        );
         rows
     }
 

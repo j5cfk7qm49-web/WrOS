@@ -65,6 +65,12 @@
   panel opens over everything, so a narrow view no longer cuts it off.
 - **Views can share a place, as tabs or as a stack.** Press Ctrl-Alt-T to change the views of a split
   to tabs, to a stack and back. If you go back to RC36, it shows only the view that was in front.
+- **Help, the tutorial, Music and your pins can stay open beside the page.** Open them from
+  *View › Open a view*. Each works as its box does and keeps its place while you write. With Help
+  open there, F1 goes to it.
+- **The second editor (F11) has a view of its own on the graphical desk,** and so do the project
+  notes (*Outline beside Write*). They were squeezed into Write before. RC36 can't read a saved
+  arrangement with one of the new views in it: it opens Write alone, and leaves the file.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical
