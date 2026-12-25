@@ -46,12 +46,13 @@ Deferred issue #175 (black gap at lock) requires the laptop journal. Verify whet
 
 The owner moved RC36 to a development sprint on 2026-12-11, so it also took the PDF reader, Library and Brain outliner that had been planned for later RCs. The sections below keep their full detail; each heading notes its old RC number. They describe the goals, not only what shipped: [the changelog](../CHANGELOG.md) says what RC36 does.
 
-**In the sprint's plan but not built.** The owner moved the first two into RC37 on 2026-12-24. The rest have no RC yet; the owner decides where each goes:
+**In the sprint's plan but not built.** The owner moved the first three into RC37 on 2026-12-24. The rest have no RC yet; the owner decides where each goes:
 
 - Brain sync through Google Drive (RC37).
 - The rest of [the Sway desk design](superpowers/specs/2026-12-10-rc36-sway-desk-design.md) (RC37): one shared bar, Help, the tutorial and Music as views, moving views between monitors, tabs, stacking and desks, and floating search boxes.
+- The Inspector pane in Brain, which shows an item's details beside the outline (RC37).
 - One recovery phrase.
-- In Brain: the Inspector pane, the small-screen peek drawer, the side-by-side import table, saving an advanced query, types that extend other types, some field options, and search on the SQLite index (it searches in memory today, and #291 comes first).
+- In Brain: the small-screen peek drawer, the side-by-side import table, saving an advanced query, types that extend other types, some field options, and search on the SQLite index (it searches in memory today, and #291 comes first).
 - The visual pass on Brain, Library and Review.
 - VM tests for the PDF reader and Library Drop.
 
