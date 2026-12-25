@@ -1024,7 +1024,7 @@ mod tests {
         assert_eq!(look, [true, false]);
         assert_eq!(
             join("She *was* ", "*very* tired").line,
-            "She *was* *very* tired"
+            "She *was very* tired"
         );
         assert_eq!(join("one\\", "two").line, "onetwo");
         assert_eq!(join("", "# Two").line, "# Two");

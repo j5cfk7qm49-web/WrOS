@@ -42,7 +42,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Pictures
 
-*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type where the JPEG or PNG is, or drop the picture on the window, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
 
 If the file goes missing, the words stay and an export tells you which picture it needs.
 

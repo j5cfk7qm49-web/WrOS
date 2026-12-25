@@ -2736,6 +2736,18 @@ impl App {
             return;
         }
         if self.editor.toggle_wrap(mark) {
+            if self.editor.selection().is_none() {
+                // Nothing on the page shows it yet.
+                let (look, name) = match mark {
+                    "*" => (self.editor.look()[0], "italic"),
+                    _ => (self.editor.look()[1], "bold"),
+                };
+                self.msg = if look {
+                    format!("what you type next is {name}")
+                } else {
+                    format!("what you type next isn't {name}")
+                };
+            }
             self.flush();
         } else {
             self.msg = "select some words in one paragraph, or put the cursor in a word".into();

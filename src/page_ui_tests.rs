@@ -80,10 +80,11 @@ fn stars_turn_into_italics_as_they_are_typed() {
     d.press(key_named("Ctrl-I"));
     d.typed(" too");
     assert_eq!(d.app.editor.text(), "She *was* here *now* too");
-    for _ in 0..3 {
+    // A word and the space after it are one step.
+    for _ in 0..2 {
         d.press(key_named("Ctrl-Z"));
     }
-    assert!(d.app.editor.text().starts_with("She *was* here"));
+    assert_eq!(d.app.editor.text(), "She *was* here ");
 }
 
 #[test]
@@ -137,7 +138,7 @@ fn a_paragraph_becomes_what_the_menu_says_and_goes_back() {
     assert!(d.shows("• Lost at sea") && d.shows("• Found"));
     d.press(key_named("Shift-Enter"));
     d.typed("the next day");
-    assert!(d.app.editor.text().ends_with("Found\\nthe next day"));
+    assert!(d.app.editor.text().ends_with("Found\\\nthe next day"));
     assert!(!d.shows("\\"));
 }
 

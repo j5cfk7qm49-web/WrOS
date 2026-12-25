@@ -5003,7 +5003,7 @@ mod tests {
             !paras.iter().any(|(s, _)| s == "Title"),
             "no generated title"
         );
-        assert_eq!(paras[0].1, "about 100 words");
+        assert_eq!(paras[0].1, "\tabout 100 words");
         assert!(
             paras
                 .iter()
@@ -5208,7 +5208,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "Adaline Quillabout 100 words",
+                "Adaline Quill\tabout 100 words",
                 "12 Harbour Road",
                 "Seaport",
                 "555-0100",

@@ -150,8 +150,7 @@ fn cover_says(project: &Project, typed: &str) -> String {
                 "It takes {} from the project's folder.",
                 file.file_name().unwrap_or_default().to_string_lossy()
             ),
-            None => "None yet. Type where a JPEG or a PNG is, or drop the picture on this window."
-                .into(),
+            None => "None yet. Type or paste where a JPEG or a PNG is.".into(),
         };
     };
     if !from.is_file() {

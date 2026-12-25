@@ -99,7 +99,7 @@ impl App {
 /// What there is to say about the file that is typed.
 fn file_says(root: &Path, typed: &str) -> String {
     let Some(from) = typed_path(root, typed) else {
-        return "Type where a JPEG or a PNG is, or drop the picture on this window.".into();
+        return "Type or paste where a JPEG or a PNG is.".into();
     };
     if !from.is_file() {
         "There's no picture there.".into()

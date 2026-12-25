@@ -54,7 +54,8 @@ impl Lists {
 }
 
 /// `text` without the signs that say nothing: a backslash with no line after
-/// it, and a side with no words. A scene without footnotes leaves them out too.
+/// it, a side with no words, and the side of a picture, which stands in the
+/// middle. A scene without footnotes leaves them out too.
 fn tidy(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut fence = false;
@@ -68,6 +69,10 @@ fn tidy(text: &str) -> String {
             line
         } else if side_alone(said) {
             ""
+        } else if let (Side::Centre | Side::Right, words) = Side::of(said)
+            && crate::pictures::alone(words).is_some()
+        {
+            words
         } else if last && slashes % 2 == 1 && slashes < said.len() {
             &said[..said.len() - 1]
         } else {

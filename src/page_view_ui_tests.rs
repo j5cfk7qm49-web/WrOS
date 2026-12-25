@@ -323,7 +323,11 @@ fn a_picture_goes_in_from_the_menu_and_shows_in_the_text() {
     l.d.key(KeyCode::Up);
     let long = "/nowhere/at/all.png".len();
     (0..long).for_each(|_| l.d.key(KeyCode::Backspace));
-    l.d.app.paste(&from.display().to_string());
+    crate::dispatch_event(
+        &mut l.d.app,
+        Event::Paste(from.display().to_string()),
+        &mut l.d.armed,
+    );
     l.draw();
     assert!(l.d.shows("There it is."));
     l.d.key(KeyCode::Enter);

@@ -666,7 +666,8 @@ impl App {
             return false;
         };
         if to.scene == scene {
-            self.editor.reach(to.line, to.col);
+            let col = self.editor.stand(to.line, to.col);
+            self.editor.reach(to.line, col);
         } else if self.editor.selection_anchor().is_none() {
             // A selection ends with its scene.
             self.page_goes_to(to);
@@ -695,7 +696,8 @@ impl App {
                 return;
             }
         }
-        self.editor.place(to.line, to.col);
+        let col = self.editor.stand(to.line, to.col);
+        self.editor.place(to.line, col);
     }
 
     /// The place on the page under a cell of the screen.
@@ -737,7 +739,8 @@ impl App {
             self.editor.extend_from_here();
         } else if self.on_sheet() == Some(to.scene) {
             self.editor.extend_from_here();
-            self.editor.reach(to.line, to.col);
+            let col = self.editor.stand(to.line, to.col);
+            self.editor.reach(to.line, col);
         }
         true
     }

@@ -313,6 +313,15 @@ impl Editor {
             .unwrap_or_else(|| self.face(self.cy).look_at(self.cx))
     }
 
+    /// The nearest place to char `ch` of a line where the cursor may stand.
+    pub fn stand(&self, line: usize, ch: usize) -> usize {
+        if self.clean && line < self.lines.len() {
+            self.face(line).stand(ch)
+        } else {
+            ch
+        }
+    }
+
     fn take(&mut self, now: clean::Changed) {
         self.lines[self.cy] = now.line;
         self.cx = now.x;
