@@ -174,6 +174,17 @@ pub struct Line {
     looks: Vec<(usize, Look)>,
 }
 
+/// The last line of the fence of three backticks that opens in line `y`, if one
+/// does and it ends. What stands in it is source.
+pub fn fence_end(lines: &[String], y: usize) -> Option<usize> {
+    let line = lines.get(y)?;
+    let ticks = line.bytes().take_while(|&b| b == b'`').count();
+    if ticks < 3 || line[ticks..].contains('`') {
+        return None;
+    }
+    (y + 1..lines.len()).find(|&n| lines[n] == line[..ticks])
+}
+
 /// Is there nothing in a line that the page shows another way?
 pub fn plain(line: &str) -> bool {
     !line.contains(['*', '_', '[', '%', '\\']) && Side::of(line).0 == Side::Left && {

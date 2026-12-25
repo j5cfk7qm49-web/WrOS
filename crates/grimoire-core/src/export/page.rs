@@ -1,0 +1,598 @@
+//! A chapter as Typst for the page you can type on, and where each of its
+//! letters stands in the scenes. The looks are the manuscript's, or the MLA
+//! paper's for an essay.
+//!
+//! The writer's words only ever go in as strings, so nothing half typed can
+//! stop the page from being laid out.
+use super::*;
+use crate::clean::{self, Cell, Kind as Thing, Line};
+use crate::footnotes::{analyze_footnotes, normalize};
+use std::collections::{HashMap, HashSet};
+
+/// How much of a line is under its letters, in ems.
+const FEET: f64 = 0.3;
+/// Words on a page of a manuscript, to guess the numbers of the pages before.
+const PAGE_WORDS: usize = 270;
+/// What stands where there is no letter, so the cursor has a place to be.
+const NOTHING: char = '\u{a0}';
+
+/// One letter of a string: where it starts there, and the chars of the scene's
+/// line that it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Letter {
+    pub byte: u32,
+    pub c: char,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// A string in the Typst source that is some of a scene's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// Where its first quote mark stands.
+    pub at: usize,
+    pub scene: usize,
+    pub line: usize,
+    pub letters: Vec<Letter>,
+    /// The page can't change it: a table, a formula, code.
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chapter {
+    pub typst: String,
+    /// In the order they stand in the source.
+    pub pieces: Vec<Piece>,
+    pub scenes: Vec<usize>,
+}
+
+/// The scene that is open: what it says now, and the line the cursor is in.
+pub struct Open<'a> {
+    pub scene: usize,
+    pub lines: &'a [String],
+    pub line: usize,
+}
+
+/// The chapter the open scene is in, as it will print.
+pub fn chapter(
+    p: &Project,
+    open: &Open,
+    names: &dyn Fn(&str) -> Option<String>,
+) -> Option<Chapter> {
+    let node = p.nodes.get(open.scene)?;
+    let folder = p
+        .nodes
+        .iter()
+        .position(|n| n.children.contains(&open.scene))
+        .filter(|&f| node.in_manuscript && section_of(p, f) == Section::Chapter);
+    let scenes: Vec<usize> = match folder {
+        Some(f) => (p.nodes[f].children.iter().copied())
+            .filter(|&c| {
+                let s = &p.nodes[c];
+                let written = s.compile && !s.body.trim().is_empty();
+                s.kind == Kind::Scene && (c == open.scene || written)
+            })
+            .collect(),
+        None => vec![open.scene],
+    };
+    let mla = node.in_manuscript && p.meta.is_essay();
+    let look = Look::of(&if mla {
+        Manuscript::default()
+    } else {
+        p.meta.manuscript.clone()
+    });
+    let mut w = Writer {
+        out: Chapter {
+            scenes: scenes.clone(),
+            ..Chapter::default()
+        },
+        look: &look,
+        typeset: !mla && !look.classic,
+        names,
+    };
+    w.paper(p, mla, folder);
+    if mla {
+        w.mla_front(p);
+    } else if let Some(f) = folder {
+        w.heading(p, f);
+    }
+    for (i, &scene) in scenes.iter().enumerate() {
+        if i > 0 && !mla {
+            w.out.typst.push_str("#mark[\\#]\n");
+        }
+        let read: Vec<String>;
+        let (lines, line) = if scene == open.scene {
+            (open.lines, Some(open.line))
+        } else {
+            read = p.nodes[scene].body.lines().map(str::to_string).collect();
+            (&read[..], None)
+        };
+        let first = !mla && look.flush_first && (i > 0 || folder.is_some());
+        w.scene(scene, lines, line, first);
+    }
+    Some(w.out)
+}
+
+/// Its number, if it takes one, and about how many pages come before it.
+fn counted(p: &Project, chapter: usize) -> (Option<usize>, usize) {
+    fn walk(p: &Project, at: usize, chapter: usize, number: &mut usize, pages: &mut usize) -> bool {
+        let n = &p.nodes[at];
+        match section_of(p, at) {
+            Section::Part => n
+                .children
+                .iter()
+                .any(|&c| walk(p, c, chapter, number, pages)),
+            Section::Chapter => {
+                let words: usize = (n.children.iter())
+                    .map(|&c| &p.nodes[c])
+                    .filter(|s| s.kind == Kind::Scene && s.compile)
+                    .map(|s| s.words())
+                    .sum();
+                let here = at == chapter;
+                if (here || words > 0) && !is_unnumbered(&n.title) {
+                    *number += 1;
+                }
+                if !here {
+                    *pages += words.div_ceil(PAGE_WORDS);
+                }
+                here
+            }
+            Section::Scene => false,
+        }
+    }
+    let (mut number, mut pages) = (0, 0);
+    let _ = manuscript_roots(p).any(|r| walk(p, r, chapter, &mut number, &mut pages));
+    let takes_one = !is_unnumbered(&p.nodes[chapter].title);
+    (takes_one.then_some(number), pages)
+}
+
+struct Writer<'a> {
+    out: Chapter,
+    look: &'a Look,
+    typeset: bool,
+    names: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// The notes of a scene, and the lines they're written in.
+struct Notes {
+    /// By label: the lines, and where the words start in the first of them.
+    said: HashMap<String, (std::ops::Range<usize>, usize)>,
+    lines: HashSet<usize>,
+}
+
+impl Notes {
+    fn of(lines: &[String]) -> Notes {
+        let mut notes = Notes {
+            said: HashMap::new(),
+            lines: HashSet::new(),
+        };
+        if !lines.iter().any(|l| l.contains("[^")) {
+            return notes;
+        }
+        let text = lines.join("\n");
+        for (label, range) in analyze_footnotes(&text).definition_ranges {
+            let first = text[..range.start].matches('\n').count();
+            let said = text[range.clone()].trim_end();
+            let last = first + said.matches('\n').count();
+            let Some(words) = lines[first].find("]:") else {
+                continue;
+            };
+            let words = lines[first][..words].chars().count() + 2;
+            let spaces = (lines[first].chars().skip(words))
+                .take_while(|c| *c == ' ')
+                .count();
+            notes.lines.extend(first..=last);
+            notes
+                .said
+                .entry(normalize(&label))
+                .or_insert((first..last + 1, words + spaces));
+        }
+        notes
+    }
+}
+
+impl Writer<'_> {
+    fn paper(&mut self, p: &Project, mla: bool, chapter: Option<usize>) {
+        let pt = |twips: u32| f64::from(twips) / 20.0;
+        let line = pt(self.look.leading());
+        let head = if mla {
+            format!("{} ", p.meta.mla.surname.trim())
+        } else {
+            header_text(&title_only(p))
+        };
+        let before = chapter.map_or(0, |c| counted(p, c).1);
+        let _ = write!(
+            self.out.typst,
+            "#let head = align(top + right, pad(top: 36pt, text(fill: luma(120))[#{}#context counter(page).display(\"1\")]))\n\
+             #set page(width: {}pt, height: {}pt, margin: {}pt, header-ascent: 0pt, header: head)\n\
+             #set text(font: \"{}\", size: 12pt, lang: \"en\", hyphenate: false, top-edge: {:.3}em, bottom-edge: -{FEET}em)\n\
+             #set par(justify: false, leading: 0pt, spacing: 0pt)\n\
+             #set block(spacing: 0pt)\n\
+             #set footnote.entry(gap: 0pt)\n\
+             #show footnote.entry: set text(size: 10pt, top-edge: 0.85em)\n\
+             #counter(page).update({})\n\
+             #let mark(it) = block(width: 100%, sticky: true, align(center, it))\n\
+             #let words(it) = block(width: 100%, par(first-line-indent: (amount: 0.5in, all: true), it))\n\
+             #let flush(it) = block(width: 100%, par(it))\n\
+             #let centred(it) = block(width: 100%, align(center, it))\n\
+             #let right(it) = block(width: 100%, align(std.right, it))\n\
+             #let quoted(it) = block(width: 100%, inset: (x: 0.5in), par(it))\n\
+             #let item(dot, it) = block(width: 100%, inset: (left: 0.5in), par(hanging-indent: 0.25in, box(width: 0.25in, dot) + it))\n\
+             #let locked(it) = block(width: 100%, above: 6pt, below: 6pt, inset: 8pt, fill: luma(240), stroke: (thickness: 0.6pt, paint: luma(120), dash: \"dashed\"), text(font: \"DejaVu Sans Mono\", size: 9pt, top-edge: 0.9em, it))\n",
+            typst_string(&head),
+            pt(self.look.width),
+            pt(self.look.height),
+            pt(self.look.margin),
+            if self.look.classic {
+                "Liberation Mono"
+            } else {
+                "Liberation Serif"
+            },
+            line / 12.0 - FEET,
+            before + 1,
+        );
+    }
+
+    fn line_pt(&self) -> f64 {
+        f64::from(self.look.leading()) / 20.0
+    }
+
+    fn mla_front(&mut self, p: &Project) {
+        for (i, (_, value)) in p.meta.mla.fields().into_iter().enumerate() {
+            if i != 1 && !value.trim().is_empty() {
+                let _ = writeln!(self.out.typst, "#flush[#{}]", typst_string(value.trim()));
+            }
+        }
+        let title = typst_string(p.meta.title.trim());
+        let _ = writeln!(self.out.typst, "#centred[#{title}]");
+    }
+
+    fn heading(&mut self, p: &Project, folder: usize) {
+        let title = &p.nodes[folder].title;
+        let (heading, name) = chapter_heading(counted(p, folder).0, title, self.look.heading);
+        let high = self.look.third as f64 * self.line_pt();
+        let _ = writeln!(self.out.typst, "#v({high:.2}pt)");
+        for said in std::iter::once(heading).chain(name) {
+            let _ = writeln!(self.out.typst, "#mark[#{}]", typst_string(&said));
+        }
+        let _ = writeln!(self.out.typst, "#v({:.2}pt)", self.line_pt());
+    }
+
+    fn scene(&mut self, scene: usize, lines: &[String], caret: Option<usize>, mut first: bool) {
+        let notes = Notes::of(lines);
+        let mut told = HashSet::new();
+        let mut y = 0;
+        // An empty scene still has a place to start.
+        let empty = [String::new()];
+        let lines = if lines.is_empty() { &empty[..] } else { lines };
+        while y < lines.len() {
+            let text = &lines[y];
+            if notes.lines.contains(&y) {
+                y += 1;
+                continue;
+            }
+            if let Some(end) = clean::fence_end(lines, y) {
+                self.locked(scene, y, lines);
+                y = end + 1;
+                continue;
+            }
+            if text.trim().is_empty() {
+                // The page shows the empty line you're in, and no other.
+                if caret == Some(y) {
+                    self.out.typst.push_str("#words[");
+                    self.empty(scene, y, text.chars().count());
+                    self.out.typst.push_str("]\n");
+                }
+                y += 1;
+                continue;
+            }
+            if is_scene_break(text) {
+                self.out.typst.push_str("#mark[");
+                let len = text.chars().count();
+                self.piece(
+                    scene,
+                    y,
+                    PLAIN_TEXT,
+                    vec![Letter {
+                        byte: 0,
+                        c: '#',
+                        from: 0,
+                        to: len,
+                    }],
+                );
+                self.out.typst.push_str("]\n");
+                first = self.look.flush_first;
+                y += 1;
+                continue;
+            }
+            let mut line = Line::read(text);
+            let mut open = match (line.side, line.block) {
+                (clean::Side::Centre, _) => "#centred[".to_string(),
+                (clean::Side::Right, _) => "#right[".to_string(),
+                (_, clean::Block::Heading(_)) => "#mark[".to_string(),
+                (_, clean::Block::Quote) => "#quoted[".to_string(),
+                (_, clean::Block::Bullet) => "#item(\"•\")[".to_string(),
+                (_, clean::Block::Number(n)) => format!("#item(\"{n}.\")["),
+                _ if first => "#flush[".to_string(),
+                _ => "#words[".to_string(),
+            };
+            first = self.look.flush_first && matches!(line.block, clean::Block::Heading(_));
+            loop {
+                self.out.typst.push_str(&std::mem::take(&mut open));
+                self.line(scene, y, &lines[y], &line, lines, &notes, &mut told);
+                let next = lines.get(y + 1).filter(|n| !n.trim().is_empty());
+                if !line.goes_on || next.is_none() || notes.lines.contains(&(y + 1)) {
+                    break;
+                }
+                self.out.typst.push_str("#linebreak()");
+                y += 1;
+                line = Line::read(&lines[y]);
+            }
+            self.out.typst.push_str("]\n");
+            y += 1;
+        }
+    }
+
+    fn locked(&mut self, scene: usize, y: usize, lines: &[String]) {
+        let end = clean::fence_end(lines, y).unwrap_or(y);
+        let first = lines.get(y + 1).filter(|_| end > y + 1);
+        let what = first.map_or("", |l| l.trim());
+        let mut said: String = what.chars().take(48).collect();
+        if said.len() < what.len() {
+            said.push('…');
+        }
+        said.push_str("  ·  can't be changed on the page. Enter opens it in Source.");
+        let mut byte = 0;
+        let letters = said
+            .chars()
+            .map(|c| {
+                let at = byte;
+                byte += c.len_utf8() as u32;
+                Letter {
+                    byte: at,
+                    c,
+                    from: 0,
+                    to: 0,
+                }
+            })
+            .collect();
+        self.out.typst.push_str("#locked[");
+        self.piece(scene, y, PLAIN_TEXT, letters);
+        if let Some(piece) = self.out.pieces.last_mut() {
+            piece.locked = true;
+        }
+        self.out.typst.push_str("]\n");
+    }
+
+    fn empty(&mut self, scene: usize, y: usize, len: usize) {
+        self.piece(
+            scene,
+            y,
+            PLAIN_TEXT,
+            vec![Letter {
+                byte: 0,
+                c: NOTHING,
+                from: len,
+                to: len,
+            }],
+        );
+    }
+
+    fn piece(&mut self, scene: usize, line: usize, how: How, letters: Vec<Letter>) {
+        let words: String = letters.iter().map(|l| l.c).collect();
+        let s = &mut self.out.typst;
+        let mut close = 0;
+        if how.note {
+            s.push_str("#text(fill: luma(130), style: \"italic\")[");
+            close += 1;
+        }
+        if how.look[clean::ITALIC] {
+            // Shunn Classic underlines what would be italic.
+            s.push_str(if self.look.classic {
+                "#underline["
+            } else {
+                "#text(style: \"italic\")["
+            });
+            close += 1;
+        }
+        if how.look[clean::BOLD] {
+            s.push_str("#text(weight: \"bold\")[");
+            close += 1;
+        }
+        s.push('#');
+        let at = s.len();
+        s.push_str(&typst_string(&words));
+        for _ in 0..close {
+            s.push(']');
+        }
+        self.out.pieces.push(Piece {
+            at,
+            scene,
+            line,
+            letters,
+            locked: false,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)] // One line and what it is in.
+    fn line(
+        &mut self,
+        scene: usize,
+        y: usize,
+        text: &str,
+        line: &Line,
+        lines: &[String],
+        notes: &Notes,
+        told: &mut HashSet<String>,
+    ) {
+        if line.cells.is_empty() {
+            self.empty(scene, y, line.end());
+            return;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let printed = self.printed(&line.cells);
+        let mut run: Vec<Letter> = Vec::new();
+        let mut how = PLAIN_TEXT;
+        let mut byte = 0;
+        for (i, cell) in line.cells.iter().enumerate() {
+            let this = How {
+                look: cell.look,
+                note: cell.kind == Thing::Note,
+            };
+            if this != how || cell.kind == Thing::Footnote {
+                if !run.is_empty() {
+                    self.piece(scene, y, how, std::mem::take(&mut run));
+                }
+                (how, byte) = (this, 0);
+            }
+            if cell.kind == Thing::Footnote {
+                self.note(scene, cell, &chars, lines, notes, told);
+                continue;
+            }
+            let said = clean::shown(cell, &chars, self.names);
+            let c = printed[i];
+            let mut push = |c: char| {
+                run.push(Letter {
+                    byte,
+                    c,
+                    from: cell.from,
+                    to: cell.to,
+                });
+                byte += c.len_utf8() as u32;
+            };
+            match said {
+                Some(said) => said.chars().for_each(&mut push),
+                None => {
+                    if let Some(c) = c {
+                        push(c);
+                    } else if let Some(last) = run.last_mut() {
+                        // One dash for two hyphens.
+                        last.to = cell.to;
+                    }
+                }
+            }
+        }
+        if !run.is_empty() {
+            self.piece(scene, y, how, run);
+        }
+    }
+
+    /// What prints for each cell: curly quotes, and one dash or one ellipsis
+    /// for the signs that stand for it. None: the sign before it has it.
+    fn printed(&self, cells: &[Cell]) -> Vec<Option<char>> {
+        let mut out: Vec<Option<char>> = cells.iter().map(|c| Some(c.c)).collect();
+        if !self.typeset {
+            return out;
+        }
+        let letters: Vec<char> = cells.iter().map(|c| c.c).collect();
+        let mut before = String::new();
+        let mut i = 0;
+        while i < letters.len() {
+            let c = letters[i];
+            let more = letters[i..].iter().take_while(|&&d| d == c).count();
+            match c {
+                '"' | '\'' => out[i] = Some(typeset::curly(c, &before, &letters[i + 1..])),
+                '-' if more > 1 => {
+                    out[i] = Some('—');
+                    out[i + 1..i + more].fill(None);
+                }
+                '.' if more == 3 => {
+                    out[i] = Some('…');
+                    out[i + 1..i + 3].fill(None);
+                }
+                _ => {}
+            }
+            before.extend(out[i]);
+            i += if matches!(c, '-' | '.') && more > 1 {
+                more
+            } else {
+                1
+            };
+        }
+        out
+    }
+
+    fn note(
+        &mut self,
+        scene: usize,
+        cell: &Cell,
+        chars: &[char],
+        lines: &[String],
+        notes: &Notes,
+        told: &mut HashSet<String>,
+    ) {
+        let label: String = chars[cell.from..cell.to].iter().collect();
+        let label = normalize(label.trim_start_matches("[^").trim_end_matches(']'));
+        let Some((range, start)) = notes.said.get(&label).filter(|_| told.insert(label)) else {
+            // A note that isn't there, or stands under its first number.
+            self.out.typst.push_str("#super[\\*]");
+            return;
+        };
+        self.out.typst.push_str("#footnote[");
+        for y in range.clone() {
+            let first = y == range.start;
+            if !first {
+                self.out.typst.push_str("#parbreak()");
+            }
+            let line = Line::read(&lines[y]);
+            let from = if first { *start } else { 0 };
+            // A note has no notes of its own on the page.
+            let cells: Vec<Cell> = (line.cells.iter())
+                .filter(|c| c.from >= from && c.kind != Thing::Footnote)
+                .cloned()
+                .collect();
+            let mut shorter = line;
+            shorter.cells = cells;
+            let none = Notes {
+                said: HashMap::new(),
+                lines: HashSet::new(),
+            };
+            self.line(
+                scene,
+                y,
+                &lines[y],
+                &shorter,
+                lines,
+                &none,
+                &mut HashSet::new(),
+            );
+        }
+        self.out.typst.push(']');
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct How {
+    look: clean::Look,
+    note: bool,
+}
+
+const PLAIN_TEXT: How = How {
+    look: clean::PLAIN,
+    note: false,
+};
+
+/// Enough of the book for its running head.
+fn title_only(p: &Project) -> Book<'_> {
+    let m = &p.meta;
+    let title = m.title.trim();
+    let name = if title.is_empty() { "Untitled" } else { title };
+    Book {
+        title: typeset::line(name, m.manuscript.spaced_hyphen),
+        name,
+        author: m.author.trim(),
+        contact: &m.contact,
+        look: &m.manuscript,
+        front: Vec::new(),
+        total: 0,
+        pieces: Vec::new(),
+        source_indices: Vec::new(),
+        words: 0,
+        chapters: 0,
+        scenes: 0,
+        skipped: 0,
+        empty: 0,
+        tks: Vec::new(),
+        to_the_end: true,
+    }
+}

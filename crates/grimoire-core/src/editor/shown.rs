@@ -24,16 +24,11 @@ fn fenced(lines: &[String], y: usize) -> bool {
     }
     let mut at = 0;
     while at <= y {
-        let line = &lines[at];
-        let ticks = line.bytes().take_while(|&b| b == b'`').count();
-        if ticks >= 3 && !line[ticks..].contains('`') {
-            let end = (at + 1..lines.len()).find(|&n| lines[n] == line[..ticks]);
-            if let Some(end) = end {
-                if y <= end {
-                    return true;
-                }
-                at = end;
+        if let Some(end) = clean::fence_end(lines, at) {
+            if y <= end {
+                return true;
             }
+            at = end;
         }
         at += 1;
     }

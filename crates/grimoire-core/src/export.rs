@@ -50,6 +50,7 @@ mod docx_footnotes;
 mod epub_footnotes;
 mod footnote_source;
 mod mla;
+pub mod page;
 mod pages;
 
 pub(crate) use mla::typst_string;

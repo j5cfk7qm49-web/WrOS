@@ -1,0 +1,354 @@
+//! Where the scene's letters stand on the pages, and the way back: from a
+//! click, from the cursor, from a selection.
+
+use super::protocol::Letter;
+use grimoire_core::export::page::Chapter;
+
+/// A place in a scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct At {
+    pub scene: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// Something printed, and the chars of the scene that it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    at: At,
+    to: usize,
+    c: char,
+    locked: bool,
+    x: f32,
+    width: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    page: u32,
+    baseline: f32,
+    size: f32,
+    spots: std::ops::Range<usize>,
+}
+
+/// Part of a line of a page, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    pub page: u32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+#[derive(Debug, Default)]
+pub struct Places {
+    spots: Vec<Spot>,
+    rows: Vec<Row>,
+}
+
+impl Row {
+    fn top(&self) -> f32 {
+        self.baseline - self.size * 0.95
+    }
+    fn bottom(&self) -> f32 {
+        self.baseline + self.size * 0.3
+    }
+    fn band(&self, left: f32, right: f32) -> Band {
+        Band {
+            page: self.page,
+            left,
+            right,
+            top: self.top(),
+            bottom: self.bottom(),
+        }
+    }
+}
+
+impl Places {
+    pub fn new(chapter: &Chapter, letters: &[Letter]) -> Places {
+        let mut places = Places::default();
+        for letter in letters {
+            let at = chapter
+                .pieces
+                .binary_search_by_key(&(letter.piece as usize), |p| p.at);
+            // The running head and the headings aren't in any scene.
+            let Some(piece) = at.ok().map(|i| &chapter.pieces[i]) else {
+                continue;
+            };
+            let first = piece.letters.partition_point(|l| l.byte < letter.from);
+            let said: Vec<_> = piece.letters[first..]
+                .iter()
+                .take_while(|l| l.byte < letter.from + letter.len.max(1))
+                .collect();
+            let (Some(one), Some(last)) = (said.first(), said.last()) else {
+                continue;
+            };
+            let same_row = places.rows.last().is_some_and(|r| {
+                r.page == letter.page
+                    && (r.baseline - letter.baseline).abs() < 0.5
+                    && places.spots.last().is_some_and(|s| s.x <= letter.x + 0.5)
+            });
+            if !same_row {
+                let end = places.spots.len();
+                places.rows.push(Row {
+                    page: letter.page,
+                    baseline: letter.baseline,
+                    size: letter.size,
+                    spots: end..end,
+                });
+            }
+            // Two letters drawn as one are still two places.
+            let width = letter.width / said.len() as f32;
+            let whole = one.from == last.from;
+            for (n, l) in said.iter().enumerate() {
+                if whole && n > 0 {
+                    break;
+                }
+                places.spots.push(Spot {
+                    at: At {
+                        scene: piece.scene,
+                        line: piece.line,
+                        col: l.from,
+                    },
+                    to: l.to,
+                    c: l.c,
+                    locked: piece.locked,
+                    x: letter.x + width * n as f32,
+                    width: if whole { letter.width } else { width },
+                });
+            }
+            if let Some(row) = places.rows.last_mut() {
+                row.spots.end = places.spots.len();
+                row.size = row.size.max(letter.size);
+            }
+        }
+        places.rows.sort_by(|a, b| {
+            let page = a.page.cmp(&b.page);
+            page.then(a.baseline.total_cmp(&b.baseline))
+        });
+        places
+    }
+
+    /// Where the cursor stands: the row, and how far along.
+    fn stands(&self, at: At) -> Option<(usize, f32)> {
+        let row_of = |i: usize| self.rows.iter().position(|r| r.spots.contains(&i));
+        let here = |s: &Spot| (s.at.scene, s.at.line) == (at.scene, at.line);
+        let before = (self.spots.iter()).rposition(|s| here(s) && s.at.col < at.col);
+        let after = self
+            .spots
+            .iter()
+            .position(|s| here(s) && s.at.col >= at.col);
+        if let Some(b) = before {
+            let (row, spot) = (row_of(b)?, self.spots[b]);
+            // Between two rows: the next one, if only a space was between.
+            if let Some(a) = after
+                && let Some(next) = row_of(a)
+                && next != row
+                && (spot.c == ' ' || self.spots[a].at.col > at.col)
+            {
+                return Some((next, self.spots[a].x));
+            }
+            // Spaces at the end of a row take no room there.
+            let hidden = if after.is_none() {
+                at.col.saturating_sub(spot.to)
+            } else {
+                0
+            };
+            let space = self.rows[row].size * 0.25;
+            return Some((row, spot.x + spot.width + hidden as f32 * space));
+        }
+        let a = after?;
+        Some((row_of(a)?, self.spots[a].x))
+    }
+
+    /// A line as high as the letters, where the cursor stands.
+    pub fn caret(&self, at: At) -> Option<Band> {
+        let (row, x) = self.stands(at)?;
+        Some(self.rows[row].band(x, x))
+    }
+
+    fn in_row(&self, row: usize, x: f32) -> Option<At> {
+        let spots = &self.spots[self.rows[row].spots.clone()];
+        let spot = spots
+            .iter()
+            .min_by(|a, b| {
+                let off = |s: &Spot| (s.x - x).max(x - s.x - s.width).max(0.0);
+                off(a).total_cmp(&off(b))
+            })
+            .copied()?;
+        let after = x > spot.x + spot.width / 2.0;
+        // After the space that ends a row the cursor would be in the next.
+        let last = spots.last().is_some_and(|s| s.at == spot.at);
+        let ends_here = last && spot.c == ' ' && spots.len() > 1;
+        let col = if after && !ends_here {
+            spot.to
+        } else {
+            spot.at.col
+        };
+        Some(At { col, ..spot.at })
+    }
+
+    /// The place nearest to a point on a page.
+    pub fn at(&self, page: u32, x: f32, y: f32) -> Option<At> {
+        let row = (self.rows.iter().enumerate())
+            .filter(|(_, r)| r.page == page)
+            .min_by(|(_, a), (_, b)| {
+                let off = |r: &Row| (r.top() - y).max(y - r.bottom()).max(0.0);
+                off(a).total_cmp(&off(b))
+            })?
+            .0;
+        self.in_row(row, x)
+    }
+
+    /// A row up or down, `x` along. None: there is no such row.
+    pub fn row_from(&self, at: At, rows: isize, x: f32) -> Option<At> {
+        let (row, _) = self.stands(at)?;
+        self.in_row(
+            row.checked_add_signed(rows)
+                .filter(|r| *r < self.rows.len())?,
+            x,
+        )
+    }
+
+    /// The two ends of the row the cursor is in.
+    pub fn ends(&self, at: At) -> Option<(At, At)> {
+        let (row, _) = self.stands(at)?;
+        Some((self.in_row(row, f32::MIN)?, self.in_row(row, f32::MAX)?))
+    }
+
+    /// Is the cursor in something the page can't change?
+    pub fn locked(&self, scene: usize, line: usize) -> bool {
+        self.spots
+            .iter()
+            .any(|s| s.locked && (s.at.scene, s.at.line) == (scene, line))
+    }
+
+    /// The rows from one place to another in the same scene, each as far as
+    /// it is taken in.
+    pub fn between(&self, from: At, to: At) -> Vec<Band> {
+        let mut bands = Vec::new();
+        for row in &self.rows {
+            let taken = |s: &&Spot| s.at >= from && s.at < to && s.at.scene == from.scene;
+            let spots = &self.spots[row.spots.clone()];
+            let left = spots.iter().filter(taken).map(|s| s.x).reduce(f32::min);
+            let right = (spots.iter().filter(taken))
+                .map(|s| s.x + s.width)
+                .reduce(f32::max);
+            if let (Some(left), Some(right)) = (left, right) {
+                bands.push(row.band(left, right));
+            }
+        }
+        bands
+    }
+
+    /// The letters of a row right of the cursor, as a band: what moves aside
+    /// for a letter that isn't on the page yet.
+    pub fn after(&self, at: At) -> Option<Band> {
+        let (row, x) = self.stands(at)?;
+        let end = self.spots[self.rows[row].spots.clone()]
+            .iter()
+            .map(|s| s.x + s.width)
+            .reduce(f32::max)?;
+        Some(self.rows[row].band(x, end.max(x)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grimoire_core::export::page::{Letter as Said, Piece};
+
+    /// Letters ten wide and rows twenty high; a row takes five letters.
+    fn laid(lines: &[&str]) -> Places {
+        let mut chapter = Chapter::default();
+        let mut letters = Vec::new();
+        let mut row = 0;
+        for (line, text) in lines.iter().enumerate() {
+            let at = 100 * (line + 1);
+            let said = text.chars().enumerate().map(|(i, c)| Said {
+                byte: i as u32,
+                c,
+                from: i,
+                to: i + 1,
+            });
+            chapter.pieces.push(Piece {
+                at,
+                scene: 7,
+                line,
+                letters: said.collect(),
+                locked: false,
+            });
+            for i in 0..text.len() {
+                letters.push(Letter {
+                    page: 0,
+                    piece: at as u32,
+                    from: i as u32,
+                    len: 1,
+                    x: (i % 5) as f32 * 10.0,
+                    baseline: (row + i / 5) as f32 * 20.0 + 15.0,
+                    width: 10.0,
+                    size: 12.0,
+                });
+            }
+            row += text.len().div_ceil(5);
+        }
+        Places::new(&chapter, &letters)
+    }
+
+    fn at(line: usize, col: usize) -> At {
+        At {
+            scene: 7,
+            line,
+            col,
+        }
+    }
+
+    #[test]
+    fn a_click_and_the_cursor_agree() {
+        let places = laid(&["The lamp", "went out"]);
+        for (line, col) in [(0, 0), (0, 3), (0, 6), (0, 8), (1, 0), (1, 7)] {
+            let caret = places.caret(at(line, col)).unwrap();
+            let y = (caret.top + caret.bottom) / 2.0;
+            assert_eq!(
+                places.at(0, caret.left, y),
+                Some(at(line, col)),
+                "{line}:{col}"
+            );
+        }
+        // Left of the middle of a letter is before it.
+        assert_eq!(places.at(0, 14.0, 10.0), Some(at(0, 1)));
+        assert_eq!(places.at(0, 16.0, 10.0), Some(at(0, 2)));
+        assert_eq!(places.at(0, 500.0, 500.0), Some(at(1, 8)));
+        assert_eq!(places.at(3, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn rows_are_walked_and_their_ends_found() {
+        let places = laid(&["The lamp", "went out"]);
+        assert_eq!(places.row_from(at(0, 1), 1, 10.0), Some(at(0, 6)));
+        assert_eq!(places.row_from(at(0, 6), 1, 10.0), Some(at(1, 1)));
+        assert_eq!(places.row_from(at(0, 6), -2, 10.0), None);
+        assert_eq!(places.ends(at(0, 6)), Some((at(0, 5), at(0, 8))));
+        // The space at the end of a row belongs to it, and what's after it doesn't.
+        let places = laid(&["Then she"]);
+        assert_eq!(places.ends(at(0, 1)), Some((at(0, 0), at(0, 4))));
+        assert_eq!(places.caret(at(0, 5)).unwrap().left, 0.0);
+    }
+
+    #[test]
+    fn a_selection_is_a_band_in_each_row() {
+        let places = laid(&["The lamp", "went out"]);
+        let bands = places.between(at(0, 4), at(1, 2));
+        let sides: Vec<_> = bands.iter().map(|b| (b.left, b.right)).collect();
+        assert_eq!(sides, [(40.0, 50.0), (0.0, 30.0), (0.0, 20.0)]);
+        assert_eq!(places.after(at(0, 6)).unwrap().right, 30.0);
+    }
+
+    #[test]
+    fn a_space_the_page_leaves_out_still_moves_the_cursor() {
+        let places = laid(&["Lamp"]);
+        let end = places.caret(at(0, 4)).unwrap().left;
+        assert_eq!(places.caret(at(0, 5)).unwrap().left, end + 3.0);
+    }
+}
