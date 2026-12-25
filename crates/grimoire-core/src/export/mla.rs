@@ -456,6 +456,8 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         manuscript_footnotes: word.map_or(0, |(_, n)| n),
         paperback_document: None,
         mla_document,
+        manuscript_typst: None,
+        paperback_typst: None,
     })
 }
 
@@ -651,7 +653,7 @@ fn typst_run(out: &mut String, text: &str, italic: bool, bold: bool) {
     ));
 }
 
-fn typst_string(text: &str) -> String {
+pub(crate) fn typst_string(text: &str) -> String {
     // JSON and Typst differ in their Unicode escapes. Emit Typst string
     // literals directly and leave all author-provided characters as data.
     let mut s = String::from("\"");

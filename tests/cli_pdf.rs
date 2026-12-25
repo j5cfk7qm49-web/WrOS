@@ -11,6 +11,7 @@ fn review_missing_pdf_is_a_cli_failure() {
         .args(["export", "--pdf"])
         .arg(&root)
         .env("PATH", &root)
+        .env("WROS_TYPST", "")
         .output()
         .unwrap();
     assert!(!result.status.success());
@@ -49,6 +50,7 @@ fn a_pdf_with_comments_in_it_stays_beside_the_new_one() {
             .args(["export", "--pdf", "--paperback"])
             .arg(&root)
             .env("PATH", &root)
+            .env("WROS_TYPST", "")
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");

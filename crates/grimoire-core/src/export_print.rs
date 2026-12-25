@@ -23,6 +23,13 @@
 //! DOCX's odd-page section breaks by giving the skipped page the chapter's
 //! first-page style, which puts a running head on the chapter's opening
 //! page; Word gets them right.)
+//!
+//! With Typst here (in WrOS it always is) the PDF is made from a third way of
+//! writing the model ([`typst`]), and LibreOffice isn't needed.
+
+mod typst;
+
+pub use typst::Face;
 
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
@@ -1722,6 +1729,13 @@ fn fodt_spans(spans: &[Span]) -> String {
         }
     }
     out
+}
+
+/// The print edition as Typst, set in `face`.
+pub(crate) fn typeset(b: &Book, pr: &Print, face: &Face) -> Result<String> {
+    let (sections, notes) = build(b, pr)?;
+    let pages = estimate_pages(b, &pr.layout, pr.back.len());
+    Ok(typst::document(b, pr, &sections, &notes, pages, face))
 }
 
 /// The print edition: the DOCX, and the LibreOffice document for the PDF.

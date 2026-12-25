@@ -230,12 +230,10 @@ impl Setup {
     }
 }
 
-/// A PDF for LibreOffice to make off the main thread: what it is ("PDF",
-/// "paperback PDF"), and the work.
-pub(in crate::app) type PdfJob = (
-    &'static str,
-    Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>,
-);
+/// A PDF to make off the main thread: what it is ("PDF", "paperback PDF"),
+/// and the work.
+pub(in crate::app) type PdfJob = (&'static str, PdfWork);
+pub(in crate::app) type PdfWork = Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>;
 
 /// An automatic merge left alone after a rollback: the copy, and the scene
 /// and copy as they stood then (contents and when each was last written).
@@ -462,7 +460,7 @@ pub struct App {
     /// This project is being moved to the new format.
     pub(crate) moving: Option<overlays::new_format::Moving>,
     /// A PDF being made from the manuscript, off the main thread.
-    /// PDFs being made off the main thread by LibreOffice: which one ("PDF",
+    /// PDFs being made off the main thread: which one ("PDF",
     /// "paperback PDF") and how it went, one message each.
     pdf_job: Option<std::sync::mpsc::Receiver<(&'static str, Result<PathBuf, String>)>>,
     /// The manuscript PDF whose real note export can complete lesson 34.

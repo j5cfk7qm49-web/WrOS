@@ -11,7 +11,7 @@ Tick **Paperback** in the export box; `←` `→` on its row choose the page siz
 - Every chapter opens on a right-hand page, a third of the way down, with a small-caps lead-in (or a drop cap).
 - Justified, hyphenated text; an ornament between scenes; a title page and a copyright page.
 
-You get a Word file and, with LibreOffice installed, a print-ready PDF.
+You get a Word file and a print-ready PDF. If the font you chose isn't on this laptop, the PDF is set in Libertinus Serif, a book font that WrOS brings, and the export box says so. The Word file still asks for yours.
 
 *Paperback look…* (in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`) sets the page size, the font, the size of the text, what stands between scenes, and whether a chapter opens with small capitals or one big first letter. `Esc` saves.
 

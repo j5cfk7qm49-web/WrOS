@@ -26,8 +26,8 @@ To write a new footnote, put the cursor in an editable scene and choose **Edit â
 
 In the navigator, **Enter** selects the original reference and **d** moves to the definition for ordinary editing with Undo, autosave and history. Missing or duplicate definitions refuse the definition jump. A changed, missing or unresolved source refuses stale navigation: return to writing, reconcile the source and reopen the navigator. F1 opens this help; paste, cut and undo cannot alter hidden prose while the navigator or Help is open. The browser limits inspection to 2 MiB per scene, 16 MiB total, 8192 candidate markers per scene and 2048 listed items with 256-character previews; exceeding a limit preserves the manuscript and reports it.
 
-The manuscript **Word** export supports real page footnotes; **PDF** uses the
-same DOCX through headless LibreOffice. **EPUB** supports linked notes with
+The manuscript **Word** export supports real page footnotes; **PDF** has
+the same pages. **EPUB** supports linked notes with
 return links. Paperback also supports footnotes, set at the foot of each page.
 
 Manuscript notes support text paragraphs, emphasis, code and readable link

@@ -10,6 +10,10 @@
   goes on in a new line of the same paragraph. RC36 opens these, but prints the signs for alignment
   and for a new line as they are in the file. Word, EPUB, paperback, Markdown and MLA exports all
   have them. In an MLA paper each line is a paragraph now, as on the page.
+- **PDFs need nothing installed.** The manuscript's PDF and the paperback's are made by Typst, which
+  is part of WrOS, instead of LibreOffice. They can look slightly different from before: lines and
+  pages may break elsewhere. Where the paperback's font isn't on the laptop, its PDF is set in
+  Libertinus Serif.
 - **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
   same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
   second document…* moved into that group too.

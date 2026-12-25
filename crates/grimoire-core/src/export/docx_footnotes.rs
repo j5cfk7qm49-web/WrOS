@@ -302,6 +302,9 @@ impl Footnotes {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
     }
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
     pub fn len(&self) -> usize {
         self.notes.len()
     }

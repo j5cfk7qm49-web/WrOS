@@ -50,6 +50,9 @@ mod docx_footnotes;
 mod epub_footnotes;
 mod footnote_source;
 mod mla;
+mod pages;
+
+pub(crate) use mla::typst_string;
 
 /// Roughly how much of a novel fits on one double-spaced manuscript page.
 const WORDS_PER_PAGE: usize = 250;
@@ -168,6 +171,10 @@ pub struct Exported {
     pub paperback_document: Option<(String, PathBuf)>,
     /// Prepared Typst layout for the desk's background PDF worker.
     pub mla_document: Option<(String, PathBuf)>,
+    /// The manuscript and the paperback as Typst, for a PDF without
+    /// LibreOffice ([`crate::pdf::print`]).
+    pub manuscript_typst: Option<String>,
+    pub paperback_typst: Option<String>,
 }
 
 /// The book's top-level parts (acts), in order: node index and title.
@@ -421,7 +428,17 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
             &format!("{manuscript}.docx"),
             &manuscript_docx.as_ref().expect("Word edition prepared").0,
         )?;
-        if opts.pdf {
+        if opts.pdf && crate::pdf::has_typst() {
+            let path = docx_path.with_extension("pdf");
+            let document = &manuscript_docx.as_ref().expect("Word edition prepared").2;
+            match crate::pdf::print(document, &path) {
+                Ok(aside) => {
+                    kept.extend(aside);
+                    files.push(path);
+                }
+                Err(e) => pdf_error = Some(format!("{e:#}")),
+            }
+        } else if opts.pdf {
             match crate::pdf::find() {
                 None => pdf_error = Some(crate::pdf::HOW_TO_GET.to_string()),
                 Some(office) => {
@@ -449,6 +466,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
     }
     let mut notes: Vec<_> = citation_issues.into_iter().map(|i| i.message).collect();
     let mut paperback_document = None;
+    let mut paperback_typst = None;
     if opts.paperback {
         let submission = std::mem::replace(&mut book.front, front_pages(p, Edition::Paperback));
         let mut layout = crate::export_print::Layout::from_meta(&p.meta.paperback);
@@ -467,7 +485,27 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         kept.extend(crate::made::put(&p.root, &docx_path, &docx_bytes)?);
         files.push(docx_path.clone());
         let pdf_path = docx_path.with_extension("pdf");
-        if opts.paperback_pdf {
+        if crate::pdf::has_typst() {
+            let face = crate::pdf::face(&print.layout.font);
+            if !face.family.eq_ignore_ascii_case(&print.layout.font) {
+                notes.push(format!(
+                    "the paperback's PDF is set in {}: {} isn't on this computer",
+                    face.family, print.layout.font
+                ));
+            }
+            paperback_typst = Some(crate::export_print::typeset(&book, &print, &face)?);
+        }
+        if opts.paperback_pdf
+            && let Some(document) = &paperback_typst
+        {
+            match crate::pdf::print(document, &pdf_path) {
+                Ok(aside) => {
+                    kept.extend(aside);
+                    files.push(pdf_path);
+                }
+                Err(e) => notes.push(format!("couldn't make the paperback's PDF: {e:#}")),
+            }
+        } else if opts.paperback_pdf {
             if crate::pdf::find().is_some() {
                 kept.extend(crate::made::step_aside(&p.root, &pdf_path)?);
             }
@@ -491,9 +529,11 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         kept,
         pdf_error,
         notes,
-        manuscript_footnotes: manuscript_docx.as_ref().map_or(0, |(_, count)| *count),
+        manuscript_footnotes: manuscript_docx.as_ref().map_or(0, |(_, count, _)| *count),
         paperback_document,
         mla_document: None,
+        manuscript_typst: manuscript_docx.map(|(_, _, typst)| typst),
+        paperback_typst,
     })
 }
 
@@ -1867,6 +1907,11 @@ impl Look {
         )
     }
 
+    /// From line to line: Word counts in 240ths of the font's own height.
+    fn leading(&self) -> u32 {
+        self.line * 276 / 240
+    }
+
     /// Text as this manuscript sets it: typewriter marks for the classic.
     fn text<'t>(&self, s: &'t str) -> Cow<'t, str> {
         if self.classic {
@@ -2057,7 +2102,8 @@ fn title_line(b: &Book, look: &Look) -> String {
     }
 }
 
-fn docx(b: &Book) -> Result<(Vec<u8>, usize)> {
+/// The Word file, how many footnotes it has, and the same pages as Typst.
+fn docx(b: &Book) -> Result<(Vec<u8>, usize, String)> {
     let look = Look::of(b.look);
     let mut footnotes = docx_footnotes::Footnotes::default();
     // Section one: the title page, or the author's own front matter. No
@@ -2220,7 +2266,9 @@ fn docx(b: &Book) -> Result<(Vec<u8>, usize)> {
     );
 
     let header = page_header(&header_text(b));
-    docx_package(&b.title, b.author, doc, header, &look, footnotes, false)
+    let typst = pages::document(b, &look, &opening, &body, &footnotes)?;
+    let (bytes, notes) = docx_package(&b.title, b.author, doc, header, &look, footnotes, false)?;
+    Ok((bytes, notes, typst))
 }
 
 fn page_header(text: &str) -> String {
@@ -4254,6 +4302,106 @@ mod tests {
             );
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    /// The words of the printed pages, in order, without their spaces. The
+    /// notes stand where they are called.
+    fn typst_words(pages: &str) -> String {
+        let mut out = String::new();
+        for line in pages.lines().filter(|l| {
+            let sets = ["#let ", "#set ", "#show ", "  ", "})", "}", "//"];
+            !sets.iter().any(|s| l.starts_with(s))
+        }) {
+            let mut rest = line;
+            while let Some(from) = rest.find('"') {
+                let mut end = from + 1;
+                while !rest[end..].starts_with('"') {
+                    end += if rest[end..].starts_with('\\') { 2 } else { 1 };
+                    while !rest.is_char_boundary(end) {
+                        end += 1;
+                    }
+                }
+                let named = rest[..from].trim_end().ends_with([':']);
+                if !named && !rest[..from].ends_with("to: ") {
+                    out.push_str(
+                        &rest[from + 1..end]
+                            .replace("\\\"", "\"")
+                            .replace("\\\\", "\\"),
+                    );
+                }
+                rest = &rest[end + 1..];
+            }
+        }
+        out.replace(char::is_whitespace, "")
+    }
+
+    #[test]
+    fn the_pages_typst_prints_say_what_the_word_files_say() {
+        const LONG: &str = "\u{201c}*Never*,\u{201d} said Ida[^a], who had \u{201c}rowed\u{201d} \
+            across twice that week and had no wish to do it a third time, not for him, not for \
+            the harbour master and not for all the salt in the archive.";
+        let source = format!(
+            "{LONG}\n\n## A letter\n\n> Dear *Ida*,\n>\n> Come \"home\".\n\n{SIGNS}\n\n* * *\n\n\
+             A path: C:\\\\salt and #hash $5 [x] @her <tag>.\n\n\
+             [^a]: Not *the* Ida.\n\n    Another one.\n"
+        );
+        let d = flat_book(
+            "typst-pages",
+            &[("Chapter-One", &source), ("Chapter-Two", "Late.")],
+        );
+        for (classic, drop_cap) in [(false, false), (true, true)] {
+            let mut p = Project::load(&d).unwrap();
+            if classic {
+                p.meta.manuscript.format = Format::Classic;
+            }
+            p.meta.paperback.drop_cap = drop_cap;
+            let mut b = book(&p, None, Scope::Whole).unwrap();
+            let word_says = |bytes: &[u8]| -> (String, String) {
+                let files = unzip_bytes(bytes);
+                let of = |name: &str| -> String {
+                    let xml = text_of(&files, name);
+                    let doc = xml_doc(xml).unwrap();
+                    let words = doc.descendants().filter(|n| n.tag_name().name() == "t");
+                    words
+                        .filter_map(|n| n.text())
+                        .collect::<String>()
+                        .replace(char::is_whitespace, "")
+                };
+                (of("word/document.xml"), of("word/footnotes.xml"))
+            };
+            let check = |pages: &str, bytes: &[u8], what: &str| {
+                let (words, note) = word_says(bytes);
+                assert_eq!(note, "Not theIda.Anotherone.".replace(' ', ""), "{what}");
+                let printed = typst_words(pages);
+                assert!(printed.contains(&note), "{what}: {printed}");
+                assert_eq!(printed.replacen(&note, "", 1), words, "{what}");
+                if crate::pdf::has_typst() {
+                    let pdf = d.join(format!("{what}.pdf"));
+                    crate::pdf::print(pages, &pdf).unwrap();
+                    assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+                }
+            };
+            let (bytes, notes, pages) = docx(&b).unwrap();
+            assert_eq!(notes, 1);
+            check(&pages, &bytes, "manuscript");
+
+            b.front = front_pages(&p, Edition::Paperback);
+            let print = crate::export_print::Print {
+                layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+                back: back_pages(&p, Edition::Paperback),
+                meta: &p.meta.ebook,
+            };
+            let (bytes, _) = crate::export_print::paperback(&b, &print).unwrap();
+            for small_caps in [true, false] {
+                let face = crate::export_print::Face {
+                    family: "Libertinus Serif".into(),
+                    small_caps,
+                };
+                let pages = crate::export_print::typeset(&b, &print, &face).unwrap();
+                check(&pages, &bytes, "paperback");
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

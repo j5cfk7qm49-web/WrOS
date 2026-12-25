@@ -3,8 +3,8 @@
 //! the paper details and the review in `paper.rs`.
 
 use super::*;
-use crate::app::PdfJob;
 use crate::app::click::Hit;
+use crate::app::{PdfJob, PdfWork};
 use crate::text::{count, pad, size, tail, thousands, width};
 use grimoire_core::export::{ExportOptions, Scope};
 use grimoire_core::export_print::Trim;
@@ -425,12 +425,16 @@ impl App {
         let mut kept = done.kept.clone();
         let root = self.project.root.clone();
         let mut make_room = |pdf: &Path| kept.extend(made::step_aside(&root, pdf).ok().flatten());
-        // The PDFs are made off the main thread: a paper's by Typst, the
-        // manuscript's by LibreOffice from its DOCX, the paperback's from its
-        // layout.
+        // The PDFs are made off the main thread, by Typst. Without it,
+        // LibreOffice makes the manuscript's from its DOCX, and the
+        // paperback's from its layout.
         let mut jobs: Vec<PdfJob> = Vec::new();
         let office = self.office.clone().flatten();
         let mut maker = "LibreOffice";
+        let typst = pdf::has_typst();
+        let print = |document: String, path: PathBuf| -> PdfWork {
+            Box::new(move || pdf::print(&document, &path).map(|_| path))
+        };
         let typeset = with_pdf && done.mla_document.is_some();
         if with_pdf && let Some((document, path)) = done.mla_document.clone() {
             if done.manuscript_footnotes > 0 {
@@ -453,7 +457,16 @@ impl App {
                 f.extension().is_some_and(|e| e == "docx")
                     && !f.to_string_lossy().ends_with("_Paperback.docx")
             });
-            if let (Some(office), Some(docx)) = (office.clone(), docx.cloned()) {
+            if let (true, Some(document), Some(docx)) = (typst, done.manuscript_typst.clone(), docx)
+            {
+                let path = docx.with_extension("pdf");
+                if done.manuscript_footnotes > 0 {
+                    self.footnote_export_pending = Some(path.clone());
+                }
+                make_room(&path);
+                maker = "Typst";
+                jobs.push(("PDF", print(document, path)));
+            } else if let (Some(office), Some(docx)) = (office.clone(), docx.cloned()) {
                 if done.manuscript_footnotes > 0 {
                     self.footnote_export_pending = Some(docx.with_extension("pdf"));
                 }
@@ -461,7 +474,13 @@ impl App {
                 jobs.push(("PDF", Box::new(move || pdf::convert(&office, &docx))));
             }
         }
-        if let Some((document, path)) = done.paperback_document.clone()
+        if let (Some(document), Some((_, path))) = (
+            done.paperback_typst.clone(),
+            done.paperback_document.clone(),
+        ) {
+            make_room(&path);
+            jobs.push(("paperback PDF", print(document, path)));
+        } else if let Some((document, path)) = done.paperback_document.clone()
             && office.is_some()
         {
             make_room(&path);
@@ -470,7 +489,10 @@ impl App {
                 Box::new(move || export_print::to_pdf(&document, &path)),
             ));
         }
-        if office.is_none() && ((with_pdf && !typeset) || done.paperback_document.is_some()) {
+        if !typst
+            && office.is_none()
+            && ((with_pdf && !typeset) || done.paperback_document.is_some())
+        {
             lines.push(
                 "couldn't make the PDF: that takes LibreOffice, which isn't on this computer. \
                  It's free, at libreoffice.org."
@@ -481,10 +503,10 @@ impl App {
         lines.extend(done.notes.iter().cloned());
         if !jobs.is_empty() {
             for (label, _) in &jobs {
-                let by = if *label == "PDF" {
-                    maker
-                } else {
-                    "LibreOffice"
+                let by = match *label {
+                    "PDF" => maker,
+                    _ if typst => "Typst",
+                    _ => "LibreOffice",
                 };
                 lines.push(format!("… the {label}{BEING_MADE}{by}"));
             }
@@ -642,7 +664,8 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let sel = *sel;
     let at = Places::after(parts.len());
     let (dim, warn) = (Style::default().fg(t.dim), Style::default().fg(t.warn));
-    let (office, meta) = (app.has_office(), &app.project.meta);
+    let (typst, meta) = (pdf::has_typst(), &app.project.meta);
+    let office = typst || app.has_office();
 
     // The mark, the tick if it has one, the name, and a word about it.
     let row = |i: usize, ticked: Option<bool>, name: &str, note: String, look: Style| {
@@ -670,6 +693,7 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 let look = if on { warn } else { dim };
                 ("needs Typst and Liberation Serif".into(), look)
             }
+            PDF if typst => ("the same pages, ready to print or send".into(), dim),
             PDF if office => ("the same pages, made by LibreOffice".into(), dim),
             PDF => ("needs LibreOffice, free at libreoffice.org".into(), missing),
             // After the page size, which is drawn over the row.
