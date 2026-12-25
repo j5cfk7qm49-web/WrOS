@@ -29,7 +29,10 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::export::{Block, Book, Piece, blocks, chapter_heading, pack, xml_escape};
+use crate::clean::Side;
+use crate::export::{
+    Block, Book, Piece, blocks, chapter_heading, docx_words, pack, xml_escape,
+};
 use crate::project::{EbookMeta, PaperbackMeta};
 use crate::prose::inline;
 
@@ -326,6 +329,9 @@ enum Style {
     SubHeading,
     Ornament,
     Quote,
+    Item,
+    Centred,
+    Right,
     BookTitle,
     BookAuthor,
     Copyright,
@@ -335,7 +341,7 @@ enum Style {
 }
 
 impl Style {
-    const ALL: [Style; 15] = [
+    const ALL: [Style; 18] = [
         Style::Blank,
         Style::Body,
         Style::BodyFirst,
@@ -345,6 +351,9 @@ impl Style {
         Style::SubHeading,
         Style::Ornament,
         Style::Quote,
+        Style::Item,
+        Style::Centred,
+        Style::Right,
         Style::BookTitle,
         Style::BookAuthor,
         Style::Copyright,
@@ -364,6 +373,9 @@ impl Style {
             Style::SubHeading => "SubHeading",
             Style::Ornament => "Ornament",
             Style::Quote => "BookQuote",
+            Style::Item => "ListItem",
+            Style::Centred => "Centred",
+            Style::Right => "RightAligned",
             Style::BookTitle => "BookTitle",
             Style::BookAuthor => "BookAuthor",
             Style::Copyright => "Copyright",
@@ -384,6 +396,9 @@ impl Style {
             Style::SubHeading => "Scene Heading",
             Style::Ornament => "Scene Break",
             Style::Quote => "Book Quote",
+            Style::Item => "List Item",
+            Style::Centred => "Centred",
+            Style::Right => "Right Aligned",
             Style::BookTitle => "Book Title",
             Style::BookAuthor => "Book Author",
             Style::Copyright => "Copyright",
@@ -550,6 +565,14 @@ fn scene_paras(
                 quoted(&lines, out);
                 first = true;
             }
+            Block::Item(mark, t) => {
+                out.push(item(mark, t));
+                first = true;
+            }
+            Block::Set(side, t) => {
+                out.push(set(side, t));
+                first = true;
+            }
         }
     }
     Ok(())
@@ -558,6 +581,22 @@ fn scene_paras(
 /// The lines of a letter or a poem. An empty one is as high as the others.
 fn quoted(lines: &[&str], out: &mut Vec<Para>) {
     out.extend(lines.iter().map(|t| Para::new(Style::Quote, spans(t, 0))));
+}
+
+/// One of a list. Its words line up after the dot or number.
+fn item(mark: &str, text: &str) -> Para {
+    let mut words = plain_span(&format!("{mark}\t"));
+    words.extend(spans(text, 0));
+    Para::new(Style::Item, words)
+}
+
+fn set(side: Side, text: &str) -> Para {
+    let style = if side == Side::Right {
+        Style::Right
+    } else {
+        Style::Centred
+    };
+    Para::new(style, spans(text, 0))
 }
 
 /// A page of front or back matter, as the author wrote it.
@@ -578,6 +617,8 @@ fn matter_paras(
                 quoted(&lines, out);
                 continue;
             }
+            Block::Item(mark, t) => item(mark, t),
+            Block::Set(side, t) => set(side, t),
         });
     }
     Ok(())
@@ -750,6 +791,7 @@ fn build(b: &Book, pr: &Print) -> Result<(Vec<Section>, Vec<Note>)> {
 /// same book. Sizes in points.
 struct Look {
     align: &'static str,
+    /// Of its first line. Less than nothing: the others are set in.
     indent: f64,
     margin_lr: f64,
     before: f64,
@@ -848,6 +890,17 @@ fn look(style: Style, l: &Layout) -> Look {
             before: lead / 2.0,
             after: lead / 2.0,
             together: true,
+            ..base
+        },
+        Style::Item => Look {
+            align: "left",
+            indent: -size * 1.6,
+            margin_lr: size * 3.2,
+            ..base
+        },
+        Style::Centred => centred(base),
+        Style::Right => Look {
+            align: "right",
             ..base
         },
         Style::BookTitle => centred(Look {
@@ -972,11 +1025,8 @@ fn docx_runs(spans: &[Span]) -> String {
             }
             out.push_str("</w:rPr>");
         }
-        let _ = write!(
-            out,
-            "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            xml_escape(&s.text)
-        );
+        out.push_str(&docx_words(&s.text));
+        out.push_str("</w:r>");
     }
     out
 }
@@ -1038,12 +1088,12 @@ fn docx_styles(layout: &Layout, lang: &str) -> String {
         let _ = write!(
             ppr,
             "<w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"exact\"/>\
-             <w:ind w:left=\"{3}\" w:right=\"{3}\" w:firstLine=\"{4}\"/>{5}<w:jc w:val=\"{6}\"/>",
+             <w:ind w:left=\"{3}\" w:right=\"{3}\" w:{7}=\"{4}\"/>{5}<w:jc w:val=\"{6}\"/>",
             tw(k.before),
             tw(k.after),
             tw(k.line),
             tw(k.margin_lr),
-            tw(k.indent),
+            tw(k.indent.abs()),
             if k.together {
                 "<w:contextualSpacing/>"
             } else {
@@ -1052,7 +1102,13 @@ fn docx_styles(layout: &Layout, lang: &str) -> String {
             match k.align {
                 "center" => "center",
                 "left" => "left",
+                "right" => "right",
                 _ => "both",
+            },
+            if k.indent < 0.0 {
+                "hanging"
+            } else {
+                "firstLine"
             }
         );
         if let Some(level) = k.heading {
@@ -1611,7 +1667,7 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
                 continue;
             }
             let bits = u8::from(sp.italic) | (u8::from(sp.bold) << 1) | (u8::from(sp.small) << 2);
-            let text = xml_escape(&sp.text);
+            let text = fodt_words(&sp.text);
             if bits == 0 {
                 out.push_str(&text);
             } else {
@@ -1645,12 +1701,19 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
     s
 }
 
+/// Words with their tabs and new lines as ODF writes them.
+fn fodt_words(text: &str) -> String {
+    xml_escape(text)
+        .replace('\n', "<text:line-break/>")
+        .replace('\t', "<text:tab/>")
+}
+
 /// Spans as ODF text, for a footnote's paragraphs (which hold no notes).
 fn fodt_spans(spans: &[Span]) -> String {
     let mut out = String::new();
     for sp in spans {
         let bits = u8::from(sp.italic) | (u8::from(sp.bold) << 1) | (u8::from(sp.small) << 2);
-        let text = xml_escape(&sp.text);
+        let text = fodt_words(&sp.text);
         if bits == 0 {
             out.push_str(&text);
         } else {

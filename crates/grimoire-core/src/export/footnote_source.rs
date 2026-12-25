@@ -1,8 +1,57 @@
 //! Bounded, public-source footnote parsing shared by native publishing adapters.
 use crate::notes;
+use super::{Side, signs};
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
+
+/// What the signs before a paragraph's words say about it.
+#[derive(Default)]
+pub(super) struct Sign {
+    pub side: Side,
+    /// The dot or number of an item.
+    pub mark: Option<String>,
+}
+
+impl Sign {
+    /// The sign at the start of a paragraph's text, and the rest of the text.
+    pub fn take(text: &str) -> Option<(Sign, &str)> {
+        // The words may only come after it, in italics.
+        let padded = format!("{text}a");
+        let (side, mark, words) = signs(&padded);
+        let front = padded.len() - words.len();
+        let mark = mark.map(str::to_string);
+        (front > 0).then(|| (Sign { side, mark }, &text[front..]))
+    }
+}
+
+/// The lists an event stands in. A list with hyphens is dialogue as often as
+/// not, so a hyphen stays a hyphen.
+#[derive(Default)]
+pub(super) struct Lists(Vec<Option<u64>>);
+
+impl Lists {
+    pub fn open(&mut self, start: Option<u64>) {
+        self.0.push(start);
+    }
+
+    pub fn close(&mut self) {
+        self.0.pop();
+    }
+
+    /// What stands before the next item: its sign, or signs to print as typed.
+    pub fn next(&mut self) -> (Option<Sign>, String) {
+        let Some(Some(n)) = self.0.last_mut() else {
+            return (None, "- ".into());
+        };
+        let mark = format!("{n}.");
+        *n += 1;
+        match Sign::take(&format!("{mark} ")) {
+            Some((sign, _)) => (Some(sign), String::new()),
+            None => (None, format!("{mark} ")),
+        }
+    }
+}
 
 pub(super) fn with_scene<T>(
     source: &str,

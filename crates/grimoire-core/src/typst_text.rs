@@ -238,7 +238,7 @@ fn say_block(text: &str) -> Option<String> {
     {
         return Some(format!("- {}", say_line(words)?));
     }
-    let mark = if (1..=6).contains(&digits) && text[digits..].starts_with(". ") {
+    let mark = if (1..=3).contains(&digits) && text[digits..].starts_with(". ") {
         digits + 2
     } else {
         0

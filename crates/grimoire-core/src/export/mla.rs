@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use hayagriva::Formatted;
 use hayagriva::citationberg::{FontStyle, FontWeight};
+use super::footnote_source::{Lists, Sign};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
@@ -239,19 +240,33 @@ fn parse<'a>(
     let mut bold = 0usize;
     let mut quote = 0usize;
     let mut links = Vec::new();
-    let flush = |items: &mut Vec<Inline>, out: &mut Vec<Paragraph>, style| {
-        if !items.is_empty() {
-            out.push(Paragraph {
-                style,
-                items: std::mem::take(items),
-            });
+    let mut lists = Lists::default();
+    // What stands before the words of this paragraph.
+    let mut sign: Option<Sign> = None;
+    let mut typed = String::new();
+    let flush = |items: &mut Vec<Inline>, out: &mut Vec<Paragraph>, style, sign: &mut Option<Sign>| {
+        let sign = sign.take().unwrap_or_default();
+        if items.is_empty() {
+            return;
         }
+        let mut items = std::mem::take(items);
+        let style = match sign.side {
+            Side::Left if sign.mark.is_some() && style == "Normal" => "ListItem",
+            Side::Centre | Side::Right if !in_note => docx_side(sign.side),
+            _ => style,
+        };
+        let mark = sign.mark.map(|mark| {
+            let after = if style == "ListItem" { "\t" } else { " " };
+            Inline::Text(format!("{mark}{after}"), false, false)
+        });
+        items.splice(0..0, mark);
+        out.push(Paragraph { style, items });
     };
     for event in events {
         match event {
             Event::Start(Tag::Paragraph) => (),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock) => {
-                flush(&mut items, &mut out, style);
+                flush(&mut items, &mut out, style, &mut sign);
                 style = if in_note {
                     "FootnoteText"
                 } else if quote > 0 {
@@ -292,7 +307,26 @@ fn parse<'a>(
                     items.push(Inline::Text(format!(" ({url})"), false, false));
                 }
             }
+            Event::Start(Tag::List(start)) => {
+                flush(&mut items, &mut out, style, &mut sign);
+                lists.open(*start);
+            }
+            Event::End(TagEnd::List(_)) => lists.close(),
+            Event::Start(Tag::Item) => (sign, typed) = lists.next(),
+            Event::End(TagEnd::Item) => {
+                flush(&mut items, &mut out, style, &mut sign);
+                typed.clear();
+            }
             Event::Text(text) => {
+                let mut text = format!("{}{text}", std::mem::take(&mut typed));
+                if items.is_empty()
+                    && sign.is_none()
+                    && matches!(style, "Normal" | "Quote" | "FootnoteText")
+                    && let Some((found, words)) = Sign::take(&text)
+                {
+                    sign = Some(found);
+                    text = words.to_string();
+                }
                 let mut parts = text.split(mark);
                 while let Some(text) = parts.next() {
                     if !text.is_empty() {
@@ -311,9 +345,11 @@ fn parse<'a>(
                 }
             }
             Event::Code(text) => items.push(Inline::Text(text.to_string(), false, false)),
+            // A line is a paragraph, as on the page and in every other export.
+            Event::SoftBreak if !in_note => flush(&mut items, &mut out, style, &mut sign),
             Event::SoftBreak => items.push(Inline::Text(" ".into(), false, false)),
             Event::HardBreak => items.push(Inline::Break),
-            Event::Rule => flush(&mut items, &mut out, style),
+            Event::Rule => flush(&mut items, &mut out, style, &mut sign),
             Event::FootnoteReference(label) => {
                 ensure!(!in_note, "Nested footnote references cannot be exported.");
                 let definition = notes
@@ -328,7 +364,7 @@ fn parse<'a>(
             ),
         }
     }
-    flush(&mut items, &mut out, style);
+    flush(&mut items, &mut out, style, &mut sign);
     Ok(out)
 }
 
@@ -534,11 +570,23 @@ impl Paper<'_> {
         out.push_str(match p.style {
             "Normal" => "#par(first-line-indent:(amount:0.5in, all:true))[",
             "Centered" => "#align(center)[#par[",
+            "RightAligned" => "#align(right)[#par[",
+            "ListItem" => "#pad(left:0.5in)[#par(hanging-indent:0.25in)[",
             "Quote" => "#pad(left:0.5in)[#par[",
             _ => "#par[",
         });
-        self.typst_items(&p.items, out);
-        if matches!(p.style, "Centered" | "Quote") {
+        let mut items = &p.items[..];
+        if p.style == "ListItem"
+            && let Some((Inline::Text(mark, ..), words)) = items.split_first()
+        {
+            // The words line up after it.
+            out.push_str("#box(width:0.25in)[");
+            typst_run(out, mark.trim_end(), false, false);
+            out.push(']');
+            items = words;
+        }
+        self.typst_items(items, out);
+        if matches!(p.style, "Centered" | "RightAligned" | "ListItem" | "Quote") {
             out.push(']');
         }
         out.push_str("]\n\n");
@@ -583,10 +631,10 @@ fn word_citation(run: &Formatted) -> String {
 fn word_text(text: &str, italic: bool, bold: bool) -> String {
     if italic || bold {
         format!(
-            "<w:r><w:rPr>{}{}</w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+            "<w:r><w:rPr>{}{}</w:rPr>{}</w:r>",
             if bold { "<w:b/>" } else { "" },
             if italic { "<w:i/>" } else { "" },
-            xml_escape(text)
+            docx_words(text)
         )
     } else {
         docx_text(text)

@@ -150,9 +150,11 @@ fn read(chars: &[char], has: impl Fn(usize) -> Style) -> Vec<Run> {
     runs
 }
 
-/// A backslash that only says the next character is meant as it's typed.
+/// A backslash that only says the next character is meant as it's typed: a
+/// star, or a new line in the same paragraph.
 fn is_escape(chars: &[char], i: usize) -> bool {
-    chars[i] == '\\' && chars.get(i + 1).is_some_and(char::is_ascii_punctuation)
+    let next = chars.get(i + 1);
+    chars[i] == '\\' && next.is_some_and(|&c| c == '\n' || c.is_ascii_punctuation())
 }
 
 /// Where the marks are, and which of them open and close what.

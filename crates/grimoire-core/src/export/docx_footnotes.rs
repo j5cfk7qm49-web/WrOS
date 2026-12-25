@@ -1,6 +1,7 @@
 //! Manuscript footnotes over the maintained Markdown parser and existing DOCX
 //! package writer. No source rewrite, external resource fetch or converter.
 use super::*;
+use super::footnote_source::{Lists, Sign};
 use anyhow::ensure;
 use pulldown_cmark::{Event, Tag, TagEnd};
 use std::collections::HashMap;
@@ -43,6 +44,10 @@ impl Footnotes {
         let mut code = false;
         let mut links = Vec::new();
         let mut previous = None;
+        let mut lists = Lists::default();
+        // What stands before the words of the paragraph to come.
+        let mut sign: Option<Sign> = None;
+        let mut typed = String::new();
         let flush = |current: &mut Option<Para>, out: &mut Vec<Para>| {
             if let Some(p) = current.take() {
                 out.push(p);
@@ -108,7 +113,7 @@ impl Footnotes {
                         .pop()
                         .ok_or_else(|| anyhow::anyhow!("link target unavailable"))?;
                     if !url.is_empty() {
-                        let p = paragraph(&mut current, note, front, heading, quote, look, first);
+                        let p = paragraph(&mut current, note, front, heading, quote, look, first, &mut sign);
                         p.runs.push_str(&run(
                             &format!(" ({url})"),
                             look,
@@ -120,10 +125,35 @@ impl Footnotes {
                         ));
                     }
                 }
+                Event::Start(Tag::List(start)) => {
+                    flush(&mut current, &mut out);
+                    lists.open(*start);
+                }
+                Event::End(TagEnd::List(_)) => lists.close(),
+                Event::Start(Tag::Item) => {
+                    flush(&mut current, &mut out);
+                    previous = None;
+                    (sign, typed) = lists.next();
+                }
+                Event::End(TagEnd::Item) => {
+                    flush(&mut current, &mut out);
+                    (sign, typed) = (None, String::new());
+                    *first = true;
+                }
                 Event::Text(text) | Event::Code(text) => {
-                    let p = paragraph(&mut current, note, front, heading, quote, look, first);
+                    let plain = !heading && !code && matches!(event, Event::Text(_));
+                    let mut text = format!("{}{text}", std::mem::take(&mut typed));
+                    if plain
+                        && current.is_none()
+                        && sign.is_none()
+                        && let Some((found, words)) = Sign::take(&text)
+                    {
+                        sign = Some(found);
+                        text = words.to_string();
+                    }
+                    let p = paragraph(&mut current, note, front, heading, quote, look, first, &mut sign);
                     p.runs.push_str(&run(
-                        text,
+                        &text,
                         look,
                         strong > 0 || (note && heading),
                         emphasis > 0,
@@ -137,7 +167,7 @@ impl Footnotes {
                     previous = None;
                 }
                 Event::SoftBreak => {
-                    paragraph(&mut current, note, front, heading, quote, look, first)
+                    paragraph(&mut current, note, front, heading, quote, look, first, &mut sign)
                         .runs
                         .push_str(&run(
                             " ",
@@ -150,7 +180,7 @@ impl Footnotes {
                         ));
                 }
                 Event::HardBreak => {
-                    paragraph(&mut current, note, front, heading, quote, look, first)
+                    paragraph(&mut current, note, front, heading, quote, look, first, &mut sign)
                         .runs
                         .push_str("<w:r><w:br/></w:r>");
                     previous = None;
@@ -176,7 +206,7 @@ impl Footnotes {
                     let paragraphs =
                         self.render(definition, definitions, true, true, look, &mut first_note)?;
                     let reference = self.add(paragraphs)?;
-                    paragraph(&mut current, false, front, heading, quote, look, first)
+                    paragraph(&mut current, false, front, heading, quote, look, first, &mut sign)
                         .runs
                         .push_str(&reference);
                 }
@@ -238,6 +268,7 @@ impl Footnotes {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paragraph<'a>(
     current: &'a mut Option<Para>,
     note: bool,
@@ -246,8 +277,24 @@ fn paragraph<'a>(
     quote: usize,
     look: &Look,
     first: &mut bool,
+    sign: &mut Option<Sign>,
 ) -> &'a mut Para {
     current.get_or_insert_with(|| {
+        if let Some(sign) = sign.take() {
+            let mark = sign.mark.as_deref();
+            if !note && quote == 0 && sign.side == Side::Left {
+                *first = true;
+                return Para::new("ListItem", docx_item(mark.unwrap_or_default(), look));
+            }
+            let style = match sign.side {
+                _ if note => "FootnoteText",
+                Side::Left => "Quote",
+                side => docx_side(side),
+            };
+            *first = !note;
+            let mark = mark.map(|m| format!("{m} ")).unwrap_or_default();
+            return Para::new(style, docx_text(&look.text(&mark)));
+        }
         let style = if note {
             "FootnoteText"
         } else if heading {
@@ -300,16 +347,7 @@ fn run(
         out.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>");
     }
     out.push_str("</w:rPr>");
-    for (i, line) in displayed.split('\n').enumerate() {
-        if i > 0 {
-            out.push_str("<w:br/>");
-        }
-        let _ = write!(
-            out,
-            "<w:t xml:space=\"preserve\">{}</w:t>",
-            xml_escape(line)
-        );
-    }
+    out.push_str(&docx_words(&displayed));
     out.push_str("</w:r>");
     out
 }

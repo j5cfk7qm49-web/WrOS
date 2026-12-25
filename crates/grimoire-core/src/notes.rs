@@ -114,12 +114,17 @@ fn may_have_marks(text: &str) -> bool {
 /// Words, not counting notes or TKs.
 pub fn count_words(text: &str) -> usize {
     if !may_have_marks(text) {
-        return text.split_whitespace().count();
+        return text.split_whitespace().filter(|t| !is_sign(t)).count();
     }
     strip_notes(text)
         .split_whitespace()
-        .filter(|t| !is_tk_token(t))
+        .filter(|t| !is_sign(t) && !is_tk_token(t))
         .count()
+}
+
+/// The dot of a list, or what sets a paragraph in the middle or on the right.
+fn is_sign(token: &str) -> bool {
+    token.starts_with(['•', '{']) && matches!(token, "•" | "{.center}" | "{.right}")
 }
 
 /// `text` with the notes taken out. A line that held nothing but a note goes

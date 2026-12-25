@@ -45,6 +45,7 @@ const FORMS: &[(&str, &str)] = &[
     ("{.center} Red\\\nblue", "#align(center)[Red\\\nblue]"),
     ("{.left} Red", "{.left} Red"),
     ("12. eggs", "12. eggs"),
+    ("1984. That year", r"\1984. That year"),
     ("+ eggs", "\\+ eggs"),
     ("= eggs", "\\= eggs"),
     ("/ eggs: two", "\\/ eggs: two"),

@@ -85,8 +85,9 @@ impl Block {
         if line.starts_with(BULLET) {
             return (Block::Bullet, BULLET.len());
         }
+        // Three digits at most: `1984. That was the year` is no list.
         let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=4).contains(&digits)
+        if (1..=3).contains(&digits)
             && line[digits..].starts_with(". ")
             && let Ok(n) = line[..digits].parse()
         {

@@ -35,6 +35,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::clean::Side;
 use crate::codex;
 use crate::manuscript::{Section, commas, numbered, rounded_words, section_of, spell};
 use crate::notes;
@@ -1439,16 +1440,77 @@ pub(crate) enum Block<'a> {
     /// Lines set in from the margins, one under the other: a letter, a poem.
     /// An empty one is the gap between two verses.
     Quote(Vec<&'a str>),
+    /// One of a list, after its dot or its number.
+    Item(&'a str, &'a str),
+    /// In the middle of the page, or on the right. An empty one is the gap
+    /// between two verses.
+    Set(Side, &'a str),
+}
+
+/// The side a paragraph keeps to, its place in a list, and its words.
+fn signs(text: &str) -> (Side, Option<&str>, &str) {
+    use crate::clean::Block as Sign;
+    let (side, text) = Side::of(text);
+    match Sign::of(text) {
+        (Sign::Bullet | Sign::Number(_), n) if !text[n..].trim().is_empty() => {
+            (side, Some(text[..n].trim_end()), &text[n..])
+        }
+        (Sign::Quote | Sign::Heading(_), n) if side != Side::Left => (side, None, &text[n..]),
+        _ => (side, None, text),
+    }
+}
+
+/// The first paragraph of `text`, and what comes after it. That is a line,
+/// and the next one too where a backslash ends it.
+fn paragraph(text: &str) -> (&str, &str) {
+    let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
+    let goes_on = |line: &str| {
+        let slashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
+        slashes % 2 == 1 && slashes < line.len()
+    };
+    let (mut start, mut end) = (0, line(0));
+    while goes_on(text[start..end].trim()) {
+        let next = line((end + 1).min(text.len()));
+        if end == text.len() || text[end + 1..next].trim().is_empty() {
+            // Nothing comes after it, so it says nothing.
+            let words = text[..end].trim();
+            return (words[..words.len() - 1].trim_end(), &text[end..]);
+        }
+        (start, end) = (end + 1, next);
+    }
+    (text[..end].trim(), &text[end..])
 }
 
 pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
     let mut out: Vec<Block> = Vec::new();
     // Whether an empty line stands above this one.
     let mut gap = false;
-    for l in body.lines().map(str::trim) {
+    let mut rest = body;
+    while !rest.is_empty() {
+        let (l, after) = paragraph(rest);
+        rest = after.strip_prefix('\n').unwrap_or(after);
+        let (side, mark, words) = signs(l);
         let block = if l.is_empty() {
             gap = true;
             continue;
+        } else if side != Side::Left {
+            let verse = l[side.sign().len()..].starts_with('>');
+            if words.trim().is_empty() {
+                gap = true;
+                continue;
+            }
+            if is_scene_break(words) {
+                Block::Break
+            } else if let Some((_, text)) = heading(&l[side.sign().len()..]) {
+                Block::Heading(text)
+            } else {
+                if verse && gap && matches!(out.last(), Some(Block::Set(s, _)) if *s == side) {
+                    out.push(Block::Set(side, ""));
+                }
+                Block::Set(side, l[l.len() - words.len() - mark.map_or(0, |m| m.len() + 1)..].trim())
+            }
+        } else if let Some(mark) = mark {
+            Block::Item(mark, words.trim())
         } else if is_scene_break(l) {
             Block::Break
         } else if let Some((_, text)) = heading(l) {
@@ -1509,6 +1571,9 @@ pub(crate) fn xml_escape(s: &str) -> String {
 /// end of one say that the next is a line of its own. A scene break inside it
 /// is the same `#` as the one between two scenes, and a heading stands below
 /// the one of its chapter.
+///
+/// Items of one list stand line under line. Markdown has no way of its own to
+/// put words in the middle, so HTML does.
 fn md_paragraphs(s: &str) -> String {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -1526,12 +1591,41 @@ fn md_paragraphs(s: &str) -> String {
         out
     };
     let written = |text| {
-        blocks(text).into_iter().map(|block| match block {
-            Block::Break => "\\#".into(),
-            Block::Heading(text) => format!("### {text}"),
-            Block::Para(text) => text.to_string(),
-            Block::Quote(lines) => quoted(lines),
-        })
+        let mut out: Vec<String> = Vec::new();
+        let blocks = blocks(text);
+        let mut above: Option<&Block> = None;
+        for (i, block) in blocks.iter().enumerate() {
+            let said = match block {
+                Block::Break => "\\#".into(),
+                Block::Heading(text) => format!("### {text}"),
+                Block::Para(text) => text.to_string(),
+                Block::Quote(lines) => quoted(lines.clone()),
+                Block::Item(mark, text) => {
+                    format!("{} {text}", if *mark == "•" { "-" } else { mark })
+                }
+                Block::Set(side, text) => {
+                    let more = |b: Option<&Block>| matches!(b, Some(Block::Set(s, _)) if s == side);
+                    let mut said = String::new();
+                    if !more(above) {
+                        let side = if *side == Side::Right { "right" } else { "center" };
+                        let _ = write!(said, "<div align=\"{side}\">\n\n");
+                    }
+                    said.push_str(if text.is_empty() { "&nbsp;" } else { text });
+                    if !more(blocks.get(i + 1)) {
+                        said.push_str("\n\n</div>");
+                    }
+                    said
+                }
+            };
+            match (above, block, out.last_mut()) {
+                (Some(Block::Item(..)), Block::Item(..), Some(list)) => {
+                    let _ = write!(list, "\n{said}");
+                }
+                _ => out.push(said),
+            }
+            above = Some(block);
+        }
+        out
     };
 
     // A newline inside one of these is part of its source. A quotation isn't one of them: each of its
@@ -1546,6 +1640,13 @@ fn md_paragraphs(s: &str) -> String {
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 in_quote -= 1;
+                None
+            }
+            // Its lines are paragraphs, like all others. Where one is set in
+            // from the margin, the writer means Markdown.
+            Event::Start(Tag::List(_))
+                if !s[range.clone()].lines().any(|l| l.starts_with([' ', '\t'])) =>
+            {
                 None
             }
             Event::Start(
@@ -1823,10 +1924,42 @@ fn docx_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    format!(
-        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-        xml_escape(text)
-    )
+    format!("<w:r>{}</w:r>", docx_words(text))
+}
+
+/// Words inside a run. Word wants its tabs and new lines as signs of its own.
+pub(crate) fn docx_words(text: &str) -> String {
+    let mut out = String::new();
+    for piece in text.split_inclusive(['\n', '\t']) {
+        let words = piece.trim_end_matches(['\n', '\t']);
+        if !words.is_empty() || piece.is_empty() {
+            let _ = write!(
+                out,
+                "<w:t xml:space=\"preserve\">{}</w:t>",
+                xml_escape(words)
+            );
+        }
+        if piece.ends_with('\n') {
+            out.push_str("<w:br/>");
+        } else if piece.ends_with('\t') {
+            out.push_str("<w:tab/>");
+        }
+    }
+    out
+}
+
+/// The dot or number before an item. The words after it line up.
+fn docx_item(mark: &str, look: &Look) -> String {
+    docx_text(&format!("{}\t", look.text(mark)))
+}
+
+/// The style of a paragraph that is set to a side.
+fn docx_side(side: Side) -> &'static str {
+    match side {
+        Side::Left => "Unindented",
+        Side::Centre => "Centered",
+        Side::Right => "RightAligned",
+    }
 }
 
 fn docx_runs(text: &str, look: &Look) -> String {
@@ -1849,11 +1982,8 @@ fn docx_runs(text: &str, look: &Look) -> String {
             }
             out.push_str("</w:rPr>");
         }
-        let _ = write!(
-            out,
-            "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            xml_escape(&r.text)
-        );
+        out.push_str(&docx_words(&r.text));
+        out.push_str("</w:r>");
     }
     out
 }
@@ -1895,6 +2025,14 @@ fn docx_blocks(
                 *first = true;
                 out.extend(lines.iter().map(|t| Para::new("Quote", docx_runs(t, look))));
                 continue;
+            }
+            Block::Item(mark, t) => {
+                *first = true;
+                Para::new("ListItem", docx_item(mark, look) + &docx_runs(t, look))
+            }
+            Block::Set(side, t) => {
+                *first = true;
+                Para::new(docx_side(side), docx_runs(t, look))
             }
         };
         out.push(para);
@@ -2211,7 +2349,7 @@ fn docx_styles(look: &Look) -> String {
         "<w:tabs><w:tab w:val=\"right\" w:pos=\"{right}\"/></w:tabs>{single}<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>"
     );
     // (id, name, pPr contents)
-    let styles: [(&str, &str, String); 11] = [
+    let styles: [(&str, &str, String); 13] = [
         (
             "Heading1",
             "heading 1",
@@ -2258,6 +2396,17 @@ fn docx_styles(look: &Look) -> String {
             "Quote",
             "Quote",
             "<w:ind w:left=\"720\" w:right=\"720\" w:firstLine=\"0\"/>".into(),
+        ),
+        (
+            "RightAligned",
+            "Right Aligned",
+            "<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>".into(),
+        ),
+        // The dot or number stands left of the words.
+        (
+            "ListItem",
+            "List Item",
+            "<w:ind w:left=\"1080\" w:hanging=\"360\"/>".into(),
         ),
         // Contact block top left, word count top right, single-spaced.
         ("TitlePageLine", "Title Page Line", title_page),
@@ -2347,7 +2496,7 @@ fn ncx_points(list: &[Toc], order: &mut usize, out: &mut String) {
 fn html_inline(text: &str) -> String {
     let mut out = String::new();
     for r in inline(text) {
-        let t = xml_escape(&r.text);
+        let t = xml_escape(&r.text).replace('\n', "<br/>\n");
         match (r.bold, r.italic) {
             (true, true) => {
                 let _ = write!(out, "<strong><em>{t}</em></strong>");
@@ -2398,9 +2547,30 @@ fn html_blocks(body: &str) -> String {
                 out.push_str("</blockquote>\n");
                 first = true;
             }
+            Block::Item(mark, t) => {
+                let _ = writeln!(out, "<p class=\"item\">{mark} {}</p>", html_inline(t));
+                first = true;
+            }
+            Block::Set(side, t) => {
+                let words = if t.is_empty() {
+                    "\u{a0}".to_string()
+                } else {
+                    html_inline(t)
+                };
+                let _ = writeln!(out, "<p class=\"{}\">{words}</p>", html_side(side));
+                first = true;
+            }
         }
     }
     out
+}
+
+fn html_side(side: Side) -> &'static str {
+    match side {
+        Side::Left => "first",
+        Side::Centre => "center",
+        Side::Right => "right",
+    }
 }
 
 fn xhtml_lang(title: &str, body: &str, lang: &str) -> String {
@@ -2452,12 +2622,16 @@ p.break { margin: 1.2em 0; text-align: center; text-indent: 0; letter-spacing: 0
 blockquote { margin: 1em 2em; }
 blockquote p { text-indent: 0; }
 blockquote p.gap { margin-top: 1.4em; }
+p.center { text-align: center; text-indent: 0; }
+p.right { text-align: right; text-indent: 0; }
+p.item { margin-left: 3em; text-indent: -1.5em; }
 .cover { margin: 0; padding: 0; text-align: center; }
 .cover img { max-width: 100%; max-height: 100%; height: 100%; }
 .titlepage { text-align: center; }
 .titlepage h1 { margin: 6em 0 1em; font-size: 2em; }
 .titlepage p.byline { font-size: 1.2em; text-indent: 0; }
 .front p, .back p { text-indent: 0; margin-bottom: 0.6em; }
+.front p.item, .back p.item { text-indent: -1.5em; }
 .front blockquote p, .back blockquote p { margin-bottom: 0; }
 .front h3, .back h3 { font-size: 1.5em; margin: 2em 0 1em; }
 .contents h1 { margin: 2em 0 1em; font-size: 1.5em; }
@@ -2484,7 +2658,7 @@ pub(crate) struct Extras<'a> {
 /// The first heading of a page, for its contents entry ("About the Author").
 fn page_label(body: &str) -> Option<String> {
     blocks(body).into_iter().find_map(|b| match b {
-        Block::Heading(h) => Some(plain(h)),
+        Block::Heading(h) => Some(plain(h).replace('\n', " ")),
         _ => None,
     })
 }
