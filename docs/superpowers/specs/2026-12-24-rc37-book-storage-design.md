@@ -88,6 +88,11 @@ An entry is never removed, only marked deleted. Trash and restore work on the ma
   as `#md("…")` instead, which prints its words and comes back exactly.
 - Typst that has no working form (a table, a formula, a `#let`) is kept as a block of source, unchanged. So nothing
   another program or the Typst view writes can be lost by going through the working files.
+- For source Typst can read, going to working text and back gives the same source, letter for letter.
+- **Source Typst can't read** (a bracket or a comment that never ends) can't come back the same: it is only ever stored
+  inside `#md("…")`. No letter of it is lost, and it turns into the same working text again. Only the paragraphs that
+  can't be read become a block. The others stay what they are, unless one of them leans on the broken one. Then all of
+  that text is shown as source.
 
 ## Paragraph IDs
 
@@ -116,6 +121,9 @@ Built and tested with simulated devices. The screens stay simple, as decided.
    scene in order. Stop on any difference.
 4. Rename the finished folder into place in one step, and only then write the marks. Stopping before that leaves
    nothing behind but a folder the next try clears.
+   The list of moved projects in the data folder is changed under a file lock, because two windows can move two
+   projects at once. Moving the same project in two windows at once isn't handled: one can disturb the other's hidden
+   folder, but nothing of the old project is lost.
 5. The new project has a new identity, so it gets a new Drive folder. The old one stops syncing and stays until the
    writer deletes it.
 
