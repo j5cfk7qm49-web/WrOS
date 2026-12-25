@@ -86,9 +86,10 @@ A file is **shared** if it exists in the latest upstream tag WrOS has merged
 | Writing sessions can push to a git remote, with remote backup status | Local sessions and the project timeline only; no automatic push. | WrOS is offline-first; backups and Drive sync are WrOS's own. |
 | Music: upstream's music toggle, shared temporary downloads, desktop Spotify help | WrOS's music sources: local files, YouTube Music, Jellyfin/Plex. Downloads stay private. Spotify was removed in rc21. | WrOS's music (rc20–rc21). |
 | Help topics as upstream wrote them | WrOS's topics and wording, with upstream's new facts and keys added | WrOS's help covers the whole appliance. |
-| An example book and a welcome page (0.10) | Not taken in the merge. | WrOS has its own first start and tutorial. |
-| New corkboard, goals, sessions, export, paperback, ebook and author boxes (0.10) | WrOS's boxes, with upstream's data fixes. | The boxes come one at a time, in WrOS's look. |
-| A chosen title in a hidden `.title` file, and a date to finish by (0.10) | Not taken. | Files WrOS's own tools and older versions don't know. |
+| An example book (0.10) | Not taken. | WrOS has its own tutorial. |
+| A welcome page (0.10) | Taken, with WrOS's words and choices. It shows on the very first start only. | A new writer sees where to begin. |
+| New corkboard, goals, sessions, export, paperback, ebook and author boxes (0.10) | Taken, in WrOS's look and with WrOS's own rows. The history box stays WrOS's. | They do more, and WrOS's history box has more in it. |
+| A chosen title in a hidden `.title` file (0.10) | Not taken. | A file WrOS's own tools and older versions don't know. |
 | Undo keeps only what changed in a long scene (0.10) | WrOS's undo, which also brings back scene details and replacements across the project. | Upstream's rework didn't fit it. |
 | Recovered words of a second draft go to the Trash (0.10) | They go into the scene's history. | One place to look for older versions. |
 | Linked folders in the manuscript are followed (0.10) | Never followed. | A link could lead a save or a move outside the project. |
