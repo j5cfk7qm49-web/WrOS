@@ -153,17 +153,37 @@ fn fenced_source(text: &str) -> Option<&str> {
 
 /// Something is wrong here, or a comment that never ends hides the rest.
 fn wrong(node: &SyntaxNode) -> bool {
-    node.diagnosis().errors || {
-        let open = |n: &SyntaxNode| {
-            n.kind() == SyntaxKind::BlockComment
-                && (n.leaf_text().len() < 4 || !n.leaf_text().ends_with("*/"))
-        };
-        let mut last = node;
-        while let Some(n) = last.children().next_back() {
-            last = n;
-        }
-        open(last)
+    let last = last_leaf(node);
+    node.diagnosis().errors
+        || last.kind() == SyntaxKind::BlockComment && !is_closed(last.leaf_text())
+}
+
+fn last_leaf(node: &SyntaxNode) -> &SyntaxNode {
+    let mut last = node;
+    while let Some(n) = last.children().next_back() {
+        last = n;
     }
+    last
+}
+
+/// Does this comment end? The ones inside it have to end first.
+fn is_closed(comment: &str) -> bool {
+    let mut open = 0;
+    let mut before = '_';
+    for c in comment.chars() {
+        before = match (before, c) {
+            ('*', '/') => {
+                open -= 1;
+                '_'
+            }
+            ('/', '*') => {
+                open += 1;
+                '_'
+            }
+            _ => c,
+        };
+    }
+    open == 0
 }
 
 /// Does Typst read this as one paragraph, with nothing wrong in it?
@@ -606,12 +626,28 @@ pub fn to_working(typst: &str) -> String {
     let lead = typst.len() - typst.trim_start_matches('\n').len();
     let (before, after) = (&typst[..lead], &typst[lead + inner.len()..]);
     let mut out = before.to_string();
-    for (gap, piece) in pieces(inner) {
+    // What the text says as Typst, if every paragraph stands for itself.
+    let mut back = before.to_string();
+    let root = typst_syntax::parse(inner);
+    // A bracket alone can be wrong and still fit one further up.
+    let broken = wrong(&root);
+    for (gap, piece) in pieces(inner, &root) {
         out.push_str(gap.strip_prefix('\n').unwrap_or_default());
-        out.push_str(&shown(piece));
+        back.push_str(gap);
+        if broken && wrong(&typst_syntax::parse(piece)) {
+            // Source that can't be read yet waits in a block of its own, and
+            // the other paragraphs stay what they are.
+            let waits = source(piece);
+            out.push_str(&waits);
+            let _ = write!(back, "#md({})", string(&waits));
+        } else {
+            out.push_str(&shown(piece));
+            back.push_str(piece);
+        }
     }
     out.push_str(after);
-    if to_typst(&out) == typst {
+    back.push_str(after);
+    if to_typst(&out) == back {
         return out;
     }
     // A piece of it leans on another. All of it as source, then.
@@ -633,16 +669,19 @@ fn source(typst: &str) -> String {
 }
 
 /// The paragraphs of `typst`, each with the empty lines before it.
-fn pieces(typst: &str) -> Vec<(&str, &str)> {
-    let root: SyntaxNode = typst_syntax::parse(typst);
+fn pieces<'a>(typst: &'a str, root: &SyntaxNode) -> Vec<(&'a str, &'a str)> {
     let mut out: Vec<(&str, &str)> = Vec::new();
     let (mut at, mut start, mut gap) = (0, 0, "");
     for n in root.children() {
         let end = at + n.len();
+        // A star without its second one is over with its paragraph, and has
+        // the empty lines after it in it.
+        let last = last_leaf(n);
+        let from = end - last.len();
         // Only line ends: spaces in there have to stay with something.
-        if n.kind() == SyntaxKind::Parbreak && typst[at..end].bytes().all(|b| b == b'\n') {
-            out.push((gap, &typst[start..at]));
-            gap = &typst[at..end];
+        if last.kind() == SyntaxKind::Parbreak && typst[from..end].bytes().all(|b| b == b'\n') {
+            out.push((gap, &typst[start..from]));
+            gap = &typst[from..end];
             start = end;
         }
         at = end;
