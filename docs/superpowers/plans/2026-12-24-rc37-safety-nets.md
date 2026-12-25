@@ -43,7 +43,7 @@
 **Interfaces:**
 - Produces: `workflow_dispatch` input `checks`, a space-separated list, or `all` for every check defined with `vmTest` in `flake.nix`.
 
-- [ ] **Step 1: Write the failing tests** in `test_vm_workflow.py`. `VM_CHECKS` is every name matching `^\s*([a-z0-9-]+) = vmTest ` in `flake.nix`. `plan(requested)` runs the workflow's plan step with `bash`, as `test_update_workflow.py` runs its steps, and returns the parsed `checks` list.
+- [ ] **Step 1: Write the failing tests** in `test_vm_workflow.py`. `VM_CHECKS` is every name matching `^\s*([a-z0-9-]+) = vmTest ` in `flake.nix`, and there must be as many as `flake.nix` has lines with ` = vmTest `, so that no name is missed. `plan(requested)` runs the workflow's plan step with `bash`, as `test_update_workflow.py` runs its steps, and returns the parsed `checks` list.
 
 ```python
 CORE = ['boot-unlock-login', 'wayland-session', 'desk-session', 'wayland-lock',

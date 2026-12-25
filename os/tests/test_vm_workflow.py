@@ -48,6 +48,7 @@ class VmWorkflow(unittest.TestCase):
         self.assertLessEqual(set(CORE), set(VM_CHECKS))
 
     def test_all_runs_every_vm_check(self):
+        self.assertEqual(len(VM_CHECKS), FLAKE.count(' = vmTest '), 'a check with a name the workflow would miss')
         self.assertGreater(len(VM_CHECKS), len(CORE))
         self.assertEqual(sorted(plan('all')), sorted(VM_CHECKS))
 
