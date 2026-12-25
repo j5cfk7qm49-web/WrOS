@@ -262,6 +262,30 @@ class ReleaseScripts(Scripts):
         done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST='copy')
         self.assertEqual((done.returncode, self.ran()[-1]), (0, 'copy'), done.stderr)
 
+    @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
+    def test_a_linked_folder_is_known_by_the_name_every_script_gives_it(self):
+        self.tree('source')
+        self.shim('nix', '')
+        (self.root / 'on another disk').mkdir()
+        (self.root / 'copy').symlink_to(self.root / 'on another disk')
+        done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST='copy')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((self.root / 'copy.wros-copy').is_file())
+
+    def test_a_copy_for_a_build_has_no_git_left_in_it(self):
+        """The gates leave one. Nix would then build only the files it knew at the time."""
+        source, copy = self.tree('source'), self.tree('copy')
+        (self.root / 'shims/rm').unlink()
+        (copy / '.git').mkdir()
+        (copy / '.git/HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8', newline='\n')
+        self.mark(copy)
+        self.shim('nix-shell', '')
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=$FROM work=$TO; sync_src'
+        done = self.bash('-c', script, FROM=source.as_posix(), TO=copy.as_posix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((copy / '.git').exists())
+        self.assertTrue((copy / 'flake.nix').is_file())
+
     def test_no_step_builds_anything_the_lock_does_not_name(self):
         """Without the flag, or with --no-write-lock-file, Nix only updates a stale lock in memory."""
         found = 0
@@ -358,8 +382,8 @@ class ReleaseScripts(Scripts):
         folder = self.root / 'rc 37, again'
         folder.mkdir()
         (folder / 'wros.iso').touch()
-        def check():
-            return self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES='uefi',
+        def check(mode='uefi'):
+            return self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES=mode,
                              TREES=self.root.as_posix())
         done = check()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -370,6 +394,9 @@ class ReleaseScripts(Scripts):
         self.assertTrue(drive.endswith('/rc 37,, again/wros.iso'), drive)
         for name in ('-monitor', '-serial'):
             self.assertNotIn('pictures', options[options.index(name) + 1])
+        # The boot menu alone says nothing about the system behind it.
+        self.assertEqual(check('bios').returncode, 0)
+        self.assertTrue((folder / 'the pictures, too/bios-75s.png').is_file())
         # A machine that doesn't stop when told to is stopped, and the check fails.
         (self.root / 'store/x-qemu-1/bin/qemu-system-x86_64').write_text(
             f'#!{SHELL}\nwhile [ $SECONDS -lt 20 ]; do :; done\n', encoding='utf-8', newline='\n')
@@ -394,10 +421,10 @@ class ReleaseScripts(Scripts):
         self.shim('nix-store', 'echo /nix/store/x')
         lock = (self.root / 'source/flake.lock').as_posix()
 
-        def build(out):
+        def build(out, clients=lock):
             return self.bash(RELEASE / 'release-build.sh', out, '/nix/store/base', cwd=self.root,
                              TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_GIT='git',
-                             WROS_CLIENTS=lock, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
+                             WROS_CLIENTS=clients, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
         for run in ('new', 'again'):
             with self.subTest(run):
                 done = build('out here/build')
@@ -405,10 +432,11 @@ class ReleaseScripts(Scripts):
                 self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
                 self.assertFalse((self.root / 'copy/out here').exists())
         # What passed before no longer counts, even if this build fails before it replaces anything.
-        (self.root / 'out here/build/qualified.sha256').touch()
         self.shim('nix', 'exit 1')
-        self.assertNotEqual(build('out here/build').returncode, 0)
-        self.assertFalse((self.root / 'out here/build/qualified.sha256').exists())
+        for clients in (lock, '/not/there'):
+            (self.root / 'out here/build/qualified.sha256').touch()
+            self.assertNotEqual(build('out here/build', clients).returncode, 0)
+            self.assertFalse((self.root / 'out here/build/qualified.sha256').exists(), clients)
         self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
         # A folder with anything else in it is refused before the long build, not after it.
         (self.root / 'letters').mkdir()
@@ -750,6 +778,10 @@ esac''')
                     self.lock.write_text('another\n', encoding='utf-8', newline='\n')
                 self.assertNotEqual(self.qualify(**env).returncode, 0)
                 self.assertFalse(record.exists())
+
+    def test_a_version_that_only_looks_like_the_release_s_is_refused(self):
+        (self.root / 'trees/HEAD/os/VERSION').write_text('0.1+0~rc37\n', encoding='utf-8', newline='\n')
+        self.assertStopped(self.qualify(), 'os/VERSION is not')
 
     def test_the_signer_is_told_which_checks_ran(self):
         for env, said in (({}, 'checks: only good'), ({'ONLY': ''}, 'checks: every one'),

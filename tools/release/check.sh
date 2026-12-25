@@ -14,7 +14,8 @@ esac
 export NIX_CONFIG="experimental-features = nix-command flakes"
 export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
-dst=$(realpath -m "${DST:-$HOME/check-$(basename "$src")}")
+dst=${DST:-$HOME/check-$(basename "$src")}
+[[ $dst == /* ]] || dst=$PWD/$dst  # a link stays one: folder_ok looks beside it
 # Two worktrees of the same name share a copy, and DST can name the release's build folder.
 . "$here/settings.sh"; one_at_a_time
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1

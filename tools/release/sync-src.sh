@@ -41,6 +41,8 @@ sync_src() {
     echo "source: git archive $WROS_REV of $src ($(repo_git "$src" rev-parse --short "$WROS_REV"))"
   else
     mkdir -p "$work" && note_folder "$work" || return 1
+    # check.sh's gates leave one, and with it Nix would only see the files it knew then.
+    rm -rf "$work/.git"
     # The paths go through the environment: in the command itself, a quote in one would end it.
     # shellcheck disable=SC2016
     from="$src/" to="$work/" nix-shell -p rsync --run 'rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock "$from" "$to"' 2>/dev/null \

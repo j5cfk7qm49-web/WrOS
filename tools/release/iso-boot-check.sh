@@ -66,12 +66,10 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
     if picture "$mon" "$mode-${at}s"; then echo "$mode: picture at ${at}s"
     else echo "$mode: no picture at ${at}s"; failed=1; fi
   done
-  if [ "$mode" != bios ]; then
-    # The second text console: a login prompt there means the system is up.
-    echo "sendkey ctrl-alt-f2" | "$socat" - "UNIX-CONNECT:$mon" >/dev/null
-    sleep 3
-    picture "$mon" "$mode-tty2" || { echo "$mode: no picture of the second console"; failed=1; }
-  fi
+  # The second text console: a login prompt there means the system is up.
+  echo "sendkey ctrl-alt-f2" | "$socat" - "UNIX-CONNECT:$mon" >/dev/null
+  sleep 3
+  picture "$mon" "$mode-tty2" || { echo "$mode: no picture of the second console"; failed=1; }
   echo quit | "$socat" - "UNIX-CONNECT:$mon" >/dev/null 2>&1
   local left=30
   while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 1; left=$(( left - 1 )); done
@@ -84,10 +82,7 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
 # The menus wait 10 seconds before starting the default entry. MODES picks which to run.
 bad=0
 for mode in ${MODES:-bios uefi uefi-usb}; do
-  case "$mode" in
-    bios) boot bios 5 || bad=1 ;;
-    *) boot "$mode" 3 6 40 75 || bad=1 ;;  # the live session is up by 40 s; 75 s is the margin
-  esac
+  boot "$mode" 3 6 40 75 || bad=1  # the live session is up by 40 s; 75 s is the margin
 done
 ls -la "$out"
 exit "$bad"

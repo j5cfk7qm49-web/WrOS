@@ -24,13 +24,14 @@ file, the keys and the Google clients out of the repository.
 | `WROS_TAGS_REPO` | A checkout that has the release tags |
 | `WROS_GIT` | The git to use: `git`, or the full path of Windows's `git.exe` for checkouts it made under `/mnt` |
 
-From Windows, run a script with
+From Windows, run a script from Git Bash with
 `MSYS_NO_PATHCONV=1 wsl -d NixOS -- bash /mnt/c/.../tools/release/SCRIPT`. Set variables inside a
 script file, because `wsl.exe` changes `$names` on its command line.
 
 ## Checking a change
 
-`check.sh` checks a worktree as it is, uncommitted changes included, without the network:
+The commands below are run from this folder, `tools/release`. `check.sh` checks a worktree as it is,
+uncommitted changes included, without the network:
 
 ```sh
 SRC=/path/to/worktree bash check.sh gates
