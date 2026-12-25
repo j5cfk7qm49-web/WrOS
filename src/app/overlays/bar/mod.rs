@@ -211,7 +211,6 @@ impl App {
                     "",
                     Action::InsertFootnote,
                 ));
-                rows.push(BarRow::new("Insert picture…", "", Action::InsertPicture));
                 rows
             }
             Title::View => {
@@ -525,6 +524,8 @@ impl App {
                     BarRow::new(to.label(), to.key(), Action::Format(to))
                         .dim_unless(writing, WRITE_FIRST)
                 })
+                .chain([BarRow::new("Insert picture…", "", Action::InsertPicture)
+                    .dim_unless(writing, WRITE_FIRST)])
                 .collect(),
             Side::WritingView => vec![
                 BarRow::new("Page", "Ctrl-P", Action::Page).dim_unless(writing, WRITE_FIRST),

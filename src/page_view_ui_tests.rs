@@ -85,7 +85,7 @@ fn what_is_typed_on_the_page_shows_at_once_and_is_the_scene() {
     assert!(tiles(&l) > 2);
 
     // A click lands on the letter that is there, and the cursor with it.
-    l.d.app.editor.place(2, 7);
+    l.d.app.editor.place(2, 8);
     l.draw();
     let (x, y, high) = l.caret().expect("a cursor");
     l.d.app.editor.place(0, 0);
@@ -93,7 +93,7 @@ fn what_is_typed_on_the_page_shows_at_once_and_is_the_scene() {
     let first = l.caret().unwrap();
     assert!(first.1 < y && first.0 != x);
     l.click(x, y + high as i32 / 2);
-    assert_eq!(l.at(), (2, 7));
+    assert_eq!(l.at(), (2, 8));
 
     // Before the new page is here the letters are drawn, with the cursor after.
     l.d.key(KeyCode::Char('n'));
@@ -111,7 +111,7 @@ fn what_is_typed_on_the_page_shows_at_once_and_is_the_scene() {
     l.d.ctrl('z');
     l.d.ctrl('p');
     assert!(!l.d.app.page_view.on);
-    assert_eq!(l.d.app.editor.text(), BODY.trim_end());
+    assert_eq!(l.d.app.editor.text(), BODY);
 }
 
 #[test]
@@ -159,11 +159,11 @@ fn what_the_page_cannot_change_opens_in_source() {
     l.d.app.editor.place(4, 0);
     l.draw();
     l.d.key(KeyCode::Char('x'));
-    assert_eq!(l.d.app.editor.text(), BODY.trim_end());
+    assert_eq!(l.d.app.editor.text(), BODY);
     assert!(l.d.app.msg.contains("Enter opens it in Source"));
     l.d.key(KeyCode::Enter);
     assert_eq!(l.d.app.overlay, Overlay::Source);
-    assert_eq!(l.d.app.editor.text(), BODY.trim_end());
+    assert_eq!(l.d.app.editor.text(), BODY);
 }
 
 #[test]

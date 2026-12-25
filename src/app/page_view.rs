@@ -124,7 +124,7 @@ pub(crate) struct PageView {
     looking: bool,
     caret: Option<(PathBuf, usize, usize)>,
     /// How far along Up and Down aim, in points.
-    goal: Option<f32>,
+    goal: Option<(At, f32)>,
     pub(crate) area: Rect,
     /// Something to tell the writer.
     says: Option<String>,
@@ -638,7 +638,9 @@ impl App {
         let Some(caret) = places.caret(at) else {
             return false;
         };
-        let x = self.page_view.goal.unwrap_or(caret.left);
+        // It holds for as long as nothing else moved the cursor.
+        let goal = self.page_view.goal.take().filter(|g| g.0 == at);
+        let x = goal.map_or(caret.left, |g| g.1);
         let to = match key {
             Key::Home => places.ends(at).map(|e| e.0),
             Key::End => places.ends(at).map(|e| e.1),
@@ -659,7 +661,6 @@ impl App {
                 to
             }
         };
-        self.page_view.goal = (!matches!(key, Key::Home | Key::End)).then_some(x);
         // Past the first row or the last: as in the text.
         let Some(to) = to else {
             return false;
@@ -669,6 +670,9 @@ impl App {
         } else if self.editor.selection_anchor().is_none() {
             // A selection ends with its scene.
             self.page_goes_to(to);
+        }
+        if !matches!(key, Key::Home | Key::End) {
+            self.page_view.goal = self.on_sheet().map(|s| (here(s, &self.editor), x));
         }
         true
     }

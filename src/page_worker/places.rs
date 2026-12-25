@@ -216,7 +216,9 @@ impl Places {
     /// The two ends of the row the cursor is in.
     pub fn ends(&self, at: At) -> Option<(At, At)> {
         let (row, _) = self.stands(at)?;
-        Some((self.in_row(row, f32::MIN)?, self.in_row(row, f32::MAX)?))
+        // Far off any paper, and still near enough to tell two letters apart.
+        const FAR: f32 = 1.0e5;
+        Some((self.in_row(row, -FAR)?, self.in_row(row, FAR)?))
     }
 
     /// Is the cursor in something the page can't change?

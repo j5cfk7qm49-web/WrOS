@@ -18,8 +18,8 @@
   and you type, click, select and undo right on it. *Page beside* (`Ctrl-Alt-P`) puts it next to the
   text, where it follows you. A table or a formula can't be changed there: `Enter` opens it in the
   source. The page needs the desk. The text console has text only.
-- **Pictures in a scene.** *Edit › Insert picture…* puts a JPEG or a PNG after the paragraph you're
-  in, with words under it. You see it while you write on the desk, and every export prints it: Word,
+- **Pictures in a scene.** *Edit › Format › Insert picture…* puts a JPEG or a PNG after the
+  paragraph you're in, with words under it. You see it while you write on the desk, and every export prints it: Word,
   PDF, MLA paper, paperback and EPUB. Markdown keeps the line that names the file. A line that names
   a picture used to print as it was typed, and does so in RC36.
 - **Two new choices for writing**, in *Settings › Writing › Editor*. *Headings while typing* can be

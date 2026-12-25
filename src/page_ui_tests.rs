@@ -49,14 +49,14 @@ fn the_page_shows_formatting_and_the_file_keeps_its_signs() {
     assert!(!has(&d, "tired", Modifier::ITALIC | Modifier::BOLD));
     assert!(has(&d, "The Harbour", Modifier::BOLD));
     assert_eq!(style_of(&d, "The Harbour").fg, Some(d.app.theme.accent));
-    assert_eq!(d.app.editor.text(), body.trim_end());
+    assert_eq!(d.app.editor.text(), body);
 
     // The other way shows what's in the file, and says so in Settings.
     d.app.run_action(palette::Action::Formatting);
     d.draw();
     assert!(d.shows("She *was* **very** tired."));
     assert!(d.shows("# The Harbour"));
-    assert_eq!(d.app.editor.text(), body.trim_end());
+    assert_eq!(d.app.editor.text(), body);
     let rows = d.app.setting_rows();
     assert!(
         rows.iter()
@@ -70,13 +70,13 @@ fn the_page_shows_formatting_and_the_file_keeps_its_signs() {
 #[test]
 fn stars_turn_into_italics_as_they_are_typed() {
     let mut d = page("page-typed", "");
-    d.typed("She *was* here");
+    d.typed("She *was* here ");
     assert!(d.shows("She was here"));
     assert!(has(&d, "was", Modifier::ITALIC) && !has(&d, "here", Modifier::ITALIC));
-    assert_eq!(d.app.editor.text(), "She *was* here");
+    assert_eq!(d.app.editor.text(), "She *was* here ");
     // Italics by the key, for what comes next.
     d.press(key_named("Ctrl-I"));
-    d.typed(" now");
+    d.typed("now");
     d.press(key_named("Ctrl-I"));
     d.typed(" too");
     assert_eq!(d.app.editor.text(), "She *was* here *now* too");
@@ -149,7 +149,7 @@ fn a_citation_reads_as_one_and_goes_as_one() {
         r#"[{"id":"rao","type":"book","title":"Rain","author":[{"family":"Rao","given":"A."}]}]"#,
     )
     .unwrap();
-    let mut d = page_in(root, "It rained [@rao 42].");
+    let mut d = page_in(root, "It rained [@rao, p. 42].");
     assert!(d.shows("It rained (Rao 42)."), "{}", d.rows().join("\n"));
     d.key(KeyCode::End);
     d.key(KeyCode::Left);
@@ -180,7 +180,7 @@ fn the_source_is_the_same_text_with_the_same_undo() {
     }
     assert_eq!(
         d.app.editor.text(),
-        "# One\n\nShe *was* tired. Very.\n- Yes."
+        "# One\n\nShe *was* tired. Very.\n- Yes.\n"
     );
     d.ctrl('z');
     d.draw();
@@ -234,7 +234,7 @@ fn a_click_and_a_paste_work_in_the_source() {
         .unwrap();
     d.app.on_click(x as u16 + 3, y as u16);
     d.app.paste(" and *a half*");
-    assert_eq!(d.app.editor.text(), "One.\n\nTwo and **a half**.");
+    assert_eq!(d.app.editor.text(), "One.\n\nTwo and **a half**.\n");
 }
 
 #[test]

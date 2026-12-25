@@ -95,7 +95,7 @@ headings stay bold. On the console, and while the signs show, they are all bold.
 A picture is a line of its own, `![words](pictures/map.png)`, as RC36 and other Markdown programs know it. The file is a JPEG or a PNG in
 the project. RC36 prints the line as it stands.
 
-- *Edit › Insert picture…* copies the file into `pictures/` and puts the line in after the paragraph, as one Undo. Nothing there is
+- *Edit › Format › Insert picture…* copies the file into `pictures/` and puts the line in after the paragraph, as one Undo. Nothing there is
   overwritten, and the same file twice is one copy. Taking the line out leaves the copy.
 - In clean text on the desk the picture lies under its words, over empty rows that belong to the line: at most 14 rows and the width of
   the page. The cursor steps over them. `wros-page` reads the file, so a broken one can't hurt the app.

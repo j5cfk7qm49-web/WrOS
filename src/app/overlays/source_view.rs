@@ -100,7 +100,9 @@ fn same_place(lines: &[String], line: usize, other: impl Fn(&str) -> String) -> 
     if line == 0 {
         return 0;
     }
-    other(&lines[..line].join("\n")).split('\n').count()
+    // A word stands for the line itself, so that the empty ones above it count.
+    let above = lines[..line].join("\n") + "\na";
+    other(&above).split('\n').count() - 1
 }
 
 impl App {

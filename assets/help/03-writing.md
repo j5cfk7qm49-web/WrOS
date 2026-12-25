@@ -42,7 +42,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Pictures
 
-*Edit › Insert picture…* puts one after the paragraph the cursor is in. Type where the JPEG or PNG is, or drop the picture on the window, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type where the JPEG or PNG is, or drop the picture on the window, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
 
 If the file goes missing, the words stay and an export tells you which picture it needs.
 
@@ -50,7 +50,7 @@ A citation, a footnote number and a picture each count as one thing. `Backspace`
 
 ## Seeing the signs
 
-The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. Your text is the same either way.
+The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. In `Ctrl-K` that's **Show the signs for formatting**, and **Show formatting while typing** goes back. Your text is the same either way.
 
 ## Headings while you type
 
@@ -66,7 +66,7 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 
 *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print, and you write on it. Typing, selecting, clicking, `Ctrl-Z` and *Edit › Format* all work as they do in the text, because it's the same text. `Ctrl-P` again goes back. The page looks like your manuscript's PDF, or like an MLA paper if your project is an essay. *Settings › Writing › Manuscript* has the choices.
 
-- *View › Writing view › Page beside* (`Ctrl-Alt-P`) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on.
+- *View › Writing view › Page beside* (`Ctrl-Alt-P`) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on. In `Ctrl-K` it's **Page beside the text**.
 - Notes to yourself show in grey on the page. They don't print.
 - A table or a formula has a dashed edge. The page can't change it: press `Enter` there to open it in the source.
 - The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.

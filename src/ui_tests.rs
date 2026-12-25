@@ -4140,7 +4140,7 @@ fn clicking_a_correct_word_or_a_note_opens_nothing() {
     let mut d = spelling_desk("spell-none", "%% Teh %% the cat sat.");
     click(&mut d, "cat sat");
     assert!(!popup_open(&d), "a correct word just places the caret");
-    click(&mut d, "Teh %%");
+    click(&mut d, "Teh");
     assert!(!popup_open(&d), "notes aren't prose to correct");
 }
 
@@ -5864,6 +5864,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("The page", "Ctrl-C", &[]),
     ("The page", "Ctrl-X", &[]),
     ("The page", "Ctrl-Shift-Z", &["x", "Ctrl-Z"]),
+    ("The page", "Enter", &[]),
     ("The page", "Shift-Enter", &[]),
     ("The page", "Ctrl-Alt-1", &[]),
     ("The page", "Ctrl-Alt-2", &[]),
