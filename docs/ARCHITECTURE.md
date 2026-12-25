@@ -24,6 +24,8 @@ UEFI / GRUB -> NixOS kernel + systemd initrd -> LUKS unlock -> systemd
        |       + Linux: fixed nmcli/brightnessctl/systemctl/pkexec arguments
        |       + Simulated: explicit label, no hardware/network writes
        + grimoire-core (ordinary files and new portable domain services)
+       + grimoire-book (a project's one book file: its history, its plain Typst copies, and
+       |   which side wins when both changed; it knows nothing of the screen)
        + grimoire-app (existing portable mobile/front-end service API)
 
 privileged keyboard helper: fixed layouts only, root-owned files only
