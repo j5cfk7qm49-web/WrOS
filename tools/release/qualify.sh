@@ -101,5 +101,5 @@ checks="every one"
 [ -z "${ONLY:-}" ] || checks="only $ONLY"
 (cd "$out" && printf 'commit %s\nchecks: %s\n' "$WROS_REV" "$checks" > qualified.txt &&
   passed=$(find . -type f -print0 | sort -z | xargs -0 sha256sum) &&
-  echo "$passed" > qualified.sha256) || fail "could not note which files passed"
+  echo "$passed" > qualified.new && mv qualified.new qualified.sha256) || fail "could not note which files passed"
 echo "total $(( $(date +%s) - t0 ))s" | tee -a "$steps"

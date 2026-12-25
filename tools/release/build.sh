@@ -22,7 +22,8 @@ cp "$WROS_LOCK" flake.lock || exit 1
 kvm_ok() { [ "$(stat -c %a /dev/kvm 2>/dev/null)" = 666 ]; }
 kvm_ok || { sudo udevadm trigger --action=add --name-match=kvm; sudo udevadm settle; }
 echo "kvm: $(stat -c '%A %G' /dev/kvm)"
-( while sleep 2; do kvm_ok || sudo chmod 0666 /dev/kvm; done ) &
+# Without the release lock (8), which its last `sleep` would hold after this script ends.
+( while sleep 2; do kvm_ok || sudo chmod 0666 /dev/kvm; done ) 8>&- &
 kvm_guard=$!
 trap 'kill $kvm_guard 2>/dev/null' EXIT
 export NIX_CONFIG="experimental-features = nix-command flakes"

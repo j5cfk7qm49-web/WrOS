@@ -5,32 +5,40 @@
 # archive it as wros-nixos-updates-thin.tar (the name release-updates.yml looks for first).
 # usage: sign-thin.sh OUT SRC COMMIT
 #   OUT: what qualify.sh built and passed (unsigned/, baseline-paths.txt, baseline-toplevel.txt,
-#        qualified.sha256). A later build, or a changed file, is refused.
+#        qualified.sha256). A later build, or a changed or added file, is refused.
 #   SRC: the release's worktree
-#   COMMIT: the commit you mean to sign. OUT must be its build, and its own tools/, engines and
-#        pinned signer are used, whatever SRC has checked out.
+#   COMMIT: the commit you mean to sign. OUT must be its build. Its own tools/, engines, pinned
+#        signer, Python and GnuPG are used, whatever SRC has checked out or was built last.
 # Output: OUT/{signed/,wros-nixos-updates-thin.tar,.sha256,sign.log}. Nothing is published.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-. "$here/settings.sh" WROS_BUILD_TREE WROS_KEYS WROS_GIT
+. "$here/settings.sh" WROS_KEYS WROS_GIT
 one_at_a_time
 [ $# = 3 ] || { echo "usage: sign-thin.sh OUT SRC COMMIT" >&2; exit 2; }
 out="$1"; src="$2"
 commit=$(repo_git "$src" rev-parse --verify "$3^{commit}") || { echo "no commit $3 in $src" >&2; exit 1; }
-(cd "$out" && sha256sum --quiet -c qualified.sha256 && [ -r qualified.txt ]) >&2 \
+# What is signed must be on the list, not only unchanged where it is listed.
+passed() {
+  cd "$out" && sha256sum --quiet -c qualified.sha256 || return 1
+  local signing unlisted
+  signing=$(find ./qualified.txt ./baseline-paths.txt ./baseline-toplevel.txt ./unsigned ! -type d) || return 1
+  unlisted=$(LC_ALL=C comm -13 <(sed 's/^[0-9a-f]* [ *]//' qualified.sha256 | LC_ALL=C sort) <(LC_ALL=C sort <<< "$signing"))
+  [ -z "$unlisted" ] || { echo "not checked by qualify.sh: $unlisted"; return 1; }
+}
+(passed) >&2 \
   || { echo "$out is not what qualify.sh passed: qualify it again before signing" >&2; exit 1; }
 built=$(sed -n 's/^commit //p' "$out/qualified.txt")
 [ "$built" = "$commit" ] || { echo "$out is commit $built, not $commit" >&2; exit 1; }
 echo "signing:"; cat "$out/qualified.txt"
 export NIX_CONFIG="experimental-features = nix-command flakes"
-pin=(--inputs-from "$WROS_BUILD_TREE")
-py=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#python3^out")/bin/python3
-gnupg=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#gnupg^out")
-test -x "$py" && test -x "$gnupg/bin/gpg" && test -x "$gnupg/bin/gpgv"
 work=$(mktemp -d); check=$(mktemp -d)
 trap 'rm -rf "$work" "$check"' EXIT
 mkdir -p "$work/src"
-repo_git "$src" archive --format=tar "$commit" tools os nixos | tar -x -C "$work/src"
+repo_git "$src" archive --format=tar "$commit" tools os nixos flake.nix flake.lock | tar -x -C "$work/src"
+pin=(--inputs-from "path:$work/src")
+py=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#python3^out")/bin/python3
+gnupg=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#gnupg^out")
+test -x "$py" && test -x "$gnupg/bin/gpg" && test -x "$gnupg/bin/gpgv"
 grep -q "^GPG = 'gpg'$" "$work/src/tools/build-nixos-update-bundle.py"
 sed -i "s#^GPG = 'gpg'\$#GPG = '$gnupg/bin/gpg'#" "$work/src/tools/build-nixos-update-bundle.py"
 for engine in "$work/src/os/scripts/wros-update-engine.py" "$work/src/nixos/scripts/wros-update-engine.py"; do

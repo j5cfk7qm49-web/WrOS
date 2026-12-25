@@ -18,7 +18,7 @@ SETTINGS = {
     'build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT'),
     'release-build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_CLIENTS'),
     'qualify.sh': ('WROS_WORK', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_BASELINES', 'WROS_CLIENTS'),
-    'sign-thin.sh': ('WROS_BUILD_TREE', 'WROS_KEYS', 'WROS_GIT'),
+    'sign-thin.sh': ('WROS_KEYS', 'WROS_GIT'),
     'channel-check.sh': ('WROS_TAGS_REPO', 'WROS_GIT', 'WROS_BASELINES'),
     'rufus-stick.sh': ('WROS_BUILD_TREE',),
     'iso-boot-check.sh': ('WROS_BUILD_TREE',),
@@ -251,21 +251,28 @@ class ReleaseScripts(Scripts):
         out = self.root / 'build'
         (out / 'unsigned').mkdir(parents=True)
         bundle = out / 'unsigned/closure-manifest.json'
+        self.tree('commit', lock='the-commit-s-own')
         self.shim('git', 'shift 2; case $1 in rev-parse) rev=${@: -1}; [ "$rev" != gone^{commit} ] || exit 1; '
-                         'echo "full-${rev%%^*}" ;; archive) echo "tools:$3" >> "$NOTED"; exit 1 ;; esac')
+                         'echo "full-${rev%%^*}" ;; archive) echo "tools:$3" >> "$NOTED"; tar -c -C "$TREE" . ;; esac')
+        # The tools that run beside the key come from the commit's own pinned inputs.
+        self.shim('nix', 'while [ "$1" != --inputs-from ]; do shift; done; cat "${2#path:}/flake.lock" >> "$NOTED"; exit 1')
+        inputs = ('baseline-paths.txt', 'baseline-toplevel.txt', 'qualified.txt', 'unsigned/closure-manifest.json')
 
         def passed():
             bundle.write_text('{}', encoding='utf-8')
+            for name in inputs[:2]:
+                (out / name).write_text('/nix/store/x\n', encoding='utf-8', newline='\n')
             (out / 'qualified.txt').write_text('commit full-1\nchecks: only good\n', encoding='utf-8', newline='\n')
             (out / 'qualified.sha256').write_text(''.join(
                 f'{hashlib.sha256((out / name).read_bytes()).hexdigest()}  ./{name}\n'
-                for name in ('qualified.txt', 'unsigned/closure-manifest.json')), encoding='utf-8', newline='\n')
+                for name in inputs), encoding='utf-8', newline='\n')
 
         def sign(commit='1', **env):
             self.noted.unlink(missing_ok=True)
             done = self.bash(RELEASE / 'sign-thin.sh', out.as_posix(), '/x', *([commit] if commit else []),
-                             WROS_BUILD_TREE='/x', WROS_KEYS='/x', WROS_GIT='git', **env)
-            self.assertNotEqual(done.returncode, 0)  # its git gives it no tools here
+                             WROS_KEYS='/x', WROS_GIT='git', TREE=(self.root / 'commit').as_posix(),
+                             TMPDIR=self.root.as_posix(), **env)
+            self.assertNotEqual(done.returncode, 0)  # its nix gives it no tools here
             return done
 
         def refused(why, *args, **env):
@@ -275,18 +282,29 @@ class ReleaseScripts(Scripts):
         refused('is not what qualify.sh passed')
         passed()
         self.assertIn('checks: only good', sign().stdout)
-        self.assertIn('tools:full-1', self.ran())
+        self.assertEqual(self.ran()[:2], ['tools:full-1', 'the-commit-s-own'])
         refused('is commit full-1, not full-2', '2')
         refused('no commit gone', 'gone')
         refused('usage:', '')
         refused('another release script is running', BUSY='1')
         bundle.write_text('{"rebuilt": 1}', encoding='utf-8')
         refused('is not what qualify.sh passed')
+        # Every file that gets signed has to be on the list.
+        for name in inputs:
+            with self.subTest(name):
+                passed()
+                lines = (out / 'qualified.sha256').read_text(encoding='utf-8').splitlines(keepends=True)
+                (out / 'qualified.sha256').write_text(''.join(line for line in lines if name not in line),
+                                                      encoding='utf-8', newline='\n')
+                refused('is not what qualify.sh passed')
         passed()
-        (out / 'qualified.sha256').write_text(
-            (out / 'qualified.sha256').read_text(encoding='utf-8').splitlines()[1] + '\n', encoding='utf-8', newline='\n')
-        (out / 'qualified.txt').unlink()
+        (out / 'unsigned/added later.nar.xz').write_text('new', encoding='utf-8')
         refused('is not what qualify.sh passed')
+        (out / 'unsigned/added later.nar.xz').unlink()
+        # What an earlier signing left is replaced, not signed.
+        (out / 'signed').mkdir()
+        (out / 'signed/old').write_text('old', encoding='utf-8')
+        self.assertIn('checks: only good', sign().stdout)
 
     def test_nothing_as_large_as_the_limit_is_hosted(self):
         """docs/RELEASE_CHECKLIST.md: smaller than 95,000,000 bytes. `find` rounds sizes given in M."""
@@ -485,6 +503,21 @@ esac''')
         self.noted.unlink()
         self.assertNotEqual(self.bash(self.scripts / 'build.sh', 'n', 'good', WROS_LOCK=lock + '-gone', **env).returncode, 0)
         self.assertNotIn('nix:build', self.ran())
+
+    def test_a_list_that_could_not_be_written_whole_is_not_left(self):
+        self.shim('mv', 'exit 1')
+        self.assertNotEqual(self.qualify().returncode, 0)
+        self.assertFalse((self.root / 'work/rc37-release/build/qualified.sha256').exists())
+
+    @unittest.skipUnless(shutil.which('flock'), 'needs the real flock')
+    def test_the_next_script_can_start_as_soon_as_a_build_ends(self):
+        (self.root / 'shims/flock').unlink()
+        env = dict(WROS_SRC='/x', WROS_REV='1', WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
+                   WROS_LOCK=self.lock.as_posix(), WROS_GIT='git', TREES=self.root.as_posix())
+        # Into files: with a pipe, this would wait for whatever the first build left running.
+        twice = 'for run in 1 2; do bash "$1" n good > "$HOME/$run" 2>&1 || { cat "$HOME/$run"; exit 1; }; done'
+        done = self.bash('-c', twice, 'bash', (self.scripts / 'build.sh').as_posix(), **env)
+        self.assertEqual((done.returncode, done.stdout), (0, ''))
 
     def test_iso_checks_fail_when_a_step_or_a_boot_does(self):
         iso = self.root / 'store/iso'
