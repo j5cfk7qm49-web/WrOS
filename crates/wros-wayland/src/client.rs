@@ -472,6 +472,12 @@ impl XkbState {
             };
             let code_u32 = evdev_key.checked_add(8)?;
             let code = xkb::Keycode::new(code_u32);
+            // With Super, a number key is its number whatever Shift makes of it.
+            if self.modifiers.logo
+                && let Some(digit) = number_on(state, code)
+            {
+                return Some((digit, None, self.modifiers));
+            }
             let sym = state.key_get_one_sym(code);
             let utf8 = if pressed {
                 let s = state.key_get_utf8(code);
@@ -494,6 +500,16 @@ impl XkbState {
         let text = composed_text.or(fallback_utf8);
         Some((sym.raw(), text, self.modifiers))
     }
+}
+
+/// The digit a key can type, on any of its levels.
+fn number_on(state: &xkb::State, code: xkb::Keycode) -> Option<u32> {
+    let map = state.get_keymap();
+    let layout = state.key_get_layout(code);
+    (0..map.num_levels_for_key(code, layout))
+        .flat_map(|level| map.key_get_syms_by_level(code, layout, level))
+        .map(|sym| sym.raw())
+        .find(|sym| (0x30..=0x39).contains(sym))
 }
 
 struct ClientState {

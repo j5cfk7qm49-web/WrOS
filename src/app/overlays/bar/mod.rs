@@ -67,6 +67,7 @@ impl BarRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
     Tile(DeskView),
+    Desk(usize),
     Title(Title),
     Row(usize),
     SideRow(usize),
@@ -238,6 +239,13 @@ impl App {
                         name,
                         keys,
                         Action::DeskPair(crate::app::pair::Command::Focus),
+                    ));
+                }
+                if self.pair.available {
+                    rows.push(BarRow::new(
+                        Side::Desks.label(),
+                        "›",
+                        Action::Side(Side::Desks),
                     ));
                 }
                 #[cfg(target_os = "linux")]
@@ -496,6 +504,15 @@ impl App {
                     BarRow::new(name, keys, Action::DeskPair(command))
                 })
                 .collect(),
+            Side::Desks => self
+                .pair
+                .desk_choices()
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
             Side::ThisProject => vec![
                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
@@ -644,7 +661,7 @@ impl App {
     /// Open a menu with one of its side groups open beside it.
     pub fn open_side(&mut self, side: Side) {
         let title = match side {
-            Side::OpenView | Side::ArrangeViews => Title::View,
+            Side::OpenView | Side::ArrangeViews | Side::Desks => Title::View,
             Side::ThisProject => Title::Book,
             Side::Revision | Side::Notes | Side::Practice => Title::Tools,
         };
@@ -995,6 +1012,13 @@ impl App {
         match (hit, &self.overlay) {
             (Some(BarHit::Tile(view)), Overlay::None | Overlay::Bar { .. }) => {
                 self.activate_bar_tile(view);
+                true
+            }
+            (Some(BarHit::Desk(desk)), Overlay::None | Overlay::Bar { .. }) => {
+                self.close_bar();
+                if desk != self.pair.desk() {
+                    self.pair_command(crate::app::pair::Command::Desk(desk));
+                }
                 true
             }
             (

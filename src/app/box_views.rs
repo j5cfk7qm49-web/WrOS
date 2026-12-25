@@ -81,11 +81,12 @@ fn view_of(shown: &Overlay) -> Option<DeskView> {
 }
 
 impl App {
-    /// Is a view of it open on the desk, in front or behind a tab?
+    /// Is a view of it open, behind a tab or on another desk too?
     pub(crate) fn on_the_desk(&self, view: DeskView) -> bool {
         self.desk_view == view
             || self.pair.mode != Mode::Solo
                 && self.pair.saved.as_ref().is_some_and(|l| l.holds(view))
+            || self.pair.desk_with(view).is_some()
     }
 
     /// Get it ready to show. One that is open keeps its place.
@@ -123,8 +124,7 @@ impl App {
     /// Forget what the closed ones showed.
     pub(crate) fn forget_closed_box_views(&mut self) {
         for view in DeskView::ALL {
-            let open =
-                self.desk_view == view || self.pair.saved.as_ref().is_some_and(|l| l.holds(view));
+            let open = self.desk_view == view || self.pair.holds(view);
             if !open && let Some(state) = self.box_views.state(view) {
                 *state = None;
             }

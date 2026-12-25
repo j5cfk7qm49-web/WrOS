@@ -336,6 +336,7 @@ impl Desk {
     fn fail_to_solo(&mut self, app: &mut App) {
         let was_multi = self.close_all();
         app.pair.failed();
+        app.activate_paired_view(app.pair.view_in_front(app.desk_view));
         app.msg = layout::UNAVAILABLE.into();
         if was_multi {
             if self.flight.is_none() {
@@ -387,6 +388,7 @@ impl Desk {
             layout.book.clone_from(&requested.book);
         }
         self.recovery = Some((layout.clone(), mode));
+        app.pair.go_back_to(&layout);
         app.pair.saved = Some(layout);
         app.pair.mode = mode;
         app.pair.pending = true;

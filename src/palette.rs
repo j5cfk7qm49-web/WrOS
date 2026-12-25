@@ -260,6 +260,7 @@ impl Title {
 pub enum Side {
     OpenView,
     ArrangeViews,
+    Desks,
     ThisProject,
     Revision,
     Notes,
@@ -269,9 +270,10 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 6] = [
+    pub const ALL: [Side; 7] = [
         Side::OpenView,
         Side::ArrangeViews,
+        Side::Desks,
         Side::ThisProject,
         Side::Revision,
         Side::Notes,
@@ -282,6 +284,7 @@ impl Side {
         match self {
             Side::OpenView => "Open a view",
             Side::ArrangeViews => "Arrange views",
+            Side::Desks => "Desks",
             Side::ThisProject => "This project",
             Side::Revision => "Revision",
             Side::Notes => "Notes",

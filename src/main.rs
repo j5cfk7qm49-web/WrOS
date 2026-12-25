@@ -1493,6 +1493,14 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         return false;
     }
+    if let Some(command @ (app::pair::Command::Desk(_) | app::pair::Command::TakeToDesk(_))) =
+        app::pair::Command::from_key(k)
+    {
+        if k.kind == KeyEventKind::Press && app.overlay == Overlay::None && app.pair.available {
+            app.pair_command(command);
+        }
+        return false;
+    }
     // Other Super combinations send no writing commands on WrOS. A Mac keeps Cmd.
     if !cfg!(target_os = "macos") && k.modifiers.contains(KeyModifiers::SUPER) {
         return false;

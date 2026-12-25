@@ -44,6 +44,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Focuses, swaps, equalises, splits, resizes or closes open views on the graphical desk.",
             "the-graphical-desk",
         ),
+        Action::Side(crate::palette::Side::Desks) => (
+            "Goes to another desk with views of its own, or takes this view there.",
+            "the-graphical-desk",
+        ),
         Action::Side(crate::palette::Side::ThisProject) => (
             "Where the project is kept, saving a copy, and setting its goals.",
             "books",

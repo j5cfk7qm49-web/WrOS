@@ -84,7 +84,7 @@ impl DeskView {
         matches!(self, Self::Write | Self::Second)
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Write => "Write",
             Self::Read => "read",
@@ -1451,6 +1451,9 @@ impl App {
             }
             return;
         }
+        if self.go_where_it_is(view) {
+            return;
+        }
         self.commonplace.select_side(false);
         if view == self.desk_view {
             return;
@@ -1538,6 +1541,10 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
+        if matches!(command, Command::Desk(_) | Command::TakeToDesk(_)) {
+            self.desk_command(command);
+            return;
+        }
         let changes_views = match command {
             Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
             Command::Close => {
@@ -1618,6 +1625,14 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         let read_was_visible = self.desk_view_visible(DeskView::Read);
+        if let Command::PairWith(other)
+        | Command::OpenBeside(other)
+        | Command::OpenBelow(other)
+        | Command::ReplaceWith(other) = command
+            && self.go_where_it_is(other)
+        {
+            return;
+        }
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -1685,7 +1700,7 @@ impl App {
         #[cfg(target_os = "linux")]
         if read_was_visible
             && !self.desk_view_visible(DeskView::Read)
-            && !self.pair.behind(DeskView::Read)
+            && !self.pair.holds(DeskView::Read)
             && let Some(notice) = self.suspend_read_epub()
         {
             self.msg = notice;

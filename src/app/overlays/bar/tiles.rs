@@ -20,6 +20,9 @@ pub(super) struct ViewTiles<'a> {
     /// Which others are on the screen beside it.
     open: Vec<DeskView>,
     selected: Option<DeskView>,
+    /// The desks with something on them, when there's more than the first.
+    desks: Vec<usize>,
+    desk: usize,
     study_due: bool,
     power_lit: bool,
     glyphs: bool,
@@ -34,7 +37,13 @@ impl<'a> ViewTiles<'a> {
         selected: Option<DeskView>,
         lit: Option<Title>,
     ) -> Self {
+        let mut desks = app.pair.desks_in_use();
+        if desks == [0] || !app.pair.available {
+            desks.clear();
+        }
         Self {
+            desks,
+            desk: app.pair.desk(),
             current: app.desk_view,
             views: app.bar_views(),
             open: app.pair.shown(app.desk_view),
@@ -51,8 +60,8 @@ impl<'a> ViewTiles<'a> {
         let power_width = (if self.glyphs { 2 } else { 5 }).min(area.width);
         let space = area.width - power_width;
         let shown = self.view_count(space);
-        // Leading space, two cells per tile, then a divider if it fits.
-        let views_width = (1 + to_u16(shown) * 2 + 1).min(space);
+        // Leading space, two cells per tile and desk, then a divider if it fits.
+        let views_width = (1 + to_u16(shown + self.desks.len()) * 2 + 1).min(space);
         (
             Rect::new(area.x, area.y, views_width, 1),
             Rect::new(area.right() - power_width, area.y, power_width, 1),
@@ -144,6 +153,19 @@ impl StatefulWidget for ViewTiles<'_> {
             }
             hits.push((Rect::new(x, views.y, width, 1), BarHit::Tile(view)));
             x += width;
+        }
+        for &desk in &self.desks {
+            if views.right() < x + 2 {
+                break;
+            }
+            let style = if desk == self.desk {
+                Style::default().fg(t.accent_fg()).bg(t.accent)
+            } else {
+                base.fg(t.text)
+            };
+            spans.push(Span::styled(format!("{} ", desk + 1), style));
+            hits.push((Rect::new(x, views.y, 2, 1), BarHit::Desk(desk)));
+            x += 2;
         }
         if views.right() > x {
             spans.push(Span::styled("│", base.fg(t.border)));

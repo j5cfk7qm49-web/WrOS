@@ -59,7 +59,7 @@ impl StatefulWidget for TopBar<'_> {
             return;
         }
         Clear.render(area, buf);
-        hits.retain(|(_, h)| !matches!(h, BarHit::Tile(_) | BarHit::Title(_)));
+        hits.retain(|(_, h)| !matches!(h, BarHit::Tile(_) | BarHit::Desk(_) | BarHit::Title(_)));
         let (views, power) = self.tiles.areas(area);
         self.tiles.render(area, buf, hits);
 

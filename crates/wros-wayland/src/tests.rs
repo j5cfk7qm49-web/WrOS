@@ -610,3 +610,24 @@ fn only_the_empty_cells_of_an_overlay_can_be_seen_through() {
         assert_eq!(*pixel == [0; 4], hole, "{x},{y}");
     }
 }
+
+/// Super+Ctrl+Shift+2 is still a 2, and so is Super+2 where Shift types the digits.
+#[cfg(target_os = "linux")]
+#[test]
+fn number_keys_with_super_give_their_number() {
+    const TWO: u32 = 3;
+    for layout in ["us", "fr"] {
+        let mut xkb = crate::client::XkbState::default();
+        assert!(xkb.load_named_layout(layout, ""), "{layout}");
+        // Shift is 0x1, Control 0x4, Super 0x40.
+        for held in [0x40, 0x44, 0x45] {
+            xkb.update_modifiers(held, 0, 0, 0);
+            let (sym, text, modifiers) = xkb.translate_key(TWO, true).unwrap();
+            assert_eq!((sym, text), (u32::from('2'), None), "{layout} {held:#x}");
+            assert_eq!(modifiers.shift, held & 1 == 1);
+        }
+        xkb.update_modifiers(0x1, 0, 0, 0);
+        let (sym, _, _) = xkb.translate_key(TWO, true).unwrap();
+        assert_eq!(sym == u32::from('2'), layout == "fr");
+    }
+}

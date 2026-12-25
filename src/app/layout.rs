@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 
 use super::outline::DeskView;
 
+mod desks;
 mod tabs;
+pub use desks::DESKS;
+use desks::Desks;
 pub use tabs::{Show, Tabs};
 
 /// Maximum leaves in a single desk layout.
@@ -813,6 +816,10 @@ pub enum Command {
     Show(Show),
     /// The next of those three.
     NextShow,
+    /// Go to one of the four desks, counted from 0.
+    Desk(usize),
+    /// Take the focused view to a desk, and go there with it.
+    TakeToDesk(usize),
 }
 
 impl Command {
@@ -871,12 +878,32 @@ impl Command {
             Self::Show(Show::Tabs) => ("Show as tabs", "Ctrl+Alt+T"),
             Self::Show(Show::Stack) => ("Show as a stack", "Ctrl+Alt+T"),
             Self::Show(Show::Split) | Self::NextShow => ("Show side by side", "Ctrl+Alt+T"),
+            Self::Desk(0) => ("Go to desk 1", "Super+Ctrl+1"),
+            Self::Desk(1) => ("Go to desk 2", "Super+Ctrl+2"),
+            Self::Desk(2) => ("Go to desk 3", "Super+Ctrl+3"),
+            Self::Desk(_) => ("Go to desk 4", "Super+Ctrl+4"),
+            Self::TakeToDesk(0) => ("Take this view to desk 1", "Super+Ctrl+Shift+1"),
+            Self::TakeToDesk(1) => ("Take this view to desk 2", "Super+Ctrl+Shift+2"),
+            Self::TakeToDesk(2) => ("Take this view to desk 3", "Super+Ctrl+Shift+3"),
+            Self::TakeToDesk(_) => ("Take this view to desk 4", "Super+Ctrl+Shift+4"),
         }
     }
 
     pub fn from_key(key: KeyEvent) -> Option<Self> {
         let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
         let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
+        let desk = KeyModifiers::SUPER | KeyModifiers::CONTROL;
+        if key.modifiers.contains(desk) {
+            let KeyCode::Char(digit @ '1'..='4') = key.code else {
+                return None;
+            };
+            let n = digit as usize - '1' as usize;
+            return match key.modifiers.difference(desk) {
+                KeyModifiers::NONE => Some(Self::Desk(n)),
+                KeyModifiers::SHIFT => Some(Self::TakeToDesk(n)),
+                _ => None,
+            };
+        }
         if key.modifiers == ctrl_alt {
             return Some(match key.code {
                 KeyCode::Tab => Self::Other,
@@ -938,6 +965,10 @@ pub struct State {
     #[cfg(test)]
     record_dir: Option<PathBuf>,
     persisted: Option<Layout>,
+    desks: Desks,
+    persisted_desks: Desks,
+    /// The desks as they were before a change that sway hasn't shown yet.
+    desks_before: Option<Desks>,
     imported: bool,
     explained: bool,
 }
@@ -1018,10 +1049,16 @@ impl State {
         self.clear_confirmed_rects();
         self.outline_ready = false;
         let record = read_record(path);
-        self.persisted = match &record {
-            Ok(Some(record)) => record_layout(record, self.active_setup()),
+        let kept = match &record {
+            Ok(Some(record)) => record_desks(record, self.active_setup()),
             _ => None,
         };
+        (self.persisted, self.persisted_desks) = match kept {
+            Some((layout, desks)) => (Some(layout), desks),
+            None => (None, Desks::default()),
+        };
+        self.desks.clone_from(&self.persisted_desks);
+        self.desks_before = None;
         self.saved = match record {
             Ok(None) => load_legacy_pair(legacy),
             _ => self.persisted.clone(),
@@ -1042,10 +1079,12 @@ impl State {
 
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
-        if self.imported || self.saved != self.persisted {
+        self.desks_before = None;
+        if self.imported || self.saved != self.persisted || self.desks != self.persisted_desks {
             self.book_save_pending = true;
-            save_record(path, self.active_setup(), self.saved.as_ref())?;
+            save_desks(path, self.active_setup(), self.saved.as_ref(), &self.desks)?;
             self.persisted.clone_from(&self.saved);
+            self.persisted_desks.clone_from(&self.desks);
             self.imported = false;
         }
         self.book_save_pending = false;
@@ -1058,6 +1097,8 @@ impl State {
         self.book_save_pending = false;
         self.mode = Mode::Solo;
         self.saved.clone_from(&self.persisted);
+        self.desks.clone_from(&self.persisted_desks);
+        self.desks_before = None;
     }
 
     pub(crate) fn remember_book(&mut self, book: Option<String>) {
@@ -1092,6 +1133,14 @@ impl State {
             }
             layout.go_to(view);
             self.pending = true;
+            return true;
+        }
+        if let Some(desk) = self.desk_with(view)
+            && self.go_to_desk(desk, current).is_ok()
+        {
+            if let Some(layout) = &mut self.saved {
+                layout.go_to(view);
+            }
             return true;
         }
         if self.mode != Mode::Solo {
@@ -1188,6 +1237,7 @@ impl State {
             return Vec::new();
         }
         let mut rows = self.openings(current);
+        rows.extend(self.desk_choices());
         if self.alone_with_tabs(current) {
             rows.extend(self.choices_alone());
         }
@@ -1412,7 +1462,9 @@ impl State {
             Command::OpenBeside(_)
             | Command::OpenBelow(_)
             | Command::ReplaceWith(_)
-            | Command::PairWith(_) => return None,
+            | Command::PairWith(_)
+            | Command::Desk(_)
+            | Command::TakeToDesk(_) => return None,
         }
 
         if !changed {
@@ -1513,7 +1565,11 @@ pub fn format_setup_key(outputs: &[(String, u32, u32)]) -> String {
 #[derive(Serialize, Deserialize)]
 struct Record {
     version: u8,
+    /// The desk in front.
     setups: BTreeMap<String, Option<Layout>>,
+    /// Its number and the desks behind it. RC36 doesn't read these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    desks: BTreeMap<String, Desks>,
     /// The most recently saved setup, used when there is no exact screen match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<String>,
@@ -1606,22 +1662,18 @@ fn read_record(path: &Path) -> io::Result<Option<Record>> {
 
 #[cfg(test)]
 fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
-    record_layout(&read_record(path).ok()??, setup_key)
+    record_desks(&read_record(path).ok()??, setup_key).map(|(layout, _)| layout)
 }
 
-fn record_layout(record: &Record, setup_key: &str) -> Option<Layout> {
-    let last = record
-        .last
-        .as_deref()
-        .and_then(|key| record.setups.get(key));
-    let exact = (setup_key != DEFAULT_SETUP)
-        .then(|| record.setups.get(setup_key))
-        .flatten();
-    let layout = exact
-        .or(last)
-        .or_else(|| record.setups.get(DEFAULT_SETUP))
-        .and_then(|entry| entry.clone())?;
-    layout.valid().then_some(layout)
+fn record_desks(record: &Record, setup_key: &str) -> Option<(Layout, Desks)> {
+    let exact = Some(setup_key).filter(|&key| key != DEFAULT_SETUP);
+    let (key, layout) = [exact, record.last.as_deref(), Some(DEFAULT_SETUP)]
+        .into_iter()
+        .flatten()
+        .find_map(|key| record.setups.get_key_value(key))?;
+    let layout = layout.clone().filter(Layout::valid)?;
+    let desks = record.desks.get(key).filter(|desks| desks.valid(&layout));
+    Some((layout, desks.cloned().unwrap_or_default()))
 }
 
 fn load_legacy_pair(path: &Path) -> Option<Layout> {
@@ -1655,10 +1707,21 @@ fn load_legacy_pair(path: &Path) -> Option<Layout> {
     layout.valid().then_some(layout)
 }
 
+#[cfg(test)]
 fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Result<()> {
+    save_desks(path, setup_key, layout, &Desks::default())
+}
+
+fn save_desks(
+    path: &Path,
+    setup_key: &str,
+    layout: Option<&Layout>,
+    desks: &Desks,
+) -> io::Result<()> {
     let mut record = read_record(path)?.unwrap_or_else(|| Record {
         version: 1,
         setups: BTreeMap::new(),
+        desks: BTreeMap::new(),
         last: None,
         recent: Vec::new(),
     });
@@ -1679,6 +1742,11 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
     record.recent = recent;
     record.last = Some(setup_key.to_owned());
     record.setups.insert(setup_key.to_owned(), layout.cloned());
+    if desks.only_one() {
+        record.desks.remove(setup_key);
+    } else {
+        record.desks.insert(setup_key.to_owned(), desks.clone());
+    }
     let bytes = loop {
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         if bytes.len() <= MAX_RECORD_BYTES {
@@ -1687,7 +1755,9 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
         if record.recent.len() == 1 {
             return Err(io::Error::other("desk layout record exceeds 16 KiB"));
         }
-        record.setups.remove(&record.recent.remove(0));
+        let oldest = record.recent.remove(0);
+        record.setups.remove(&oldest);
+        record.desks.remove(&oldest);
     };
     let dir = path
         .parent()
