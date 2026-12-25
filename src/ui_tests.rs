@@ -2548,10 +2548,10 @@ fn each_widget_opens_its_popup_above_it() {
             buf[(rect.right() - 1, y)].bg,
             crate::app::overlays::bar::bar_band(t, false).unwrap_or(t.sel)
         );
-        assert_eq!(buf[(rect.right(), y)].fg, t.dim);
         assert_eq!(
-            buf[(rect.right(), y)].symbol(),
-            before[(rect.right(), y)].symbol()
+            buf[(rect.right(), y)],
+            before[(rect.right(), y)],
+            "nothing beside it changes"
         );
         assert_eq!(
             buf[(rect.x, rect.y)].symbol(),
@@ -2686,12 +2686,12 @@ fn wifi_volume_battery_and_clock_sit_at_the_right_of_the_info_bar() {
 }
 
 #[test]
-fn dropdown_is_lifted_with_a_shadow() {
+fn dropdown_leaves_the_page_around_it_alone() {
     use crate::app::overlays::BarHit;
     use crate::palette::Title;
     use ratatui::style::Color;
 
-    let mut d = Desk::open(book("dropdown-shadow", true), 120, 35);
+    let mut d = Desk::open(book("dropdown-edges", true), 120, 35);
     d.app
         .editor
         .set_text(&("Visible writing fills this line. ".repeat(8) + "\n").repeat(25));
@@ -2719,23 +2719,12 @@ fn dropdown_is_lifted_with_a_shadow() {
     );
     let right = first.right() + 1;
     let bottom = last.bottom();
-    let shadow = (first.y + 1..bottom)
+    let beside = (first.y + 1..bottom)
         .map(|y| (right, y))
         .chain((first.x..=right).map(|x| (x, bottom)));
-    let mut text_kept = false;
-    for (x, y) in shadow {
-        let old = &before[(x, y)];
-        let cell = &buf[(x, y)];
-        assert_eq!(cell.symbol(), old.symbol());
-        assert_eq!(cell.fg, t.dim);
-        let bg = match old.bg {
-            Color::Rgb(r, g, b) => Color::Rgb(r / 2, g / 2, b / 2),
-            other => other,
-        };
-        assert_eq!(cell.bg, bg);
-        text_kept |= old.symbol() != " ";
+    for (x, y) in beside {
+        assert_eq!(buf[(x, y)], before[(x, y)], "nothing beside it changes");
     }
-    assert!(text_kept, "the shadow leaves underlying text visible");
 }
 
 #[test]
@@ -14227,6 +14216,8 @@ mod bar_ui_tests;
 mod lid_ui_tests;
 #[path = "menu_map_ui_tests.rs"]
 mod menu_map_ui_tests;
+#[path = "new_format_ui_tests.rs"]
+mod new_format_ui_tests;
 #[path = "pins_ui_tests.rs"]
 mod pins_ui_tests;
 #[path = "session_ui_tests.rs"]

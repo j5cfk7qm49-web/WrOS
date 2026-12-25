@@ -148,7 +148,7 @@ impl StatefulWidget for MenuList<'_> {
         let h = to_u16(shown);
         let x = x.min(area.right().saturating_sub(w));
         let rect = Rect::new(x, y, w, h);
-        let background = PanelBackground::new(area, linux_console, t);
+        let background = PanelBackground::new(linux_console, t);
         let inner = panel_inner(rect);
         let band = background.band;
         background.render(rect, buf);

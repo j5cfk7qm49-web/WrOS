@@ -60,7 +60,7 @@ impl StatefulWidget for Panel<'_> {
         let h = to_u16(shown);
         let panel = Rect::new(right - width, anchor.y - h, width, h);
         *hit = (panel, start);
-        let background = PanelBackground::new(area, console, t);
+        let background = PanelBackground::new(console, t);
         let inner = panel_inner(panel);
         let band = background.band;
         background.render(panel, buf);
@@ -87,18 +87,16 @@ impl StatefulWidget for Panel<'_> {
     }
 }
 
-/// The Platinum band and shadow shared by dropdowns and widget panels.
+/// The Platinum band shared by dropdowns and widget panels.
 pub(super) struct PanelBackground<'a> {
-    clip: Rect,
     console: bool,
     theme: &'a Theme,
     pub(super) band: Color,
 }
 
 impl<'a> PanelBackground<'a> {
-    pub(super) fn new(clip: Rect, console: bool, theme: &'a Theme) -> Self {
+    pub(super) fn new(console: bool, theme: &'a Theme) -> Self {
         Self {
-            clip,
             console,
             theme,
             band: bar_band(theme, console).unwrap_or(theme.sel),
@@ -130,23 +128,6 @@ impl Widget for PanelBackground<'_> {
                 }
             }
         }
-        if !rect.is_empty() {
-            let clip = self.clip.intersection(buf.area);
-            for cy in rect.y.saturating_add(1)..rect.bottom() {
-                if rect.right() < clip.right() && cy >= clip.top() && cy < clip.bottom() {
-                    shadow_cell(&mut buf[(rect.right(), cy)], t.dim);
-                }
-            }
-            if rect.bottom() < clip.bottom() {
-                for cx in
-                    rect.x.saturating_add(1)..=rect.right().min(clip.right().saturating_sub(1))
-                {
-                    if cx >= clip.left() {
-                        shadow_cell(&mut buf[(cx, rect.bottom())], t.dim);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -164,33 +145,4 @@ pub(super) fn light_panel_row(
         }
     }
     Style::default().fg(fg).bg(t.accent)
-}
-
-fn shadow_cell(cell: &mut ratatui::buffer::Cell, dim: ratatui::style::Color) {
-    cell.set_fg(dim);
-    if let ratatui::style::Color::Rgb(r, g, b) = cell.bg {
-        cell.set_bg(ratatui::style::Color::Rgb(r / 2, g / 2, b / 2));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shadow_preserves_symbols_and_darkens_only_rgb_backgrounds() {
-        use ratatui::style::Color;
-
-        let mut cell = ratatui::buffer::Cell::default();
-        cell.set_symbol("X").set_bg(Color::Rgb(101, 50, 9));
-        shadow_cell(&mut cell, Color::DarkGray);
-        assert_eq!(cell.symbol(), "X");
-        assert_eq!(cell.fg, Color::DarkGray);
-        assert_eq!(cell.bg, Color::Rgb(50, 25, 4));
-        cell.set_bg(Color::Blue);
-        shadow_cell(&mut cell, Color::Gray);
-        assert_eq!(cell.symbol(), "X");
-        assert_eq!(cell.fg, Color::Gray);
-        assert_eq!(cell.bg, Color::Blue);
-    }
 }
