@@ -21,7 +21,7 @@ use crate::moving::{self, increment_number, split_number, tree_entries};
 pub use crate::moving::{Moved, Spot, move_item, move_to, order_names, spot_for};
 use crate::novel_toml;
 use crate::project_files::{self, FileKind};
-use crate::submission::{Contact, Manuscript};
+use crate::submission::{Choice as _, Contact, Manuscript};
 use crate::sync::{self, Fingerprint, SaveOutcome, Stat};
 use crate::{atomic, history, names};
 use anyhow::{Context, Result, anyhow, bail};

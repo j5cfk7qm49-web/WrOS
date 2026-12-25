@@ -630,10 +630,10 @@ pub(crate) fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, 
         let line = e
             .span()
             .and_then(|s| old.get(..s.start))
-            .map_or(1, |above| above.matches('
-').count() + 1);
+            .map_or(1, |above| above.matches('\n').count() + 1);
         bail!(
-            "{name} has a mistake in line {line}, so it wasn't changed.              Put that line right in a text editor and try again."
+            "{name} has a mistake in line {line}, so it wasn't changed. \
+             Put that line right in a text editor and try again."
         );
     }
     Ok((path, name, old))
