@@ -16,14 +16,13 @@ export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=$(realpath -m "${DST:-$HOME/check-$(basename "$src")}")
 # Two worktrees of the same name share a copy, and DST can name the release's build folder.
-what=$1; set --  # settings.sh would take the argument for a setting's name
 . "$here/settings.sh"; one_at_a_time
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1
 mkdir -p "$dst"; note_folder "$dst"
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
 cd "$dst"
-case "$what" in
+case "$1" in
     py)
         nix build --offline --no-update-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
         ;;

@@ -112,6 +112,13 @@ class ReleaseScripts(Scripts):
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn('no quotes', done.stderr)
 
+    @unittest.skipUnless(os.name == 'posix', "Git for Windows's bash changes the paths it is given")
+    def test_a_setting_can_be_named_from_the_folder_the_caller_is_in(self):
+        """The scripts change folder before they use them all."""
+        script = f'. "{(RELEASE / "settings.sh").as_posix()}" WROS_LOCK WROS_GIT WROS_KEYS; cd /; printf "%s|" "$WROS_LOCK" "$WROS_GIT" "$WROS_KEYS"'
+        done = self.bash('-c', script, cwd=self.root, WROS_LOCK='flake.lock', WROS_GIT='git', WROS_KEYS='/keys')
+        self.assertEqual((done.returncode, done.stdout), (0, f'{self.root.resolve()}/flake.lock|git|/keys|'), done.stderr)
+
     def test_a_build_with_nothing_to_build_is_refused(self):
         have = {name: self.root.as_posix() for name in SETTINGS['build.sh']}
         done = self.bash(RELEASE / 'build.sh', 'smoke', **have)
@@ -425,9 +432,12 @@ class ReleaseScripts(Scripts):
                 self.assertIn('another release script is running', done.stderr)
                 self.assertEqual(self.ran(), [])
         # A script started by another one works under that one's lock.
-        script = f'. "{(RELEASE / "settings.sh").as_posix()}"; one_at_a_time; BUSY=1; export BUSY; bash -c \'. "$1"; one_at_a_time; echo in\' bash "$1"'
-        done = self.bash('-c', script, 'bash', (RELEASE / 'settings.sh').as_posix())
-        self.assertEqual((done.returncode, done.stdout), (0, 'in\n'), done.stderr)
+        outer = 'set -e; . "$1"; one_at_a_time; export BUSY=1; bash -c "$INNER" bash "$1"'
+        for lost, code in (('', 0), ('unset WROS_RELEASE_LOCKED; ', 1)):
+            done = self.bash('-c', outer, 'bash', (RELEASE / 'settings.sh').as_posix(),
+                             INNER=f'set -e; . "$1"; {lost}one_at_a_time; echo in')
+            self.assertEqual((done.returncode, done.stdout), (code, '' if lost else 'in\n'), done.stderr)
+            self.assertEqual(done.stderr, 'another release script is running\n' if lost else '')
 
     def test_steps_shows_the_driver_s_lines(self):
         logs = self.home / 'build-n'

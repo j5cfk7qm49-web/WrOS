@@ -16,7 +16,11 @@ if [ -r "$_file" ]; then
   done < "$_file"
 fi
 for _name in "$@"; do
+  # Sourced with no NAME, bash gives this file the caller's own arguments.
+  [[ $_name =~ ^WROS_[A-Z_]+$ ]] || continue
   [ -n "${!_name:-}" ] || { echo "$_name is not set: see tools/release/README.md" >&2; exit 1; }
+  # The scripts change folder, so a path that starts from this one is made whole. WROS_GIT can be a command.
+  [[ $_name == WROS_GIT || ${!_name} =~ ^([A-Za-z]:)?/ ]] || export "$_name=$PWD/${!_name}"
 done
 unset _file _line _name _value
 
