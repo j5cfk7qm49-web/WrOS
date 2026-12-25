@@ -378,16 +378,10 @@ class Sync(unittest.TestCase):
         self.sync()
         scene = 'manuscript/01-Part/01-Scene.md'
         (self.book / '.grimoire/moved-to-new-format.json').write_text('{}')
-        (self.book / scene).write_text('Written in the old project.
-')
+        (self.book / scene).write_text('Written in the old project.\n')
         with self.assertRaisesRegex(ValueError, 'moved to the new format'):
             self.sync()
-        self.assertEqual((self.remote / scene).read_text(), 'Opening.
-
-Middle.
-
-End.
-')
+        self.assertEqual((self.remote / scene).read_text(), 'Opening.\n\nMiddle.\n\nEnd.\n')
 
     def test_upload_updates_the_live_file_without_a_history_copy(self):
         self.service.enable(str(self.book))
