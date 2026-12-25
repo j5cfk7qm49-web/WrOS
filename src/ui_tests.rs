@@ -33,9 +33,22 @@ struct Desk {
     root: PathBuf,
 }
 
+/// What WrOS keeps outside a project goes to a folder of the tests' own, never
+/// to that of whoever runs them. Tests with a process of their own choose one.
+fn own_data() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        if std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR").is_none() {
+            let name = format!("grimoire-ui-data-{}", std::process::id());
+            grimoire_core::paths::set_data_dir(std::env::temp_dir().join(name));
+        }
+    });
+}
+
 /// A new book, scaffolded like `grimoire new`. `seen` makes it look opened
 /// before, so it launches on its first scene rather than the guide.
 fn book(tag: &str, seen: bool) -> PathBuf {
+    own_data();
     let root = std::env::temp_dir().join(format!("grimoire-ui-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();

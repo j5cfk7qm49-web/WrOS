@@ -460,6 +460,10 @@ impl App {
         true
     }
     pub fn tick_productivity(&mut self) {
+        // What's counted waits in memory until its folder is back.
+        if self.away {
+            return;
+        }
         let now = self.productivity.clock.now();
         if self
             .productivity

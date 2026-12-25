@@ -1519,6 +1519,13 @@ impl Project {
 
     /// Has something else added or removed files or folders since the tree
     /// was read? Only names are compared — no file is opened.
+    /// After its folder was away: is it this project that's there, and not
+    /// another one at the same place? One scene as it was last seen settles it.
+    pub fn is_still_there(&self) -> bool {
+        let mut seen = self.nodes.iter().filter(|n| n.seen.is_some()).peekable();
+        seen.peek().is_none() || seen.any(|n| Fingerprint::read(&n.path) == n.seen)
+    }
+
     pub fn tree_is_stale(&self) -> bool {
         if !is_here(&self.root) {
             return false;
@@ -2449,6 +2456,16 @@ pub fn is_here(root: &Path) -> bool {
     fs::read_dir(root).is_ok_and(|mut entries| {
         entries.any(|e| e.is_ok_and(|e| !e.file_name().as_encoded_bytes().starts_with(b".")))
     })
+}
+
+/// The folder for one of WrOS's own files in the project, made if it's needed. Nothing is made for a
+/// project whose folder has gone: an empty skeleton would stand where it was.
+pub(crate) fn room_for(root: &Path, file: &Path) -> Result<()> {
+    if fs::metadata(root).is_err() {
+        bail!(AWAY);
+    }
+    let dir = file.parent().context("the file has no folder")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
 /// A folder of Grimoire's own in the book, made if it's needed:

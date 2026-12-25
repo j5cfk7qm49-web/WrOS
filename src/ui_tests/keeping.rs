@@ -9,9 +9,13 @@ fn left_behind(root: &Path, scene: &Path, body: &str) {
     recovery::keep(root, scene, body).unwrap();
 }
 
-/// Nothing can be kept for this project.
+/// Nothing can be kept for this project, neither in it nor on this computer.
 fn no_recovery(root: &Path) {
     fs::write(root.join(".grimoire/recovery"), "blocked").unwrap();
+    let here = recovery::away::folder(root);
+    fs::create_dir_all(here.parent().unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&here);
+    fs::write(here, "blocked").unwrap();
 }
 
 /// Something in the way of a folder in `.grimoire`: nothing can be put there.
@@ -108,7 +112,117 @@ fn replacing_one_match_says_so_when_it_isnt_saved() {
 /// a file that's missing gets a second look.
 fn looks(d: &mut Desk) {
     for _ in 0..3 {
-        d.app.check_documents_now();
+        d.app.look_at_the_disk();
+    }
+}
+
+/// A USB stick pulled out, a network drive that drops, a folder moved in the
+/// file manager: the project isn't there, but none of it was deleted.
+#[test]
+fn a_project_that_goes_away_waits_on_the_desk_until_its_back() {
+    // An empty folder can be left where a drive was.
+    for empty in [false, true] {
+        let root = book(if empty { "away-empty" } else { "away" }, true);
+        let scene = first_scene(&root);
+        let gone = root.with_extension("gone");
+        let _ = fs::remove_dir_all(&gone);
+        let mut d = Desk::open(root.clone(), 120, 35);
+        let scenes = d.app.project.nodes.len();
+        d.key(KeyCode::Tab);
+        d.typed("the last words ");
+        fs::rename(&root, &gone).unwrap();
+        if empty {
+            fs::create_dir(&root).unwrap();
+        }
+        looks(&mut d);
+        assert!(d.app.msg.contains("folder isn't there"), "{}", d.app.msg);
+        assert!(d.app.msg.contains("kept on this computer"), "{}", d.app.msg);
+        d.typed("and a few more ");
+        d.ctrl('s');
+        looks(&mut d);
+        assert!(matches!(d.app.save_state, app::SaveState::Waiting(_)));
+        assert_eq!(d.app.project.nodes.len(), scenes, "nothing was deleted");
+        let words = "the last words and a few more";
+        assert!(d.app.editor.text().contains(words));
+        assert!(d.app.words_are_safe(), "the laptop can lock and shut down");
+
+        // Nothing is made where the project was: it would hide under the drive.
+        d.app.tick_today_at("2031-01-01".into());
+        d.app.save_resume(true);
+        d.app.note_day(true);
+        d.app.deck.dirty = true;
+        d.app.save_deck();
+        d.app.tick_productivity();
+        d.app.tick_deck();
+        d.app.pins.flush();
+        let left = fs::read_dir(&root).map(|r| r.count());
+        assert_eq!(left.ok(), empty.then_some(0));
+
+        if empty {
+            fs::remove_dir(&root).unwrap();
+        }
+        // Another stick in its place is not this project.
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(root.join("manuscript/01-Theirs.md"), "Theirs.\n").unwrap();
+        looks(&mut d);
+        assert!(matches!(d.app.save_state, app::SaveState::Waiting(_)));
+        assert_eq!(fs::read_dir(root.join("manuscript")).unwrap().count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+
+        fs::rename(&gone, &root).unwrap();
+        looks(&mut d);
+        assert!(d.app.msg.contains("is back"), "{}", d.app.msg);
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert!(saved.contains(words), "{saved}");
+        // And the copy on this computer is no longer needed.
+        assert!(!recovery::away::folder(&root).exists());
+        let p = Project::load(&root).unwrap();
+        assert!(recovery::pending(&p).is_empty());
+    }
+}
+
+#[test]
+fn words_kept_while_a_project_was_away_are_offered_when_it_opens_again() {
+    // The same place, and another: a stick can get a new letter or name.
+    for elsewhere in [false, true] {
+        let root = book(if elsewhere { "away-new" } else { "away-shut" }, true);
+        let scene = first_scene(&root);
+        let page = "She drove all night, and the road drove with her. ".repeat(20);
+        fs::write(&scene, &page).unwrap();
+        let gone = root.with_extension("gone");
+        let _ = fs::remove_dir_all(&gone);
+        let mut d = Desk::open(root.clone(), 120, 35);
+        d.key(KeyCode::Tab);
+        d.typed("typed on the train ");
+        fs::rename(&root, &gone).unwrap();
+        looks(&mut d);
+        assert!(d.app.try_quit(), "{}", d.app.msg);
+        let said = d.app.parting_words().unwrap();
+        let kept = recovery::away::folder(&root);
+        assert!(said.contains(&kept.display().to_string()), "{said}");
+        assert!(kept.is_dir());
+        d.root = PathBuf::new();
+        drop(d);
+        assert!(!root.exists());
+
+        let back = if elsewhere { gone } else { root.clone() };
+        if !elsewhere {
+            fs::rename(root.with_extension("gone"), &root).unwrap();
+        }
+        let scene = back.join(scene.strip_prefix(&root).unwrap());
+        let on_disk = || fs::read_to_string(&scene).unwrap();
+        assert!(!on_disk().contains("on the train"), "not saved yet");
+        let mut d = Desk::open(back.clone(), 120, 35);
+        assert!(d.shows("RECOVERED WORDS"), "{}", d.rows().join("\n"));
+        d.key(KeyCode::Enter);
+        assert!(on_disk().contains("typed on the train"));
+        assert_eq!(d.app.parting_words(), None);
+        assert!(
+            !recovery::away::folder(&root).exists(),
+            "nothing left behind"
+        );
+        let p = Project::load(&back).unwrap();
+        assert!(recovery::pending(&p).is_empty());
     }
 }
 
@@ -689,4 +803,50 @@ fn f8_finds_a_misspelling_behind_the_caret() {
         "it said {:?}",
         d.app.msg
     );
+}
+
+/// Moved, but it won't open from there, and something else is at its old place
+/// by now: both folders stay, and the words typed meanwhile go home.
+#[test]
+fn a_move_that_cant_be_undone_loses_nothing() {
+    let root = book("move-stuck", true);
+    let scene = first_scene(&root);
+    fs::write(&scene, "She drove all night. ".repeat(40)).unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let state = root.with_extension("state");
+    d.app.state_file = Some(state.clone());
+    let dest = root.with_extension("moved");
+    let _ = fs::remove_dir_all(&dest);
+    fs::rename(&root, &dest).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("arrival"), "keep").unwrap();
+    d.app.move_reopen_failed(&root, &dest, "it won't open");
+    assert!(d.app.msg.contains(dest.to_str().unwrap()), "{}", d.app.msg);
+    assert!(
+        fs::read_to_string(&state)
+            .unwrap()
+            .contains(dest.to_str().unwrap())
+    );
+
+    d.key(KeyCode::Tab);
+    d.typed("typed after the move ");
+    looks(&mut d);
+    assert!(d.app.words_are_safe(), "{}", d.app.msg);
+    let there: Vec<_> = fs::read_dir(&root).unwrap().flatten().collect();
+    assert_eq!(there.len(), 1, "nothing is put there: {there:?}");
+
+    d.app.load_book(&dest).unwrap();
+    d.draw();
+    assert!(
+        d.shows("RECOVERED WORDS"),
+        "{}",
+        d.rows().join("
+")
+    );
+    d.key(KeyCode::Enter);
+    let moved = dest.join(scene.strip_prefix(&root).unwrap());
+    let now = fs::read_to_string(moved).unwrap();
+    assert!(now.contains("typed after the move"), "{now}");
+    assert!(root.join("arrival").is_file());
+    fs::remove_dir_all(dest).unwrap();
 }

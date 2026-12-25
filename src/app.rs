@@ -91,6 +91,10 @@ const RETRY: Duration = Duration::from_secs(10);
 /// when their size or time moved.
 const DISK_CHECK: Duration = Duration::from_secs(2);
 const CHALLENGE_NOTICE_PREFIX: &str = "Today's challenge: ";
+/// Said once when the folder of an open project goes away; see
+/// [`App::hold_words`].
+const PROJECT_AWAY: &str = "the project's folder isn't there just now · keep writing: \
+     your words are kept on this computer and saved once it's back";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SaveState {
@@ -342,6 +346,8 @@ pub struct App {
     unkept: HashMap<PathBuf, String>,
     /// Why earlier versions can't be kept right now, if they can't.
     no_history: Option<String>,
+    /// The project's folder isn't there, and the writer has been told.
+    pub(crate) away: bool,
     /// What the author's or the look box held when it couldn't be saved.
     stuck_on: Option<SubmissionBox>,
     /// Undo for scenes that aren't open, so switching back still undoes.
@@ -1252,6 +1258,7 @@ impl App {
             pre_snapshotted: HashSet::new(),
             unkept: HashMap::new(),
             no_history: None,
+            away: false,
             stuck_on: None,
             undo_stash: HashMap::new(),
             asked_about: HashMap::new(),
@@ -1334,6 +1341,11 @@ impl App {
                 } else {
                     app.sessions_on = sessions::is_enabled(&app.project.root);
                 }
+            }
+            if let Err(e) = recovery::away::bring_home(&app.project) {
+                app.deck.shell.notices.push(&format!(
+                    "Words kept while this project's folder was away couldn't come back into it: {e:#}"
+                ));
             }
             let adopted = recovery::adopt_interrupted_saves(&app.project);
             let items = recovery::pending(&app.project);
@@ -1716,6 +1728,9 @@ impl App {
     fn commit_saves_inner(&mut self, record_timeline: bool) -> bool {
         self.flush();
         self.last_attempt = Some(Instant::now());
+        if self.folder_is_away() {
+            return self.hold_words();
+        }
         if let Err(e) = self.ensure_document_claims() {
             self.rescue();
             self.save_state = SaveState::Failed(e.to_string());
@@ -1828,8 +1843,7 @@ impl App {
         }
         let mut kept = no_copy.is_none();
         for (i, _) in &report.failed {
-            let n = &self.project.nodes[*i];
-            kept &= recovery::keep(&root, &n.path, &n.file_text()).is_ok();
+            kept &= recovery::keep_somewhere(&self.project, *i).is_ok();
         }
         let (i, why) = &report.failed[0];
         let title = self.project.nodes[*i].title.clone();
@@ -1850,9 +1864,16 @@ impl App {
     /// before they can. An error, in words, when one of them has no safe place.
     fn keep_safe(&self, waiting: &[usize]) -> std::result::Result<(), String> {
         let mut lost = Ok(());
+        // What stands where the project was isn't its own: nothing is put there.
+        let away = self.folder_is_away();
         for &i in waiting {
             let n = &self.project.nodes[i];
-            if let Err(e) = recovery::keep(&self.project.root, &n.path, &n.file_text())
+            let kept = if away {
+                recovery::away::keep(&self.project, i)
+            } else {
+                recovery::keep_somewhere(&self.project, i)
+            };
+            if let Err(e) = kept
                 && lost.is_ok()
             {
                 lost = Err(format!(
@@ -1863,6 +1884,67 @@ impl App {
             }
         }
         lost
+    }
+
+    /// Has the project's folder gone? One that's emptied down to WrOS's own
+    /// files is still there.
+    ///
+    /// Once it has gone, something else in its place isn't this project: a
+    /// drive with another one on it.
+    fn folder_is_away(&self) -> bool {
+        let root = &self.project.root;
+        (!project::is_here(root) && !root.join(".grimoire").is_dir())
+            || (self.away && !self.project.is_still_there())
+    }
+
+    /// The project's folder isn't there: a drive was pulled out, a network
+    /// drive dropped, the folder was moved while it was open. Nothing in it
+    /// was deleted. The whole project stays open, and the words that aren't in
+    /// it yet wait on this computer. False when they have no safe place.
+    fn hold_words(&mut self) -> bool {
+        let unsaved: Vec<usize> = (0..self.project.nodes.len())
+            .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
+            .collect();
+        let told = std::mem::replace(&mut self.away, true);
+        if let Err(why) = self.keep_safe(&unsaved) {
+            self.save_state = SaveState::Failed(why.clone());
+            self.msg = format!(
+                "the project's folder isn't there just now, and {why}. Keep it open and copy your words somewhere safe."
+            );
+            return false;
+        }
+        self.save_state = SaveState::Waiting(PROJECT_AWAY.into());
+        if !told {
+            self.msg = PROJECT_AWAY.into();
+        }
+        true
+    }
+
+    /// Save, and say whether this can close without losing a word: all of it is
+    /// in its scenes, or on this computer while the project's folder is away.
+    pub(crate) fn words_are_safe(&mut self) -> bool {
+        self.commit_saves() && (self.project.dirty_count() == 0 || self.folder_is_away())
+    }
+
+    /// The project's folder is there again: what waited for it can be saved.
+    fn welcome_back(&mut self) {
+        self.away = false;
+        self.set_baseline(self.baseline);
+        if self.commit_saves() && self.project.dirty_count() == 0 {
+            self.msg = "the project's folder is back · all saved".into();
+        }
+    }
+
+    /// Something to read once a project has closed while its folder was away:
+    /// where the words are that couldn't go into it.
+    pub fn parting_words(&self) -> Option<String> {
+        (self.away && self.project.dirty_count() > 0).then(|| {
+            format!(
+                "The project's folder isn't there just now. What you wrote since is kept on this \
+                 computer, and offered when you open the project again:\n  {}",
+                recovery::away::folder(&self.project.root).display()
+            )
+        })
     }
 
     /// "Today" starts again at midnight, even with Grimoire left open.
@@ -2028,6 +2110,19 @@ impl App {
         if due {
             self.last_disk_check = Some(Instant::now());
             self.flush();
+            if self.folder_is_away() {
+                if !self.away {
+                    self.commit_saves();
+                    self.away = true;
+                    if !matches!(self.save_state, SaveState::Failed(_)) {
+                        self.msg = PROJECT_AWAY.into();
+                    }
+                }
+                return;
+            }
+            if self.away {
+                self.welcome_back();
+            }
             if let Err(e) = self.ensure_document_claims() {
                 self.rescue();
                 self.save_state = SaveState::Failed(e.to_string());
@@ -2240,7 +2335,18 @@ impl App {
         self.save_before_leaving() && self.sync_before_leave()
     }
 
+    /// The same as [`App::sync_tick`], without the wait.
+    #[cfg(test)]
+    pub(crate) fn look_at_the_disk(&mut self) {
+        self.last_disk_check = None;
+        self.sync_tick();
+    }
+
     fn save_before_leaving(&mut self) -> bool {
+        // Its words are safe on this computer, and nothing else can be written.
+        if self.folder_is_away() {
+            return self.words_are_safe();
+        }
         if !self.commit_saves() || self.project.dirty_count() != 0 || !self.save_outline_panes() {
             return false;
         }
@@ -4539,7 +4645,7 @@ impl App {
 
     /// Record where the cursor is, if it has moved to another paragraph or
     /// scene since the last time (or always, when leaving).
-    fn save_resume(&mut self, force: bool) {
+    pub(crate) fn save_resume(&mut self, force: bool) {
         self.with_editor_view(Pane::Primary, |app| app.save_primary_resume(force));
     }
     fn save_primary_resume(&mut self, force: bool) {
@@ -7709,6 +7815,10 @@ fn load_baseline(project: &Project, today: &str) -> Result<DayTotals> {
 }
 
 fn write_baseline(dir: &Path, path: &Path, today: &str, baseline: DayTotals) {
+    // A project that's away isn't made again where it was.
+    if !dir.is_dir() && !dir.parent().is_some_and(project::is_here) {
+        return;
+    }
     let _ = fs::create_dir_all(dir);
     let mut text = format!(
         "date = \"{today}\"\nbaseline = {}\nrule = {COUNT_RULE}\n",

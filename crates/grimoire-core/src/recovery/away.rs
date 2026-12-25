@@ -1,0 +1,413 @@
+//! Words of a project that can't take them: its drive was pulled out, a network
+//! drive dropped, its folder was moved while it was open.
+//!
+//! They're kept on this computer, in WrOS's own data folder, and brought home
+//! when the project is opened again, there or at its new place. From then on
+//! they're a recovered copy like any other.
+
+use super::*;
+use crate::names;
+use crate::sync::Fingerprint;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+/// What this computer keeps for projects that were out of reach, a folder each.
+fn on_this_computer() -> PathBuf {
+    crate::paths::data_dir().join("recovery")
+}
+
+/// The folder there for this project: its name, to be found by a person, and a
+/// number for the place it's in, as two projects can have one name.
+pub fn folder(root: &Path) -> PathBuf {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let place = Fingerprint::of_bytes(root.as_os_str().as_encoded_bytes()).hash;
+    let name = format!("{}-{place:016x}", names::cut(&names::stem(&name), 60));
+    on_this_computer().join(name)
+}
+
+/// The folder in there for what this run of WrOS keeps. Every run has its own,
+/// so none ever writes over words another one left.
+fn this_run() -> &'static str {
+    static RUN: OnceLock<String> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        format!(
+            "{}-{}-{}",
+            std::process::id(),
+            now.as_secs(),
+            now.subsec_nanos()
+        )
+    })
+}
+
+/// The copies this run has made there, so a save knows which are out of date.
+fn mine() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    static MINE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    MINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keep scene `i`'s text on this computer until its project can take it.
+pub fn keep(p: &Project, i: usize) -> Result<()> {
+    let n = &p.nodes[i];
+    let rel = n.path.strip_prefix(&p.root)?;
+    anyhow::ensure!(
+        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))),
+        "{} isn't inside this project",
+        n.path.display()
+    );
+    let base = folder(&p.root);
+    let file = base.join(this_run()).join(rel);
+    let text = n.file_text();
+    if fs::read_to_string(&file).is_ok_and(|kept| kept == text) {
+        return Ok(());
+    }
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    Record::note(&base, p)?;
+    crate::atomic::write_private(&file, text.as_bytes())?;
+    mine().insert(file.clone());
+    // The new folders' names have to be on disk too.
+    make_sure(&crate::paths::data_dir(), file.parent().unwrap_or(&base))
+        .with_context(|| format!("making sure of {}", file.display()))
+}
+
+/// The scene saved properly, so a copy this run made of it is out of date.
+pub(super) fn clear(root: &Path, scene: &Path) {
+    let mut mine = mine();
+    if mine.is_empty() {
+        return;
+    }
+    let Ok(rel) = scene.strip_prefix(root) else {
+        return;
+    };
+    let file = folder(root).join(this_run()).join(rel);
+    if mine.remove(&file) {
+        let _ = fs::remove_file(&file);
+        tidy(&file);
+    }
+}
+
+/// Take away what a copy leaves behind: empty folders, and the record of a
+/// project that has nothing here any more.
+fn tidy(file: &Path) {
+    let away = on_this_computer();
+    for d in file.ancestors().skip(1) {
+        if d == away || !d.starts_with(&away) {
+            break;
+        }
+        if d.parent() == Some(&away) {
+            let only = fs::read_dir(d).is_ok_and(|r| {
+                let mut names = r.flatten().map(|e| e.file_name());
+                names.all(|n| n == Record::FILE)
+            });
+            if only {
+                let _ = fs::remove_file(d.join(Record::FILE));
+            }
+        }
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+    }
+}
+
+/// What a few scenes of a project look like, by their place in it.
+type Looks = BTreeMap<String, String>;
+
+/// The longest scenes of the manuscript, as they are on disk. Not short ones:
+/// every new project starts out with the same page.
+fn looks(p: &Project) -> Looks {
+    const TOO_SHORT: u64 = 400;
+    let mut scenes: Vec<(u64, String, String)> = p
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let seen = n.seen.filter(|f| f.len >= TOO_SHORT)?;
+            let rel = n.path.strip_prefix(&p.root).ok()?;
+            rel.starts_with("manuscript").then(|| {
+                let parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+                let place = parts.collect::<Vec<_>>().join("/");
+                (seen.len, place, format!("{}-{:016x}", seen.len, seen.hash))
+            })
+        })
+        .collect();
+    scenes.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scenes.truncate(5);
+    scenes.into_iter().map(|(_, at, look)| (at, look)).collect()
+}
+
+/// Which project a folder on this computer is for: where it was, and what a
+/// few of its scenes looked like, to know it again in another place.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Record {
+    project: String,
+    #[serde(default)]
+    scenes: Looks,
+}
+
+impl Record {
+    const FILE: &'static str = "project.toml";
+
+    fn read(folder: &Path) -> Option<Record> {
+        toml::from_str(&fs::read_to_string(folder.join(Record::FILE)).ok()?).ok()
+    }
+
+    fn note(folder: &Path, p: &Project) -> Result<()> {
+        if Record::read(folder).is_some() {
+            return Ok(());
+        }
+        let record = Record {
+            project: p.root.to_string_lossy().to_string(),
+            scenes: looks(p),
+        };
+        let text = toml::to_string(&record).context("writing down which project this is")?;
+        crate::atomic::write_private(&folder.join(Record::FILE), text.as_bytes())
+    }
+
+    /// Is `p` this project? A long scene that's the same to the letter says so,
+    /// also when it has another number by now. At its own place a scene of the
+    /// same name is enough. At another place, nothing is left at the old one, or
+    /// `p` could be a copy.
+    fn is_of(&self, p: &Project) -> bool {
+        let there = |root: &Path| self.scenes.keys().any(|at| root.join(at).is_file());
+        let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if names::same_path(&real(&p.root), &real(Path::new(&self.project))) {
+            return self.scenes.is_empty() || there(&p.root) || self.shares_a_scene(p);
+        }
+        !there(Path::new(&self.project)) && self.shares_a_scene(p)
+    }
+
+    fn shares_a_scene(&self, p: &Project) -> bool {
+        looks(p)
+            .values()
+            .any(|l| self.scenes.values().any(|s| s == l))
+    }
+}
+
+/// The folders inside `d`, never through a link.
+fn folders_in(d: &Path) -> Vec<PathBuf> {
+    fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Is another window still using what's in this run's folder?
+fn still_open(run: &Path) -> bool {
+    let pid = run
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.split('-').next())
+        .and_then(|n| n.parse::<u32>().ok());
+    let written = fs::metadata(run).and_then(|m| m.modified());
+    match (pid, written) {
+        (Some(pid), Ok(written)) if cfg!(target_os = "linux") && pid != std::process::id() => {
+            still_saving(pid, written)
+        }
+        _ => false,
+    }
+}
+
+/// Bring words kept on this computer into the project's own recovery folder,
+/// where [`pending`] finds them. Each stays here until its copy there is on
+/// disk. An error, with the folder they're in, when some couldn't come.
+pub fn bring_home(p: &Project) -> Result<()> {
+    let kept: Vec<PathBuf> = folders_in(&on_this_computer())
+        .into_iter()
+        .filter(|d| Record::read(d).map_or(*d == folder(&p.root), |r| r.is_of(p)))
+        .collect();
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let _turn = take_turn(&p.root)?;
+    let mut all = Ok(());
+    for from in kept {
+        for run in folders_in(&from) {
+            if still_open(&run) {
+                continue;
+            }
+            let mut files = Vec::new();
+            let listed = collect(&run, &mut files);
+            let mut came = listed.map_err(anyhow::Error::from);
+            for file in files {
+                let one = bring_one(&p.root, &run, &file);
+                if one.is_ok() {
+                    mine().remove(&file);
+                    tidy(&file);
+                }
+                came = came.and(one);
+            }
+            if came.is_err() && all.is_ok() {
+                all = came.with_context(|| {
+                    format!("some of its words are still kept in {}", from.display())
+                });
+            }
+        }
+    }
+    all
+}
+
+fn bring_one(root: &Path, run: &Path, file: &Path) -> Result<()> {
+    let rel = file.strip_prefix(run)?;
+    let text = words(&fs::read(file)?).context("it isn't text")?;
+    let kept_already = fs::read(root.join(rel)).is_ok_and(|saved| saved == text.as_bytes())
+        || is_set_aside(root, rel, &text);
+    if !kept_already {
+        // Out of the way of the usual copy, and of whatever is saved meanwhile.
+        let to = fresh_set_aside(root).join(rel);
+        let parent = to.parent().context("the copy has no folder")?;
+        anyhow::ensure!(project::is_here(root), project::AWAY);
+        verify_real_dir_chain(root, parent, true)?;
+        crate::atomic::write_private(&to, text.as_bytes())?;
+        // Listed by when the words were kept, not when they came.
+        if let Ok(when) = fs::metadata(file).and_then(|m| m.modified()) {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .open(&to)
+                .and_then(|f| f.set_modified(when));
+        }
+        make_sure(root, parent)?;
+    }
+    fs::remove_file(file).with_context(|| format!("removing {}", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_at(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("grimoire-away-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(
+            scene_in(&root),
+            "She drove all night, and the road drove with her. ".repeat(20),
+        )
+        .unwrap();
+        fs::canonicalize(root).unwrap()
+    }
+
+    fn scene_in(root: &Path) -> PathBuf {
+        root.join("manuscript/01-One/01-Gravel.md")
+    }
+
+    /// The project as it is open, with new words in its scene.
+    fn open_with(root: &Path, body: &str) -> (Project, usize) {
+        let mut p = Project::load(root).unwrap();
+        let i = (p.nodes.iter())
+            .position(|n| n.path == scene_in(root))
+            .unwrap();
+        p.nodes[i].body = body.into();
+        (p, i)
+    }
+
+    #[test]
+    fn a_project_out_of_reach_keeps_its_words_on_this_computer() {
+        for elsewhere in [false, true] {
+            let root = project_at(if elsewhere { "moved" } else { "unplugged" });
+            let gone = root.with_extension("gone");
+            let _ = fs::remove_dir_all(&gone);
+            let (p, i) = open_with(&root, "Typed on the train.\n");
+            fs::rename(&root, &gone).unwrap();
+            assert!(recovery_keep(&p, i).is_err(), "nothing is made there");
+            keep(&p, i).unwrap();
+            assert!(!root.exists());
+
+            let back = if elsewhere {
+                gone.clone()
+            } else {
+                fs::rename(&gone, &root).unwrap();
+                root.clone()
+            };
+            let p = Project::load(&back).unwrap();
+            bring_home(&p).unwrap();
+            assert!(!folder(&root).exists(), "nothing left behind");
+            let found = pending(&p);
+            assert_eq!(found.len(), 1);
+            assert!(found[0].text.contains("Typed on the train."));
+            assert_eq!(found[0].scene, scene_in(&back));
+            fs::remove_dir_all(&back).unwrap();
+        }
+    }
+
+    fn recovery_keep(p: &Project, i: usize) -> Result<()> {
+        super::super::keep(&p.root, &p.nodes[i].path, &p.nodes[i].file_text())
+    }
+
+    #[test]
+    fn another_project_never_gets_the_words() {
+        let root = project_at("whose");
+        let other = project_at("other");
+        fs::write(scene_in(&other), "Someone else's page. ".repeat(40)).unwrap();
+        let (p, i) = open_with(&root, "Private words.\n");
+        fs::remove_dir_all(&root).unwrap();
+        keep(&p, i).unwrap();
+        // Neither where it is, nor in the place of the one that's away.
+        fs::rename(
+            other.join("manuscript/01-One"),
+            other.join("manuscript/01-Theirs"),
+        )
+        .unwrap();
+        for at in [&other, &root] {
+            if at == &root {
+                fs::rename(&other, &root).unwrap();
+            }
+            let q = Project::load(at).unwrap();
+            bring_home(&q).unwrap();
+            assert!(pending(&q).is_empty());
+        }
+        assert!(folder(&root).is_dir(), "still waiting for its own project");
+        fs::remove_dir_all(folder(&root)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_project_that_was_renumbered_meanwhile_still_gets_its_words() {
+        let root = project_at("renumbered");
+        let (p, i) = open_with(
+            &root,
+            "Kept for later.
+",
+        );
+        keep(&p, i).unwrap();
+        let chapters = root.join("manuscript");
+        fs::rename(chapters.join("01-One"), chapters.join("02-One")).unwrap();
+        let p = Project::load(&root).unwrap();
+        bring_home(&p).unwrap();
+        assert!(!folder(&root).exists(), "nothing left behind");
+        assert_eq!(pending(&p).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn words_that_cant_come_home_stay_where_they_are() {
+        let root = project_at("blocked");
+        let (p, i) = open_with(&root, "Not to be lost.\n");
+        keep(&p, i).unwrap();
+        fs::create_dir_all(root.join(".grimoire")).unwrap();
+        fs::write(dir(&root), "in the way").unwrap();
+        let p = Project::load(&root).unwrap();
+        let why = format!("{:#}", bring_home(&p).unwrap_err());
+        assert!(why.contains(&folder(&root).display().to_string()), "{why}");
+        fs::remove_file(dir(&root)).unwrap();
+        bring_home(&p).unwrap();
+        assert_eq!(pending(&p).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_save_lets_go_of_the_copy() {
+        let root = project_at("saved");
+        let (p, i) = open_with(&root, "Words.\n");
+        keep(&p, i).unwrap();
+        assert!(folder(&root).is_dir());
+        super::super::clear(&root, &p.nodes[i].path);
+        assert!(!folder(&root).exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

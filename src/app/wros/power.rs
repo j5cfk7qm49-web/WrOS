@@ -264,11 +264,7 @@ impl App {
     /// False when refused (nothing will happen); true when sent or waiting.
     pub(in crate::app) fn power_off(&mut self, kind: PowerWait) -> bool {
         self.deck.power_wait = None;
-        if !self.commit_saves()
-            || self.project.dirty_count() != 0
-            || self.tree_stale
-            || !self.conflicts().is_empty()
-        {
+        if !self.words_are_safe() || self.tree_stale || !self.conflicts().is_empty() {
             self.power_notice(format!(
                 "{} unsaved buffers or source conflicts need attention. Return to writing to review them.",
                 kind.refused()
@@ -419,11 +415,7 @@ impl App {
         self.deck.lock_waiting = false;
         self.deck.lock_since = None;
         let saved = self.commit_saves();
-        if !saved
-            || self.project.dirty_count() != 0
-            || self.tree_stale
-            || !self.conflicts().is_empty()
-        {
+        if !saved || !self.words_are_safe() || self.tree_stale || !self.conflicts().is_empty() {
             let notice = "Lock not started: unsaved buffers or source conflicts need attention.";
             self.deck.shell.notices.push(notice);
             if saved {

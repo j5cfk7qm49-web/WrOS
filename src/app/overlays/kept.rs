@@ -142,6 +142,14 @@ impl App {
             self.msg = format!("{} · so the project stays where it is", self.msg);
             return;
         }
+        // What would keep the project open afterwards has to say so before it moves.
+        #[cfg(target_os = "linux")]
+        if let Some(notice) =
+            (self.commonplace.read.suspend_epub()).or_else(|| self.commonplace.read.flush_pdf())
+        {
+            self.msg = format!("{notice} · so the project stays where it is");
+            return;
+        }
         let from = self.project.root.clone();
         let home = self.books_home.clone();
         let dest = match shelf::move_to(&from, &home) {
@@ -156,15 +164,28 @@ impl App {
             Ok(()) => {
                 self.msg = format!("moved · this project now lives in {}", books::pretty(&dest));
             }
-            Err(why) => {
-                // It moved but won't open from there: put it back, so the
-                // project that's open is still a project that's there.
-                self.msg = match grimoire_core::book_copy::rename_new(&dest, &from) {
-                    Ok(()) => format!("{why} · so it's back where it was"),
-                    Err(e) => format!("{why} · it is now in {} ({e:#})", books::pretty(&dest)),
-                };
-            }
+            Err(why) => self.move_reopen_failed(&from, &dest, &why),
         }
+    }
+
+    /// It moved but won't open from there: put it back, so the project that's
+    /// open is still a project that's there. If that can't be done either, it
+    /// stays open like one whose drive has gone: what's typed is kept on this
+    /// computer, and the projects list has the folder it's in now.
+    pub(crate) fn move_reopen_failed(&mut self, from: &Path, dest: &Path, why: &str) {
+        let Err(e) = grimoire_core::book_copy::rename_new(dest, from) else {
+            self.msg = format!("{why} · so it's back where it was");
+            return;
+        };
+        self.away = true;
+        if let Some(state) = &self.state_file {
+            books::remember(state, dest);
+        }
+        self.msg = format!(
+            "{why} · it's now in {} and couldn't go back ({e:#}) · open it from there in your projects",
+            books::pretty(dest)
+        );
+        self.deck.shell.notices.push(&self.msg);
     }
 }
 

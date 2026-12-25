@@ -678,10 +678,7 @@ impl App {
     }
     /// The same save and conflict gate the installer and power paths use.
     fn writing_is_safe(&mut self) -> bool {
-        self.commit_saves()
-            && self.project.dirty_count() == 0
-            && !self.tree_stale
-            && self.conflicts().is_empty()
+        self.words_are_safe() && !self.tree_stale && self.conflicts().is_empty()
     }
     /// Forget the cached recovery status and read it again from the system.
     pub(crate) fn refresh_recovery(&mut self) {

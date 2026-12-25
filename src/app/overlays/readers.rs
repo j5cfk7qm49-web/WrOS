@@ -696,7 +696,7 @@ pub(super) const KEYWORD_ROW: usize = 7;
 
 impl App {
     pub(super) fn on_look_key(&mut self, key: Key) {
-        let Overlay::Look { sel, look, back } = &mut self.overlay else {
+        let Overlay::Look { sel, look, .. } = &mut self.overlay else {
             return;
         };
         let rows = look_rows(look).len() + 1; // + Done

@@ -1211,7 +1211,7 @@ impl Ledger {
             .parent()
             .context("missing ledger archive directory")?
             .to_path_buf();
-        fs::create_dir_all(&dir)?;
+        crate::project::room_for(&self.root, &checked)?;
         statefile::checked(&self.root, &probe).context("ledger archive destination refused")?;
         if !fs::symlink_metadata(&dir)?.is_dir() {
             bail!("ledger archive destination refused");

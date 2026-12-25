@@ -106,6 +106,10 @@ pub fn is_enabled(root: &Path) -> bool {
 /// Record the current book and return the short hash if its tree changed.
 pub fn record(root: &Path, entry: &Entry) -> Result<Option<String>> {
     let root = &std::path::absolute(root)?;
+    // The empty place of a drive isn't a project with everything deleted.
+    if fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none()) {
+        bail!(crate::project::AWAY);
+    }
     let Store::Outside(repo) = sessions::store(root) else {
         bail!("the timeline isn't enabled for {}", root.display());
     };

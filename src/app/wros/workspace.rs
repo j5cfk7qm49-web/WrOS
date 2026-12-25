@@ -43,7 +43,7 @@ impl App {
     }
     pub(crate) fn save_deck(&mut self) {
         self.remember_deck();
-        if self.deck.dirty {
+        if self.deck.dirty && !self.away {
             self.deck.save_layout();
         }
     }

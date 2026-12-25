@@ -315,7 +315,7 @@ impl Store {
             bail!("workflow metadata exceeds 64 MiB");
         }
         let path = checked(&self.root, Path::new(".grimoire/writingdeck/workflow.json"))?;
-        fs::create_dir_all(path.parent().context("missing workflow state directory")?)?;
+        crate::project::room_for(&self.root, &path)?;
         match sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));

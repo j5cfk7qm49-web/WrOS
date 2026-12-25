@@ -35,9 +35,15 @@ If the scene some of those words belonged to has gone since (deleted, or renamed
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.
 
-If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there.
+If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there. Your words are kept on this computer instead.
 
 If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history, or into the Trash if the scene is gone.
+
+## When the project's folder goes away
+
+A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. Once the folder is back, everything is saved where it belongs.
+
+You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Writing totals and sprints from while it was away aren't counted if you close first.
 
 ## The Trash
 

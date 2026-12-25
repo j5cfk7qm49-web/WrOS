@@ -536,7 +536,11 @@ impl App {
         if self.speller.is_some() && next.speller.is_none() {
             next.speller = self.speller.take();
         }
+        let parting = self.parting_words();
         let left = std::mem::replace(self, next).project.root;
+        if let Some(words) = parting {
+            self.deck.shell.notices.push(&words);
+        }
         if let Some(state) = &self.state_file {
             // The one left behind goes on the list too, to come back to.
             books::remember(state, &left);

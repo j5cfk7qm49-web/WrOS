@@ -291,11 +291,8 @@ impl Store {
         if text.len() > 1_048_576 {
             bail!("layout exceeds 1 MiB; original preserved");
         }
-        fs::create_dir_all(
-            self.path
-                .parent()
-                .context("missing workspace state directory")?,
-        )?;
+        let root = self.path.ancestors().nth(3).unwrap_or(&self.path);
+        crate::project::room_for(root, &self.path)?;
         match crate::sync::save_guarded(&self.path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));

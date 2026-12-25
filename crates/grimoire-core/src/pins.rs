@@ -345,7 +345,7 @@ impl Store {
             bail!("pins metadata exceeds 64 MiB; original preserved");
         }
         let path = Self::safe_path(&self.root)?;
-        fs::create_dir_all(path.parent().context("missing pins directory")?)?;
+        crate::project::room_for(&self.root, &path)?;
         match crate::sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));

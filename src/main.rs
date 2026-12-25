@@ -507,6 +507,9 @@ fn main() -> Result<()> {
     reset_terminal_modes(&mut std::io::stdout(), enhanced);
     let _ = display::suspend(&mut terminal);
     ratatui::restore();
+    if let Some(words) = app.parting_words() {
+        println!("{words}");
+    }
     if sync_after_close {
         drop(terminal);
         // Give the closed desk the same upper bound as a waiting power action.

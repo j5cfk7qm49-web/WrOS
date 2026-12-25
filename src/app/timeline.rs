@@ -435,6 +435,9 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
 
 impl super::App {
     pub(super) fn end_timeline_session(&mut self, now: DateTime<Local>) {
+        if self.away {
+            return;
+        }
         if let Some(timeline) = &mut self.timeline {
             timeline.end_session(now);
             timeline.last_session_end = self.last_edit;
@@ -450,6 +453,9 @@ impl super::App {
         };
         if let Some(notice) = timeline.poll() {
             self.deck.shell.notices.push(&notice);
+        }
+        if self.away {
+            return;
         }
         let idle = self.last_edit.is_some_and(|edit| {
             Some(edit) != timeline.last_session_end && now.duration_since(edit) >= IDLE_SESSION

@@ -5,7 +5,8 @@
 //! (a full disk, a file another program has locked), a crash, a terminal closed
 //! while a save was refused. The scene's full text goes to
 //! `.grimoire/recovery/<same path as the scene>`, and the next launch offers it
-//! back beside what's on disk.
+//! back beside what's on disk. When the project's folder isn't there at all, [`away`] keeps the
+//! words on this computer until it is.
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -14,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::project::{self, Kind, Project};
+
+pub mod away;
 
 pub fn dir(root: &Path) -> PathBuf {
     root.join(".grimoire").join("recovery")
@@ -125,11 +128,10 @@ fn try_remove_safe_recovery_file(
     #[cfg(not(unix))]
     {
         if is_safe_recovery_file(root, file) {
-            if expected.is_some_and(|text| fs::read_to_string(file).is_ok_and(|t| t != text)) {
+            if let Some(expected) = expected
+                && words_of(&fs::read(file)?)? != expected
+            {
                 return Ok(());
-            }
-            if expected.is_some() {
-                fs::read_to_string(file)?;
             }
             fs::remove_file(file)
         } else {
@@ -273,9 +275,9 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            let mut text = String::new();
-            fs::File::from(OwnedFd::from_raw_fd(fd)).read_to_string(&mut text)?;
-            Ok(text)
+            let mut bytes = Vec::new();
+            fs::File::from(OwnedFd::from_raw_fd(fd)).read_to_end(&mut bytes)?;
+            words_of(&bytes)
         })();
         if held.as_ref().is_ok_and(|text| text == expected) {
             if libc::unlinkat(taken, leaf, 0) != 0 {
@@ -298,6 +300,24 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
     }
 }
 
+/// The words in a recovery copy. A power cut can leave half a letter at the end of one, and the rest
+/// of it is still worth having. `None` for what no recovery copy is.
+fn words(bytes: &[u8]) -> Option<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        Err(e) if e.error_len().is_none() => {
+            let whole = &bytes[..e.valid_up_to()];
+            Some(String::from_utf8_lossy(whole).into_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The same, for a copy that has to be compared before it's removed.
+fn words_of(bytes: &[u8]) -> io::Result<String> {
+    words(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it isn't text"))
+}
+
 fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<SystemTime>)> {
     if !is_safe_recovery_file(root, file) {
         return None;
@@ -315,9 +335,9 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
         if !meta.file_type().is_file() {
             return None;
         }
-        let mut text = String::new();
-        f.read_to_string(&mut text).ok()?;
-        Some((text, meta.modified().ok()))
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).ok()?;
+        Some((words(&bytes)?, meta.modified().ok()))
     }
     #[cfg(not(unix))]
     {
@@ -325,12 +345,22 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return None;
         }
-        let text = fs::read_to_string(file).ok()?;
-        Some((text, meta.modified().ok()))
+        let bytes = fs::read(file).ok()?;
+        Some((words(&bytes)?, meta.modified().ok()))
     }
 }
 
-/// Keep this scene's text safe until it can be saved for real.
+/// Keep the text of scene `i` safe until it can be saved for real: in the project, or on this
+/// computer when the project can't take it.
+pub fn keep_somewhere(p: &Project, i: usize) -> Result<()> {
+    let n = &p.nodes[i];
+    keep(&p.root, &n.path, &n.file_text()).or_else(|refused| {
+        // Why the project couldn't is what the writer can do something about.
+        away::keep(p, i).map_err(|_| refused)
+    })
+}
+
+/// Keep this scene's text safe in the project until it can be saved for real.
 pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     let file = file_for(root, scene)
         .with_context(|| format!("{} isn't inside this project", scene.display()))?;
@@ -369,6 +399,7 @@ pub fn taken_up(root: &Path, item: &Pending) {
 /// neither those nor what the scene says now are another window's, left there when it closed. They
 /// are set aside, to be offered the next time.
 pub fn clear(root: &Path, scene: &Path) {
+    away::clear(root, scene);
     let Some(file) = file_for(root, scene) else {
         return;
     };
@@ -1225,6 +1256,9 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut n = 1;
+    // Its name can be as long as a name gets, and this one has more in it.
+    const LONGEST: usize = 200;
+    let stem = crate::names::cut(&stem, LONGEST);
     let (target, mut f) = loop {
         let count = if n == 1 {
             String::new()
@@ -1297,6 +1331,37 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    /// A power cut can leave half a letter at the end of a copy.
+    #[test]
+    fn a_copy_that_ends_in_half_a_letter_is_still_offered() {
+        let d = book("half");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        let copy = file_for(&d, &scene).unwrap();
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, b"The last thing she wrote was caf\xc3").unwrap();
+        let p = Project::load(&d).unwrap();
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "The last thing she wrote was caf");
+        settle(&d, &found[0]).unwrap();
+        assert!(pending(&p).is_empty(), "it goes once it's dealt with");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A scene's name can be as long as a drive allows, and the copy's is longer.
+    #[test]
+    fn a_scene_with_the_longest_name_has_a_place_in_the_trash() {
+        let d = book("long-name");
+        let name = format!("{}.md", "n".repeat(252));
+        let scene = d.join("manuscript/01-Act-One").join(name);
+        keep(&d, &scene, "Words with no scene.\n").unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!(found.len(), 1);
+        let kept = keep_orphan(&d, &found[0]).unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "Words with no scene.\n");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
