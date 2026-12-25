@@ -26,6 +26,11 @@ export NIX_CONFIG="experimental-features = nix-command flakes"
 t0=$(date +%s); last=$t0
 step() { local now; now=$(date +%s); echo "$1 $(( now - last ))s" | tee -a "$steps"; last=$now; }
 fail() { echo "$*" >&2; step "stopped"; exit 1; }
+. "$here/sync-src.sh"
+# What passed before stops counting now, however early this run fails: sign-thin.sh needs the record.
+out=$WROS_WORK/rc$RC-release/build
+folder_ok "$out" || fail "the release would go there"
+rm -f "$out/qualified.sha256" || fail "could not take back what passed before"
 
 # Every step copies the source again, so settle the commit once: HEAD may move while the checks run.
 WROS_REV=$(repo_git "$WROS_SRC" rev-parse --verify "${REV:-HEAD}^{commit}") || fail "no commit ${REV:-HEAD} in $WROS_SRC"
@@ -46,7 +51,7 @@ done
 work=$WROS_BUILD_TREE
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC
-. "$here/sync-src.sh"; sync_src || fail "could not copy the source"
+sync_src || fail "could not copy the source"
 cmp -s "$work/flake.lock" "$WROS_LOCK" || fail "flake.lock is not the pinned lock"
 # Every later step reads the lock again, and the pinned one may change while the checks run.
 cp "$work/flake.lock" "$logs/flake.lock" || fail "could not keep the lock"
@@ -89,7 +94,6 @@ grep -v '^DONE' "$logs/summary.txt" | grep -qv ' rc=0 ' && fail "a check failed;
 
 # 4. The release.
 echo "baseline rc$LAPTOP: $base${also:+; also present:$also}"
-out=$WROS_WORK/rc$RC-release/build
 ALSO_PRESENT="$also" WITH_ISO=${WITH_ISO:-0} bash "$here/release-build.sh" "$out" "$base" \
   2>&1 | tee "$logs/release.txt" | grep -v '^[0-9]*s '
 grep '^[0-9]*s ' "$logs/release.txt" | while read -r s what; do echo "release $what $s"; done >> "$steps"

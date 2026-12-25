@@ -73,6 +73,9 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
     picture "$mon" "$mode-tty2" || { echo "$mode: no picture of the second console"; failed=1; }
   fi
   echo quit | "$socat" - "UNIX-CONNECT:$mon" >/dev/null 2>&1
+  local left=30
+  while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 1; left=$(( left - 1 )); done
+  if [ "$left" = 0 ] && kill -9 "$pid" 2>/dev/null; then echo "$mode: QEMU did not stop"; fi
   wait "$pid" 2>/dev/null || { echo "$mode: QEMU failed"; failed=1; }
   pid=
   return "$failed"

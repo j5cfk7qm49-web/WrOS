@@ -17,6 +17,7 @@ clients=$WROS_CLIENTS
 test -r "$clients"
 . "$here/sync-src.sh"
 folder_ok "$out" || exit 1  # before the long build, not after it
+rm -f "$out/qualified.sha256"  # what passed before no longer counts
 sync_src || exit 1
 cd "$work"
 cp "$WROS_LOCK" flake.lock

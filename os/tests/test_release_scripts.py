@@ -358,8 +358,10 @@ class ReleaseScripts(Scripts):
         folder = self.root / 'rc 37, again'
         folder.mkdir()
         (folder / 'wros.iso').touch()
-        done = self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES='uefi',
-                         TREES=self.root.as_posix())
+        def check():
+            return self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES='uefi',
+                             TREES=self.root.as_posix())
+        done = check()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(sorted(p.name for p in (folder / 'the pictures, too').glob('*.png')),
                          ['uefi-3s.png', 'uefi-40s.png', 'uefi-6s.png', 'uefi-75s.png', 'uefi-tty2.png'])
@@ -368,6 +370,12 @@ class ReleaseScripts(Scripts):
         self.assertTrue(drive.endswith('/rc 37,, again/wros.iso'), drive)
         for name in ('-monitor', '-serial'):
             self.assertNotIn('pictures', options[options.index(name) + 1])
+        # A machine that doesn't stop when told to is stopped, and the check fails.
+        (self.root / 'store/x-qemu-1/bin/qemu-system-x86_64').write_text(
+            f'#!{SHELL}\nwhile [ $SECONDS -lt 20 ]; do :; done\n', encoding='utf-8', newline='\n')
+        done = check()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('QEMU did not stop', done.stdout)
 
     def test_a_release_goes_where_the_caller_said(self):
         """A path from the caller's folder, not from the build folder, which the next build empties."""
@@ -396,6 +404,12 @@ class ReleaseScripts(Scripts):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
                 self.assertFalse((self.root / 'copy/out here').exists())
+        # What passed before no longer counts, even if this build fails before it replaces anything.
+        (self.root / 'out here/build/qualified.sha256').touch()
+        self.shim('nix', 'exit 1')
+        self.assertNotEqual(build('out here/build').returncode, 0)
+        self.assertFalse((self.root / 'out here/build/qualified.sha256').exists())
+        self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
         # A folder with anything else in it is refused before the long build, not after it.
         (self.root / 'letters').mkdir()
         (self.root / 'letters/draft.txt').write_text('mine', encoding='utf-8')
@@ -673,7 +687,8 @@ class Qualify(Scripts):
         self.scripts = self.root / 'scripts'
         shutil.copytree(RELEASE, self.scripts)
         (self.scripts / 'release-build.sh').write_text(
-            'echo release >> "$NOTED"; rm -rf "$1"; mkdir -p "$1/unsigned"; echo x > "$1/unsigned/closure-manifest.json"\n'
+            '. "$(dirname "$0")/sync-src.sh"; echo release >> "$NOTED"; empty_folder "$1" || exit 1\n'
+            'mkdir "$1/unsigned"; echo x > "$1/unsigned/closure-manifest.json"\n'
             'echo "iso store: $TREES/store"; echo DONE\n', encoding='utf-8', newline='\n')
         self.lock = self.root / 'lock'
         self.lock.write_text('pinned\n', encoding='utf-8', newline='\n')
@@ -721,6 +736,20 @@ esac''')
         # sign-thin.sh's own test of the list: a good release must pass it.
         checked = self.bash('-c', 'sha256sum --quiet -c qualified.sha256', cwd=build)
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_a_run_that_fails_takes_back_what_passed_before(self):
+        record = self.root / 'work/rc37-release/build/qualified.sha256'
+        self.shim('nix-store', '[ "$1" != -qR ] || [ -e "$2" ]')
+        for what, env in (('a check', {'BAD_CHECK': 'good'}), ('the baseline', {'LAPTOP': '35'}), ('the lock', {})):
+            with self.subTest(what):
+                self.lock.write_text('pinned\n', encoding='utf-8', newline='\n')
+                done = self.qualify()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertTrue(record.is_file())
+                if what == 'the lock':
+                    self.lock.write_text('another\n', encoding='utf-8', newline='\n')
+                self.assertNotEqual(self.qualify(**env).returncode, 0)
+                self.assertFalse(record.exists())
 
     def test_the_signer_is_told_which_checks_ran(self):
         for env, said in (({}, 'checks: only good'), ({'ONLY': ''}, 'checks: every one'),
@@ -798,14 +827,28 @@ esac''')
         self.assertIn('release', self.ran())
         self.assertTrue((self.root / 'work/rc37-release/build/qualified.sha256').is_file())
 
+    def read_whole(self, text):
+        """One { } around everything: a } at the start of a line before the last one ends a function."""
+        lines = [line for line in text.splitlines() if line and not line.startswith('#')]
+        if lines[0][:1] != '{' or not re.fullmatch('exit.*; }', lines[-1]):
+            return False
+        starts = [line for line in lines[:-1] if not line[0].isspace()]
+        return all(re.match(r'\w+\(\) \{', before) for before, line in zip(starts, starts[1:]) if line[0] == '}')
+
+    def test_a_script_that_ends_its_braces_early_is_noticed(self):
+        body = '#!/bin/bash\n{  # why\nset -e\nf() {\n  :\n}\necho one\n%sexit; }\n'
+        self.assertTrue(self.read_whole(body % ''))
+        for early in ('}\necho two\n{\n', '};\n{\n', '} 8>&-\n{\n'):
+            self.assertFalse(self.read_whole(body % early), early)
+        self.assertFalse(self.read_whole((body % '').replace('{  # why\n', '')))
+
     def test_every_script_is_read_whole_before_it_starts(self):
         for script in sorted(RELEASE.glob('*.sh')):
             text = script.read_text(encoding='utf-8')
             if 'shellcheck shell=bash' in text.splitlines()[0]:
                 continue  # sourced, which reads all of it
             with self.subTest(script.name):
-                first = next(line for line in text.splitlines() if line and not line.startswith('#'))
-                self.assertEqual((first[:1], text.splitlines()[-1]), ('{', 'exit; }'))
+                self.assertTrue(self.read_whole(text))
 
     def test_build_says_when_something_failed(self):
         env = dict(WROS_SRC='/x', WROS_REV='1', WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
