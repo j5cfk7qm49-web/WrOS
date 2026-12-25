@@ -27,7 +27,7 @@
       "license": "MIT",
       "edition": "0.1.0-dev",
       "file": "crates/grimoire-core/src/tutorial.rs",
-      "sha256": "9e62efc3effe27454ea3611137b9aa1e890ec7a4faf8339959f01396388b799f",
+      "sha256": "1213bd25d7d22f693401ef4bb4800997c48bacbcf88d87213ea41fcbe4a3287f",
       "item_count": 2,
       "license_notice": "LICENSE",
       "modifications": "Original demo scene strings embedded in the creation function"
