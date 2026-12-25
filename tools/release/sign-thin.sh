@@ -20,7 +20,26 @@ one_at_a_time
 out="$1"; src="$2"
 commit=$(repo_git "$src" rev-parse --verify "$3^{commit}") || { echo "no commit $3 in $src" >&2; exit 1; }
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The new files change places with the last ones through two folders beside them, by renaming. While
+# both folders exist the change isn't finished, and this puts the last ones back.
+tarball=wros-nixos-updates-thin.tar
+results=(signed "$tarball" "$tarball.sha256" sign.log)
+new=$out/.new-signed; old=$out/.old-signed
+settle() {
+  [ -d "$old" ] || return 0
+  if [ -d "$new" ]; then
+    local f
+    for f in "${results[@]}"; do
+      [ -e "$new/$f" ] || [ ! -e "$out/$f" ] || mv "$out/$f" "$new/$f" || return 1
+      [ ! -e "$old/$f" ] || mv "$old/$f" "$out/$f" || return 1
+    done
+    echo "the last signed files are back in $out; the new ones are in $new" >&2
+  fi
+  rm -rf "$old"
+}
+trap 'settle; rm -rf "$work"' EXIT
+trap 'exit 130' HUP INT TERM
+settle
 mkdir -p "$work/in" "$work/src"
 # Check and sign a copy of our own, so nothing can change in between. What is signed must be on the
 # list, not only unchanged where it is listed.
@@ -52,31 +71,31 @@ grep -q "'$gnupg/bin/gpgv'" "$work/src/os/scripts/wros-update-engine.py"
 src="$work/src"
 keys=$WROS_KEYS
 version=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$in/unsigned/closure-manifest.json")
-fingerprint=$(grep -v '^#' "$keys/update-signers" | tr -d ' \n')
-log=$out/sign.log
-tarball=wros-nixos-updates-thin.tar
-grep -q "$fingerprint" "$src/os/config/update-trust/update-signers" \
+signers() { sed '/^#/d' "$1" | tr -d ' \r'; }
+fingerprint=$(signers "$keys/update-signers" | tr -d '\n')
+log=$work/sign.log
+{ [ -n "$fingerprint" ] && signers "$src/os/config/update-trust/update-signers" | grep -xF -- "$fingerprint" > /dev/null; } \
   || { echo "release key $fingerprint is not the pinned signer in the tree" >&2; exit 1; }
 "$py" -I "$src/tools/build-nixos-update-bundle.py" "$in/unsigned" --out "$work/signed" \
   --gnupg-home "$keys/gnupg" --key-id "$fingerprint" --expect-fingerprint "$fingerprint" \
   --use-primary --valid-days 30 --thin \
   --baseline-toplevel "$(cat "$in/baseline-toplevel.txt")" \
   --baseline-store-paths "$in/baseline-paths.txt" > "$log" 2>&1 \
-  || { tail -5 "$log" >&2; exit 1; }
+  || { tail -20 "$log" >&2; exit 1; }
 (cd "$work" && tar -C signed -cf "$tarball" . && sha256sum "$tarball" > "$tarball.sha256")
 check=$work/check; mkdir "$check"
 "$py" -I "$src/tools/publish-nixos-updates.py" check-bundle "$work/$tarball" "$check/nixos-updates" "$version" >> "$log" 2>&1 \
-  || { tail -5 "$log" >&2; exit 1; }
+  || { tail -20 "$log" >&2; exit 1; }
 echo "largest files:" >> "$log"
 find "$check/nixos-updates" -type f -printf '%s %P\n' | sort -n -r | sed -n '1,5p' >> "$log"
 # RELEASE_CHECKLIST.md: every hosted file is smaller than 95,000,000 bytes.
 big=$(find "$check/nixos-updates" -type f -size +94999999c)
 du -sh "$check/nixos-updates" >> "$log"
 [ -z "$big" ] || { echo "too large for Pages: $big" >&2; exit 1; }
-# Beside the last one first, so that a full disk can't leave half of each.
-new=$out/.new-signed
 rm -rf "$new"; mkdir "$new"
-cp -r "$work/signed" "$work/$tarball" "$work/$tarball.sha256" "$new/"
-rm -rf "$out/signed" "${out:?}/$tarball" "$out/$tarball.sha256"
-mv "$new"/* "$out/"; rmdir "$new"
+for f in "${results[@]}"; do cp -r "$work/$f" "$new/"; done
+mkdir "$old"
+for f in "${results[@]}"; do [ ! -e "$out/$f" ] || mv "$out/$f" "$old/$f"; done
+for f in "${results[@]}"; do mv "$new/$f" "$out/$f"; done
+rmdir "$new"  # from here on, the new ones stay
 tail -12 "$log"; cat "$out/$tarball.sha256"

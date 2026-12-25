@@ -31,7 +31,7 @@ lap toplevel
 # The release must carry the clients, readable, with both entries (contents never printed).
 cl="$top/etc/wros/google-client.json"
 test -r "$cl" || { echo "release system lacks /etc/wros/google-client.json" >&2; exit 1; }
-nix-shell -p jq --run "jq -e '.linking.client_id and .linking.client_secret and .mailbox.client_id and .mailbox.client_secret' '$cl' >/dev/null" \
+nix-shell -p jq --run "jq -e '[.linking, .mailbox | .client_id, .client_secret] | all(type == \"string\" and . != \"\")' '$cl' >/dev/null" \
   || { echo "client file incomplete" >&2; exit 1; }
 echo "google clients: present in $top"
 grep -q '^0.1.0~rc' "$top/etc/wros/version" && echo "version: $(cat "$top/etc/wros/version")"

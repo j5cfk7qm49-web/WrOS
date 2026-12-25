@@ -15,7 +15,11 @@ export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=${DST:-$HOME/check-$(basename "$src")}
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1
-mkdir -p "$dst"; note_folder "$dst"
+mkdir -p "$dst"
+# Worktrees of the same name share a copy, so a second check there stops here.
+exec 7< "$dst"
+flock -n 7 || { echo "another check is using $dst: name another folder with DST" >&2; exit 1; }
+note_folder "$dst"
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
 cd "$dst"
@@ -37,12 +41,12 @@ case "$1" in
         nix develop --offline --no-write-lock-file "path:$dst" -c env TMPDIR=/tmp bash -c '
             set -eu
             printf "== fmt\n"
-            (cd "$1" && cargo fmt --all -- --check)
-            export LD_PRELOAD=$2/lib/libeatmydata.so
+            cargo fmt --all -- --check
+            export LD_PRELOAD=$1/lib/libeatmydata.so
             printf "== clippy\n"
             cargo clippy --locked -j4 --workspace --all-targets -- -D warnings
             printf "== tests\n"
             cargo test --locked --no-fail-fast -j4 --workspace
-        ' bash "$src" "$eatmydata"
+        ' bash "$eatmydata"
         ;;
 esac

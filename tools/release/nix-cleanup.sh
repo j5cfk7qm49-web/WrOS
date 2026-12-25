@@ -3,6 +3,9 @@
 # VMs, bundles), old profile generations, and stale build logs; then trim so a sparse disk shrinks.
 # Keeps ~/build-* test logs and the copied source trees. Refuses while a build or VM runs.
 set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/settings.sh"
+one_at_a_time  # no release may start while this runs either
 # The release scripts count too: between two of their builds, nothing else shows that one is under way.
 if pgrep -f 'qemu-system|(^|[ /])nix .*(build|develop|check)|nix-build|nix-shell|(build|checks?|qualify|sign-thin|rufus-stick)\.sh' >/dev/null; then echo "a build or VM is running; refusing"; exit 1; fi
 before=$(df -B1 --output=used / | tail -1)

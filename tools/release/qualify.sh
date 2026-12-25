@@ -29,11 +29,16 @@ fail() { echo "$*" >&2; step "stopped"; exit 1; }
 # Every step copies the source again, so settle the commit once: HEAD may move while the checks run.
 WROS_REV=$(repo_git "$WROS_SRC" rev-parse --verify "${REV:-HEAD}^{commit}") || fail "no commit ${REV:-HEAD} in $WROS_SRC"
 export WROS_REV
-base=$(readlink -f "$WROS_BASELINES/rc$LAPTOP") || fail "no rooted toplevel for rc$LAPTOP"
+# The baselines are only read after the long build. `readlink` gives a path for one that is gone, too.
+complete() { nix-store -qR "$1" > /dev/null 2>&1; }
+base=$(readlink -f "$WROS_BASELINES/rc$LAPTOP")
+complete "$base" || fail "the store has no complete system for rc$LAPTOP"
 # ALSO: releases (29) or store paths every laptop taking this update holds besides rc$LAPTOP.
 also=""
 for v in ${ALSO:-}; do
-  case $v in /nix/store/*) also+=" $v" ;; *) also+=" $(readlink -f "$WROS_BASELINES/rc$v")" ;; esac
+  case $v in /nix/store/*) top=$v ;; *) top=$(readlink -f "$WROS_BASELINES/rc$v") ;; esac
+  complete "$top" || fail "the store has no complete system for $v"
+  also+=" $top"
 done
 
 # 1. The gates, on the committed tree (copied the way the checks will see it).

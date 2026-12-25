@@ -22,6 +22,7 @@ rm -f "$img"; truncate -s 2G "$img"
 # The partition starts at 1 MiB; format and fill it in place through mtools' offset syntax.
 truncate -s $(( 2048 - 1 ))M "$part"
 "$mkfs" -F 32 -n WROS_LIVE "$part" >/dev/null
+shopt -s dotglob  # Rufus copies hidden files too
 MTOOLS_SKIP_CHECK=1 "$mt/mcopy" -s -i "$part" "$tree"/* ::/
 dd if="$part" of="$img" bs=1M seek=1 conv=notrunc status=none
 MTOOLS_SKIP_CHECK=1 "$mt/mdir" -i "$img@@1M" ::/ | sed -n '1,20p'

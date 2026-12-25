@@ -200,6 +200,39 @@ class ReleaseScripts(Scripts):
                 self.assertEqual((done.returncode, self.ran()), (0, ['init', 'add', '-A']), done.stderr)
                 self.noted.unlink()
 
+    def test_every_rust_check_reads_the_copy(self):
+        """Also when the worktree was named from the folder it is in."""
+        self.tree('source')
+        self.shim('nix', 'case $1 in develop) while [ "$1" != -c ]; do shift; done; shift; '
+                         'exec "${@//export LD_PRELOAD/unused}" ;; esac')
+        self.shim('cargo', 'echo "$1:$(basename "$PWD")" >> "$NOTED"')
+        done = self.bash(RELEASE / 'check.sh', 'all', cwd=self.root, SRC='source', TARGET=self.root.as_posix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.ran(), ['rsync', 'fmt:check-source', 'clippy:check-source', 'test:check-source'])
+
+    def test_two_checks_do_not_share_a_copy(self):
+        done = self.bash(RELEASE / 'check.sh', 'gates', SRC=self.tree('source').as_posix(), BUSY='1')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('another check is using', done.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_the_stick_gets_the_iso_s_hidden_files_too(self):
+        for package, program, body in (
+                ('libisoburn', 'xorriso', 'mkdir "${@: -1}/.disk" "${@: -1}/EFI"'),
+                ('mtools', 'mcopy', 'for file; do basename "$file" >> "$NOTED"; done'), ('mtools', 'mdir', ''),
+                ('parted', 'parted', ''), ('dosfstools', 'mkfs.fat', '')):
+            path = self.root / f'tools/x-{package}-1/bin' / program
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#!{SHELL}\n{body}\n', encoding='utf-8', newline='\n')
+            path.chmod(0o755)
+        self.shim('nix', 'printf "%s\\n" "$TREES"/tools/*')
+        self.shim('truncate', 'touch "${@: -1}"')
+        self.shim('dd', '')
+        done = self.bash(RELEASE / 'rufus-stick.sh', 'wros.iso', (self.root / 'stick.img').as_posix(),
+                         WROS_BUILD_TREE='/x', TREES=self.root.as_posix(), TMPDIR=self.root.as_posix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertLessEqual({'.disk', 'EFI'}, set(self.ran()))
+
     def test_a_folder_name_with_a_quote_in_it_can_be_copied(self):
         source = self.tree("o'brien/source")
         copy = self.root / "o'brien/copy"
@@ -264,7 +297,7 @@ class ReleaseScripts(Scripts):
         """They share the build tree, the USB stick image and the release's folder."""
         settings = {name: '/x' for names in SETTINGS.values() for name in names}
         for name, args in (('build.sh', ('n', 'x')), ('release-build.sh', ('out', '/x')),
-                           ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ())):
+                           ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ()), ('nix-cleanup.sh', ())):
             with self.subTest(name):
                 done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', **settings)
                 self.assertNotEqual(done.returncode, 0)
@@ -331,7 +364,7 @@ class ReleaseScripts(Scripts):
 class Sign(Scripts):
     """sign-thin.sh with made-up git, nix, Python and GnuPG: what gets signed, and what it leaves."""
     INPUTS = ('baseline-paths.txt', 'baseline-toplevel.txt', 'qualified.txt', 'unsigned/closure-manifest.json')
-    RESULT = ('signed/bundle', 'wros-nixos-updates-thin.tar', 'wros-nixos-updates-thin.tar.sha256')
+    RESULT = ('signed/bundle', 'wros-nixos-updates-thin.tar', 'wros-nixos-updates-thin.tar.sha256', 'sign.log')
 
     def setUp(self):
         super().setUp()
@@ -356,7 +389,7 @@ class Sign(Scripts):
         # As Python: gives the version, "signs" by copying the manifest, and unpacks what will be hosted.
         self.program('python3', '''case $* in
   -c*) echo 0.1.0 ;;
-  *build-nixos-update-bundle.py*) mkdir "$5"; cat "$3/closure-manifest.json" > "$5/bundle"; [ -z "${SIGNING_FAILS:-}" ] ;;
+  *build-nixos-update-bundle.py*) echo "signing $(cat "$3/closure-manifest.json")"; mkdir "$5"; cat "$3/closure-manifest.json" > "$5/bundle"; [ -z "${SIGNING_FAILS:-}" ] ;;
   *check-bundle*) mkdir -p "$5"; echo hosted > "$5/file"; [ -z "${CHECK_FAILS:-}" ] ;;
 esac''')
         self.program('gpg', '')
@@ -388,13 +421,16 @@ esac''')
                          WROS_KEYS=(self.root / 'keys').as_posix(), WROS_GIT='git', TREES=self.root.as_posix(),
                          TMPDIR=self.root.as_posix(), **env)
 
+    def result(self):
+        return {name: (self.out / name).read_bytes() for name in self.RESULT if (self.out / name).is_file()}
+
     def assertSigned(self, done, manifest='checked'):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.out / 'signed/bundle').read_text(encoding='utf-8'), manifest)
         checked = self.bash('-c', 'sha256sum --quiet -c ./*.tar.sha256 && tar -xOf ./*.tar ./bundle', cwd=self.out)
         self.assertEqual((checked.returncode, checked.stdout), (0, manifest), checked.stderr)
         self.assertEqual({path.name for path in self.out.iterdir()},
-                         {name.split('/')[0] for name in self.INPUTS + self.RESULT} | {'qualified.sha256', 'sign.log'})
+                         {name.split('/')[0] for name in self.INPUTS + self.RESULT} | {'qualified.sha256'})
 
     def assertRefused(self, why, *args, **env):
         done = self.sign(*args, **env)
@@ -434,18 +470,62 @@ esac''')
         (self.out / 'wros.iso').write_text('changed', encoding='utf-8')
         self.assertRefused('is not what qualify.sh passed')
 
+    def test_only_the_key_laptops_trust_signs(self):
+        trusted, own = self.root / 'commit/os/config/update-trust/update-signers', self.root / 'keys/update-signers'
+        for what, theirs, ours in (('another key', 'EFGH', 'ABCD'), ('a retired key', '# ABCD\nEFGH', 'ABCD'),
+                                   ('part of a key', 'ABCDEF', 'ABCD'), ('no key', 'ABCD', '# none yet')):
+            with self.subTest(what):
+                trusted.write_text(theirs + '\n', encoding='utf-8', newline='\n')
+                own.write_text(ours + '\n', encoding='utf-8', newline='\n')
+                done = self.sign()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('is not the pinned signer', done.stderr)
+                self.assertFalse((self.out / 'signed').exists())
+        trusted.write_text('# the old one\nEFGH\nAB CD\n', encoding='utf-8', newline='\n')
+        own.write_text('# mine\nABCD\n', encoding='utf-8', newline='\n')
+        self.assertSigned(self.sign())
+
     def test_a_file_changed_after_the_check_is_not_what_gets_signed(self):
         self.assertSigned(self.sign(MEANWHILE='echo swapped > "$TREES/build/unsigned/closure-manifest.json"'))
 
     def test_the_last_signed_release_stays_until_the_new_one_has_passed(self):
         self.assertSigned(self.sign())
-        before = {name: (self.out / name).read_bytes() for name in self.RESULT}
+        before = self.result()
         self.passed('newer')
-        for env in ({'SIGNING_FAILS': '1'}, {'CHECK_FAILS': '1'}):
+        # The last two fail once everything has passed: moving the last release aside, then the new one in.
+        self.shim('mv', f'''case "$*" in *"${{MV_FAILS:-nothing}}"*) [ -e "$HOME/failed" ] || {{ touch "$HOME/failed"; exit 1; }} ;; esac
+exec "{Path(shutil.which('mv')).as_posix()}" "$@"''')
+        for env in ({'SIGNING_FAILS': '1'}, {'CHECK_FAILS': '1'}, {'MV_FAILS': 'build/wros-nixos-updates-thin.tar '},
+                    {'MV_FAILS': '.new-signed/wros-nixos-updates-thin.tar '}):
             with self.subTest(env):
+                (self.home / 'failed').unlink(missing_ok=True)
                 self.assertNotEqual(self.sign(**env).returncode, 0)
-                self.assertEqual({name: (self.out / name).read_bytes() for name in self.RESULT}, before)
+                self.assertEqual(self.result(), before)
         self.assertSigned(self.sign(), 'newer')
+
+    def test_a_release_whose_replacement_was_cut_short_comes_back(self):
+        """As after a power cut: the last release is half moved aside, and the new one half in place."""
+        self.assertSigned(self.sign())
+        before = self.result()
+        aside, staged = self.out / '.old-signed', self.out / '.new-signed'
+        aside.mkdir()
+        staged.mkdir()
+        for name in ('signed', 'wros-nixos-updates-thin.tar'):
+            (self.out / name).rename(aside / name)
+        (self.out / 'signed').mkdir()
+        (self.out / 'signed/bundle').write_text('newer', encoding='utf-8')
+        (staged / 'wros-nixos-updates-thin.tar').write_text('newer', encoding='utf-8')
+        (staged / 'wros-nixos-updates-thin.tar.sha256').write_text('newer', encoding='utf-8')
+        (staged / 'sign.log').write_text('newer', encoding='utf-8')
+        self.assertNotEqual(self.sign(SIGNING_FAILS='1').returncode, 0)
+        self.assertEqual(self.result(), before)
+        # Cut short later still, with the new one all in place: that one stays.
+        aside.mkdir(exist_ok=True)
+        (aside / 'signed').mkdir()
+        shutil.rmtree(staged, ignore_errors=True)
+        self.assertNotEqual(self.sign(SIGNING_FAILS='1').returncode, 0)
+        self.assertEqual(self.result(), before)
+        self.assertFalse(aside.exists())
 
 
 class Qualify(Scripts):
@@ -484,10 +564,10 @@ esac''')
         self.summary = self.home / 'build-rc37q/summary.txt'
 
     def qualify(self, **env):
-        return self.bash(self.scripts / 'qualify.sh', RC='37', LAPTOP='36', TREES=self.root.as_posix(),
+        return self.bash(self.scripts / 'qualify.sh', RC='37', TREES=self.root.as_posix(),
                          WROS_WORK=(self.root / 'work').as_posix(), WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
                          WROS_LOCK=self.lock.as_posix(), WROS_GIT='git', WROS_CLIENTS=self.lock.as_posix(),
-                         WROS_BASELINES=(self.root / 'baselines').as_posix(), **{'ONLY': 'good', **env})
+                         WROS_BASELINES=(self.root / 'baselines').as_posix(), **{'LAPTOP': '36', 'ONLY': 'good', **env})
 
     def assertStopped(self, done, *reason):
         self.assertNotEqual(done.returncode, 0, done.stdout)
@@ -522,6 +602,16 @@ esac''')
         self.assertNotEqual(self.qualify(WITH_ISO='1').returncode, 0)
         self.assertTrue((self.root / 'work/rc37-release/build/unsigned').is_dir())
         self.assertFalse((self.root / 'work/rc37-release/build/qualified.sha256').exists())
+
+    def test_a_missing_baseline_stops_before_the_long_build(self):
+        """`readlink -f` gives a path for a link that isn't there, or whose system has been cleaned up."""
+        self.shim('nix-store', '[ "$1" != -qR ] || [ -e "$2" ] || [ "$2" = /nix/store/held ]')
+        for env, said in (({'LAPTOP': '34'}, 'for rc34'), ({'ALSO': '35'}, 'for 35'), ({'ALSO': '/nix/store/gone'}, 'gone')):
+            with self.subTest(said):
+                self.assertStopped(self.qualify(**env), said)
+                self.assertEqual(self.ran(), [])
+        done = self.qualify(ALSO='36 /nix/store/held')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_failed_check_stops_the_release(self):
         self.assertStopped(self.qualify(BAD_CHECK='.good'), 'a check failed')
