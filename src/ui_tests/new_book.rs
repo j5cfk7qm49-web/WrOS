@@ -7,7 +7,8 @@ use super::*;
 fn new_book_desk(tag: &str, w: u16, h: u16) -> (Desk, PathBuf) {
     let root = book(tag, true);
     // Beside the project: WrOS makes no project inside another.
-    let books = std::env::temp_dir().join(format!("grimoire-ui-{tag}-shelf-{}", std::process::id()));
+    let books =
+        std::env::temp_dir().join(format!("grimoire-ui-{tag}-shelf-{}", std::process::id()));
     let _ = fs::remove_dir_all(&books);
     fs::create_dir_all(&books).unwrap();
     let mut d = Desk::open(root, w, h);

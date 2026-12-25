@@ -3,8 +3,8 @@
 //! just as quitting would, and the music, the Pomodoro and the look carry
 //! across.
 
-use grimoire_core::{import, names};
 use grimoire_core::projects_shelf::{project_id_of, shelf_books, title_of};
+use grimoire_core::{import, names};
 
 use super::*;
 
@@ -27,7 +27,7 @@ pub(super) enum Where {
 /// can't have on every drive ("Who Goes There?"), so the folder does without.
 fn on_any_drive(p: PathBuf) -> PathBuf {
     let name = file_name(&p);
-    let odd = name.contains(['\', ':', '*', '?', '"', '<', '>', '|'])
+    let odd = name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
         || name.ends_with(['.', ' '])
         || names::is_reserved(&name);
     if odd && !p.exists() {
