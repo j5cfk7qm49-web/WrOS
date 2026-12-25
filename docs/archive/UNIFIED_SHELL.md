@@ -1,5 +1,8 @@
 # WrOS unified shell — architecture decision and execution order
 
+> History. This is the plan of 2026-10-26 to make Grimoire the one app for writing and settings. It is
+> built. [ARCHITECTURE](../ARCHITECTURE.md) describes the result.
+
 On 2026-10-28 the user prioritized completing the installed writing environment
 before further full installer qualification. Finish and preserve the current
 build checkpoint, then close native everyday workflow gaps and remaining writing
@@ -17,11 +20,11 @@ recovery. A conventional desktop and unrelated management TUIs are not the goal.
 ## Audit of the source on 2026-10-26
 
 The table below is about the Debian-era source, not today's. Historical Debian login,
-locking and display results are in [archived STATUS](archive/STATUS.md). Current
-NixOS procedures are in [NixOS qualification](NIXOS_QUALIFICATION.md). The user's subsequent
+locking and display results are in [archived STATUS](STATUS.md). Current
+NixOS procedures are in [NixOS qualification](../NIXOS_QUALIFICATION.md). The user's subsequent
 interface directive also covers the live installer and every future system
 surface: share Grimoire's theme, widgets, spacing, selection, navigation and
-help/status code. The [native installer increment](NATIVE_INSTALLER.md) extracts
+help/status code. The [native installer increment](../NATIVE_INSTALLER.md) extracts
 the actual palette and theme format into `wros-shell`, retaining editor behavior.
 
 The current shared implementation covers Settings, login/layout and the
@@ -45,7 +48,7 @@ presentation must preserve the separately qualified credential/input owners.
 
 The recovered M7b milestone is qualified separately. Experimental installer
 media, installed Wi-Fi payload, cancellation/no-disk and post-interruption boot
-evidence remain preserved in [INSTALLER_MEDIA](archive/INSTALLER_MEDIA.md). Those do not
+evidence remain preserved in [INSTALLER_MEDIA](INSTALLER_MEDIA.md). Those do not
 qualify the unified shell, greeter, locking or cloud features.
 
 ## Process and data boundaries
@@ -102,14 +105,14 @@ supported-output verification rather than treating exit status as qualification.
 
 ## Authentication and cloud decisions
 
-The [experimental separate Rust/Ratatui greeter](NATIVE_GREETER.md) uses greetd's existing
+The [experimental separate Rust/Ratatui greeter](../NATIVE_GREETER.md) uses greetd's existing
 [authentication/session protocol](https://docs.rs/greetd_ipc/latest/greetd_ipc/).
 PAM verifies local accounts; the editor never receives authentication keystrokes.
 Use a fixed session command, bounded IPC and secret-free error reporting. A
 greetd login is **not** a session lock. The guarded console locker is implemented.
 NixOS tests cover protected VT ownership and unlock, and suspend requires lock
 proof. Physical suspend/resume qualification remains separate.
-The [editor reader-retirement primitive](INPUT_OWNERSHIP.md) now supplies a
+The [editor reader-retirement primitive](../INPUT_OWNERSHIP.md) now supplies a
 single-use pause proof and a fresh parser on explicit resume. This is necessary
 input cleanup, not a secure locker or a lock-ready acknowledgment.
 Fail closed and retain authenticated maintenance/recovery. Early LUKS unlock
@@ -165,10 +168,10 @@ unimplemented parts already work.
 
 These results and the acceptance limits below describe that earlier increment.
 They are not current NixOS qualification results; see
-[NixOS qualification](NIXOS_QUALIFICATION.md).
+[NixOS qualification](../NIXOS_QUALIFICATION.md).
 
 The shared library and initial native Settings adapter passed
-[fresh software qualification](evidence/unified-shell-software.json): **922 Rust
+[fresh software qualification](../evidence/unified-shell-software.json): **922 Rust
 tests per overlapping configuration**, default **5 ignored** / no-audio **4
 ignored**, both warning-denying Clippys, **76 Python methods with zero skips**
 and **18 gates** including the separate staged Wi-Fi payload check. Source and
@@ -193,5 +196,5 @@ child-page control before sending Escape. No acceptance assertion was removed.
 
 This qualifies the initial software slice. There is no unified-shell ISO/greeter/
 lock/suspend/physical display/Google/Drive acceptance yet. The subsequent
-[warm-screen increment](WARM_SCREEN.md) adds its actual output service and native
+[warm-screen increment](../WARM_SCREEN.md) adds its actual output service and native
 controls; unsupported drivers remain explicitly unavailable.

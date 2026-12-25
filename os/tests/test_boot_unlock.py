@@ -1,4 +1,4 @@
-"""The Ratatui disk password in the boot image (docs/RATATUI_BOOT.md): the askpass
+"""The Ratatui disk password in the boot image (docs/archive/RATATUI_BOOT.md): the askpass
 wrapper always ends at Debian's prompt unless wros-boot gave a password, and the
 hook never breaks the boot image."""
 import gzip

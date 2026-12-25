@@ -1,5 +1,5 @@
 #!/bin/sh
-# WrOS start screen in the boot image (docs/RATATUI_BOOT.md). Installed as
+# WrOS start screen in the boot image (docs/archive/RATATUI_BOOT.md). Installed as
 # /usr/share/initramfs-tools/hooks/wros-boot; runs after cryptsetup's hook.
 #
 # Enabled by default; an explicit "text" switch leaves Debian's image alone.

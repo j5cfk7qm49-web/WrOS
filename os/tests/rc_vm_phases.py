@@ -2596,7 +2596,7 @@ def phase_autoback(ctx):
     ctx.result['passed'] = True
 
 
-# The Ratatui start screen (docs/RATATUI_BOOT.md).
+# The Ratatui start screen (docs/archive/RATATUI_BOOT.md).
 RATATUI_PROMPT = r'Type your disk password'
 LOGO_TOP = ('+----------------+----------------+', '+--------+--------+')
 

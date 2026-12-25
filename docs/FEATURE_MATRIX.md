@@ -102,8 +102,8 @@ The matrix for the Debian builds and rc16 is
 | System | What closing the lid does | Tested | VM: desk-session. Tests: src/lid_ui_tests.rs | Since rc36 in its present form. Help 28 |
 | System | Lock and sleep on a nearly empty battery | Implemented | Tests: src/lid_ui_tests.rs | No VM check has a battery. The help does not explain the levels yet |
 | Sign-in and lock | Sign-in screen | Tested | VM: wayland-greeter. Tests: wros-greeter/src/tests.rs, os/tests/test_greeter_session.py | Under sway since rc34. If sway fails, the same sign-in opens on the console. See NATIVE_GREETER |
-| Sign-in and lock | Lock on the graphical desk, by hand, when idle and before sleep | Tested | VM: wayland-lock, wayland-lock-outputs. Tests: wros-wayland/src/lock/tests.rs, os/tests/test_session_lock.py | Since rc34. A lock screen that crashes keeps the desk covered. See CONSOLE_LOCK. Help 28 |
-| Sign-in and lock | Lock on the text console | Tested | VM: console-lock, console-lock-text, console-lock-vlock. Tests: os/tests/test_console_lock.py | See CONSOLE_LOCK |
+| Sign-in and lock | Lock on the graphical desk, by hand, when idle and before sleep | Tested | VM: wayland-lock, wayland-lock-outputs. Tests: wros-wayland/src/lock/tests.rs, os/tests/test_session_lock.py | Since rc34. A lock screen that crashes keeps the desk covered. See LOCK_AND_POWER. Help 28 |
+| Sign-in and lock | Lock on the text console | Tested | VM: console-lock, console-lock-text, console-lock-vlock. Tests: os/tests/test_console_lock.py | See LOCK_AND_POWER |
 | Sign-in and lock | Change your password | Tested | Tests: os/tests/test_passwd_helper.py, src/shell_ui_tests.rs | The disk password stays as it was. Not in the help yet |
 | Start and install | Start screens: disk password, progress and hand-over to sign-in | Tested | VM: boot-unlock-login, boot-seams, unlock-waits. Tests: os/tests/test_boot_unlock.py | Plymouth since rc34. A text start is in the boot menu. Help 28 |
 | Start and install | Start screens without Plymouth | Tested | VM: start-frames. Tests: wros-boot/src/splash.rs, wros-boot/tests/unlock_pty.rs | Used when Plymouth is turned off |

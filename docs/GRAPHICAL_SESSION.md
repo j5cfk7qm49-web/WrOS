@@ -10,12 +10,6 @@ and the login and installer screens share the Wayland presenter in
 Wayland keyboard, compose and pointer events. Sway loads the keyboard layout
 selected in WrOS and has no desktop shortcuts or launcher.
 
-Writing uses Wayland when there is no session file and when an earlier version
-saved another renderer (`drm`, `drm-native`, `wgpu` or `foot`). If sway is
-missing it opens the console. **Settings › System › Display › Graphical session**
-changes the next login. **Console session** at sign-in applies for one login.
-See [Graphical session measurements](GRAPHICAL_TRIAL.md) for measuring a build.
-
 ## Font
 
 The desk draws GNU Unifont's own 8×16 bitmaps, so text matches the console's font.
@@ -26,40 +20,9 @@ Symbols that Unifont draws two cells wide are fitted into one when WrOS is built
 
 ## Lock, sleep and screen colour
 
-The installed Wayland session shows WrOS · Locked with a clock and password
-box in the writer's theme. The form shows the active keyboard layout and Caps
-Lock. Sway covers the writing desk on every output and directs input to the
-locker. If the locker crashes, sway holds that cover while WrOS restores the
-form. After three failures, WrOS ends the session and returns to sign-in.
-If the supervisor itself stops, a separate watcher ends the session while
-sway still covers the desk. An oversized display can stay covered without a
-form, freeing room for a form on another display. Use a display that shows
-the password box to unlock.
-
-After sway confirms the unlock, the supervisor asks sway to focus the writing
-surface before it releases waiting callers. The locker can receive Wayland
-object-deletion messages while it waits for the unlock confirmation. It waits
-for the confirmation before reporting success. The supervisor logs any focus
-request failure and completes the unlock. On a desk-initiated lock, Grimoire
-keeps input that arrives with the restored focus while it waits for the
-supervisor to exit. When the Lock helper reports successful unlock, Grimoire
-first polls the Wayland connection without waiting. Focus loss in that batch
-still clears provisional input, including any keys queued before the lock
-screen took focus. Later input stays in order across paired-window focus
-switches during display resume. For Sleep, the same helper reports that the
-lock screen covers the desk, WrOS asks for sleep, and the helper stays until
-that lock is unlocked. Grimoire resumes only then, with the same input check.
-
-Manual, idle and suspend requests share a supervisor. The desk allows retries
-before it requests sleep. The swayidle hook keeps its shorter readiness wait
-while logind is preparing to sleep. Sway confirms coverage and the sleep
-service verifies a fresh reply from the locker on that compositor.
-The locker clears input and waits for logind to confirm the sleep cycle has
-ended. It accepts fresh input as soon as sway completes the resume check.
-The [console lock](CONSOLE_LOCK.md) uses a separate text screen on tty8.
-
-Night light uses sway's output controls, so its warmth also reaches the
-lock screen. See [Warm screen](WARM_SCREEN.md).
+[LOCK_AND_POWER](LOCK_AND_POWER.md) describes the lock on the desk, sleep and the lid.
+Night light uses sway's own controls, so its warmth also reaches the lock screen. See
+[WARM_SCREEN](WARM_SCREEN.md).
 
 ## Recovery and packaging
 
@@ -77,5 +40,42 @@ RC37 removed the native DRM/KMS writing screen and the OpenGL window. WrOS
 writes under sway, or on the text console when sway can't start. The start,
 sign-in and text lock screens still draw through DRM/KMS on their own.
 `grimoire --wros-renderers` reports the screens a build has as JSON.
+
+## Which session starts
+
+| Session | `backend` in `~/.config/wros/session.json` |
+|---|---|
+| Graphical desk under sway | `wayland`, or no file |
+| Text console | `console` |
+
+Any other saved value (`drm`, `drm-native`, `wgpu`, `foot`) is from an older version and
+opens the graphical desk. **Settings › System › Display › Graphical session** changes the
+next sign-in, and **Console session** at sign-in counts for one login. WrOS opens the
+console when sway is missing or fails. After two failed starts, turn **Graphical session**
+on in Display to try again.
+
+## Measuring a build
+
+[tools/graphical_trial.py](../tools/graphical_trial.py) times the first picture and
+measures memory, with practice projects in a home folder of its own. Its key test includes
+the time to take a screenshot, and needs Grim. On a real screen it needs a signed-in tty1.
+What a real screen, battery and sleep do is in [HARDWARE_CHECKLIST](HARDWARE_CHECKLIST.md).
+The comparison of the older renderers is [in the archive](archive/GRAPHICAL_TRIAL.md).
+
+## Start screens without Plymouth
+
+Plymouth draws the start screens. WrOS's own ones, in `crates/wros-boot`, run only where
+`wros.boot.plymouth.enable` is off (`nixos/modules/boot.nix`). The stick's rescue entry
+turns Plymouth off too, and uses plain text.
+
+`wros-boot unlock` asks for the disk password and writes it once to a file in memory, which
+`systemd-cryptsetup` reads. It is never written to the disk. Esc, a crash or a wrong password
+leads to systemd's plain text prompt, after `wros-console-reset` has put the console
+right. `wros-boot splash` then shows the start-up's progress until sign-in takes the
+screen.
+
+They take their colours from `/etc/wros/boot-theme.toml`, and Settings › System › Display ›
+**Start screen** chooses between WrOS's screen and plain text, as with Plymouth. The design
+and its history are [in the archive](archive/RATATUI_BOOT.md).
 
 Results from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#graphical-screens-rc10-to-rc13).

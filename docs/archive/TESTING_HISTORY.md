@@ -260,7 +260,7 @@ multiple paragraphs and unchanged source. Its compiled TUI workflow covers
 Set `WROS_CAPTURE_PTY=1` to retain packages/validator receipts in
 `build/verification/epub-footnotes` and four frames in `epub-footnote-screens`.
 These are build/test components; no OS image or all-reader/accessibility
-qualification is implied. [Scope and limits](../EPUB_FOOTNOTES.md) stay explicit.
+qualification is implied. [Scope and limits](EPUB_FOOTNOTES.md) stay explicit.
 The older manuscript PTY refusal now explicitly selects unsupported Paperback;
 it retains Word-only no-credit and actual PDF completion checks for lesson 34.
 
@@ -277,7 +277,7 @@ original editing/Undo and fresh-process progress at all four terminal sizes.
 Set `WROS_CAPTURE_PTY=1` to retain disposable render artifacts under
 `build/verification/manuscript-footnotes` and terminal frames under
 `build/verification/manuscript-footnote-screens`. See
-[scope and limits](../MANUSCRIPT_FOOTNOTES.md). The
+[scope and limits](MANUSCRIPT_FOOTNOTES.md). The
 [independent full Debian run](../evidence/manuscript-footnotes-local.json) passed
 1060 Rust tests per configuration, 180 Python tests with zero skips, both Clippys and 21 gates.
 
@@ -346,8 +346,8 @@ Image and boot commands are in [INSTALLATION](../INSTALLATION.md). The one-shot 
 - Background system status and explicit simulator label; missing hardware/services; bounded typed command construction; preview timer model.
 - Real non-root compiled-binary PTY at all four sizes: F11 escape input, bracketed paste, separate disk saves, isolated undo/redo, hide/show, normal quit and schema-v3 role/path assertions. Isolated HOME/new demo fixtures only; the shim answers the initial cursor query, not a physical keyboard certification.
 - 28 dedicated secondary UI cases: aliases changing externally, replacement refusal on failure, concurrent external text, clean/dirty/ambiguous rename, read-only UTF-8 refusal, hidden-buffer autosave, dual crash recovery, bulk replace/undo, trash/conflict closure and lesson 13.
-- M4a pins: 14 core model/store/anchor/containment tests, 31 UI tests and one optional-alias case, plus two actual-binary PTY tests (four-size controls/restart and corrupt-metadata refusal). No render-time file I/O, copied body, implicit writer or fake tutorial completion. Category paste/cut/undo/drag safety and ambiguous retained source ownership are covered. Details: [PINS](../PINS.md).
-- M4b journal: 10 core + 23 UI + one alias case, plus actual compiled-app four-size source/save/restart and future-log/explicit-force PTYs. Two small ANSI tracker tests reconstruct differential screen runs; no complete terminal or physical-keyboard emulation claim. Cold-start unknown totals and later repair retain unavailable baselines instead of inventing net metrics. See [JOURNAL](../JOURNAL.md).
+- M4a pins: 14 core model/store/anchor/containment tests, 31 UI tests and one optional-alias case, plus two actual-binary PTY tests (four-size controls/restart and corrupt-metadata refusal). No render-time file I/O, copied body, implicit writer or fake tutorial completion. Category paste/cut/undo/drag safety and ambiguous retained source ownership are covered. Details: [PINS](PINS.md).
+- M4b journal: 10 core + 23 UI + one alias case, plus actual compiled-app four-size source/save/restart and future-log/explicit-force PTYs. Two small ANSI tracker tests reconstruct differential screen runs; no complete terminal or physical-keyboard emulation claim. Cold-start unknown totals and later repair retain unavailable baselines instead of inventing net metrics. See [JOURNAL](JOURNAL.md).
 - Actual headless CLI: simulated status label, help/version/errors, exclusive demo creation, read-only layout/tutorial/pin/known-date journal metadata validation and unknown/future-schema preservation.
 - Rootless helper tests: timer-before-load, cancellation/expiry, valid/invalid/reused tokens, unresolved-preview refusal, committed-before-crash behavior, bad config/maps and service failure.
 - Retained Debian installer planner: read-only planning and refusal tests; this is separate from the current NixOS installer. `nixos/tests/install-encrypted.nix` covers the destructive install core, target refusal, interruption and retry on disposable disks.
@@ -370,7 +370,7 @@ The historical Debian VM measurement records process RSS from `/proc/<pid>/statu
 
 ## M4c workflow/preset acceptance
 
-Run `cargo test --no-default-features wros_workflow --locked --offline -j2` for 24 dedicated workflow UI cases and `PYTHONPATH=os/tests python3 -m unittest test_workflow_pty test_cli -v` for the compiled workflow/CLI methods. Full discovery includes those; skips are not passes. M4c adds 45 Rust cases (16 workflow core, three workspace core, one pin-preview core, 24 UI, one alias), three actual compiled-app PTY methods and one read-only CLI method beyond M4b. [WORKFLOW](../WORKFLOW.md) details the source/receipt/size/role/recovery contracts.
+Run `cargo test --no-default-features wros_workflow --locked --offline -j2` for 24 dedicated workflow UI cases and `PYTHONPATH=os/tests python3 -m unittest test_workflow_pty test_cli -v` for the compiled workflow/CLI methods. Full discovery includes those; skips are not passes. M4c adds 45 Rust cases (16 workflow core, three workspace core, one pin-preview core, 24 UI, one alias), three actual compiled-app PTY methods and one read-only CLI method beyond M4b. [WORKFLOW](WORKFLOW.md) details the source/receipt/size/role/recovery contracts.
 
 The actual four-size PTY flow saves and links an original scratch note, promotes once, verifies source/linked-manuscript bytes and metadata-only receipts, arms ordinary handoff prose, quits, launches a **separate process**, reads the saved intention, resumes actual manuscript context, edits and independently undoes the loaded original intention. Another four-size flow applies Research, edits its real Secondary, saves an empty workspace pin set and refuses a starter after external future-layout replacement. A future-workflow case preserves all index bytes while still allowing explicit original-handoff editing, with no false arm.
 
@@ -384,7 +384,7 @@ The actual source-range/classification Editor/ledger tests use injected monotoni
 
 `os/tests/test_productivity_pty.py` executes the compiled non-root app at four sizes, with actual keyboard and bracketed-paste origins, undo/redo, calendar/target creation, measured sprint/challenge completion, normal quit, separate-process loaded-source editing/undo and future-ledger refusal/retry. `test_cli.py` additionally audits M5 metadata without any file changes. Capture optional current terminal frames with `WROS_CAPTURE_PTY=1 python3 -m unittest discover -s os/tests -p test_productivity_pty.py -v`.
 
-The opt-in release-mode synthetic probe is `cargo run -p grimoire-core --no-default-features --example accounting_probe --release --locked --offline -- build/NEW-PROBE`. It refuses an existing target and removes only its newly created fixture. It measures source-range calls, actual Editor insertions and 1,024 synthetic ledger groups, not human typing, full UI latency, battery or physical flash endurance. See [accounting-benchmark.json](../evidence/accounting-benchmark.json) and [DAILY_CHALLENGES](../DAILY_CHALLENGES.md). Checkpoint crash tails, long-history archival, full loaded-card/log/analyzer and power-cut qualification remain explicit gates.
+The opt-in release-mode synthetic probe is `cargo run -p grimoire-core --no-default-features --example accounting_probe --release --locked --offline -- build/NEW-PROBE`. It refuses an existing target and removes only its newly created fixture. It measures source-range calls, actual Editor insertions and 1,024 synthetic ledger groups, not human typing, full UI latency, battery or physical flash endurance. See [accounting-benchmark.json](../evidence/accounting-benchmark.json) and [DAILY_CHALLENGES](DAILY_CHALLENGES.md). Checkpoint crash tails, long-history archival, full loaded-card/log/analyzer and power-cut qualification remain explicit gates.
 
 ## M6 content and actual Spark integration
 

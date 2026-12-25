@@ -98,7 +98,7 @@ four console maps/cancel, expiry, crash rollback, durable confirmation/QWERTY
 recovery, real PAM/hidden input, two-account writing/switch/logout, secret scan.
 Base unchanged. Focused/package/guest source `18bc11d9...b445` / 299 files;
 package greeter `ab85be8e...2a9e` matches the guest fixture, while the workspace
-feature-unified binary is independently recorded. See [keyboard recovery](../GREETER_KEYBOARD.md).
+feature-unified binary is independently recorded. See [keyboard recovery](GREETER_KEYBOARD.md).
 Separate cold boot passed 65.93s: automatic service start, complete login/keyboard
 text stable three seconds, six identical full keyboard captures, agent visual
 inspection at original resolution, same guest binary, fixture unchanged. Safe
@@ -146,7 +146,7 @@ Current branch is `codex/suspend-lock-guard`, based on warm-screen head `8e2aeeb
 passed on that exact head. New power guards address #32 and the controller-test
 reproduction #34: no Suspend without a qualified locker; no shutdown/restart
 with dirty buffers, stale source tree or unresolved conflicts. See
-[POWER_SAFETY](../POWER_SAFETY.md). Targeted offline qualification passed 17 backend,
+[POWER_SAFETY](POWER_SAFETY.md). Targeted offline qualification passed 17 backend,
 11 Settings/controller, one retained asynchronous System test, both Clippys and
 the actual four-size Settings PTY; source fingerprint 56e59e1b…8410 / 287 files.
 `power-guard-targeted.json` keeps exact scope, current binary and log hashes.
@@ -341,7 +341,7 @@ executed against an older host Python. Test logs are ignored under
 `build/verification/`. Do not edit source/tools/CI during a verifier run; it
 rejects changed inputs. VM image assembly needs the verified runtime path in
 `WRITINGDECK_PROSE_RUNTIME`. VM commands and safety constraints are in
-[INSTALLATION](../INSTALLATION.md); [M7B](../M7B.md) records tool limits.
+[INSTALLATION](../INSTALLATION.md); [M7B](M7B.md) records tool limits.
 
 ## Installer and CI work in progress
 

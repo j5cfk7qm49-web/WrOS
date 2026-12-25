@@ -5,7 +5,7 @@
 ## Completed in this handoff
 
 - The archived handoff documents `docs/archive/CODEX_PROMPT.md` and `docs/archive/CODEX_CONTINUATION.md` use WrOS as the product identity.
-- The package README, current status/roadmap/architecture headings and the canonical `docs/WROS.md` identify WrOS correctly.
+- The package README, current status/roadmap/architecture headings and `docs/README.md` identify WrOS correctly.
 - The archived handoff document `docs/archive/WRITING_DECK_OS.md` remains accessible as history.
 - Safe source-import tooling is exposed as `tools/push-wros-source.sh`.
 - The last historically qualified `writingdeck/foundation` branch and all pre-existing Git commit contents remain unchanged. The original handoff was docs-only; subsequent M7b software qualification is recorded separately in [STATUS](archive/STATUS.md) and does not complete the remaining user-facing brand migration.

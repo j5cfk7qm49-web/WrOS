@@ -64,7 +64,7 @@ different paste.
 
 This supplies the editor's reader-retirement primitive. Authentication, protected
 VT ownership and the lock-ready acknowledgment before suspend belong to the
-independent maintained locker described in [console locking](CONSOLE_LOCK.md).
+independent maintained locker described in [LOCK_AND_POWER](LOCK_AND_POWER.md#the-lock-on-the-text-console).
 The editor receives no credential events.
 
 The main-thread controller also stops editor rendering and all terminal/cursor

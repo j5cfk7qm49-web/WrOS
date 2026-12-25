@@ -1,6 +1,10 @@
 # The start screens WrOS draws itself (#89, #86)
 
-**Plymouth draws the start screens now**, set in [plymouth.nix](../nixos/modules/plymouth.nix).
+> History. Plymouth draws the start screens. This is the design of the ones that WrOS drew itself for
+> rc9 to rc33. [GRAPHICAL_SESSION](../GRAPHICAL_SESSION.md#start-screens-without-plymouth)
+> says when they still run.
+
+**Plymouth draws the start screens now**, set in [plymouth.nix](../../nixos/modules/plymouth.nix).
 What follows runs only when `wros.boot.plymouth.enable` is off. The live USB's rescue
 entry turns Plymouth off too. The rest of this page is from the time these screens
 were the default.
@@ -107,7 +111,7 @@ settings from the ESP read-only, refusing symlinks and limiting each file to
 The service captures a successful graphical response in private ramfs at
 `/crypt-ramfs/passphrase`. systemd-cryptsetup uses that key to open `WROS-LUKS`
 as `wros_crypt`. No password is written to persistent storage.
-[NixOS boot module](../nixos/modules/boot.nix)
+[NixOS boot module](../../nixos/modules/boot.nix)
 
 ## Fallbacks
 
@@ -135,14 +139,14 @@ text prompt. Selecting text directly does not need that reset.
 
 ## Tests
 
-Current NixOS checks are [boot-unlock-login](../nixos/tests/boot-unlock-login.nix)
+Current NixOS checks are [boot-unlock-login](../../nixos/tests/boot-unlock-login.nix)
 for unlock, authenticated login, ESP settings synchronisation and text start;
-[install-encrypted](../nixos/tests/install-encrypted.nix) for installation and reboot;
-[recovery-menu](../nixos/tests/recovery-menu.nix) for the recovery specialisation;
-and [update-goback](../nixos/tests/update-goback.nix) for generation rollback.
+[install-encrypted](../../nixos/tests/install-encrypted.nix) for installation and reboot;
+[recovery-menu](../../nixos/tests/recovery-menu.nix) for the recovery specialisation;
+and [update-goback](../../nixos/tests/update-goback.nix) for generation rollback.
 These references describe coverage, not a new pass result. Moving from rc13 or
 earlier to NixOS requires reinstalling, not the rc7 update scenario below.
-[Current qualification guide](NIXOS_QUALIFICATION.md)
+[Current qualification guide](../NIXOS_QUALIFICATION.md)
 
 **Unit tests (`wros-boot`):**
 - the key reader: characters, UTF-8, Backspace across multi-byte characters,

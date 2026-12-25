@@ -104,7 +104,7 @@ for chroot/cache/ISO and disposable test disks. Install `live-build debootstrap
 squashfs-tools xorriso isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin
 cpio file zstd rsync gpgv debian-archive-keyring` plus the appliance build
 prerequisites in [INSTALLATION](../INSTALLATION.md). Build the existing Grimoire
-workspace binaries and exact Python runtime first, as described in [M7B](../M7B.md).
+workspace binaries and exact Python runtime first, as described in [M7B](M7B.md).
 
 ```sh
 cargo build --workspace --locked --no-default-features

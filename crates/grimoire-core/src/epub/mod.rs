@@ -2086,7 +2086,7 @@ mod tests {
         let note_ids: Vec<&str> = ch.notes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(note_ids, vec!["e3-fn", "aria-en"]);
 
-        // 2. Real WrOS-exported EPUB with footnotes (see docs/EPUB_FOOTNOTES.md).
+        // 2. Real WrOS-exported EPUB with footnotes (see docs/FOOTNOTES.md).
         let temp = tempfile::tempdir().expect("tempdir");
         let dir = temp.path();
         std::fs::create_dir_all(dir.join("manuscript/01-Act-One/01-Chapter-One")).unwrap();

@@ -1,5 +1,7 @@
 # Power-action safety guards
 
+> History. [LOCK_AND_POWER](../LOCK_AND_POWER.md) describes locking, sleep and power today.
+
 WrOS offers **Lock and suspend** on an installed system. Locking always comes first,
 and the suspend service asks for proof that the lock is up.
 
@@ -37,14 +39,14 @@ real power operation occurred. Issue #34 tracks the stricter caller contract.
 
 ## Verification and remaining work
 
-No test suspends or powers off the computer it runs on. [Testing](TESTING.md) lists
+No test suspends or powers off the computer it runs on. [Testing](../TESTING.md) lists
 the checks. Results from Debian builds are in the
-[archive](archive/DEBIAN_QUALIFICATION.md#power-guards).
+[archive](DEBIAN_QUALIFICATION.md#power-guards).
 
 The image tells logind to ignore automatic key, lid and idle actions so the
 editor can handle the lid before sleep. Hibernation targets stay masked. NixOS declares the logind policy, suspend proof check,
 `CtrlAltDelBurstAction=none` and `kernel.sysrq=0` in
-[nixos/modules/guards.nix](../nixos/modules/guards.nix). That module does not
+[nixos/modules/guards.nix](../../nixos/modules/guards.nix). That module does not
 declare a `ctrl-alt-del.target` mask.
 Direct privileged operations, hardware forced power-off and loss of power
 remain outside this guard.

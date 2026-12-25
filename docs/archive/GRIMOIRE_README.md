@@ -5,7 +5,7 @@ contains historical M7a; `writingdeck/m7b-wip` contains the unverified M7b
 checkpoint. Both retain their complete ancestry. New qualification work is on
 `codex/m7b-qualification`. See the [verified import record](../evidence/recovery-import-2026-10-26.md).
 
-**WrOS is an experimental offline-first Linux writing operating system**, built around the Grimoire novel-writing editor. This recovered development snapshot is not a finished or safe-to-install production OS. The official project remote is [WrOS on GitHub](https://github.com/j5cfk7qm49-web/WrOS); follow the [source-import handoff](CODEX_PROMPT.md), [WrOS overview](../WROS.md), [status history](STATUS.md), and [open issues](https://github.com/j5cfk7qm49-web/WrOS/issues).
+**WrOS is an experimental offline-first Linux writing operating system**, built around the Grimoire novel-writing editor. This recovered development snapshot is not a finished or safe-to-install production OS. The official project remote is [WrOS on GitHub](https://github.com/j5cfk7qm49-web/WrOS); follow the [source-import handoff](CODEX_PROMPT.md), [WrOS overview](WROS.md), [status history](STATUS.md), and [open issues](https://github.com/j5cfk7qm49-web/WrOS/issues).
 
 The previous working title was “WritingDeck OS.” The old name remains only where changing it would break something: the hidden `.grimoire/writingdeck/` folder in each book, other saved-data names, compatibility links on installed systems, the old `grimoire writingdeck` command alias and historical branches. A test (`os/tests/test_name_leftovers.py`) keeps it that way. See [naming migration](../NAMING_MIGRATION.md). **Grimoire and its upstream authors retain their original names and attribution.**
 
@@ -40,7 +40,7 @@ plain files you can open with anything, even `cat`.
 ## WrOS (Writer’s OS) development branch
 
 This branch adds a Debian-based, offline-first writing-appliance foundation.
-Start with [WrOS — Writer’s OS](../WROS.md), [status history](STATUS.md),
+Start with [WrOS — Writer’s OS](WROS.md), [status history](STATUS.md),
 [feature matrix](../FEATURE_MATRIX.md) and [safe development/image instructions](../INSTALLATION.md).
 The whole-disk UEFI VM prototype boots as a non-root writer without a desktop.
 **It is an insecure VM-only demo, not a production laptop installer.** Later requested
@@ -51,22 +51,22 @@ manuscript formats and shortcuts are retained.
 **M3b is now tested:** F11 opens a genuinely independent second editor with its own
 undo/selection/cursor/free scroll; schema-v3 workspaces retain both documents and
 layout. Existing guarded saves, raw YAML, conflict parking and recovery serve both.
-See [workspace behavior and limits](../WORKSPACES.md), including narrow-terminal
+See [workspace behavior and limits](WORKSPACES.md), including narrow-terminal
 stacking, strict Primary-only focus and in-process alias ownership. This does not
 provide cross-process file locking. Explicit empty-original starters and card-ID sets are described below.
 
 **M4a adds tested single-source pins:** Pinboard and the optional sidebar read existing
 Markdown sources, with independent card scroll, heading/quote anchors, scope/category/
 color/order/size, recoverable archive/Trash and explicit owner-aware source editing.
-No copied note body becomes another writer. See [pin controls and safety](../PINS.md).
+No copied note body becomes another writer. See [pin controls and safety](PINS.md).
 **M4b adds a tested journal:** read-only sampled saved-Project observations are
 separate from original Markdown reflections, with explicit owner-aware editing,
 guarded per-date append/retry, truthful unavailable/net metrics and actual demo
-completion. See [journal controls and guarantees](../JOURNAL.md).
+completion. See [journal controls and guarantees](JOURNAL.md).
 **M4c adds tested original-source scratchpad/handoff:** multiple scene-linked Notes,
 one independent source-preserving promotion, a user-authored next-open intention,
 explicit empty-original workspace starters and per-workspace pin sets. Real compiled
-processes verify save/restart behavior at four sizes. See [workflow guarantees](../WORKFLOW.md).
+processes verify save/restart behavior at four sizes. See [workflow guarantees](WORKFLOW.md).
 **Initial M5 adds tested recorded productivity:** actual-range keyboard/paste/replay
 receipts, conservative observed inter-edit clocks, native/measured goals, a November
 calendar/rest days, five sprint variants, optional milestones and 30 original daily
@@ -74,7 +74,7 @@ exercises with persisted local-date assignments. Executed suite counts and the
 source-aligned networkless VM evidence are recorded in current status.
 Source word units are not full rendered/native counts; keyboard-pair time is not
 exclusive-human-typing proof, and checkpoint crash tails are explicitly unclaimed.
-See [measurement policy and limits](../DAILY_CHALLENGES.md) and
+See [measurement policy and limits](DAILY_CHALLENGES.md) and
 [recorded evidence](STATUS.md).
 **M6 adds real offline Story Spark:** 1,047 agent-accepted original plot situations,
 84 independently useful exercises, four modes, compatible independent/joint
@@ -83,7 +83,7 @@ and actual source-safe save/pin/scratch/outline/task/empty-scene/sprint actions.
 The wording is AI-assisted original drafting and agent editorial review, MIT to
 the extent rights subsist—not independent human/legal clearance. Runtime is
 non-AI and needs no network. See [corpus provenance/review limits](../CHALLENGE_LIBRARY.md)
-and [Spark controls/recovery](../STORY_SPARK.md). Genuine safe-demo lessons
+and [Spark controls/recovery](STORY_SPARK.md). Genuine safe-demo lessons
 22–24 join the catalog.
 **M7a adds opt-in local grammar:** actual Harper/Brill/POS 2.13 with disclosed
 POS/neural inference, explicit once/live permission and personal location binding,

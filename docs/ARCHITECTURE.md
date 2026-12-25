@@ -33,7 +33,7 @@ written milestone by milestone, is
    `wros-lock-screen` on tty8.
 
 [GRAPHICAL_SESSION](GRAPHICAL_SESSION.md), [NATIVE_GREETER](NATIVE_GREETER.md) and
-[LINUX_SYSTEM_INTEGRATION](LINUX_SYSTEM_INTEGRATION.md) have the details.
+[LOCK_AND_POWER](LOCK_AND_POWER.md) have the details.
 
 ## Crates
 
@@ -111,7 +111,7 @@ before. See [NIXOS_UPDATES](NIXOS_UPDATES.md).
 |---|---|
 | A project | A folder of the writer's own, with `project.toml` |
 | What WrOS keeps about a project | `.grimoire/` in that folder |
-| Pins, goals, journal facts and other project notes | See [PINS](PINS.md), [JOURNAL](JOURNAL.md), [WORKFLOW](WORKFLOW.md) and [WORKSPACES](WORKSPACES.md) |
+| Pins, goals, journal facts and other project notes | `.grimoire/writingdeck/`. See [PROJECT_NOTES](PROJECT_NOTES.md) |
 | Timelines | `~/.local/share/grimoire/sessions/` |
 | Commonplace | `~/Documents/Commonplace` |
 | The app's settings | `~/.config/grimoire`, `~/.config/wros` and `~/.local/share/grimoire` |

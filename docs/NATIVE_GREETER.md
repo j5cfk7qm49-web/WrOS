@@ -9,7 +9,8 @@ with `wros-shell`, and has no Grimoire/editor dependency. greetd and Linux-PAM
 perform authentication and session setup. The editor never receives login input.
 Signing in isn't locking. The same crate also builds the two lock screens,
 `wros-wayland-locker` for the graphical desk and `wros-lock-screen` for the text
-console. They are separate programs. See [Locking](CONSOLE_LOCK.md).
+console. They are separate programs. See
+[LOCK_AND_POWER](LOCK_AND_POWER.md).
 
 ## The login form (from Lemurs)
 
@@ -35,6 +36,28 @@ console for this login only, without changing the setting.
 Changes from Lemurs: the password field shows a constant `[hidden]` instead of
 one mark per character; both fields are fixed-capacity, zeroized buffers;
 there is no configuration file and no cached username.
+
+## Choosing the keyboard at sign-in
+
+**F2** opens the layout picker before an account is submitted. Up and Down choose
+QWERTY, Colemak, Colemak-DH ANSI or Colemak-DH ISO. Enter tries the layout, a second
+Enter keeps it, and Escape goes back to the one before. A layout that nobody keeps goes
+back by itself after 15 seconds, also when the sign-in program has crashed, because a
+systemd timer does it.
+
+- During a PAM question, Escape cancels the question first. The picker can't open while a
+  password or a signed-in session is waiting.
+- `wros-keyboard` makes the change, as it does for Settings. It loads the console's key
+  map and writes `/run/wros/sway-keyboard.conf`, which sway reads. The app never changes
+  letters itself.
+- The [polkit rule](../os/config/51-wros-greeter-keyboard.rules) lets the sign-in account
+  (`_greetd`) use those four layouts and nothing more.
+- Sign-in waits until the helper has answered. If it doesn't answer, tty2 still asks for a
+  name and password.
+- What was typed while the picker was open is thrown away.
+
+The disk password and the installer choose their layout separately.
+[COLEMAK](COLEMAK.md) has the layouts.
 
 ## Shutting down and restarting
 

@@ -29,7 +29,7 @@ integration stay local; do not create replacement OS engines where maintained
 components fit. Preserve existing authoring and safety contracts during adoption.
 
 The user's unified-shell directive now precedes unrelated feature expansion.
-[Architecture audit and decisions](../UNIFIED_SHELL.md) preserve all existing work.
+[Architecture audit and decisions](UNIFIED_SHELL.md) preserve all existing work.
 Execute #26 shared UI/native categorized Settings and exact editor restoration;
 #30 native very warm display controls; #27 isolated greetd/PAM greeter and #4
 secure input/lock/suspend; #28 optional protected Google enrollment; #29 native
@@ -51,7 +51,7 @@ physical hardware remain release gates throughout this architectural change.
 The separate [native greeter](../NATIVE_GREETER.md) now implements the greetd/PAM
 conversation, local account selection and fixed unprivileged session startup.
 Its software and guest qualification are tracked in current status. [Native
-keyboard recovery](../GREETER_KEYBOARD.md) now has software and real guest coverage
+keyboard recovery](GREETER_KEYBOARD.md) now has software and real guest coverage
 for all four layouts, timed/crash rollback and explicit confirmation. The
 independent secure locker/input handoff, remaining transition/failure cases and
 physical suspend/resume still prevent completion of the authentication/session

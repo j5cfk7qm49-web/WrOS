@@ -25,7 +25,7 @@ Use **File › Review drops…** to check PDFs, EPUBs and audio in
 `~/Documents/Library Drop` or `WrOS/Library Drop` on Drive. Keep a local
 copy without moving the original. On the graphical desk, press o in a PDF
 to switch between the original page and fitted text. Find and bookmark
-passages, take notes in Brain, or quote and cite a page in Write.
+passages, take notes in Outline, or quote and cite a page in Write.
 
 On the graphical desk, the View menu opens up to four views from Write,
 read, Outline and Study. Each project remembers its layout for the connected

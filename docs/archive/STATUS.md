@@ -132,7 +132,7 @@ Broader preflight, paperback notes and full M8/M9 remain open.
 The [third contribution review](ARGON_THIRD_REVIEW_2026-10-30.md) retains the
 current shared identity and Word/PDF implementation. Its two writing regressions
 are integrated with corrections to the milestone fixture and real guarded APIs.
-[Native EPUB footnotes](../EPUB_FOOTNOTES.md) now use the same public-source parser,
+[Native EPUB footnotes](EPUB_FOOTNOTES.md) now use the same public-source parser,
 the maintained HTML renderer, same-file note/return links and preserved paragraphs.
 Actual EPUBCheck, four-size edit/export/help/Undo/restart, Word/PDF pagination
 regressions and strict no-audio Clippy passed. The [independent full Debian run](../evidence/epub-footnotes-local.json) passed
@@ -141,7 +141,7 @@ remain open; earlier paragraphs retain their historical scope.
 
 ## Manuscript page footnotes (2026-10-30)
 
-[Manuscript Word/PDF notes](../MANUSCRIPT_FOOTNOTES.md) now have real OOXML parts
+[Manuscript Word/PDF notes](MANUSCRIPT_FOOTNOTES.md) now have real OOXML parts
 and page-bottom rendering through the existing LibreOffice adapter. Focused
 package/refusal, actual PDF pagination and four-size terminal checks passed.
 Lesson 34 requires the actual completed Word/PDF workflow. The
@@ -534,7 +534,7 @@ rendering or terminal queries. Unlock success requires observed VT ownership,
 echo/SysRq suppression and maintained-child success before a fresh parser starts.
 The root helper validates the installed caller, logind session, account, exact
 policy and reserved console. Failure closes the writing session without resuming
-its retired reader. See [manual lock boundaries](../CONSOLE_LOCK.md).
+its retired reader. See [manual lock boundaries](CONSOLE_LOCK.md).
 
 [Eleven focused gates](../evidence/console-lock-focused.json) passed: seven pure
 privilege/command/role checks, staged-image mutations, four-size controller and
@@ -672,7 +672,7 @@ adds F2 recovery before PAM, all four supported console layouts, explicit
 preview/keep/revert, timed expiry and crash-surviving rollback. Unresolved helper
 state blocks authentication; typeahead is discarded at transitions. A separate
 staged policy grants only the active local greeter's narrow keyboard action.
-Read [keyboard recovery](../GREETER_KEYBOARD.md).
+Read [keyboard recovery](GREETER_KEYBOARD.md).
 
 [Focused checks](../evidence/greeter-keyboard-focused.json) passed **22 greeter tests
 per configuration**, both workspace Clippys/build, 13 existing helper tests and
@@ -741,7 +741,7 @@ pre-login keyboard recovery, further crash/layout cases and secure locking keep
 
 ## Power safety follow-up — qualified parent increment
 
-`codex/suspend-lock-guard` follows warm-screen PR #33. [Power guards](../POWER_SAFETY.md)
+`codex/suspend-lock-guard` follows warm-screen PR #33. [Power guards](POWER_SAFETY.md)
 address reproduced issues #32/#34: Suspend is unavailable until secure locking is
 qualified, and shutdown/restart refuse pending writes, stale source trees and
 unresolved conflicts after saves. [Focused offline qualification](../evidence/power-guard-targeted.json)
@@ -781,7 +781,7 @@ also passed Debian/macOS CI
 ## Initial unified WrOS shell — current architectural direction
 
 The user's unified-shell directive supersedes the standalone appliance-launcher
-assumption. [The architecture audit and proposal](../UNIFIED_SHELL.md) preserves
+assumption. [The architecture audit and proposal](UNIFIED_SHELL.md) preserves
 Grimoire as the foundation of one WrOS interface with isolated authentication
 and service processes. The first `codex/unified-shell` increment adds shared
 navigation/menu/notification/preferences components and native Writing,
@@ -810,7 +810,7 @@ methods. The source-path correction is merged through PR #20 at `4eb1533`;
 #19 is closed. These later changes are not covered by
 the earlier M7b source fingerprint below. This is an experimental
 writing OS, with production installation, authentication/locking, signed updates,
-recovery and hardware qualification still open. See [M7b scope](../M7B.md),
+recovery and hardware qualification still open. See [M7b scope](M7B.md),
 [continuation](CONTINUATION_2026-10-26.md) and [import evidence](../evidence/recovery-import-2026-10-26.md).
 
 PR #23 subsequently fixed a deterministically reproduced Git index timestamp
@@ -915,11 +915,11 @@ QEMU TCG/q35/OVMF, Secure Boot off, 512 MiB, two vCPUs, **no NIC**. This VM is a
 
 - Audited Grimoire v0.7.5 base `f3ca1e8f1cb09b714e71046e8ed991051793d33a`: authoritative Markdown/raw YAML, native export, autosave/history/conflict/recovery and established default shortcuts.
 - Debian regular-file GPT/UEFI networkless VM recipe, non-root console app, typed Linux/simulated services, cached asynchronous status and four narrow token-bound pre-login console keyboard layouts. No custom kernel, required desktop, root Grimoire or host disk installation.
-- **21 optional widget kinds / 22 additive alias actions**, retaining F10/F11/F12 defaults, saved order/visibility, schema-v3 original editor/workspace contexts, canonical/dev-inode ownership and strict hidden-pane protections. See [WORKSPACES](../WORKSPACES.md).
+- **21 optional widget kinds / 22 additive alias actions**, retaining F10/F11/F12 defaults, saved order/visibility, schema-v3 original editor/workspace contexts, canonical/dev-inode ownership and strict hidden-pane protections. See [WORKSPACES](WORKSPACES.md).
 - M4 reference-only pins/anchors, separate sampled journal/original reflections, source-preserving multi-note scratchpad promotion, user-authored next-open handoff, explicit nonoverwriting starters and global-card-ID workspace sets. No competing body in JSON, live-sync resource rebase or fabricated restart intention/attestation.
-- Initial M5 actual-range origin/classification/role/mode receipts, bounded source word units, conservative observed inter-edit/keyboard-pair spans, injected monotonic/civil/IANA clocks; nine goal families/calendar/rest/50k preset, five sprint variants with retained breaks/results and explicit restart, optional non-punitive collection, thirty original ten-category measured/self-reported daily exercises. See [DAILY_CHALLENGES](../DAILY_CHALLENGES.md).
+- Initial M5 actual-range origin/classification/role/mode receipts, bounded source word units, conservative observed inter-edit/keyboard-pair spans, injected monotonic/civil/IANA clocks; nine goal families/calendar/rest/50k preset, five sprint variants with retained breaks/results and explicit restart, optional non-punitive collection, thirty original ten-category measured/self-reported daily exercises. See [DAILY_CHALLENGES](DAILY_CHALLENGES.md).
 - **M6 original content:** 1,047 accepted independently worded plot situations from 1,051 literal drafts (four documented substantive-overlap holds), plus 84 new exercises. Full edition/section/file/line/text/file hashes, MIT to extent rights subsist, AI-assisted attribution; compiler normalized duplicates and published fixed editorial/lexical samples. Integrity/agent review is not independent human/editorial/legal or semantic certification. Historical OCR/modern cleaned prompts are not bundled/counts. See [CHALLENGE_LIBRARY](../CHALLENGE_LIBRARY.md).
-- **M6 real Story Spark:** four modes; compatible independent/joint rerolls; hard filters/dismissals and explicit recent-only fallback; frozen local-IANA-date daily; bounded reference-only history/favorites/settings/receipts; static and optional presentation-only roulette; genuine save/pin/scratch/Markdown outline/task/initially empty independent scene/timed sprint and separately accepted **self-reported** assignment. No fake M8 task database or timer-as-creative-completion claim. Source export uses guarded prepared → exclusive creation → ready, retains edited/missing/conflicting originals and reports failure. See [STORY_SPARK](../STORY_SPARK.md).
+- **M6 real Story Spark:** four modes; compatible independent/joint rerolls; hard filters/dismissals and explicit recent-only fallback; frozen local-IANA-date daily; bounded reference-only history/favorites/settings/receipts; static and optional presentation-only roulette; genuine save/pin/scratch/Markdown outline/task/initially empty independent scene/timed sprint and separately accepted **self-reported** assignment. No fake M8 task database or timer-as-creative-completion claim. Source export uses guarded prepared → exclusive creation → ready, retains edited/missing/conflicting originals and reports failure. See [STORY_SPARK](STORY_SPARK.md).
 - **39 catalog lessons: 27 event-capable / 12 unavailable**, not 39 final complete exercises. M6 22 requires actual new plot-note publication, 23 an exercise-only favorite, 24 a persisted reroll/favorite chain and new independent scene. No-op ready-source retries, navigation and ordinary novels cannot manufacture completion. Context events are not hardware/process/creative-work attestation. See [TUTORIAL](../TUTORIAL.md).
 - Read-only installer planner has **no apply mode**. CLI configuration audit includes layout/pins/journal/workflow/M5 ledger/settings/challenges and M6 reference/daily/assignment metadata without mutation. Capability/license inventories and notices aid review; `distribution_ready` and legal clearance remain false.
 

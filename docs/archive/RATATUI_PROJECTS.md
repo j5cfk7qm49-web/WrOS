@@ -1,11 +1,13 @@
 # Ratatui projects that fit WrOS
 
+> History. This is a survey of libraries from 2026-11-06 and what was chosen for rc10.
+
 **Owner decision, 2026-11-07:** graphical rendering is now the default for disk
 unlock, loading, login and writing. The native software backend is integrated
 throughout those screens, with an explicit text recovery path. The trial policy
 below is historical. The chosen presentation libraries are integrated:
 tachyonfx, tui-big-text, ratatui-splash-screen, taria-ratatui and termprofile.
-The test driver is restricted to test builds. See [Graphical screens](GRAPHICAL_SESSION.md).
+The test driver is restricted to test builds. See [Graphical screens](../GRAPHICAL_SESSION.md).
 
 The library survey and trial decisions through **Decided for rc10** are research
 notes from 2026-11-06. The termprofile row includes its current integration status.
@@ -144,7 +146,7 @@ the packaged greeter's write-only message mode. vlock/PAM alone reads
 unlock credentials; no background clock redraw runs during authentication.
 If the message renderer is unavailable, the original lock message still works.
 The clock has no editor or authentication dependency. Its dependency notices
-are retained with the package. [Clock evidence](evidence/rc10-clocks.json)
+are retained with the package. [Clock evidence](../evidence/rc10-clocks.json)
 records the checks and limits.
 
 **TachyonFX** fades the first writing frame over 210 ms and tutorial highlights
@@ -152,18 +154,18 @@ over 150 ms. The writing loop continues to handle keys during both effects.
 After retiring writing input, the graphical lock shows a 150 ms fade on a
 simple **Locking…** card, then hands the screen and keyboard to the independent
 vlock/PAM locker. Console and low-power sessions keep static colours.
-[Transition evidence](evidence/rc10-motion.md)
+[Transition evidence](../evidence/rc10-motion.md)
 
 **ratatui-splash-screen** shows the four-box WrOS logo in Braille dots as the
 graphical writing session opens. A key or paste can skip the brief picture and
 still reach the writer. The console and low-power sessions open without the
-picture. [Startup picture evidence](evidence/rc10-startup-picture.md)
+picture. [Startup picture evidence](../evidence/rc10-startup-picture.md)
 
 **taria-ratatui** publishes menu rows and dialog controls in debug test builds.
 The lock handoff shows only a status. On return the test client reconnects, so
 actions queued during authentication cannot reach the writer. The PTY fixture
 checks this alongside the separate credential and physical-input tests.
-[Test driver](TESTING.md#the-app-in-a-terminal-driven-by-name)
+[Test driver](../TESTING.md#the-app-in-a-terminal-driven-by-name)
 
 ## Suggested order for the rest
 

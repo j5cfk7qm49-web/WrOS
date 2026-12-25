@@ -1,5 +1,7 @@
 # Scratchpad and next-session handoff — M4c
 
+> History. [PROJECT_NOTES](../PROJECT_NOTES.md) describes how these files are stored today.
+
 **Tested original-source workflows, not a new prose database or a production-appliance certificate.** M4a [pins](PINS.md) and M4b [sampled journal/reflections](JOURNAL.md) remain enabled. Gross/deleted/exclusive-typing and active/idle time still require M5's real edit ledger.
 
 ## Multiple original scratch notes
@@ -64,6 +66,6 @@ Lessons 15 and 16 are real safe-demo exercises, not Next buttons. Scratchpad req
 
 M4c adds **45 Rust tests** beyond M4b: 16 workflow core, three workspace/pin-set/size-migration core, one bounded pin-preview fallback, **24 `wros_workflow_*` UI**, and one system-alias compatibility case. They cover lifecycle, original custody/undo, Prepared/finalization I/O simulation and retry, missing/changed targets, unknown/future/conflicting/oversized state, aliases/roles/non-UTF-8, Waiting/recovery, cached rendering, strict focus, four-size starters/promotion/handoff, pin-set filtering and hidden-selection normalization, project isolation and safe-demo events. Controlled completion-I/O tests are not actual power-loss experiments.
 
-Three actual unprivileged compiled-app PTY methods add: original note save/link/promotion/repeat safety and **separate-process loaded-source handoff restart** at 80×24, 100×30, 120×40 and 160×50; four-size explicit Research Secondary editing/pin-set persistence/external-future-layout preservation; future-workflow byte preservation with deliberate original handoff editing and no false arm. A read-only CLI test validates known/future/nested data without changing hashes. Existing editor/pin/journal tests remain enabled. See [TESTING](TESTING.md), [current evidence](evidence/test-results.json) and [actual workflow terminal frames](evidence/workflow-pty-screen.txt).
+Three actual unprivileged compiled-app PTY methods add: original note save/link/promotion/repeat safety and **separate-process loaded-source handoff restart** at 80×24, 100×30, 120×40 and 160×50; four-size explicit Research Secondary editing/pin-set persistence/external-future-layout preservation; future-workflow byte preservation with deliberate original handoff editing and no false arm. A read-only CLI test validates known/future/nested data without changing hashes. Existing editor/pin/journal tests remain enabled. See [TESTING](../TESTING.md), [current evidence](../evidence/test-results.json) and [actual workflow terminal frames](../evidence/workflow-pty-screen.txt).
 
-The retained Debian-era VM evidence covers its networkless boot/system/keyboard subset separately. It does not qualify the current NixOS image; see [NixOS qualification](NIXOS_QUALIFICATION.md). It does not press scratchpad/preset/handoff controls or certify a physical laptop.
+The retained Debian-era VM evidence covers its networkless boot/system/keyboard subset separately. It does not qualify the current NixOS image; see [NixOS qualification](../NIXOS_QUALIFICATION.md). It does not press scratchpad/preset/handoff controls or certify a physical laptop.

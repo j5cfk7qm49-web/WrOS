@@ -56,7 +56,7 @@ Broader preflight, paperback notes and full M8/M9 remain open.
 The [third contribution review](ARGON_THIRD_REVIEW_2026-10-30.md) retains the
 current shared identity and Word/PDF implementation. Its two writing regressions
 are integrated with corrections to the milestone fixture and real guarded APIs.
-[Native EPUB footnotes](../EPUB_FOOTNOTES.md) now use the same public-source parser,
+[Native EPUB footnotes](EPUB_FOOTNOTES.md) now use the same public-source parser,
 the maintained HTML renderer, same-file note/return links and preserved paragraphs.
 Actual EPUBCheck, four-size edit/export/help/Undo/restart, Word/PDF pagination
 regressions and strict no-audio Clippy passed. The [independent full Debian run](../evidence/epub-footnotes-local.json) passed
@@ -65,7 +65,7 @@ remain open; earlier paragraphs retain their historical scope.
 
 ## Manuscript page-footnote integration (2026-10-30)
 
-The current [Word/PDF increment](../MANUSCRIPT_FOOTNOTES.md) supersedes the
+The current [Word/PDF increment](MANUSCRIPT_FOOTNOTES.md) supersedes the
 historical all-rich-format footnote guard below. It reuses the maintained
 parser, existing DOCX writer and LibreOffice adapter; unsupported source and
 EPUB/paperback notes still fail before output. Real PDF pages and terminal

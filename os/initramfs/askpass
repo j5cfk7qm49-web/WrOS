@@ -1,5 +1,5 @@
 #!/bin/sh
-# WrOS (docs/RATATUI_BOOT.md): the disk password on the Ratatui start screen, with
+# WrOS (docs/archive/RATATUI_BOOT.md): the disk password on the Ratatui start screen, with
 # Debian's own prompt behind it. The boot image's hook puts this in place of
 # askpass and keeps Debian's as askpass.debian; the installed system's askpass is
 # never changed. Only an exit of 0 from wros-boot means a password was written;

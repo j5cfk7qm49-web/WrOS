@@ -1,4 +1,4 @@
-//! WrOS start screens drawn with Ratatui (docs/RATATUI_BOOT.md): the disk
+//! WrOS start screens drawn with Ratatui (docs/GRAPHICAL_SESSION.md): the disk
 //! password in the boot image, and later the progress bar up to the login.
 //! Debian's own prompt always stands behind them.
 

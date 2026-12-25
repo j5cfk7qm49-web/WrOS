@@ -1,11 +1,13 @@
 # Manual console locking
 
+> History. [LOCK_AND_POWER](../LOCK_AND_POWER.md) describes locking, sleep and power today.
+
 This page covers the text lock on tty8, which the text console uses. The graphical
-desk is the default and has [its own lock screen](GRAPHICAL_SESSION.md#lock-sleep-and-screen-colour).
-The [console-lock](../nixos/tests/console-lock.nix),
-[console-lock-text](../nixos/tests/console-lock-text.nix) and
-[console-lock-vlock](../nixos/tests/console-lock-vlock.nix) VM checks cover the text lock.
-Results from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#console-lock).
+desk is the default and has [its own lock screen](../GRAPHICAL_SESSION.md#lock-sleep-and-screen-colour).
+The [console-lock](../../nixos/tests/console-lock.nix),
+[console-lock-text](../../nixos/tests/console-lock-text.nix) and
+[console-lock-vlock](../../nixos/tests/console-lock-vlock.nix) VM checks cover the text lock.
+Results from Debian builds are in the [archive](DEBIAN_QUALIFICATION.md#console-lock).
 
 ## WrOS text lock screen
 

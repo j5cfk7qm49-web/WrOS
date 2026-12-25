@@ -1,5 +1,8 @@
 # Settings menu (#90)
 
+> History. This is the plan for the Settings menu, built in rc9.
+> [ARCHITECTURE](../ARCHITECTURE.md#settings-pages) says how to move a page today.
+
 Built for rc9 (2026-11-07) from the plan below, which the owner approved and may
 adjust later.
 

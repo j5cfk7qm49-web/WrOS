@@ -1,5 +1,8 @@
 # Native login keyboard recovery
 
+> History. This page is now part of
+> [NATIVE_GREETER](../NATIVE_GREETER.md#choosing-the-keyboard-at-sign-in).
+
 On the native login screen, **F2** opens keyboard recovery before
 an account is submitted. Up/Down selects QWERTY, Colemak, Colemak-DH ANSI or
 Colemak-DH ISO. Enter previews it, a second Enter saves it, and Escape reverts
@@ -15,7 +18,7 @@ greeter crash. The helper changes the console's key map and writes
 the same layout. The application never edits characters or reinterprets a password.
 
 NixOS declares the keyboard action and includes the shared
-[greeter keyboard rule](../os/config/51-wros-greeter-keyboard.rules) through
+[greeter keyboard rule](../../os/config/51-wros-greeter-keyboard.rules) through
 `nixos/modules/polkit.nix`. The rule grants the active local `_greetd` account
 only the existing keyboard actions. The account is declared in
 `nixos/modules/base.nix`.
@@ -41,6 +44,6 @@ sleep/resume qualification remain separate.
 
 ## Tests
 
-The [keyboard-preview](../nixos/tests/keyboard-preview.nix) and
-[wayland-greeter](../nixos/tests/wayland-greeter.nix) VM checks cover it. Results
-from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#keyboard-choice-at-sign-in).
+The [keyboard-preview](../../nixos/tests/keyboard-preview.nix) and
+[wayland-greeter](../../nixos/tests/wayland-greeter.nix) VM checks cover it. Results
+from Debian builds are in the [archive](DEBIAN_QUALIFICATION.md#keyboard-choice-at-sign-in).

@@ -609,7 +609,7 @@
       "capability": "Lock on the graphical desk, by hand, when idle and before sleep",
       "status": "Tested",
       "verification": "VM: wayland-lock, wayland-lock-outputs. Tests: wros-wayland/src/lock/tests.rs, os/tests/test_session_lock.py",
-      "detail": "Since rc34. A lock screen that crashes keeps the desk covered. See CONSOLE_LOCK. Help 28",
+      "detail": "Since rc34. A lock screen that crashes keeps the desk covered. See LOCK_AND_POWER. Help 28",
       "hardware_verified": false
     },
     {
@@ -617,7 +617,7 @@
       "capability": "Lock on the text console",
       "status": "Tested",
       "verification": "VM: console-lock, console-lock-text, console-lock-vlock. Tests: os/tests/test_console_lock.py",
-      "detail": "See CONSOLE_LOCK",
+      "detail": "See LOCK_AND_POWER",
       "hardware_verified": false
     },
     {
