@@ -373,6 +373,22 @@ class Sync(unittest.TestCase):
         self.assertEqual(local.read_bytes(), before)
         self.assertEqual(remote.read_bytes(), b'Drive revision')
 
+    def test_a_project_that_moved_to_the_new_format_stays_as_it_was_on_drive(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        (self.book / '.grimoire/moved-to-new-format.json').write_text('{}')
+        (self.book / scene).write_text('Written in the old project.
+')
+        with self.assertRaisesRegex(ValueError, 'moved to the new format'):
+            self.sync()
+        self.assertEqual((self.remote / scene).read_text(), 'Opening.
+
+Middle.
+
+End.
+')
+
     def test_upload_updates_the_live_file_without_a_history_copy(self):
         self.service.enable(str(self.book))
         self.sync()

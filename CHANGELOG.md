@@ -48,6 +48,19 @@
 
   If you go back to rc36, it doesn't know about words kept while a project was away. They wait on
   the laptop until you're on this version again.
+- **Projects have a new format.** Your scenes and notes are still ordinary files in an ordinary
+  folder. Behind them, WrOS now keeps one book file that knows each chapter and paragraph. It also
+  keeps a plain Typst copy of every chapter, so your words can be read without WrOS. Change one of
+  those copies in another program and WrOS asks before it takes the change in.
+
+  New projects start this way. An older one moves when you say so, from *Project › This project ›
+  Where this project is kept…*. WrOS makes a new project beside the old one, compares every word,
+  and leaves the old one as it was. Move each project once, on one laptop. The old one stops
+  syncing with Google Drive.
+
+  If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
+  know the book file or the plain copies. What you write there is taken in when you're back on RC37.
+- **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical
   desk and the plain console stay as they were. If your settings still name one of the old screens,

@@ -30,6 +30,7 @@ mod looks;
 mod marks;
 mod menu;
 mod naming;
+pub(crate) mod new_format;
 mod player;
 mod progress;
 mod readers;
@@ -192,6 +193,7 @@ impl App {
             Overlay::Voices { .. } => self.on_voices_key(key),
             Overlay::Taught { .. } => self.on_taught_key(key),
             Overlay::Kept { .. } => self.on_kept_key(key),
+            Overlay::NewFormat(_) => self.on_new_format_key(key),
             Overlay::ExportCommonplace { .. } => self.on_export_commonplace_key(key),
             Overlay::ExportWrosLibrary { .. } => self.on_export_wros_library_key(key),
             Overlay::CopyPath { .. } => self.on_copy_path_key(key),
@@ -355,6 +357,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Voices { .. } => reading::draw_voices(f, app, area, t),
         Overlay::Taught { .. } => spelling::draw_taught(f, app, area, t),
         Overlay::Kept { .. } => kept::draw_kept(f, app, area, t),
+        Overlay::NewFormat(_) => new_format::draw_new_format(f, app, area, t),
         Overlay::ExportCommonplace { .. } => draw_export_commonplace(f, app, area, t),
         Overlay::ExportWrosLibrary { .. } => {
             crate::app::outline::draw_export_wros_library(f, app, area, t)

@@ -421,6 +421,10 @@ pub struct App {
     /// Session history is on for this book (checked once at launch).
     pub sessions_on: bool,
     pub(crate) timeline: Option<timeline::Timeline>,
+    /// The book file behind the project's folder. An old project has none.
+    pub(crate) book_file: Option<crate::book_file::BookFile>,
+    /// This project is being moved to the new format.
+    pub(crate) moving: Option<overlays::new_format::Moving>,
     /// A PDF being made from the manuscript, off the main thread.
     /// PDFs being made off the main thread by LibreOffice: which one ("PDF",
     /// "paperback PDF") and how it went, one message each.
@@ -1005,6 +1009,8 @@ pub enum Overlay {
     ExportCommonplace {
         sel: usize,
     },
+    /// Moving to the new format, and the plain copies changed outside.
+    NewFormat(overlays::new_format::NewFormat),
     /// Destination folder prompt for Export WrOS library….
     ExportWrosLibrary {
         buf: String,
@@ -1296,6 +1302,8 @@ impl App {
             last_resume: None,
             sessions_on: false,
             timeline: None,
+            book_file: None,
+            moving: None,
             pdf_job: None,
             footnote_export_pending: None,
             office: None,
@@ -1366,6 +1374,10 @@ impl App {
             }
             app.resume_where_left();
             app.note_where_it_syncs(setup.background);
+            if setup.background {
+                app.book_file = crate::book_file::BookFile::start(&app.project.root);
+                app.note_format();
+            }
             if let Err(e) = app.ensure_document_claims() {
                 app.msg = format!("document identity warning: {e}; no unsafe save will be attempted");
             }
@@ -1760,6 +1772,9 @@ impl App {
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
             let now = Instant::now();
+            if let Some(book) = &mut self.book_file {
+                book.saved(now);
+            }
             self.deck.shell.backup.sync.saved(now);
             self.deck.shell.backup.auto.observe(now, true);
         }

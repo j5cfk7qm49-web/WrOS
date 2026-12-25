@@ -384,6 +384,8 @@ impl App {
             self.import_done(format!("couldn't bring it in: {e:#}"));
             return;
         }
+        // Without it the project works as an old one does, and can move later.
+        let _ = crate::book_file::give(&root);
         self.overlay = Overlay::None;
         if self.open_book(&root) {
             self.msg = format!(

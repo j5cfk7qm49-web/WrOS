@@ -401,6 +401,7 @@ impl App {
             );
             return;
         }
+        let without = crate::book_file::give(&root).err();
         self.observe_deck(grimoire_core::tutorial::Event::NovelCreated);
         let completed_lesson_3 = self.deck.progress.completed.contains(&3);
         self.overlay = Overlay::None;
@@ -425,6 +426,9 @@ impl App {
                     shape.name().to_lowercase()
                 )
             };
+            if let Some(e) = without {
+                self.msg = format!("{} · its book file couldn't be made: {e:#}", self.msg);
+            }
         }
     }
 
@@ -535,6 +539,9 @@ impl App {
         // soon as that's in (the load `App::with` started is kept).
         if self.speller.is_some() && next.speller.is_none() {
             next.speller = self.speller.take();
+        }
+        if let Some(book) = self.book_file.take() {
+            drop(book.leave());
         }
         let parting = self.parting_words();
         let left = std::mem::replace(self, next).project.root;

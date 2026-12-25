@@ -1,0 +1,321 @@
+//! The project's book file, kept up by a thread of its own.
+//!
+//! The app reads and writes the project's folder, as it always has. After a
+//! save the thread takes in what the folder says. A turn that was missed (a
+//! power loss, a crash) is made up for the next time the project is opened,
+//! so nothing ever waits for it.
+
+use anyhow::Result;
+use grimoire_book::store::{Busy, Edited, Store, had_one, is_there};
+use grimoire_core::{atomic, history, project};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+/// Saves come every few seconds while somebody types. The book takes several
+/// in at once.
+const SETTLE: Duration = Duration::from_secs(20);
+/// How long closing waits for a folder that doesn't answer.
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
+/// Another project's thread may still be finishing in the same folder.
+const TRIES: u32 = 50;
+
+enum Job {
+    /// With `true`, the small files too.
+    TakeIn(bool),
+    /// A plain copy that was changed outside: into the project, or not.
+    Copy(Box<Edited>, bool),
+}
+
+#[derive(Debug)]
+pub(crate) enum Note {
+    Say(String),
+    /// Every plain copy that somebody changed.
+    Copies(Vec<Edited>),
+}
+
+pub(crate) struct BookFile {
+    jobs: Sender<Job>,
+    notes: Receiver<Note>,
+    done: Receiver<()>,
+    waits: Option<Instant>,
+    /// Plain copies the writer hasn't decided about yet.
+    pub(crate) copies: Vec<Edited>,
+}
+
+/// Give a new project its book file. Without one it still works, as an old
+/// project does.
+pub(crate) fn give(root: &Path) -> Result<()> {
+    Store::create(root).map(drop)
+}
+
+impl BookFile {
+    /// For a project that has a book file.
+    pub(crate) fn start(root: &Path) -> Option<Self> {
+        if !is_there(root) && !had_one(root) {
+            return None;
+        }
+        let (jobs, work) = mpsc::channel();
+        let (say, notes) = mpsc::channel();
+        let (ended, done) = mpsc::channel();
+        let root = root.to_path_buf();
+        std::thread::Builder::new()
+            .name("book file".into())
+            .spawn(move || {
+                keep_up(&root, &work, &say);
+                let _ = ended.send(());
+            })
+            .ok()?;
+        let _ = jobs.send(Job::TakeIn(true));
+        Some(Self {
+            jobs,
+            notes,
+            done,
+            waits: None,
+            copies: Vec::new(),
+        })
+    }
+
+    /// Something was saved in the project's folder.
+    pub(crate) fn saved(&mut self, now: Instant) {
+        self.waits.get_or_insert(now + SETTLE);
+    }
+
+    /// Something to tell the writer, if there is.
+    pub(crate) fn tick(&mut self, now: Instant) -> Option<String> {
+        if self.waits.is_some_and(|due| now >= due) {
+            self.waits = None;
+            let _ = self.jobs.send(Job::TakeIn(false));
+        }
+        match self.notes.try_recv().ok()? {
+            Note::Say(what) => Some(what),
+            Note::Copies(all) => {
+                let new = all.iter().any(|e| !self.copies.contains(e));
+                self.copies = all;
+                new.then(|| {
+                    "A plain copy of this project was changed outside WrOS · Project › This project › Where this project is kept"
+                        .to_string()
+                })
+            }
+        }
+    }
+
+    /// The writer decided about a changed copy.
+    pub(crate) fn settle(&mut self, edited: Edited, take: bool) {
+        self.copies.retain(|e| *e != edited);
+        let _ = self.jobs.send(Job::Copy(Box::new(edited), take));
+    }
+
+    /// The project is being put away. What's queued still runs, and nobody
+    /// waits for it.
+    pub(crate) fn leave(self) -> Receiver<()> {
+        let _ = self.jobs.send(Job::TakeIn(true));
+        self.done
+    }
+
+    /// The app is closing. A folder that doesn't answer isn't waited for: the
+    /// next opening takes in what's missing.
+    pub(crate) fn finish(self, wait: Duration) {
+        let _ = self.leave().recv_timeout(wait);
+    }
+}
+
+fn keep_up(root: &Path, work: &Receiver<Job>, say: &Sender<Note>) {
+    let mut store: Option<Store> = None;
+    let mut told: Option<String> = None;
+    let mut asked: Vec<Edited> = Vec::new();
+    while let Ok(job) = work.recv() {
+        let result = one(root, &mut store, job, say).and_then(|()| {
+            let copies = match &store {
+                Some(store) => store.edited_copies()?,
+                None => Vec::new(),
+            };
+            if copies != asked {
+                let _ = say.send(Note::Copies(copies.clone()));
+                asked = copies;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => told = None,
+            // The other window's thread takes in what this one saves.
+            Err(e) if e.is::<Busy>() => {}
+            Err(e) => {
+                // What it has in mind may be half of something. The disk isn't.
+                store = None;
+                let why = format!("{e:#}");
+                if told.as_ref() != Some(&why) {
+                    let _ = say.send(Note::Say(format!(
+                        "The project's book file is behind: {why}. Your words are saved in the project's folder."
+                    )));
+                    told = Some(why);
+                }
+            }
+        }
+    }
+}
+
+fn open(root: &Path) -> Result<Store> {
+    for _ in 1..TRIES {
+        if had_one(root) {
+            return Store::create(root);
+        }
+        match Store::open(root) {
+            Err(e) if e.is::<Busy>() => std::thread::sleep(Duration::from_millis(100)),
+            other => return other,
+        }
+    }
+    Store::open(root)
+}
+
+fn one(root: &Path, slot: &mut Option<Store>, job: Job, say: &Sender<Note>) -> Result<()> {
+    if slot.is_none() {
+        let mut store = open(root)?;
+        if let Some(notice) = store.notice.take() {
+            let _ = say.send(Note::Say(notice));
+        }
+        *slot = Some(store);
+    }
+    let Some(store) = slot else { return Ok(()) };
+    match job {
+        Job::TakeIn(files) => store.take_in(files).map(drop),
+        Job::Copy(edited, false) => {
+            store.leave_copy(&edited)?;
+            let _ = say.send(Note::Say(format!(
+                "Left {} out · it's kept beside the new copy",
+                edited.file
+            )));
+            Ok(())
+        }
+        Job::Copy(edited, true) => {
+            store.take_in(false)?;
+            let wrote = store.take_copy(&edited, |path, text| put(root, path, text))?;
+            let _ = say.send(Note::Say(format!(
+                "Took in {} · {} file{} changed, and what they said is in their history",
+                edited.file,
+                wrote.len(),
+                if wrote.len() == 1 { "" } else { "s" }
+            )));
+            Ok(())
+        }
+    }
+}
+
+/// Change a file of the project for words that came from elsewhere. What it
+/// said goes into its history first, and a scene that goes, goes to the Trash.
+fn put(root: &Path, path: &Path, text: Option<&str>) -> Result<()> {
+    if path.extension().is_some_and(|e| e == "md")
+        && let Ok(old) = std::fs::read_to_string(path)
+    {
+        history::snapshot(root, path, &old, None)?;
+    }
+    match text {
+        Some(text) => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            atomic::write(path, text.as_bytes())
+        }
+        None => project::trash(root, path).map(|_: PathBuf| ()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const SCENE: &str = "manuscript/01-Part One/01-Chapter One/01-Lamp.md";
+    const COPY: &str = "typst/manuscript/01-Part One/01-Chapter One.typ";
+
+    fn project(dir: &Path) -> PathBuf {
+        let root = dir.join("The Lamp");
+        project::Template::Blank.scaffold(&root, None).unwrap();
+        fs::create_dir_all(root.join(SCENE).parent().unwrap()).unwrap();
+        fs::write(root.join(SCENE), "The lamp went out.\n").unwrap();
+        give(&root).unwrap();
+        root
+    }
+
+    fn saved_words(root: &Path) -> String {
+        let store = open(root).unwrap();
+        store.book.working().words().join(" ")
+    }
+
+    #[test]
+    fn what_was_saved_is_in_the_book_when_the_app_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut book = BookFile::start(&root).unwrap();
+        fs::write(root.join(SCENE), "The lamp came on again.\n").unwrap();
+        let now = Instant::now();
+        book.saved(now);
+        assert!(book.tick(now + SETTLE - Duration::from_secs(1)).is_none());
+        assert!(book.waits.is_some());
+        book.tick(now + SETTLE);
+        assert!(book.waits.is_none());
+        fs::write(root.join(SCENE), "The lamp stayed on.\n").unwrap();
+        book.finish(Duration::from_secs(60));
+        assert!(saved_words(&root).contains("stayed on"));
+    }
+
+    #[test]
+    fn a_missed_turn_is_made_up_for_at_the_next_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        fs::write(root.join(SCENE), "Written while nothing ran.\n").unwrap();
+        let book = BookFile::start(&root).unwrap();
+        book.finish(Duration::from_secs(60));
+        assert!(saved_words(&root).contains("while nothing ran"));
+    }
+
+    #[test]
+    fn a_changed_copy_is_offered_and_taken_with_the_old_words_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        BookFile::start(&root)
+            .unwrap()
+            .finish(Duration::from_secs(60));
+        let copy = fs::read_to_string(root.join(COPY)).unwrap();
+        fs::write(root.join(COPY), copy.replace("went out", "burned")).unwrap();
+        let mut book = BookFile::start(&root).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let heard = |book: &mut BookFile, what: &str| {
+            while Instant::now() < until {
+                if let Some(said) = book.tick(Instant::now())
+                    && said.contains(what)
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("never said: {what}");
+        };
+        heard(&mut book, "changed outside");
+        assert!(
+            fs::read_to_string(root.join(SCENE))
+                .unwrap()
+                .contains("went out")
+        );
+        let edited = book.copies[0].clone();
+        book.settle(edited, true);
+        heard(&mut book, "Took in");
+        assert!(book.copies.is_empty());
+        book.finish(Duration::from_secs(60));
+        assert!(
+            fs::read_to_string(root.join(SCENE))
+                .unwrap()
+                .contains("burned")
+        );
+        let kept = history::versions(&root, &root.join(SCENE));
+        assert!(!kept.is_empty(), "the old words are in the scene's history");
+    }
+
+    #[test]
+    fn an_old_project_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Old");
+        project::Template::Blank.scaffold(&root, None).unwrap();
+        assert!(BookFile::start(&root).is_none());
+    }
+}

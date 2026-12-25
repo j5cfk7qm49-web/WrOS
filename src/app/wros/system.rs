@@ -199,6 +199,7 @@ impl App {
             self.deck.bar_clock.tick(now);
         }
         self.tick_timeline(Instant::now(), now);
+        self.tick_book_file(Instant::now());
         self.deck.backup_mark = self.read_backup_mark();
         match self.deck.shell.backup.finished.take() {
             Some(backup::Finished::Restore) => self.observe_deck(tutorial::Event::BackupRestored),

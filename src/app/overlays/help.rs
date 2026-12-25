@@ -105,6 +105,7 @@ impl App {
             | Overlay::Books { .. }
             | Overlay::Import(_)
             | Overlay::Kept { .. }
+            | Overlay::NewFormat(_)
             | Overlay::CopyPath { .. }
             | Overlay::DeleteBook { .. } => "books",
             Overlay::Themes { .. } | Overlay::Custom { .. } => "themes",

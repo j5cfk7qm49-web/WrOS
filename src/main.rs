@@ -27,6 +27,7 @@ macro_rules! eprintln {
 mod app;
 mod backup_service;
 mod battery;
+mod book_file;
 mod books;
 mod catalogue;
 mod chime;
@@ -349,6 +350,9 @@ fn main() -> Result<()> {
             );
         }
         grimoire_core::import::make_book(&dir, &book)?;
+        if let Err(e) = book_file::give(&dir) {
+            println!("Its book file couldn't be made: {e:#}");
+        }
         println!("Brought in {}: {}", book.title, books::tally(&book));
         if !book.before.trim().is_empty() {
             println!("What came before the first chapter is in Notes.");
@@ -379,6 +383,9 @@ fn main() -> Result<()> {
         // first can look like another project's manuscript.
         shape.scaffold(&dir, None)?;
         println!("Started a manuscript in {}", pretty(&dir));
+        if let Err(e) = book_file::give(&dir) {
+            println!("Its book file couldn't be made: {e:#}");
+        }
         println!("Open it with:  grimoire {}", shell_path(&dir)?);
         return Ok(());
     }
@@ -496,6 +503,9 @@ fn main() -> Result<()> {
     // Queued work needs to drain before the process exits, after the UI closes.
     if let Some(timeline) = app.timeline.take() {
         timeline.finish();
+    }
+    if let Some(book) = app.book_file.take() {
+        book.finish(book_file::WAIT);
     }
     if res.is_ok() && RESTART_APP.load(std::sync::atomic::Ordering::SeqCst) {
         return restart_app();
@@ -821,6 +831,8 @@ fn find_project(arg: Option<PathBuf>) -> Result<(PathBuf, Option<String>)> {
     }
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
     project::scaffold(&root)?;
+    // Without it the project works as an old one does, and can move later.
+    let _ = book_file::give(&root);
     Ok((
         root.clone(),
         Some(format!("new manuscript at {}", pretty(&root))),

@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 pub(super) fn sync_enabled(root: &Path) -> bool {
-    root.join(".grimoire/sync.json").is_file()
+    // An old project that moved to the new format is finished with Drive.
+    root.join(".grimoire/sync.json").is_file() && !grimoire_book::convert::has_moved(root)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -859,6 +860,11 @@ impl App {
         );
     }
     pub(crate) fn request_sync_switch(&mut self, on: bool) {
+        if on && grimoire_book::convert::has_moved(&self.project.root) {
+            self.msg =
+                "this old project moved to the new format · turn sync on in the new one".into();
+            return;
+        }
         let project = self.project.root.to_string_lossy().into_owned();
         let request = if on {
             Sync::Enable { project }
@@ -1044,7 +1050,8 @@ impl App {
             return;
         }
         self.merge_pending();
-        if !enabled {
+        // Nothing may change in a project that's being moved to the new format.
+        if !enabled || self.moving.is_some() {
             return;
         }
         let now = std::time::Instant::now();

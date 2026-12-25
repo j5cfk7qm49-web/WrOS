@@ -45,6 +45,8 @@ REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
+# WrOS leaves this in an old project that moved to the new format (grimoire-book's convert.rs).
+MOVED = '.grimoire/moved-to-new-format.json'
 ASIDE = '.wros-sync-'
 FREE_AFTER = 256 * 1024**2  # what a sync leaves free for the writer's own saves
 LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
@@ -617,6 +619,7 @@ class Service:
         self.listings, self.busy, self.landed, self.no_room = {}, [], [], []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
+        require(not (root / MOVED).exists(), 'This project moved to the new format. Sync the new one instead.')
         folder, project_id = identity['drive_folder'], identity['project_id']
         restore_id = identity.get('restore_id')
         if 'restore_id' in identity:

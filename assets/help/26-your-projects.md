@@ -14,8 +14,32 @@ The writing journal keeps saved checkpoints and their footnote counts in `.grimo
 - `s` saves a copy as a ZIP file.
 - `c` opens `~/Documents/Copies` when it exists.
 - `m` moves a project from elsewhere into `~/Documents`, adding a number if the folder name is taken, and you carry on writing there. If the project is on another disk, save and open a copy instead.
+- `n` moves a project from before RC37 to the new format. See below.
+- `p` shows the plain copies that were changed outside WrOS, when there are any. See below.
 
 From a terminal, `grimoire where [folder]` shows the project folder, file count and newest ZIP copy. Leave out the folder to use the current project or the project you last opened.
+
+## The book file and the plain copies
+
+Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and it knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS makes it again from your folder.
+
+`typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change.
+
+If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name.
+
+## Moving an older project to the new format
+
+A project from RC36 or earlier has no book file. You can go on writing in it as before. To move it, open *Project › This project › Where this project is kept…* and press `n`.
+
+WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS compares every word with the old project. If anything differs, it stops and changes nothing. You can stop it yourself with `Esc`, and start again whenever you like.
+
+A few things to know first:
+
+- **Settle what's open.** Recovered words, conflict copies and files WrOS can't read have to be dealt with first. The box names each one.
+- **Move it once, on one laptop.** WrOS won't move the same project twice. Two moved copies would be two projects.
+- **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it.
+- **The new project starts out on this laptop.** If the old one was on Google Drive, turn sync on again in the new one.
+- **Linked folders stay behind.** WrOS doesn't follow a link to somewhere else, so it asks you to replace it with the real folder.
 
 ## A copy of the project as one file
 
