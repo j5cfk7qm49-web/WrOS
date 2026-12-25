@@ -569,17 +569,6 @@ impl App {
     }
 }
 
-/// `p` as ~/…, cut down from the left to `width` characters.
-fn short_path(p: &Path, width: usize) -> String {
-    let s = books::pretty(p);
-    let n = s.chars().count();
-    if n <= width {
-        return s;
-    }
-    let tail: String = s.chars().skip(n + 1 - width).collect();
-    format!("…{tail}")
-}
-
 /// One line of typing, with where it will go (or what's there) under it,
 /// and the keys that work.
 fn typed_box(

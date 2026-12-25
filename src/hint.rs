@@ -174,7 +174,8 @@ pub(crate) fn foot(text: &str, room: usize, help: bool) -> Vec<Vec<(usize, Strin
     } else {
         2
     };
-    let mut rows: Vec<Vec<(usize, String)>> = vec![Vec::new()];
+    let mut rows = Vec::new();
+    let mut row: Vec<(usize, String)> = Vec::new();
     let mut x = 0;
     let n = hints.len();
     for (i, h) in hints.into_iter().enumerate() {
@@ -186,30 +187,29 @@ pub(crate) fn foot(text: &str, room: usize, help: bool) -> Vec<Vec<(usize, Strin
             0
         };
         if x > 0 && x + w + keep > room {
-            rows.push(Vec::new());
+            rows.push(std::mem::take(&mut row));
             x = 0;
         }
-        rows.last_mut().expect("a row").push((x, h));
+        row.push((x, h));
         x += w + gap;
     }
     const HELP: &str = "F1 help";
     // Nowhere to go back to: the help has the corner to itself.
     if back.is_none() && help && x + width(HELP) <= room {
-        let row = rows.last_mut().expect("a row");
         row.push((room - width(HELP), HELP.into()));
     }
     if let Some(b) = back {
         if x > 0 && x + back_w > room {
-            rows.push(Vec::new());
+            rows.push(std::mem::take(&mut row));
             x = 0;
         }
         let at = room.saturating_sub(back_w);
-        let row = rows.last_mut().expect("a row");
         if help && x + width(HELP) + 3 <= at {
             row.push((at - 3 - width(HELP), HELP.into()));
         }
         row.push((at, b));
     }
+    rows.push(row);
     rows
 }
 
