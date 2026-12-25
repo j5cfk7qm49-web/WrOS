@@ -66,7 +66,8 @@ def summary(rust, python, before=None):
                 lost.append(f'- {path}: {reached} lines, file gone')
             elif path in files and files[path][0] < reached:
                 lost.append(f'- {path}: {reached} to {files[path][0]} lines')
-        out += lost or ['No file lost any.']
+        # Only the counts are compared: these reports don't say which lines were reached.
+        out += lost or ['No file reaches fewer lines than before.']
     out += ['', '## Most lines not reached', '', '| File | Not reached | Reached |', '|---|---|---|']
     missed = sorted(((lines - reached, path, reached, lines) for path, (reached, lines) in files.items()
                      if reached < lines), key=lambda item: (-item[0], item[1]))

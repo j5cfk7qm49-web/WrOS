@@ -14,12 +14,16 @@ rm -rf "$out"; mkdir -p "$out"
 bad=0
 MODES=uefi-usb bash "$here/iso-boot-check.sh" "$HOME/rufus/stick16.img" "$out/rufus" 2>&1 | tail -2 || { echo "FAIL: the USB boot check"; bad=1; }
 MODES=uefi bash "$here/iso-boot-check.sh" "$iso" "$out/cd" 2>&1 | tail -2 || { echo "FAIL: the CD boot check"; bad=1; }
-# Each boot must have run (a serial log) and shown no boot failure; the pictures are for a person.
+# Each boot must have run (a serial log), shown no boot failure and reached the live system's sign-in
+# prompt. That doesn't show the writing session: the pictures do, for a person, and so do the
+# live-session and live-graphical checks.
 trouble="emergency|Failed to mount|failure reading|load the kernel|Kernel panic"
 for f in "$out/rufus/serial-uefi-usb.log" "$out/cd/serial-uefi.log"; do
   if [ ! -s "$f" ]; then echo "FAIL $f: the boot did not run"; bad=1
   elif grep -a -q -i -E "$trouble" "$f"; then
     echo "FAIL $f:"; grep -a -i -E "$trouble" "$f" | tail -3; bad=1
+  elif ! grep -a -q 'login: ' "$f"; then
+    echo "FAIL $f: the live system never asked for a sign-in"; bad=1
   else echo "ok $f"; fi
 done
 exit $bad

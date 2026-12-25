@@ -6,7 +6,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS
-out="$1"; baseline="$2"
+# From the caller's folder: this script moves to the build folder, which the next build empties.
+out=$(realpath -m -- "$1"); baseline="$2"
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC
 work=$WROS_BUILD_TREE

@@ -6,7 +6,8 @@
 #      here (ONLY="a b" runs just those, as after a fix; SKIP="a b" leaves some out);
 #   4. if all passed: the release system and unsigned bundle with the delta from LAPTOP's
 #      rooted toplevel (the version laptops run) and ALSO's paths counted as present, and with
-#      WITH_ISO=1 the ISO and its Rufus-stick and CD boot checks.
+#      WITH_ISO=1 the ISO and its Rufus-stick and CD boot checks;
+#   5. qualified.sha256 beside the release: the files that passed, which sign-thin.sh asks for.
 # Every step's seconds go to ~/build-$NAME/steps.txt; the checks' to ~/build-$NAME/summary.txt.
 # usage: RC=31 LAPTOP=30 ALSO=29 WITH_ISO=1 bash qualify.sh
 #   (SRC defaults to WROS_WORK/rcRC, REV to HEAD, NAME to rcRCq, EXTRA to packages.x86_64-linux.hp-measure)
@@ -78,7 +79,8 @@ grep -v '^DONE' "$logs/summary.txt" | grep -qv ' rc=0 ' && fail "a check failed;
 
 # 4. The release.
 echo "baseline rc$LAPTOP: $base${also:+; also present:$also}"
-ALSO_PRESENT="$also" WITH_ISO=${WITH_ISO:-0} bash "$here/release-build.sh" "$WROS_WORK/rc$RC-release/build" "$base" \
+out=$WROS_WORK/rc$RC-release/build
+ALSO_PRESENT="$also" WITH_ISO=${WITH_ISO:-0} bash "$here/release-build.sh" "$out" "$base" \
   2>&1 | tee "$logs/release.txt" | grep -v '^[0-9]*s '
 grep '^[0-9]*s ' "$logs/release.txt" | while read -r s what; do echo "release $what $s"; done >> "$steps"
 grep -q '^DONE' "$logs/release.txt" || fail "the release build failed"
@@ -91,4 +93,8 @@ if [ "${WITH_ISO:-0}" = 1 ]; then
   step "iso boot checks rc=$iso_rc"
   [ "$iso_rc" = 0 ] || fail "an ISO boot check failed"
 fi
+# Last, so a build that failed anything has none (release-build.sh empties the folder first).
+(cd "$out" && echo "$WROS_REV" > commit.txt &&
+  find . -type f ! -name qualified.sha256 -print0 | sort -z | xargs -0 sha256sum > passed.tmp &&
+  mv passed.tmp qualified.sha256) || fail "could not note which files passed"
 echo "total $(( $(date +%s) - t0 ))s" | tee -a "$steps"

@@ -36,8 +36,8 @@ a real laptop.
 [Coverage](../.github/workflows/coverage.yml) measures which lines the Rust workspace
 tests and the Python suite reach, on every push to `development`. It informs and never
 blocks a merge. The run's page shows the summary, and its artifacts keep the reports for
-90 days. To check that moving or merging tests lost nothing, build the reports before and
-after, then compare them:
+90 days. After moving or merging tests, build the reports before and after, then compare
+them to see whether any file has fewer lines reached:
 
 ```sh
 nix build .#coverage-rust --out-link cov-rust
@@ -45,7 +45,8 @@ nix build .#coverage-python --out-link cov-python
 python3 tools/coverage-summary.py cov-rust/rust.json cov-python/python.json --before old-rust/rust.json old-python/python.json
 ```
 
-The driven app tests and the VM tests aren't counted.
+Only the counts are compared, so a file that lost one line and gained another looks
+unchanged. The driven app tests and the VM tests aren't counted.
 
 The NixOS installer uses `nixos/scripts/wros-install-session`, `wros-installer-backend`
 and `wros-install-core`. The [NixOS qualification guide](NIXOS_QUALIFICATION.md)

@@ -47,7 +47,10 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
                  -device qemu-xhci -device usb-storage,drive=stick,bootindex=0) ;;
   esac
   rm -f "$mon"
-  "$qemu" -enable-kvm -m 2048 -smp 2 "${fw[@]}" "${media[@]}" -vga "${VGA:-std}" -display none \
+  # The ISO writes nothing to a serial port after its boot menu. This asks its systemd, from outside,
+  # for a sign-in prompt there, so the serial log shows whether the live system started.
+  local prompt=(-smbios "type=11,value=io.systemd.credential:getty.ttys.serial=ttyS0")
+  "$qemu" -enable-kvm -m 2048 -smp 2 "${fw[@]}" "${media[@]}" "${prompt[@]}" -vga "${VGA:-std}" -display none \
     -nic none -monitor "unix:$mon,server,nowait" -serial "file:$out/serial-$mode.log" &
   pid=$!
   local elapsed=0 failed=0

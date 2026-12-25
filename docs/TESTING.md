@@ -102,7 +102,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test -p grimoire-core --locked
 cargo test -p grimoire-tui --locked
-cargo test --no-default-features --features test-driver,pty-qa --test driven --locked
+WROS_PATH_HELPER_UPDATE=/usr/libexec/wros-update cargo test --no-default-features --features test-driver,pty-qa --test driven --locked
 nix build -L .#checks.x86_64-linux.mla-paper
 nix build -L .#checks.x86_64-linux.book-timeline .#checks.x86_64-linux.import-book
 nix build -L .#checks.x86_64-linux.app-suite
@@ -157,7 +157,7 @@ The `pty-qa` fixture exercises this boundary. The installed VM still checks
 the real locker and the visible password prompt. [RC10 evidence](evidence/rc10-test-driver.md)
 
 ```bash
-cargo test --no-default-features --features test-driver,pty-qa --test driven
+WROS_PATH_HELPER_UPDATE=/usr/libexec/wros-update cargo test --no-default-features --features test-driver,pty-qa --test driven
 ```
 
 On Linux one of these tests runs the real writing window, the Wayland session WrOS

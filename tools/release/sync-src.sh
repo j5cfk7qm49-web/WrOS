@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2154
 # Sourced after settings.sh by build.sh, release-build.sh and qualify.sh: fill $work from $src.
+# check.sh uses only build_folder_ok.
 # With WROS_REV (a commit, tag or HEAD), the tree is `git archive` of that revision: exactly git's
 # files and modes. A plain rsync from /mnt/c marks every file executable (drvfs), and the executable bit is part of a Nix source's hash, so rc29 rebuilt
 # wros-prose-runtime (53 MB) and wros-boot, and so the initrd (36 MB), with no real change (rc30).
@@ -16,7 +17,7 @@ has_history() {
 build_folder_ok() {
   if [ -e "$work" ] && [ -n "$(ls -A "$work" 2>&1)" ]; then
     if [ ! -f "$work/os/VERSION" ] || [ ! -f "$work/flake.nix" ] || has_history; then
-      echo "$work is not a copy WrOS made: check WROS_BUILD_TREE" >&2
+      echo "$work is not a copy WrOS made: name a new or empty folder" >&2
       return 1
     fi
   fi
@@ -29,7 +30,9 @@ sync_src() {
     repo_git "$src" archive --format=tar "$WROS_REV" | tar -x -C "$work" || return 1
     echo "source: git archive $WROS_REV of $src ($(repo_git "$src" rev-parse --short "$WROS_REV"))"
   else
-    nix-shell -p rsync --run "rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock '$src/' '$work/'" 2>/dev/null \
+    # The paths go through the environment: in the command itself, a quote in one would end it.
+    # shellcheck disable=SC2016
+    from="$src/" to="$work/" nix-shell -p rsync --run 'rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock "$from" "$to"' 2>/dev/null \
       || { echo "could not copy $src to $work" >&2; return 1; }
     echo "source: rsync of the working tree $src"
   fi

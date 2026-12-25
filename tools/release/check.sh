@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # NixOS-WSL. Check a worktree offline, uncommitted changes included, with its own flake.lock.
+# The copy goes to DST (~/check-<worktree> unless set): a new folder, or an earlier copy.
 # usage: SRC=<worktree> [CHECK=python-suite] check.sh py       one flake check
 #        SRC=<worktree> check.sh gates                       the repository gates
 #        SRC=<worktree> TARGET=<cargo folder> check.sh all   fmt, clippy and the Rust tests
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 case "${1:-}" in
     py|gates|all) ;;
     *) echo "usage: SRC=<worktree> check.sh py|gates|all" >&2; exit 2 ;;
@@ -12,6 +14,9 @@ export NIX_CONFIG="experimental-features = nix-command flakes"
 export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=${DST:-$HOME/check-$(basename "$src")}
+# shellcheck disable=SC2034  # read by build_folder_ok
+work=$dst
+. "$here/sync-src.sh"; build_folder_ok || exit 1
 mkdir -p "$dst"
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
@@ -21,7 +26,10 @@ case "$1" in
         nix build --offline --no-write-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
         ;;
     gates)
-        nix develop --offline --no-write-lock-file "path:$dst" -c bash tools/nix-gates.sh
+        # As in qualify.sh: some gates ask git which files it tracks, and the copy has no .git.
+        rm -rf "$dst/.git"
+        nix develop --offline --no-write-lock-file "path:$dst" -c \
+            bash -c 'git init -q && git add -A && bash tools/nix-gates.sh'
         ;;
     all)
         export CARGO_TARGET_DIR=${TARGET:?TARGET}

@@ -4,13 +4,17 @@
 # serves are left out; laptops fetch them from there), check it as the Pages workflow will, and
 # archive it as wros-nixos-updates-thin.tar (the name release-updates.yml looks for first).
 # usage: sign-thin.sh OUT SRC
-#   OUT: the release-build.sh output (unsigned/, baseline-paths.txt, baseline-toplevel.txt)
+#   OUT: what qualify.sh built and passed (unsigned/, baseline-paths.txt, baseline-toplevel.txt,
+#        qualified.sha256). A later build, or a changed file, is refused.
 #   SRC: the release's source tree (for tools/, the engines and the pinned signer)
 # Output: OUT/{signed/,wros-nixos-updates-thin.tar,.sha256,sign.log}. Nothing is published.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE WROS_KEYS
 out="$1"; src="$2"
+(cd "$out" && sha256sum --quiet -c qualified.sha256) >&2 \
+  || { echo "$out is not what qualify.sh passed: qualify it again before signing" >&2; exit 1; }
+[ ! -r "$out/commit.txt" ] || echo "signing the build of $(cat "$out/commit.txt")"
 export NIX_CONFIG="experimental-features = nix-command flakes"
 pin=(--inputs-from "$WROS_BUILD_TREE")
 py=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#python3^out")/bin/python3

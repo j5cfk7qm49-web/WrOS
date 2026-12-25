@@ -1,4 +1,5 @@
 """The release scripts: no personal paths or secrets, and nothing runs without its settings."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -38,9 +39,9 @@ class Scripts(unittest.TestCase):
             self.shim(name, f'echo {name} >> "$NOTED"')
         self.path = os.pathsep.join([str(self.root / 'shims'), os.environ['PATH']])
 
-    def bash(self, *args, **env):
+    def bash(self, *args, cwd=None, **env):
         base = {k: v for k, v in os.environ.items() if not k.startswith(('WROS_', 'XDG_'))}
-        return subprocess.run([BASH, *map(str, args)], capture_output=True, text=True, encoding='utf-8',
+        return subprocess.run([BASH, *map(str, args)], capture_output=True, text=True, encoding='utf-8', cwd=cwd,
                               env={**base, 'HOME': self.home.as_posix(), 'PATH': self.path,
                                    'NOTED': self.noted.as_posix(), **env})
 
@@ -152,14 +153,120 @@ class ReleaseScripts(Scripts):
                 self.assertIn('usage', done.stderr)
                 self.assertEqual(self.ran(), [])
 
+    def test_check_leaves_a_folder_with_other_files_alone(self):
+        """The copy deletes whatever the source doesn't have, so it may only replace an earlier copy."""
+        source = self.tree('source')
+        for what, folder, env in (('the usual folder', self.home / 'check-source', {}),
+                                  ('a folder the caller named', self.root / 'mine', {'DST': (self.root / 'mine').as_posix()})):
+            with self.subTest(what):
+                folder.mkdir()
+                (folder / 'draft.txt').write_text('mine', encoding='utf-8')
+                done = self.bash(RELEASE / 'check.sh', 'gates', SRC=source.as_posix(), **env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('is not a copy WrOS made', done.stderr)
+                self.assertEqual(self.ran(), [])
+                (folder / 'draft.txt').unlink()
+                self.assertEqual(self.bash(RELEASE / 'check.sh', 'gates', SRC=source.as_posix(), **env).returncode, 0)
+                self.assertIn('rsync', self.ran())
+                self.noted.unlink()
+
+    def test_the_gates_see_which_files_git_tracks(self):
+        """Without that, check-wros.py skips its line-ending check and says nothing."""
+        source = self.tree('source')
+        (source / 'tools').mkdir()
+        (source / 'tools/nix-gates.sh').write_text('cat .git/made >> "$NOTED"\n', encoding='utf-8', newline='\n')
+        self.shim('rsync', 'args=("$@"); mkdir -p "${args[-1]}"; cp -r "${args[-2]}." "${args[-1]}"')
+        self.shim('nix', 'while [ "$1" != -c ]; do shift; done; shift; exec "$@"')
+        self.shim('git', 'case $1 in init) mkdir -p .git; echo ref: refs/heads/main > .git/HEAD; echo init > .git/made ;; add) echo "$*" >> .git/made ;; esac')
+        (self.root / 'shims/rm').unlink()
+        for run in ('first', 'again'):
+            with self.subTest(run):
+                done = self.bash(RELEASE / 'check.sh', 'gates', SRC=source.as_posix())
+                self.assertEqual((done.returncode, self.ran()), (0, ['init', 'add', '-A']), done.stderr)
+                self.noted.unlink()
+
+    def test_a_folder_name_with_a_quote_in_it_can_be_copied(self):
+        source = self.tree("o'brien/source")
+        copy = self.root / "o'brien/copy"
+        self.shim('nix-shell', 'exec bash -c "${@: -1}"')
+        self.shim('rsync', 'printf "%s\\n" "${@: -2}" > "$NOTED"')
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=$FROM work=$TO; sync_src'
+        done = self.bash('-c', script, FROM=source.as_posix(), TO=copy.as_posix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.noted.read_text().splitlines(), [source.as_posix() + '/', copy.as_posix() + '/'])
+
+    def test_a_release_goes_where_the_caller_said(self):
+        """A path from the caller's folder, not from the build folder, which the next build empties."""
+        (self.root / 'shims/rm').unlink()
+        self.tree('source')
+        top = self.root / 'top'
+        (top / 'etc/wros').mkdir(parents=True)
+        (top / 'etc/wros/google-client.json').write_text('{}', encoding='utf-8')
+        (top / 'etc/wros/version').write_text('0.1.0~rc37\n', encoding='utf-8')
+        bundle = self.root / 'bundle'
+        bundle.mkdir()
+        (bundle / 'closure-manifest.json').write_text('{}', encoding='utf-8')
+        self.shim('git', 'case "$*" in *archive*) tar -c -C "$TREES/source" . ;; esac')
+        self.shim('nix', 'case "$*" in *toplevel*) echo "$TREES/top" ;; *) echo "$TREES/bundle" ;; esac')
+        self.shim('nix-shell', 'case "$*" in *"jq -r"*) echo "$TREES/top" ;; esac')
+        self.shim('nix-store', 'echo /nix/store/x')
+        lock = (self.root / 'source/flake.lock').as_posix()
+        done = self.bash(RELEASE / 'release-build.sh', 'out here/build', '/nix/store/base', cwd=self.root,
+                         TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_GIT='git',
+                         WROS_CLIENTS=lock, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
+        self.assertFalse((self.root / 'copy/out here').exists())
+
+    def test_only_a_build_that_passed_is_signed(self):
+        out = self.root / 'build'
+        (out / 'unsigned').mkdir(parents=True)
+        bundle = out / 'unsigned/closure-manifest.json'
+        bundle.write_text('{}', encoding='utf-8')
+
+        def sign():
+            return self.bash(RELEASE / 'sign-thin.sh', out.as_posix(), '/x', WROS_BUILD_TREE='/x', WROS_KEYS='/x')
+        done = sign()
+        self.assertIn('is not what qualify.sh passed', done.stderr)
+        self.assertEqual(self.ran(), [])
+        digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+        (out / 'qualified.sha256').write_text(f'{digest}  ./unsigned/closure-manifest.json\n', encoding='utf-8', newline='\n')
+        self.assertNotIn('is not what qualify.sh passed', sign().stderr)
+        self.assertIn('nix', self.ran())
+        self.noted.unlink()
+        bundle.write_text('{"rebuilt": 1}', encoding='utf-8')
+        self.assertIn('is not what qualify.sh passed', sign().stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_steps_shows_the_driver_s_lines(self):
+        logs = self.home / 'build-n'
+        logs.mkdir()
+        name = 'vm-test-run-wros-wayland-greeter> '
+        (logs / 'greeter_.log').write_text(''.join(line + '\n' for line in (
+            'building something',
+            name + '\x1b[1m[0.01s] installer: starting vm\x1b[0m',
+            name + '[0.53s] wayland: waiting for unit greetd.service',
+            name + '[0.60s] wayland # [    0.000000] Linux version',
+            name + '[9.10s] !!! Test "sign in" failed',
+            name + 'machine: an older driver, with no time',
+        )), encoding='utf-8', newline='\n')
+        done = self.bash(RELEASE / 'steps.sh', 'n', 'greeter')
+        self.assertEqual(done.stdout.splitlines(), [
+            '[0.01s] installer: starting vm', '[0.53s] wayland: waiting for unit greetd.service',
+            '[9.10s] !!! Test "sign in" failed', 'machine: an older driver, with no time'], done.stderr)
+
     def test_cleanup_refuses_while_any_build_runs_and_reports_a_failure(self):
         self.shim('pgrep', 'grep -Eq -- "$2" "$RUNNING"')
         self.shim('sudo', 'exec "$@"')
         self.shim('fstrim', ':')
+        self.shim('find', ':')
         self.shim('du', 'echo 1G x')
         running = self.root / 'running'
         for line in ('nix build --impure .#wros-iso --no-link', '/nix/store/x-nix/bin/nix build --no-link /src#a',
-                     'nix develop -c bash', '/nix/store/y/bin/qemu-system-x86_64 -m 2048'):
+                     'nix develop -c bash', '/nix/store/y/bin/qemu-system-x86_64 -m 2048',
+                     # Between two builds, only the script that starts them is running.
+                     'bash tools/release/release-build.sh /out /nix/store/base', 'bash qualify.sh',
+                     'bash sign-thin.sh /out /src', 'bash /x/iso-checks.sh /nix/store/iso /out', 'nix-shell -p jq --run jq'):
             running.write_text(line + '\n', encoding='utf-8')
             with self.subTest(line):
                 done = self.bash(RELEASE / 'nix-cleanup.sh', RUNNING=running.as_posix())
@@ -168,8 +275,12 @@ class ReleaseScripts(Scripts):
         running.write_text('/nix/store/x-nix/bin/nix-daemon --daemon\n', encoding='utf-8')
         done = self.bash(RELEASE / 'nix-cleanup.sh', RUNNING=running.as_posix())
         self.assertIn('nix-collect-garbage', self.ran(), done.stderr)
-        self.shim('nix-collect-garbage', 'exit 1')
-        self.assertNotEqual(self.bash(RELEASE / 'nix-cleanup.sh', RUNNING=running.as_posix()).returncode, 0)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for command in ('fstrim', 'find', 'nix-collect-garbage'):
+            with self.subTest(fails=command):
+                self.shim(command, 'exit 1')
+                self.assertNotEqual(self.bash(RELEASE / 'nix-cleanup.sh', RUNNING=running.as_posix()).returncode, 0)
+                self.shim(command, ':')
 
 
 class Qualify(Scripts):
@@ -181,7 +292,9 @@ class Qualify(Scripts):
         # The scripts call their neighbours, so a copy lets the release step be a note of its own.
         self.scripts = self.root / 'scripts'
         shutil.copytree(RELEASE, self.scripts)
-        (self.scripts / 'release-build.sh').write_text('echo release >> "$NOTED"; echo DONE\n', encoding='utf-8', newline='\n')
+        (self.scripts / 'release-build.sh').write_text(
+            'echo release >> "$NOTED"; rm -rf "$1"; mkdir -p "$1/unsigned"; echo x > "$1/unsigned/closure-manifest.json"\n'
+            'echo "iso store: $TREES/store"; echo DONE\n', encoding='utf-8', newline='\n')
         self.lock = self.root / 'lock'
         self.lock.write_text('pinned\n', encoding='utf-8', newline='\n')
         (self.root / 'baselines/rc36').mkdir(parents=True)
@@ -221,6 +334,17 @@ esac''')
         done = self.qualify()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('release', self.ran())
+        passed = (self.root / 'work/rc37-release/build/qualified.sha256').read_text(encoding='utf-8')
+        self.assertIn('./unsigned/closure-manifest.json', passed)
+        self.assertIn('./commit.txt', passed)
+
+    def test_a_release_whose_iso_does_not_boot_cannot_be_signed(self):
+        """Its files are there by then, so the note that they passed must not be."""
+        self.assertEqual(self.qualify().returncode, 0)
+        (self.scripts / 'iso-checks.sh').write_text('exit 1\n', encoding='utf-8', newline='\n')
+        self.assertNotEqual(self.qualify(WITH_ISO='1').returncode, 0)
+        self.assertTrue((self.root / 'work/rc37-release/build/unsigned').is_dir())
+        self.assertFalse((self.root / 'work/rc37-release/build/qualified.sha256').exists())
 
     def test_a_failed_check_stops_the_release(self):
         self.assertStopped(self.qualify(BAD_CHECK='.good'), 'a check failed')
@@ -272,14 +396,16 @@ esac''')
         (self.home / 'rufus/stick16.img').touch()  # an earlier run's stick
         (self.scripts / 'rufus-stick.sh').write_text('exit "${STICK:-0}"\n', encoding='utf-8', newline='\n')
         (self.scripts / 'iso-boot-check.sh').write_text(
-            'echo "boot:$MODES" >> "$NOTED"; mkdir -p "$2"; echo "${SAYS:-login:}" > "$2/serial-$MODES.log"; exit "${BOOT:-0}"\n',
+            'echo "boot:$MODES" >> "$NOTED"; mkdir -p "$2"; echo "${SAYS:-wros login: }" > "$2/serial-$MODES.log"; exit "${BOOT:-0}"\n',
             encoding='utf-8', newline='\n')
 
         def run(**env):
             return self.bash(self.scripts / 'iso-checks.sh', iso.parent.as_posix(), (self.root / 'out').as_posix(),
                              WROS_BUILD_TREE=self.root.as_posix(), **env).returncode
         self.assertEqual(run(), 0)
-        self.assertNotEqual(run(SAYS='Kernel panic - not syncing: Attempted to kill init!'), 0)
+        # All that a machine which stopped after the boot menu leaves behind.
+        self.assertNotEqual(run(SAYS='Loading graphical boot menu...'), 0)
+        self.assertNotEqual(run(SAYS='wros login: Kernel panic - not syncing: Attempted to kill init!'), 0)
         self.assertNotEqual(run(BOOT='1'), 0)
         self.noted.unlink()
         self.assertNotEqual(run(STICK='1'), 0)

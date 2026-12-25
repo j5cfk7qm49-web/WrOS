@@ -61,7 +61,7 @@ class Summary(unittest.TestCase):
 
     def test_a_gone_file_that_nothing_reached_is_not_a_loss(self):
         before = rust(**{BRAIN + 'a': (3, 6), BRAIN + 'b': (2, 4), BRAIN + 'gone': (0, 7), 'src__app': (9, 10)})
-        self.assertIn('No file lost any.', tool.summary(RUST, PYTHON, before=(before, PYTHON)))
+        self.assertIn('No file reaches fewer lines than before.', tool.summary(RUST, PYTHON, before=(before, PYTHON)))
 
     def test_paths_already_relative_to_the_repository_are_kept(self):
         report = rust(**{BRAIN + 'lib': (1, 2), 'crates__grimoire_core__src__lib': (3, 4), 'src__lib': (5, 6)})
@@ -73,7 +73,7 @@ class Summary(unittest.TestCase):
             'src/lib.rs': (5, 6)})
 
     def test_nothing_lost_is_said_plainly(self):
-        self.assertIn('No file lost any.', tool.summary(RUST, PYTHON, before=(RUST, PYTHON)))
+        self.assertIn('No file reaches fewer lines than before.', tool.summary(RUST, PYTHON, before=(RUST, PYTHON)))
 
     def test_an_empty_report_is_an_error_not_full_coverage(self):
         with self.assertRaisesRegex(ValueError, 'no files'):
