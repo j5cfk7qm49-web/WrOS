@@ -3379,9 +3379,7 @@ mod tests {
                     .descendants()
                     .filter_map(|n| match n.tag_name().name() {
                         "t" => n.text(),
-                        "tab" if n.parent().is_some_and(|r| r.has_tag_name((W, "r"))) => {
-                            Some("\t")
-                        }
+                        "tab" if n.parent().is_some_and(|r| r.has_tag_name((W, "r"))) => Some("\t"),
                         _ => None,
                     })
                     .collect();

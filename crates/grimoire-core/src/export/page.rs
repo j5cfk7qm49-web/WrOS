@@ -803,7 +803,10 @@ mod tests {
         let line = text.lines().nth(1).unwrap().chars().count();
         assert!((c.pieces[1].letters.iter()).all(|l| (l.from, l.to) == (0, line)));
         let side = c.pieces[2].letters[0];
-        assert_eq!((side.from, side.to), (9, "{.right} ![](pictures/mill.png)".len()));
+        assert_eq!(
+            (side.from, side.to),
+            (9, "{.right} ![](pictures/mill.png)".len())
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

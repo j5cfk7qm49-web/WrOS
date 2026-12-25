@@ -73,13 +73,15 @@ fn the_details_stand_beside_the_list_and_follow_the_chosen_note() {
     let store = d.app.outline_store_for_test().unwrap();
     store.add_link(alpha, beta).unwrap();
     select(d, "Beta");
-    let before: Vec<Option<(u16, u16)>> = ["• Alpha", "• Beta", "• Gamma"].map(|n| d.place(n)).into();
+    let before: Vec<Option<(u16, u16)>> =
+        ["• Alpha", "• Beta", "• Gamma"].map(|n| d.place(n)).into();
 
     d.key(KeyCode::Char('i'));
     assert!(said(d, "Beta"), "{}", d.rows().join("\n"));
     assert!(said(d, "BACKLINKS  1") && said(d, "Alpha"));
     assert!(!said(d, "LINKS  0"), "nothing is said about nothing");
-    let after: Vec<Option<(u16, u16)>> = ["• Alpha", "• Beta", "• Gamma"].map(|n| d.place(n)).into();
+    let after: Vec<Option<(u16, u16)>> =
+        ["• Alpha", "• Beta", "• Gamma"].map(|n| d.place(n)).into();
     assert_eq!(before, after, "the list stays where it is");
     assert!(d.shows("I Close details"));
 
