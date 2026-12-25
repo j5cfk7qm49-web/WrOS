@@ -125,17 +125,17 @@ impl Footnotes {
                         ));
                     }
                 }
-                Event::Start(Tag::List(start)) => {
+                Event::Start(Tag::List(start)) if !note => {
                     flush(&mut current, &mut out);
                     lists.open(*start);
                 }
-                Event::End(TagEnd::List(_)) => lists.close(),
-                Event::Start(Tag::Item) => {
+                Event::End(TagEnd::List(_)) if !note => lists.close(),
+                Event::Start(Tag::Item) if !note => {
                     flush(&mut current, &mut out);
                     previous = None;
                     (sign, typed) = lists.next();
                 }
-                Event::End(TagEnd::Item) => {
+                Event::End(TagEnd::Item) if !note => {
                     flush(&mut current, &mut out);
                     (sign, typed) = (None, String::new());
                     *first = true;

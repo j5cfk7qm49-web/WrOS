@@ -307,7 +307,7 @@ fn parse<'a>(
                     items.push(Inline::Text(format!(" ({url})"), false, false));
                 }
             }
-            Event::Start(Tag::List(start)) => {
+            Event::Start(Tag::List(start)) if !in_note => {
                 flush(&mut items, &mut out, style, &mut sign);
                 lists.open(*start);
             }
@@ -761,6 +761,39 @@ mod tests {
             crate::pdf::typst(&layout, &path).unwrap();
             assert!(fs::read(path).unwrap().starts_with(b"%PDF-"));
         }
+    }
+
+    #[test]
+    fn a_paper_keeps_its_lists_its_sides_and_its_lines() {
+        let source = "One line.\nAnother.\n\n1. *Lamp*\n2. Key\nAfter it.\n• Boots\n\
+                      {.right} 4 May\nTwo \\\nlines.\n- Hello, she said.";
+        let events: Vec<_> = Parser::new_ext(source, Options::ENABLE_TABLES).collect();
+        let paper = parse(&events, &HashMap::new(), MARK, &[], &mut Vec::new(), false).unwrap();
+        let said: Vec<(&str, String)> = (paper.iter())
+            .map(|p| {
+                let words = p.items.iter().map(|item| match item {
+                    Inline::Text(text, ..) => text.as_str(),
+                    Inline::Break => "/",
+                    _ => "?",
+                });
+                (p.style, words.collect())
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Normal", "One line."),
+                ("Normal", "Another."),
+                ("ListItem", "1.\tLamp"),
+                ("ListItem", "2.\tKey"),
+                ("Normal", "After it."),
+                ("ListItem", "•\tBoots"),
+                ("RightAligned", "4 May"),
+                ("Normal", "Two/lines."),
+                ("Normal", "- Hello, she said."),
+            ]
+            .map(|(style, words)| (style, words.to_string()))
+        );
     }
 
     #[test]

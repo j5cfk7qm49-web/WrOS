@@ -4123,6 +4123,129 @@ mod tests {
 
     /// What comes out as a poem comes in as one: the manuscript, the
     /// paperback and the Markdown.
+    const SIGNS: &str = "Bring:\n• A *lamp*\n• The key\nThen:\n1. Knock\n2. Wait\n\
+                         {.center} THE END?\n{.right} 4 May\n- Hello, she said.\n\
+                         Low \\\ntide.\n1984. That was the year.\nA stray one.\\";
+
+    #[test]
+    fn lists_sides_and_lines_are_read_from_a_scene() {
+        assert_eq!(
+            blocks(SIGNS),
+            vec![
+                Block::Para("Bring:"),
+                Block::Item("•", "A *lamp*"),
+                Block::Item("•", "The key"),
+                Block::Para("Then:"),
+                Block::Item("1.", "Knock"),
+                Block::Item("2.", "Wait"),
+                Block::Set(Side::Centre, "THE END?"),
+                Block::Set(Side::Right, "4 May"),
+                Block::Para("- Hello, she said."),
+                Block::Para("Low \\\ntide."),
+                Block::Para("1984. That was the year."),
+                Block::Para("A stray one."),
+            ]
+        );
+        // A poem in the middle of the page keeps the gap between its verses.
+        assert_eq!(
+            blocks("{.center} > a\n{.center} >\n{.center} > b\n{.center} # C\n{.center} ***"),
+            vec![
+                Block::Set(Side::Centre, "a"),
+                Block::Set(Side::Centre, ""),
+                Block::Set(Side::Centre, "b"),
+                Block::Heading("C"),
+                Block::Break,
+            ]
+        );
+        assert_eq!(blocks("{.center} \nx"), vec![Block::Para("x")]);
+        assert_eq!(blocks("a\\\n\nb"), vec![Block::Para("a"), Block::Para("b")]);
+        assert_eq!(blocks("a\\\\\nb"), vec![Block::Para("a\\\\"), Block::Para("b")]);
+        assert_eq!(
+            blocks("a\\\nb\\\nc"),
+            vec![Block::Para("a\\\nb\\\nc")]
+        );
+        assert_eq!(crate::notes::count_words("• a b\n{.center} c"), 3);
+    }
+
+    /// The same words and the same signs in a scene with a footnote and in one
+    /// without, in every format.
+    #[test]
+    fn lists_sides_and_lines_reach_every_format() {
+        let noted = format!("{SIGNS}\n\nNoted[^a].\n\n[^a]: A note.\n");
+        for (tag, source) in [("signs", SIGNS), ("signs-noted", noted.as_str())] {
+            let d = flat_book(tag, &[("Chapter-One", source)]);
+            let p = Project::load(&d).unwrap();
+            let b = book(&p, None, Scope::Whole).unwrap();
+            let all = |words: &str| -> Vec<(String, String)> {
+                [
+                    ("Normal", "Bring:"),
+                    ("ListItem", "•A lamp"),
+                    ("ListItem", "•The key"),
+                    ("Normal", "Then:"),
+                    ("ListItem", "1.Knock"),
+                    ("ListItem", "2.Wait"),
+                    ("Centered", "THE END?"),
+                    ("RightAligned", "4 May"),
+                    ("Normal", "- Hello, she said."),
+                    ("Normal", "Low tide."),
+                    ("Normal", "1984. That was the year."),
+                ]
+                .map(|(style, text)| (style.replace("Normal", words), text.to_string()))
+                .to_vec()
+            };
+
+            let (paragraphs, xml, ..) = docx_of(&d, &all_options());
+            let at = paragraphs.iter().position(|p| p.1 == "Bring:").unwrap();
+            assert_eq!(paragraphs[at..at + 11], all("Normal"), "{tag}");
+            assert!(xml.contains("<w:br/>") && xml.contains("<w:tab/>"), "{tag}");
+
+            let (files, fodt) = paperback_files(&p, None);
+            let (_, bytes) = files.iter().find(|(n, _)| n == "word/document.xml").unwrap();
+            let paragraphs = docx_paragraphs(std::str::from_utf8(bytes).unwrap());
+            let at = paragraphs.iter().position(|p| p.1 == "Bring:").unwrap();
+            let printed: Vec<_> = paragraphs[at + 1..at + 11]
+                .iter()
+                .map(|(style, text)| {
+                    let style = style.replace("BodyFirst", "Body");
+                    (style.replace("Centred", "Centered"), text.clone())
+                })
+                .collect();
+            assert_eq!(printed, all("Body")[1..], "{tag}");
+            assert!(fodt.contains("•<text:tab/>") && fodt.contains("Low <text:line-break/>"));
+
+            let files = unzip_bytes(&epub(&b).unwrap());
+            let chapter: String = (files.iter())
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+                .find(|text| text.contains("Bring:"))
+                .unwrap();
+            xml_doc(&chapter).unwrap();
+            let flat = chapter.replace(['\n', '\r'], "").replace("<br />", "<br/>");
+            assert!(
+                flat.contains(
+                    "<p class=\"first\">Bring:</p><p class=\"item\">• A <em>lamp</em></p>\
+                     <p class=\"item\">• The key</p><p class=\"first\">Then:</p>\
+                     <p class=\"item\">1. Knock</p><p class=\"item\">2. Wait</p>\
+                     <p class=\"center\">THE END?</p><p class=\"right\">4 May</p>\
+                     <p class=\"first\">- Hello, she said.</p><p>Low <br/>tide.</p>\
+                     <p>1984. That was the year.</p>"
+                ),
+                "{tag}: {flat}"
+            );
+
+            let md = markdown(&b);
+            assert!(
+                md.contains(
+                    "Bring:\n\n- A *lamp*\n- The key\n\nThen:\n\n1. Knock\n2. Wait\n\n\
+                     <div align=\"center\">\n\nTHE END?\n\n</div>\n\n\
+                     <div align=\"right\">\n\n4 May\n\n</div>\n\n- Hello, she said.\n\n\
+                     Low \\\ntide.\n\n1984. That was the year.\n\n"
+                ),
+                "{tag}: {md}"
+            );
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
     #[test]
     fn a_line_that_starts_with_spaces_is_no_box_of_code_in_markdown() {
         let body = "\tShe ran.\n    She fell.\n\u{2003}She slept.\n    > Come home.";

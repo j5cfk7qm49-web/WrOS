@@ -98,7 +98,7 @@ impl Footnotes {
                     output.push(markup("</p>\n"));
                     open = false;
                 }
-                Event::Start(Tag::List(start)) => lists.open(*start),
+                Event::Start(Tag::List(start)) if !note => lists.open(*start),
                 Event::End(TagEnd::List(_)) => lists.close(),
                 Event::Start(Tag::Item) => {
                     previous = None;
