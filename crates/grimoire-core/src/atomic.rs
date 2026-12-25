@@ -1096,13 +1096,14 @@ mod tests {
     fn review_private_scene_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let path = scratch("mode").join("scene.md");
-        fs::write(&path, "private").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        write_text(&path, "still private").unwrap();
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        // One that others may read, or write in, stays that way too.
+        for mode in [0o600, 0o640, 0o664] {
+            fs::write(&path, "before").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            write_text(&path, "after").unwrap();
+            let now = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(now & 0o777, mode, "{now:o}");
+        }
     }
 
     #[test]

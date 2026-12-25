@@ -1780,6 +1780,25 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The manuscript comes last. When something is in its way, what went in
+    /// before it goes out again.
+    #[test]
+    fn an_import_that_stops_halfway_takes_everything_out_again() {
+        let dir = std::env::temp_dir().join(format!("grimoire-import-half-{}", std::process::id()));
+        let (staging, root) = (dir.join("staging"), dir.join("root"));
+        for d in [&staging, &root] {
+            std::fs::create_dir_all(d.join("manuscript")).unwrap();
+        }
+        std::fs::write(staging.join("project.toml"), "title = \"New\"").unwrap();
+        std::fs::write(root.join("manuscript/01-Mine.md"), "Mine.").unwrap();
+        assert!(move_in(&staging, &root).is_err());
+        assert!(!root.join("project.toml").exists());
+        assert!(staging.join("project.toml").exists());
+        let mine = std::fs::read_to_string(root.join("manuscript/01-Mine.md"));
+        assert_eq!(mine.unwrap(), "Mine.");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn word_keeps_italics_and_reads_heading_styles_by_name() {
         let body = r#"

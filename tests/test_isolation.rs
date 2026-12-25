@@ -50,6 +50,16 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: Some(0xd4e8_030f_00bb_75a6),
     },
+    // `ui_tests::own_data`: test builds only. Set once in a process, to a folder
+    // named for it, before the first project is made; child-process tests keep
+    // the folder they chose. Without it, words kept while a project is away
+    // would go to the data folder of whoever runs the tests.
+    ReviewedSite {
+        path: "src/ui_tests.rs",
+        line: "grimoire_core::paths::set_data_dir(std::env::temp_dir().join(name));",
+        count: 1,
+        fn_hash: Some(0x6a76_667d_3fa2_d62d),
+    },
     // `ui_tests::a_synced_book_with_history_inside_offers_to_move_it_out`:
     // explanatory comment inside the child-process test.
     ReviewedSite {

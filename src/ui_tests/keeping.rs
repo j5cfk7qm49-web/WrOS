@@ -837,12 +837,7 @@ fn a_move_that_cant_be_undone_loses_nothing() {
 
     d.app.load_book(&dest).unwrap();
     d.draw();
-    assert!(
-        d.shows("RECOVERED WORDS"),
-        "{}",
-        d.rows().join("
-")
-    );
+    assert!(d.shows("RECOVERED WORDS"), "{}", d.rows().join("\n"));
     d.key(KeyCode::Enter);
     let moved = dest.join(scene.strip_prefix(&root).unwrap());
     let now = fs::read_to_string(moved).unwrap();

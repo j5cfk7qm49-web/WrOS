@@ -91,7 +91,7 @@ fn link_end(chars: &[char], i: usize) -> Option<usize> {
 /// Where the sentence from `start` ends, when the sign at `i` ends it: after
 /// all its signs, and the quotes and brackets that close with it.
 fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
-    let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '।' | '؟' | '۔');
+    let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '\u{964}' | '؟' | '۔');
     // Pages in Chinese and Japanese have no spaces to wait for.
     let wide = |c: &char| matches!(c, '。' | '！' | '？' | '．' | '｡');
     let closing = |c: &char| {

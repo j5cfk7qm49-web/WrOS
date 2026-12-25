@@ -5719,6 +5719,61 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// An empty folder where a drive was would hide the drive's own.
+    #[test]
+    fn nothing_is_made_for_a_project_whose_folder_has_gone() {
+        let (d, _) = sync_book("gone-room");
+        fs::remove_dir_all(&d).unwrap();
+        let file = d.join(".grimoire/writingdeck/pins.json");
+        assert!(room_for(&d, &file).is_err());
+        assert!(!d.exists());
+        fs::create_dir(&d).unwrap();
+        room_for(&d, &file).unwrap();
+        assert!(file.parent().unwrap().is_dir());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Words that were only in this file, and that another program took out
+    /// of it, are among the scene's earlier versions.
+    #[test]
+    fn words_another_program_takes_out_are_in_the_history() {
+        let (d, scene) = sync_book("taken-out");
+        let mut p = Project::load(&d).unwrap();
+        let i = scene_idx(&p, &scene);
+        let versions = || history::versions(&d, &scene);
+        let kept = |words: &str| versions().iter().any(|v| v.text.contains(words));
+        assert!(versions().is_empty());
+
+        // Emptied: the page keeps the words, and so does the history.
+        fs::write(
+            &scene,
+            "Every word of a long evening.
+",
+        )
+        .unwrap();
+        p.check_disk(i, true).unwrap();
+        fs::write(&scene, "").unwrap();
+        p.check_disk(i, true).unwrap();
+        assert!(kept("Every word of a long evening."));
+
+        // Cut short right after: no wait between versions holds that back.
+        fs::write(
+            &scene,
+            "Another long evening of words.
+",
+        )
+        .unwrap();
+        p.check_disk(i, true).unwrap();
+        fs::write(
+            &scene, "Short.
+",
+        )
+        .unwrap();
+        assert_eq!(p.check_disk(i, true).unwrap(), DiskChange::Adopted);
+        assert!(kept("Another long evening of words."));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_file_added_or_removed_elsewhere_makes_the_tree_stale() {
         let (d, scene) = sync_book("stale");
