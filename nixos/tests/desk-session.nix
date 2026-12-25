@@ -565,8 +565,8 @@ pkgs.testers.runNixOSTest {
 
             # Sleep can be refused. It stays locked and on, with the writing session behind it (#298).
             def refused_sleep():
-                desk.succeed("systemd-run --unit=test-no-sleep systemd-inhibit --what=sleep --mode=block sleep infinity")
-                desk.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -w sleep | grep -w block")
+                desk.succeed("systemd-run --unit=test-no-sleep systemd-inhibit --what=sleep --mode=block $(command -v sleep) infinity")
+                desk.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -w sleep | grep -w block", timeout=30)
                 power_row(1)
                 cursor = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
                 desk.send_key("ret")
