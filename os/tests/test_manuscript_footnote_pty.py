@@ -40,7 +40,7 @@ class ManuscriptFootnotePTY(unittest.TestCase):
                     self.assertNotIn('Rich export is blocked',terminal.screen.text)
                     terminal.send(b'x');self.assertFalse(list((project/'exports').glob('*.pdf')));self.assertFalse(completed())
                     terminal.send(b'\x1b');terminal.until(lambda:'EXPORT PREFLIGHT' not in terminal.screen.text and 'EXPORT FOR READERS' in terminal.screen.text,'returned to selected export')
-                    terminal.send(b'x');terminal.until(lambda:'PDF ready:' in terminal.screen.text,'actual asynchronous PDF completion',timeout=45)
+                    terminal.send(b'x');terminal.until(lambda:'PDF is ready:' in terminal.screen.text,'actual asynchronous PDF completion',timeout=45)
                     terminal.until(completed,'genuine footnote tutorial progress saved')
                     docxs=list((project/'exports').glob('*.docx'));pdfs=list((project/'exports').glob('*.pdf'))
                     self.assertEqual(len(docxs),1);self.assertEqual(len(pdfs),1)
