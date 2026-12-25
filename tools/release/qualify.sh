@@ -96,8 +96,9 @@ grep -v '^DONE' "$logs/summary.txt" | grep -qv ' rc=0 ' && fail "a check failed;
 echo "baseline rc$LAPTOP: $base${also:+; also present:$also}"
 ALSO_PRESENT="$also" WITH_ISO=${WITH_ISO:-0} bash "$here/release-build.sh" "$out" "$base" \
   2>&1 | tee "$logs/release.txt" | grep -v '^[0-9]*s '
+release_rc=${PIPESTATUS[0]}
 grep '^[0-9]*s ' "$logs/release.txt" | while read -r s what; do echo "release $what $s"; done >> "$steps"
-grep -q '^DONE' "$logs/release.txt" || fail "the release build failed"
+{ [ "$release_rc" = 0 ] && grep -q '^DONE' "$logs/release.txt"; } || fail "the release build failed"
 step "release"
 if [ "${WITH_ISO:-0}" = 1 ]; then
   # The ISO in the store (release-build.sh prints where).

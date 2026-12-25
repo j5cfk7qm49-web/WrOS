@@ -234,6 +234,19 @@ class ReleaseScripts(Scripts):
                 self.assertIn('holds the source', done.stderr)
                 self.assertEqual((project / 'flake.nix').read_text(encoding='utf-8'), 'mine')
 
+    def test_a_copy_does_not_go_inside_the_source(self):
+        """It would copy itself, and be in the source of the next build."""
+        source = self.tree('source')
+        inside = source / 'copy'
+        for run, env in ((('build.sh', 'x', 'y'), {'WROS_SRC': source.as_posix(), 'WROS_BUILD_TREE': inside.as_posix()}),
+                         (('check.sh', 'gates'), {'SRC': source.as_posix(), 'DST': inside.as_posix()})):
+            with self.subTest(run[0]):
+                done = self.bash(RELEASE / run[0], *run[1:], WROS_GIT='git', WROS_LOCK='/x', **env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('is inside the source', done.stderr)
+                self.assertFalse(inside.exists())
+                self.assertNotIn('rsync', self.ran())
+
     def test_a_copy_that_fails_is_not_reported_as_the_source(self):
         script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; sync_src'
         copy = self.root / 'copy'
@@ -946,6 +959,14 @@ esac''')
         # sign-thin.sh's own test of the list: a good release must pass it.
         checked = self.bash('-c', 'sha256sum --quiet -c qualified.sha256', cwd=build)
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_a_release_build_that_fails_at_the_very_end_is_not_passed(self):
+        with (self.scripts / 'release-build.sh').open('a', encoding='utf-8', newline='\n') as script:
+            script.write('exit 1\n')
+        done = self.qualify()
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn('the release build failed', done.stdout + done.stderr)
+        self.assertFalse((self.root / 'work/rc37-release/build/qualified.sha256').exists())
 
     def test_a_run_that_fails_takes_back_what_passed_before(self):
         record = self.root / 'work/rc37-release/build/qualified.sha256'

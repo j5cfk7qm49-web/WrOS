@@ -67,10 +67,11 @@ before you push.
    - `gh release create vX --draft --target rc37-build` with the thin tar, the ISO and their
      `.sha256` files.
    - Push the annotated tag, then set `draft=false`. `release-updates.yml` deploys the update site.
-5. **Finish:** run `channel-check.sh` on the live site, then keep the release's system:
+5. **Finish:** run `channel-check.sh` on the live site, then keep the system that was published:
    ```sh
    (. ./settings.sh WROS_BASELINES
-    nix-store --realise "$(cat OUT/toplevel.txt)" --add-root "$WROS_BASELINES/rc37")
+    toplevel=$(nix-shell -p jq --run 'jq -re .toplevel OUT/signed/closure-manifest.json') &&
+    nix-store --realise "$toplevel" --add-root "$WROS_BASELINES/rc37")
    ```
 
    Do it before the next release build, which replaces the link that has kept the system until now.

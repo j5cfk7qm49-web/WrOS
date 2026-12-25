@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / '.github/workflows/nix-vm.yml').read_text(encoding='utf-8')
 FLAKE = (ROOT / 'flake.nix').read_text(encoding='utf-8')
-VM_CHECKS = re.findall(r'^\s*([a-z0-9-]+) = vmTest ', FLAKE, re.M)
+VM_CHECKS = re.findall(r'^\s*([a-z0-9-]+)\s*=\s*vmTest\s', FLAKE, re.M)
 CORE = ['boot-unlock-login', 'wayland-session', 'desk-session', 'wayland-lock',
         'brain-backup', 'update-goback', 'update-apply-fails']
 
@@ -21,7 +21,7 @@ def step(name):
     return WORKFLOW.split('- name: ' + name, 1)[1].split('\n      - ', 1)[0]
 
 
-def plan(requested):
+def plan(requested, folder=ROOT):
     """Run the workflow's plan step as GitHub would, returning the checks its matrix gets."""
     script = textwrap.dedent(step('Turn the requested checks into a matrix').split('run: |\n', 1)[1])
     default = re.search(r'^  DEFAULT_CHECKS: >-\n((?:    .+\n)+)', WORKFLOW, re.M)
@@ -31,7 +31,7 @@ def plan(requested):
         output.touch()
         env = {**os.environ, 'GITHUB_OUTPUT': str(output), 'REQUESTED': requested,
                'DEFAULT_CHECKS': ' '.join(default.split())}
-        subprocess.run([shutil.which('bash'), '-e', '-c', script], cwd=ROOT, env=env,
+        subprocess.run([shutil.which('bash'), '-e', '-c', script], cwd=folder, env=env,
                        capture_output=True, text=True, check=True)
         outputs = dict(line.split('=', 1) for line in output.read_text().splitlines())
     checks = json.loads(outputs['checks'])
@@ -48,9 +48,20 @@ class VmWorkflow(unittest.TestCase):
         self.assertLessEqual(set(CORE), set(VM_CHECKS))
 
     def test_all_runs_every_vm_check(self):
-        self.assertEqual(len(VM_CHECKS), FLAKE.count(' = vmTest '), 'a check with a name the workflow would miss')
+        self.assertEqual(len(VM_CHECKS), len(re.findall(r'=\s*vmTest\s', FLAKE)), 'a check with a name the workflow would miss')
         self.assertGreater(len(VM_CHECKS), len(CORE))
         self.assertEqual(sorted(plan('all')), sorted(VM_CHECKS))
+
+    def test_spaces_do_not_hide_a_check(self):
+        with tempfile.TemporaryDirectory(prefix='wros-vm-flake-') as tmp:
+            (Path(tmp) / 'flake.nix').write_text(textwrap.dedent("""\
+                checks.${system} = {
+                  a =  vmTest ./a.nix;
+                  b  = vmTest ./b.nix;
+                  c=vmTest	./c.nix;
+                };
+                """), encoding='utf-8', newline='\n')
+            self.assertEqual(plan('all', tmp), ['a', 'b', 'c'])
 
     def test_a_named_list_runs_only_those(self):
         # initrd-stable is a check without a VM; it can be asked for by name.

@@ -40,6 +40,8 @@ has_history() {
   [ -f "$git" ] || [ -e "$git/logs/HEAD" ] || [ -e "$git/packed-refs" ] || [ -e "$git/reftable" ] ||
     ! grep -q '^ref: ' "$git/HEAD" || [ -n "$(find "$git/refs" -type f 2>/dev/null)" ]
 }
+# Is one folder the other, or in it? The slash: "copy" isn't in "copy of mine".
+is_in() { [[ $(realpath -m -- "$1")/ == "$(realpath -m -- "$2")"/* ]]; }
 folder_ok() {  # FOLDER [KIND]
   local id
   if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>&1)" ]; then
@@ -48,12 +50,16 @@ folder_ok() {  # FOLDER [KIND]
       echo "$1 is not a folder these scripts filled with ${2:-a copy of the source}: name a new or empty one, or delete it yourself" >&2
       return 1
     fi
-    # Emptying it would take the source away too. The slash: "copy" isn't in "copy of mine".
-    if [ -d "${src:-}" ] && [[ $(cd -P "$src" && pwd)/ == "$(cd -P "$1" && pwd)"/* ]]; then
+    # Emptying it would take the source away too.
+    if [ -n "${src:-}" ] && is_in "$src" "$1"; then
       echo "$1 holds the source it would be filled from, $src: move one of them" >&2
       return 1
     fi
   fi
+}
+# Before the source's files are copied one by one: a copy in there would copy itself too.
+outside_source() {
+  if is_in "$1" "$src"; then echo "$1 is inside the source, $src: name another folder" >&2; return 1; fi
 }
 # It empties the folder rather than making it again, so a link to one on another disk stays a link.
 empty_folder() {  # FOLDER [KIND]
@@ -67,7 +73,7 @@ sync_src() {
     repo_git "$src" archive --format=tar "$WROS_REV" | tar -x -C "$work" || return 1
     echo "source: git archive $WROS_REV of $src ($(repo_git "$src" rev-parse --short "$WROS_REV"))"
   else
-    mkdir -p "$work" && note_folder "$work" || return 1
+    outside_source "$work" && mkdir -p "$work" && note_folder "$work" || return 1
     # check.sh's gates leave one, and with it Nix would only see the files it knew then.
     rm -rf "$work/.git" || return 1
     # --checksum and --no-times: an edit can keep a file's size and time. One that changed gets a new

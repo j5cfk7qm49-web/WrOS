@@ -18,7 +18,7 @@ dst=${DST:-$HOME/check-$(basename "$src")}
 [[ $dst == /* ]] || dst=$PWD/$dst  # a link stays one: folder_ok looks beside it
 # Two worktrees of the same name share a copy, and DST can name the folder releases are built in.
 . "$here/settings.sh"; one_at_a_time
-. "$here/sync-src.sh"; folder_ok "$dst" || exit 1
+. "$here/sync-src.sh"; folder_ok "$dst" && outside_source "$dst" || exit 1
 mkdir -p "$dst"; note_folder "$dst"
 # As in sync_src: a file is copied if what it says changed, and then has a new time for Cargo.
 rsync -a --checksum --no-times --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
