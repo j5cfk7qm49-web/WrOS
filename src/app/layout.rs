@@ -16,7 +16,6 @@ use super::outline::DeskView;
 mod desks;
 mod screens;
 mod tabs;
-pub use desks::DESKS;
 use desks::Desks;
 pub use screens::Screens;
 pub use tabs::{Show, Tabs};
