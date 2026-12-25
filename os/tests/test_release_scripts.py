@@ -353,6 +353,25 @@ class ReleaseScripts(Scripts):
         self.assertFalse((self.root / 'copy/.wros-copy').exists())
 
     @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
+    def test_a_release_is_one_by_every_name_its_folder_has(self):
+        """A copy that stopped before its first file left an empty folder, and a release then went there."""
+        self.tree('source')
+        release, link = self.root / 'release', self.root / 'link'
+        release.mkdir()
+        link.symlink_to(release)
+        self.mark(release)
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; empty_folder "$1" results'
+        (self.root / 'shims/rm').unlink()
+        self.assertEqual(self.bash('-c', script, 'bash', link).returncode, 0)
+        (release / 'signed').mkdir()
+        for name in ('release', 'link'):
+            with self.subTest(name):
+                done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST=name)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('is not a folder these scripts filled', done.stderr)
+                self.assertTrue((release / 'signed').is_dir())
+
+    @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
     def test_a_linked_folder_is_known_by_the_name_every_script_gives_it(self):
         self.tree('source')
         self.shim('nix', '')
@@ -360,7 +379,7 @@ class ReleaseScripts(Scripts):
         (self.root / 'copy').symlink_to(self.root / 'on another disk')
         done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST='copy')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue((self.root / 'copy.wros-copy').is_file())
+        self.assertTrue((self.root / 'on another disk.wros-copy').is_file())
 
     def test_a_copy_for_a_build_has_no_git_left_in_it(self):
         """The gates leave one. Nix would then build only the files it knew at the time."""

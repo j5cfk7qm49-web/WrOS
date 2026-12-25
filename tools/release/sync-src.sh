@@ -24,11 +24,10 @@ folder_id() {
   fi
   echo "$id"
 }
-# FOLDER, FOLDER/ and FOLDER/. are one folder.
+# A folder has one note, however it's written: with a slash after it, or through a link to it.
 note_of() {
-  local folder=$1
-  while [[ $folder == */ || $folder == */. ]]; do folder=${folder%.}; folder=${folder%/}; done
-  echo "$folder.wros-copy"
+  local folder
+  folder=$(realpath -m -- "$1") && echo "$folder.wros-copy"
 }
 note_folder() {  # FOLDER [KIND]
   local id

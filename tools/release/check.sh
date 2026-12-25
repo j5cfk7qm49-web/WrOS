@@ -15,7 +15,7 @@ export NIX_CONFIG="experimental-features = nix-command flakes"
 export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=${DST:-$HOME/check-$(basename "$src")}
-[[ $dst == /* ]] || dst=$PWD/$dst  # a link stays one: folder_ok looks beside it
+[[ $dst == /* ]] || dst=$PWD/$dst
 # Two worktrees of the same name share a copy, and DST can name the folder releases are built in.
 . "$here/settings.sh"; one_at_a_time
 . "$here/sync-src.sh"; folder_ok "$dst" && outside_source "$dst" || exit 1
