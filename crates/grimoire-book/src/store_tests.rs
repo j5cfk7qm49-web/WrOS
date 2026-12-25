@@ -476,5 +476,9 @@ fn words_typed_after_a_change_was_cut_off_stay() {
     store.take_in(true).unwrap();
     let page = fs::read_to_string(root.join(WREN)).unwrap();
     assert!(page.contains("lit her lantern twice"), "{page}");
-    assert!(!root.join("manuscript/01-Part/01-Harbour/09-Dawn.md").exists());
+    assert!(
+        !root
+            .join("manuscript/01-Part/01-Harbour/09-Dawn.md")
+            .exists()
+    );
 }
