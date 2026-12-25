@@ -247,65 +247,6 @@ class ReleaseScripts(Scripts):
         self.assertEqual(self.ran(), [])
         self.assertTrue((self.root / 'letters/draft.txt').is_file())
 
-    def test_only_the_named_commit_s_passed_build_is_signed(self):
-        out = self.root / 'build'
-        (out / 'unsigned').mkdir(parents=True)
-        bundle = out / 'unsigned/closure-manifest.json'
-        self.tree('commit', lock='the-commit-s-own')
-        self.shim('git', 'shift 2; case $1 in rev-parse) rev=${@: -1}; [ "$rev" != gone^{commit} ] || exit 1; '
-                         'echo "full-${rev%%^*}" ;; archive) echo "tools:$3" >> "$NOTED"; tar -c -C "$TREE" . ;; esac')
-        # The tools that run beside the key come from the commit's own pinned inputs.
-        self.shim('nix', 'while [ "$1" != --inputs-from ]; do shift; done; cat "${2#path:}/flake.lock" >> "$NOTED"; exit 1')
-        inputs = ('baseline-paths.txt', 'baseline-toplevel.txt', 'qualified.txt', 'unsigned/closure-manifest.json')
-
-        def passed():
-            bundle.write_text('{}', encoding='utf-8')
-            for name in inputs[:2]:
-                (out / name).write_text('/nix/store/x\n', encoding='utf-8', newline='\n')
-            (out / 'qualified.txt').write_text('commit full-1\nchecks: only good\n', encoding='utf-8', newline='\n')
-            (out / 'qualified.sha256').write_text(''.join(
-                f'{hashlib.sha256((out / name).read_bytes()).hexdigest()}  ./{name}\n'
-                for name in inputs), encoding='utf-8', newline='\n')
-
-        def sign(commit='1', **env):
-            self.noted.unlink(missing_ok=True)
-            done = self.bash(RELEASE / 'sign-thin.sh', out.as_posix(), '/x', *([commit] if commit else []),
-                             WROS_KEYS='/x', WROS_GIT='git', TREE=(self.root / 'commit').as_posix(),
-                             TMPDIR=self.root.as_posix(), **env)
-            self.assertNotEqual(done.returncode, 0)  # its nix gives it no tools here
-            return done
-
-        def refused(why, *args, **env):
-            self.assertIn(why, sign(*args, **env).stderr)
-            self.assertEqual(self.ran(), [])
-        bundle.write_text('{}', encoding='utf-8')
-        refused('is not what qualify.sh passed')
-        passed()
-        self.assertIn('checks: only good', sign().stdout)
-        self.assertEqual(self.ran()[:2], ['tools:full-1', 'the-commit-s-own'])
-        refused('is commit full-1, not full-2', '2')
-        refused('no commit gone', 'gone')
-        refused('usage:', '')
-        refused('another release script is running', BUSY='1')
-        bundle.write_text('{"rebuilt": 1}', encoding='utf-8')
-        refused('is not what qualify.sh passed')
-        # Every file that gets signed has to be on the list.
-        for name in inputs:
-            with self.subTest(name):
-                passed()
-                lines = (out / 'qualified.sha256').read_text(encoding='utf-8').splitlines(keepends=True)
-                (out / 'qualified.sha256').write_text(''.join(line for line in lines if name not in line),
-                                                      encoding='utf-8', newline='\n')
-                refused('is not what qualify.sh passed')
-        passed()
-        (out / 'unsigned/added later.nar.xz').write_text('new', encoding='utf-8')
-        refused('is not what qualify.sh passed')
-        (out / 'unsigned/added later.nar.xz').unlink()
-        # What an earlier signing left is replaced, not signed.
-        (out / 'signed').mkdir()
-        (out / 'signed/old').write_text('old', encoding='utf-8')
-        self.assertIn('checks: only good', sign().stdout)
-
     def test_nothing_as_large_as_the_limit_is_hosted(self):
         """docs/RELEASE_CHECKLIST.md: smaller than 95,000,000 bytes. `find` rounds sizes given in M."""
         line = next(line for line in (RELEASE / 'sign-thin.sh').read_text(encoding='utf-8').splitlines()
@@ -385,6 +326,126 @@ class ReleaseScripts(Scripts):
                 self.shim(command, 'exit 1')
                 self.assertNotEqual(self.bash(RELEASE / 'nix-cleanup.sh', RUNNING=running.as_posix()).returncode, 0)
                 self.shim(command, ':')
+
+
+class Sign(Scripts):
+    """sign-thin.sh with made-up git, nix, Python and GnuPG: what gets signed, and what it leaves."""
+    INPUTS = ('baseline-paths.txt', 'baseline-toplevel.txt', 'qualified.txt', 'unsigned/closure-manifest.json')
+    RESULT = ('signed/bundle', 'wros-nixos-updates-thin.tar', 'wros-nixos-updates-thin.tar.sha256')
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'shims/rm').unlink()
+        self.out = self.root / 'build'
+        (self.out / 'unsigned').mkdir(parents=True)
+        self.bundle = self.out / 'unsigned/closure-manifest.json'
+        commit = self.tree('commit', lock='the-commit-s-own')
+        for name, text in (('tools/build-nixos-update-bundle.py', "GPG = 'gpg'"),
+                           ('os/scripts/wros-update-engine.py', "'/usr/bin/gpgv'"),
+                           ('os/config/update-trust/update-signers', 'ABCD')):
+            (commit / name).parent.mkdir(parents=True, exist_ok=True)
+            (commit / name).write_text(text + '\n', encoding='utf-8', newline='\n')
+        (self.root / 'keys').mkdir()
+        (self.root / 'keys/update-signers').write_text('ABCD\n', encoding='utf-8', newline='\n')
+        self.shim('git', 'shift 2; case $1 in rev-parse) rev=${@: -1}; [ "$rev" != gone^{commit} ] || exit 1; '
+                         'echo "full-${rev%%^*}" ;; archive) echo "tools:$3" >> "$NOTED"; tar -c -C "$TREES/commit" . ;; esac')
+        # The tools that run beside the key come from the commit's own pinned inputs. MEANWHILE is what
+        # someone else does once the files have been checked.
+        self.shim('nix', 'while [ "$1" != --inputs-from ]; do shift; done; cat "${2#path:}/flake.lock" >> "$NOTED"; '
+                         'eval "${MEANWHILE:-}"; echo "$TREES/tool"')
+        # As Python: gives the version, "signs" by copying the manifest, and unpacks what will be hosted.
+        self.program('python3', '''case $* in
+  -c*) echo 0.1.0 ;;
+  *build-nixos-update-bundle.py*) mkdir "$5"; cat "$3/closure-manifest.json" > "$5/bundle"; [ -z "${SIGNING_FAILS:-}" ] ;;
+  *check-bundle*) mkdir -p "$5"; echo hosted > "$5/file"; [ -z "${CHECK_FAILS:-}" ] ;;
+esac''')
+        self.program('gpg', '')
+        self.program('gpgv', '')
+        self.passed()
+
+    def program(self, name, body):
+        path = self.root / 'tool/bin' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'#!{SHELL}\n{body}\n', encoding='utf-8', newline='\n')
+        path.chmod(0o755)
+
+    def passed(self, manifest='checked'):
+        """The build as qualify.sh leaves it."""
+        self.bundle.write_text(manifest, encoding='utf-8')
+        for name in self.INPUTS[:2]:
+            (self.out / name).write_text('/nix/store/x\n', encoding='utf-8', newline='\n')
+        (self.out / 'qualified.txt').write_text('commit full-1\nchecks: only good\n', encoding='utf-8', newline='\n')
+        self.list(self.INPUTS)
+
+    def list(self, names):
+        (self.out / 'qualified.sha256').write_text(''.join(
+            f'{hashlib.sha256((self.out / name).read_bytes()).hexdigest()}  ./{name}\n' for name in names),
+            encoding='utf-8', newline='\n')
+
+    def sign(self, commit='1', **env):
+        self.noted.unlink(missing_ok=True)
+        return self.bash(RELEASE / 'sign-thin.sh', self.out.as_posix(), '/x', *([commit] if commit else []),
+                         WROS_KEYS=(self.root / 'keys').as_posix(), WROS_GIT='git', TREES=self.root.as_posix(),
+                         TMPDIR=self.root.as_posix(), **env)
+
+    def assertSigned(self, done, manifest='checked'):
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.out / 'signed/bundle').read_text(encoding='utf-8'), manifest)
+        checked = self.bash('-c', 'sha256sum --quiet -c ./*.tar.sha256 && tar -xOf ./*.tar ./bundle', cwd=self.out)
+        self.assertEqual((checked.returncode, checked.stdout), (0, manifest), checked.stderr)
+        self.assertEqual({path.name for path in self.out.iterdir()},
+                         {name.split('/')[0] for name in self.INPUTS + self.RESULT} | {'qualified.sha256', 'sign.log'})
+
+    def assertRefused(self, why, *args, **env):
+        done = self.sign(*args, **env)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(why, done.stderr)
+        self.assertEqual(self.ran(), [])
+        self.assertFalse((self.out / 'signed').exists())
+
+    def test_the_named_commit_s_build_is_signed_with_that_commit_s_tools(self):
+        done = self.sign()
+        self.assertSigned(done)
+        self.assertIn('checks: only good', done.stdout)
+        self.assertEqual(self.ran()[:2], ['tools:full-1', 'the-commit-s-own'])
+
+    def test_anything_else_is_refused(self):
+        self.assertRefused('is commit full-1, not full-2', '2')
+        self.assertRefused('no commit gone', 'gone')
+        self.assertRefused('usage:', '')
+        self.assertRefused('another release script is running', BUSY='1')
+        self.bundle.write_text('rebuilt', encoding='utf-8')
+        self.assertRefused('is not what qualify.sh passed')
+        (self.out / 'qualified.sha256').unlink()
+        self.assertRefused('is not what qualify.sh passed')
+        # Every file that gets signed has to be on the list.
+        for name in self.INPUTS:
+            with self.subTest(name):
+                self.passed()
+                self.list([other for other in self.INPUTS if other != name])
+                self.assertRefused('is not what qualify.sh passed')
+        self.passed()
+        (self.out / 'unsigned/added later.nar.xz').write_text('new', encoding='utf-8')
+        self.assertRefused('is not what qualify.sh passed')
+        # The ISO isn't signed here, but it is part of the same release.
+        (self.out / 'unsigned/added later.nar.xz').unlink()
+        (self.out / 'wros.iso').write_text('checked', encoding='utf-8')
+        self.list((*self.INPUTS, 'wros.iso'))
+        (self.out / 'wros.iso').write_text('changed', encoding='utf-8')
+        self.assertRefused('is not what qualify.sh passed')
+
+    def test_a_file_changed_after_the_check_is_not_what_gets_signed(self):
+        self.assertSigned(self.sign(MEANWHILE='echo swapped > "$TREES/build/unsigned/closure-manifest.json"'))
+
+    def test_the_last_signed_release_stays_until_the_new_one_has_passed(self):
+        self.assertSigned(self.sign())
+        before = {name: (self.out / name).read_bytes() for name in self.RESULT}
+        self.passed('newer')
+        for env in ({'SIGNING_FAILS': '1'}, {'CHECK_FAILS': '1'}):
+            with self.subTest(env):
+                self.assertNotEqual(self.sign(**env).returncode, 0)
+                self.assertEqual({name: (self.out / name).read_bytes() for name in self.RESULT}, before)
+        self.assertSigned(self.sign(), 'newer')
 
 
 class Qualify(Scripts):

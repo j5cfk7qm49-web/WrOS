@@ -50,9 +50,11 @@ before you push.
      version laptops run. With `WITH_ISO=1` it also builds the ISO and checks that it boots
      (`iso-checks.sh`: a stick as Rufus writes it and a SATA CD, both under UEFI).
    - Step times go to `~/build-rc37q/steps.txt`.
-2. **Sign:** `bash sign-thin.sh OUT SRC COMMIT` signs the bundle offline. `OUT` is
+2. **Sign:** `bash sign-thin.sh OUT SRC COMMIT` signs the bundle. `OUT` is
    `rc37-release/build`, `SRC` is the worktree and `COMMIT` is the one you mean to release. It
    signs only the files that passed step 1 for that commit, and shows which checks ran.
+   The last signed files stay until the new ones have passed. It needs the network, because a
+   thin update asks cache.nixos.org which packages it has. The key is only used locally.
 3. **Check the update:** `NEW=37 LAPTOP=36 HOLDS="35" bash channel-check.sh OUT/signed`
    - The laptop's own version of the updater fetches and verifies the update.
    - Run it once for every version a laptop may run.
