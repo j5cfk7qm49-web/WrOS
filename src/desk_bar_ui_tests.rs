@@ -279,3 +279,17 @@ fn focus_mode_hides_the_names_of_the_tabs() {
     view(&mut d.app, WIDE);
     assert!(d.app.strip_hits.is_empty());
 }
+
+#[test]
+fn the_search_for_a_source_lies_over_the_desk() {
+    let mut d = Desk::open(book("rc37-sources-over", true), WIDE, TALL);
+    d.app.bars_apart = true;
+    bars(&mut d.app);
+    d.app.run_action(A::ProjectSources);
+    assert!(matches!(d.app.overlay, Overlay::ProjectSources(_)));
+    let page = view(&mut d.app, 60);
+    let found = over(&d.app).expect("a box of its own");
+    assert!(found.at.width > 60, "wider than the view it was asked for in");
+    d.app.overlay = Overlay::None;
+    assert_eq!(view(&mut d.app, 60), page, "the view stays as it was");
+}

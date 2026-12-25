@@ -52,6 +52,9 @@ those belong to the app and not to the window.
 | A view can be open once on each desk | A view is open once in all | The app has one place in a book and one cursor in a scene. Two of the same would fight over them. Opening a view that's on another desk goes there |
 | Each screen has its own desks | A desk covers all screens | One arrangement to think about, and the keys for moving around cross screens |
 | Unplugged screen: its desks go past the limit of four for a while | They wait in the saved setup | Each screen setup has its own arrangements. Views from the unplugged screen come back with it. Nothing is open only there: the same views can be opened on the screen that's left |
+| Project notes are a view | They stay beside Write | They are the outline of one project, and make sense next to it |
+| New views everywhere | The console gets none of them | It shows one view at a time, with the boxes it has |
+| Full screen is kept for each desk | One view at a time is full screen, and changing desks ends it | Fewer states to get lost in |
 
 ## The pieces
 

@@ -3563,6 +3563,27 @@ mod tests {
         );
     }
 
+    /// A tab that is behind another is still open: the book in it stays as it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_book_behind_a_tab_stays_open_until_its_view_closes() {
+        use super::super::pair::{Command, Layout, Mode};
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = Mode::Pair;
+        app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+        app.desk_view = DeskView::Read;
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(0));
+        app.apply_pair_command(Command::NextShow);
+        app.switch_desk_view(DeskView::Write);
+        assert!(!app.desk_view_visible(DeskView::Read), "it is behind Write");
+        assert_eq!(SUSPEND_READ_EPUB_CALLS.with(|c| c.get()), 0);
+        app.switch_desk_view(DeskView::Read);
+        app.apply_pair_command(Command::Close);
+        assert_eq!(SUSPEND_READ_EPUB_CALLS.with(|c| c.get()), 1);
+    }
+
     #[test]
     fn rc36_n142_002_panel_editor_routes_paste_and_counts_as_active_desk_editor() {
         let dir = tempfile::TempDir::new().unwrap();
