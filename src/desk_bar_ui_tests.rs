@@ -225,7 +225,10 @@ fn waiting_moves_over_the_desks_menu_are_drawn_once() {
 /// Write and read in one tile: the keys go from tabs to a stack and back.
 #[test]
 fn views_in_one_tile_have_their_names_at_the_top() {
+    let brain = tempfile::tempdir().unwrap();
     let mut d = Desk::open(book("rc37-strip", true), WIDE, TALL);
+    let at = |name| brain.path().join(name);
+    d.app.commonplace.set_paths(at("Commonplace"), at("cache"));
     d.app.pair.available = true;
     d.app.bars_apart = true;
     d.app
@@ -262,7 +265,10 @@ fn views_in_one_tile_have_their_names_at_the_top() {
 
 #[test]
 fn focus_mode_hides_the_names_of_the_tabs() {
+    let brain = tempfile::tempdir().unwrap();
     let mut d = Desk::open(book("rc37-strip-focus", true), WIDE, TALL);
+    let at = |name| brain.path().join(name);
+    d.app.commonplace.set_paths(at("Commonplace"), at("cache"));
     d.app.pair.available = true;
     d.app
         .pair_command(crate::app::layout::Command::OpenBeside(DeskView::Outline));
