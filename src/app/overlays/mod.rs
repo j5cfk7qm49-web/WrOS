@@ -295,12 +295,12 @@ impl Overlay {
         // A quote is taken from the page behind it, so that box stays with the page.
         matches!(self, Self::ProjectSources(dialog) if !dialog.is_quote())
             || matches!(
-            self,
-            Self::Bar { open: true, .. }
-                | Self::Widget { .. }
-                | Self::Palette { .. }
-                | Self::Player { .. }
-        )
+                self,
+                Self::Bar { open: true, .. }
+                    | Self::Widget { .. }
+                    | Self::Palette { .. }
+                    | Self::Player { .. }
+            )
     }
 
     /// One that a click anywhere else closes.
