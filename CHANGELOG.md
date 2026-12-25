@@ -2,6 +2,53 @@
 
 ## Next release
 
+- **WrOS now builds on Grimoire 0.10.1.** Its look, menu and keys stay as they were. These are the
+  fixes you may notice.
+
+  Your words:
+  - If a project's drive is pulled out or its folder is moved while it's open, the project stays on
+    the screen and you can keep writing. What you write is kept on the laptop, saved once the folder
+    is back, or offered when you open the project again.
+  - An export you or an editor has written in is no longer replaced. The next export puts it aside
+    under a new name, and says where it is.
+  - A sample export no longer replaces the whole book's EPUB and Markdown files.
+  - If WrOS can't keep a safe copy of unsaved words, it says so and stays open. Before, it could say
+    they were safe.
+  - Settling a conflict asks again if either version changed while you were choosing.
+  - Replacing across the project says how many scenes were saved and how many weren't. So does
+    fixing links after a rename.
+  - If another program empties a scene you have open, your words stay on the page.
+  - Scene history works on USB sticks, and says when it can't keep an earlier version.
+  - Private files stay private when they're saved.
+
+  In exports and the outline:
+  - A scene that starts with a `---` line shows and exports all its words.
+  - `compile: false # not yet` leaves a scene out, as it should.
+  - `[[Links]]` print as their words, without brackets or paths, and are read aloud that way too.
+  - Gaps between the verses of a quoted poem stay.
+  - Files without numbers sort 1, 2, 10. If your project has some, look at the order before you
+    export.
+  - *Letter 2* beside *Letter* is a scene of its own, not a sync copy.
+  - Titles keep `:`, `?` and a leading number, like *24 Hours Later*.
+  - A scene in an old text encoding is named instead of being exported with damaged letters.
+
+  Bringing in a draft:
+  - Word endnotes come in as footnotes, and comments as notes to yourself. Text boxes and moved text
+    come in once. A missing footnote no longer refuses the whole draft.
+  - A draft that stops halfway leaves nothing that looks like a finished project.
+
+  Smaller things:
+  - Author details keep every line of an address and of an agent.
+  - Lines pasted into a box stay apart.
+  - Search finds straight and curly quotes alike, and *Don* no longer counts as a word in *Don't*.
+  - Pause and Next answer at once while a track from Jellyfin or Plex is still downloading.
+  - Reading aloud no longer runs a whole page of Chinese or Japanese together as one sentence, or
+    stops at the initials in *J. R. Finch*.
+  - `grimoire export --pdf` fails when no PDF was made.
+
+  If you go back to rc36, it doesn't know about words kept while a project was away. They wait on
+  the laptop until you're on this version again.
+
 - **The screen no longer turns blue at sign-in and after an unlock** (#196, #201). Clearing the
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the

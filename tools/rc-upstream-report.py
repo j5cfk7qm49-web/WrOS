@@ -207,7 +207,7 @@ def manual_report(source: dict, root: Path) -> str:
         watched.update(asset['package'] for asset in json.loads(read(root, 'docs/model-licenses.json'))['assets'])
         watched.add('blanket')  # Patched for deterministic builds in nixos/pkgs/rust-packages.nix.
         lines = [f'  {len(external)} external package versions are in {source["path"]}.',
-                 '  Use tools/upstream-crates.py to check protected versions and list WrOS-only crates.']
+                 '  Move them to their newest compatible versions, exact pins aside (docs/UPSTREAM.md).']
         for pkg in external:
             name = pkg['name']
             if name in watched:
