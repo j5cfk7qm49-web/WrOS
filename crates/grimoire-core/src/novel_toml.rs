@@ -233,8 +233,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn meta(text: &str) -> ProjectMeta {
-        toml::from_str(text).unwrap_or_else(|e| panic!("{text}
-{e}"))
+        toml::from_str(text).unwrap_or_else(|e| {
+            panic!(
+                "{text}
+{e}"
+            )
+        })
     }
 
     #[test]

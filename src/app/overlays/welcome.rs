@@ -80,8 +80,10 @@ impl App {
     /// Before a key goes anywhere: one that isn't the page's own closes it,
     /// and goes on to do what it does on the desk.
     pub(crate) fn welcome_steps_aside(&mut self, key: &KeyEvent) {
-        let own = matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::F(1))
-            && key.modifiers.is_empty();
+        let own = matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::F(1)
+        ) && key.modifiers.is_empty();
         if matches!(self.overlay, Overlay::Welcome { .. }) && !own {
             self.overlay = Overlay::None;
         }

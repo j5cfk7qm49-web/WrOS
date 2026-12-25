@@ -140,9 +140,7 @@ impl App {
             | Overlay::Help { .. }
             | Overlay::Palette { .. }
             | Overlay::About
-            | Overlay::Donate => {
-                "getting-started"
-            }
+            | Overlay::Donate => "getting-started",
             Overlay::None if self.desk_view.is_box() => match self.desk_view {
                 DeskView::Music => "music",
                 DeskView::Pins => "pins",

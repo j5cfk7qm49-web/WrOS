@@ -255,7 +255,12 @@ fn outline(shape: &Shape, room: usize, t: &Theme) -> Vec<Line<'static>> {
             }
             for (s, scene) in chapter.scenes.iter().enumerate().filter(|_| open) {
                 let ink = if s == 0 { t.accent } else { t.text };
-                rows.push(row(depth + usize::from(!loose), " ", &scene.title, Style::default().fg(ink)));
+                rows.push(row(
+                    depth + usize::from(!loose),
+                    " ",
+                    &scene.title,
+                    Style::default().fg(ink),
+                ));
             }
         }
     }

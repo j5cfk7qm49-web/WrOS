@@ -2198,7 +2198,11 @@ fn scaffold_sections(root: &Path, title: Option<&str>, shape: &Shape, mla: bool)
         &format!(
             "{title}author = \"\"\ndraft = \"1\"\ntemplate = \"essay\"\n{}\
              target_words = {}\ndaily_target = {}\n",
-            if mla { "export_profile = \"mla-9\"\n" } else { "" },
+            if mla {
+                "export_profile = \"mla-9\"\n"
+            } else {
+                ""
+            },
             shape.target_words,
             shape.daily_target
         ),
@@ -4926,9 +4930,7 @@ mod tests {
     #[test]
     fn an_article_is_an_essay_without_the_paper() {
         let d = temp_dir("article-scaffold");
-        Template::Article
-            .scaffold(&d, Some("On \"Salt\""))
-            .unwrap();
+        Template::Article.scaffold(&d, Some("On \"Salt\"")).unwrap();
         let p = Project::load(&d).unwrap();
         assert!(p.meta.is_essay() && !p.meta.uses_mla());
         assert_eq!(p.meta.title, "On \"Salt\"");
@@ -4996,7 +4998,10 @@ mod tests {
         let book = crate::export::book(&p, None, crate::export::Scope::Whole).unwrap();
         let out = crate::export::markdown(&book);
         assert_eq!(book.chapters, 2, "{out}");
-        assert!(out.contains("Low Water") && out.contains("Poem Two"), "{out}");
+        assert!(
+            out.contains("Low Water") && out.contains("Poem Two"),
+            "{out}"
+        );
         assert!(!out.contains("Chapter"), "{out}");
         fs::remove_dir_all(&d).unwrap();
     }
@@ -7126,29 +7131,30 @@ fn cr264_4976658579_display_title_rejoins_number_hyphens() {
         ),
         "Custom Title"
     );
+}
 
-    #[test]
-    fn a_date_to_be_done_by_is_read_quoted_or_bare_and_a_strange_one_is_no_date() {
-        let by = |line: &str| {
-            toml::from_str::<ProjectMeta>(&format!("title = \"Salt\"\n{line}\n"))
-                .unwrap_or_else(|e| panic!("{line}: {e}"))
-                .finish_by
-                .map(|d| d.to_string())
-        };
-        assert_eq!(
-            by("finish_by = \"2027-03-01\"").as_deref(),
-            Some("2027-03-01")
-        );
-        assert_eq!(by("finish_by = 2027-03-01").as_deref(), Some("2027-03-01"));
-        for strange in [
-            "",
-            "finish_by = \"\"",
-            "finish_by = \"soon\"",
-            "finish_by = \"früh im März\"",
-            "finish_by = 3",
-            "finish_by = [1]",
-        ] {
-            assert_eq!(by(strange), None, "{strange}");
-        }
+#[cfg(test)]
+#[test]
+fn a_date_to_be_done_by_is_read_quoted_or_bare_and_a_strange_one_is_no_date() {
+    let by = |line: &str| {
+        toml::from_str::<ProjectMeta>(&format!("title = \"Salt\"\n{line}\n"))
+            .unwrap_or_else(|e| panic!("{line}: {e}"))
+            .finish_by
+            .map(|d| d.to_string())
+    };
+    assert_eq!(
+        by("finish_by = \"2027-03-01\"").as_deref(),
+        Some("2027-03-01")
+    );
+    assert_eq!(by("finish_by = 2027-03-01").as_deref(), Some("2027-03-01"));
+    for strange in [
+        "",
+        "finish_by = \"\"",
+        "finish_by = \"soon\"",
+        "finish_by = \"früh im März\"",
+        "finish_by = 3",
+        "finish_by = [1]",
+    ] {
+        assert_eq!(by(strange), None, "{strange}");
     }
 }

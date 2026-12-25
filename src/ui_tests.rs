@@ -20,11 +20,11 @@ mod cork;
 mod epub_capture;
 mod keeping;
 #[cfg(target_os = "linux")]
+mod new_book;
+#[cfg(target_os = "linux")]
 mod pdf;
 #[cfg(target_os = "linux")]
 mod pdf_capture;
-#[cfg(target_os = "linux")]
-mod new_book;
 mod pdf_review;
 mod readers;
 mod sessions;
@@ -7648,7 +7648,11 @@ fn a_new_book_never_lands_in_a_folder_with_other_things_in_it() {
     let mut d = Desk::open(first.clone(), 120, 35);
     d.app.run_action(palette::Action::NewBook);
     d.typed(&name);
-    assert!(d.shows("with other things in it"), "{}", d.rows().join("\n"));
+    assert!(
+        d.shows("with other things in it"),
+        "{}",
+        d.rows().join("\n")
+    );
     d.key(KeyCode::Enter);
     assert_eq!(d.app.project.root, first, "still the same book");
     assert!(!taken.join("manuscript").exists());
