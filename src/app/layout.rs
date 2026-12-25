@@ -1727,6 +1727,7 @@ fn load_legacy_pair(path: &Path) -> Option<Layout> {
         },
         focus: pair.focus,
         book: pair.book,
+        screens: Screens::default(),
     };
     layout.valid().then_some(layout)
 }

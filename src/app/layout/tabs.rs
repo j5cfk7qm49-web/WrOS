@@ -71,7 +71,7 @@ impl Node {
     }
 
     /// Every view, the ones behind others too.
-    fn all_views(&self) -> Vec<DeskView> {
+    pub(super) fn all_views(&self) -> Vec<DeskView> {
         match self {
             Self::Leaf { view, tabs } => tabs.as_ref().map_or(vec![*view], |tabs| tabs.views()),
             Self::Container { children, .. } => children.iter().flat_map(Self::all_views).collect(),

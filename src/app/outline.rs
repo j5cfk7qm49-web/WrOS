@@ -1298,7 +1298,9 @@ impl App {
     pub fn desk_accepts_input(&self) -> bool {
         match self.desk_view {
             DeskView::Write => self.commonplace.active_side,
-            DeskView::Second => self.view_open(Pane::Secondary).is_none(),
+            DeskView::Second => self
+                .view_open(grimoire_core::documents::Pane::Secondary)
+                .is_none(),
             _ => true,
         }
     }
@@ -1711,7 +1713,7 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn suspend_read_epub(&mut self) -> Option<String> {
+    pub(super) fn suspend_read_epub(&mut self) -> Option<String> {
         #[cfg(test)]
         tests::record_suspend_read_epub();
         self.commonplace.read.suspend_epub()
