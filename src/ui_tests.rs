@@ -4771,7 +4771,7 @@ fn cr264_4986407927_redo_of_keep_both_survives_a_renumbered_link() {
     .unwrap();
     let mut d = Desk::open(root.clone(), 140, 42);
     d.app
-        .settle_copy(copy.clone(), grimoire_core::project::Settle::KeepBoth);
+        .settle_as_it_is(copy.clone(), grimoire_core::project::Settle::KeepBoth);
     let moved = dir.join("03-Next.md");
     assert!(moved.is_file() && !copy.exists(), "{}", d.app.msg);
     d.ctrl('z');

@@ -269,6 +269,41 @@ fn review_bulk_replace_requires_every_before_copy() {
     assert!(d.app.msg.contains("history"));
 }
 
+#[test]
+fn review_conflict_requires_the_displayed_revision() {
+    let (root, scene, _) = conflicted("displayed");
+    let mut d = Desk::open(root, 120, 35);
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    fs::write(&scene, "A third unseen revision.").unwrap();
+    d.app.sync_tick();
+    d.key(KeyCode::Enter);
+    assert_eq!(
+        fs::read_to_string(scene).unwrap(),
+        "A third unseen revision."
+    );
+    assert!(matches!(d.app.overlay, Overlay::Settle { .. }));
+}
+
+#[test]
+fn review_partial_settlement_can_be_undone() {
+    let (root, scene, copy) = conflicted("partial-settle");
+    let old = fs::read_to_string(&scene).unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    let bin = project::trash_dir(&root);
+    if bin.is_dir() {
+        fs::remove_dir_all(&bin).unwrap();
+    }
+    fs::write(bin, "blocked").unwrap();
+    d.key(KeyCode::Enter);
+    assert!(copy.exists());
+    assert!(!d.app.msg.contains("left both as they were"));
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(scene).unwrap(), old);
+}
+
 #[cfg(unix)]
 #[test]
 fn review_partial_trash_preserves_survivor_origin() {

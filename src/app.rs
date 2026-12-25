@@ -823,6 +823,12 @@ pub enum Overlay {
     Settle {
         copy: PathBuf,
         sel: usize,
+        /// The scene and the copy as they were shown. Only these two are
+        /// settled: a version that arrived since hasn't been read by anyone.
+        seen: (
+            Option<grimoire_core::sync::Fingerprint>,
+            Option<grimoire_core::sync::Fingerprint>,
+        ),
     },
     /// A Drive copy merged paragraph by paragraph: each clash, one at a time.
     /// Each version scrolls on its own; `side` is the one the keys move
@@ -3779,7 +3785,19 @@ impl App {
                         return Err((err, unrestored));
                     }
                     let _ = history::snapshot(&root, path, expect, None);
-                    if let Err(e) = project::write_atomic(path, write) {
+                    // Something else can write it between that look and this.
+                    let seen = Some(grimoire_core::sync::Fingerprint::of(expect));
+                    let put = match grimoire_core::sync::save_guarded(path, write, seen) {
+                        Ok(grimoire_core::sync::SaveOutcome::Written) => Ok(()),
+                        Ok(grimoire_core::sync::SaveOutcome::Conflict { .. }) => {
+                            Err(anyhow::anyhow!(
+                                "{} has changed since",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = put {
                         let unrestored = rollback_texts(&written);
                         return Err((e, unrestored));
                     }
@@ -7912,7 +7930,7 @@ mod today_tests {
         // 1. Missing Trash entry: failed undo must keep the taken copy on disk and in memory.
         let (root, scene, copy) = setup("settle-missing-trash");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         assert_eq!(
             fs::read_to_string(&scene).unwrap(),
             "Chosen copy words.
@@ -7945,7 +7963,7 @@ mod today_tests {
         // 2. Occupied return path: failed undo must leave the chosen prose and occupant intact.
         let (root, scene, copy) = setup("settle-occupied-return");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         fs::write(
             &copy,
             "New occupant.
@@ -7969,7 +7987,7 @@ mod today_tests {
         // 3. Redo after a scene edit: failed redo must preserve the edit and keep the copy beside it.
         let (root, scene, copy) = setup("settle-redo-edited");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         app.undo();
         assert_eq!(
             fs::read_to_string(&scene).unwrap(),
