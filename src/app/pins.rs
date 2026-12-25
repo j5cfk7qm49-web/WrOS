@@ -1159,7 +1159,9 @@ pub fn sidebar(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) -> Rect {
     app.pins.rect = Rect::default();
     app.pins.hits.clear();
     let width = app.pins.state().sidebar_width;
-    let minimum = if app.views.secondary_visible && app.view_open(Pane::Secondary).is_some() {
+    let minimum = if app.views.secondary_visible
+        && !app.second_apart()
+        && app.view_open(Pane::Secondary).is_some() {
         72
     } else {
         34

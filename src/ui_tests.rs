@@ -2945,7 +2945,7 @@ fn current_tile_is_filled_and_due_letter_lights_up() {
         let buf = d.term.backend().buffer();
         let t = d.app.theme.for_console();
         let mut study_fill = t.accent;
-        for (n, view) in DeskView::ALL.into_iter().enumerate() {
+        for (n, view) in DeskView::MAIN.into_iter().enumerate() {
             let x = 1 + 2 * n as u16;
             let tile = Rect::new(x, 0, 2, 1);
             assert!(
@@ -14216,6 +14216,9 @@ mod bar_ui_tests;
 #[cfg(target_os = "linux")]
 #[path = "desk_bar_ui_tests.rs"]
 mod desk_bar_ui_tests;
+#[cfg(target_os = "linux")]
+#[path = "desk_views_ui_tests.rs"]
+mod desk_views_ui_tests;
 #[path = "lid_ui_tests.rs"]
 mod lid_ui_tests;
 #[path = "menu_map_ui_tests.rs"]

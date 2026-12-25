@@ -56,10 +56,33 @@ pub enum DeskView {
     Read,
     Outline,
     Study,
+    /// The scene F11 opens, in a tile of its own.
+    Second,
+    Help,
+    Tutorial,
+    Music,
+    Pins,
 }
 
 impl DeskView {
-    pub const ALL: [Self; 4] = [Self::Write, Self::Read, Self::Outline, Self::Study];
+    pub const ALL: [Self; 9] = [
+        Self::Write,
+        Self::Read,
+        Self::Outline,
+        Self::Study,
+        Self::Second,
+        Self::Help,
+        Self::Tutorial,
+        Self::Music,
+        Self::Pins,
+    ];
+    /// The four with a tile on the bar and a key, always.
+    pub const MAIN: [Self; 4] = [Self::Write, Self::Read, Self::Outline, Self::Study];
+
+    /// Does it edit the project's scenes?
+    pub(crate) fn writes(self) -> bool {
+        matches!(self, Self::Write | Self::Second)
+    }
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -67,12 +90,17 @@ impl DeskView {
             Self::Read => "read",
             Self::Outline => "Outline",
             Self::Study => "Study",
+            Self::Second => "Second editor",
+            Self::Help => "Help",
+            Self::Tutorial => "Tutorial",
+            Self::Music => "Music",
+            Self::Pins => "Pins",
         }
     }
 
     pub fn from_shortcut(c: char) -> Option<Self> {
         let index = c.to_digit(10)?.checked_sub(1)?;
-        Self::ALL.get(index as usize).copied()
+        Self::MAIN.get(index as usize).copied()
     }
 }
 
@@ -1268,7 +1296,11 @@ fn note_title(body: &str) -> &str {
 
 impl App {
     pub fn desk_accepts_input(&self) -> bool {
-        self.desk_view != DeskView::Write || self.commonplace.active_side
+        match self.desk_view {
+            DeskView::Write => self.commonplace.active_side,
+            DeskView::Second => self.view_open(Pane::Secondary).is_none(),
+            _ => true,
+        }
     }
 
     pub(super) fn has_active_desk_editor(&self) -> bool {
@@ -1283,6 +1315,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
+            DeskView::Second => false,
+            view if view.is_box() => false,
             _ => self.commonplace.outline.as_ref().is_some_and(|outline| {
                 outline.prompt.is_some()
                     || outline.draft.is_some()
@@ -1316,9 +1350,28 @@ impl App {
             self.commonplace.side_visible = false;
             return;
         }
+        if self.desk_view == DeskView::Write && self.outline_tile_beside() {
+            return;
+        }
         if let Err(error) = self.open_outline_beside() {
             self.msg = format!("Could not open project notes · {error}");
         }
+    }
+
+    /// On the graphical desk it has a tile of its own. False if there's no room for one.
+    fn outline_tile_beside(&mut self) -> bool {
+        use super::pair::Command;
+        if self.pair.shown(self.desk_view).contains(&DeskView::Outline) {
+            self.switch_desk_view(DeskView::Outline);
+            self.pair_command(Command::Close);
+            return true;
+        }
+        let open = Command::OpenBeside(DeskView::Outline);
+        if !self.pair.available || self.pair.check_open(open, self.desk_view).is_err() {
+            return false;
+        }
+        self.pair_command(open);
+        true
     }
 
     fn open_outline_beside(&mut self) -> anyhow::Result<()> {
@@ -1434,7 +1487,9 @@ impl App {
             None
         };
         self.tree_drag = None;
+        self.prepare_box_view(view);
         self.desk_view = view;
+        self.focus_view_editor();
         self.msg.clear();
         // Outline caught up with a change made elsewhere.
         if let Some(notice) = self.commonplace.notice.take() {
@@ -1468,7 +1523,7 @@ impl App {
             DeskView::Study => {
                 self.commonplace.refresh_study()?;
             }
-            _ => {}
+            view => self.prepare_box_view(view),
         }
         Ok(())
     }
@@ -1478,6 +1533,7 @@ impl App {
             self.tree_drag = None;
             self.desk_view = view;
         }
+        self.focus_view_editor();
     }
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
@@ -1606,6 +1662,7 @@ impl App {
             _ => {}
         }
         let alone_with_tabs = self.pair.alone_with_tabs(self.desk_view);
+        let second = self.second_apart();
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
             return;
@@ -1621,6 +1678,10 @@ impl App {
         {
             self.activate_paired_view(layout.focus);
         }
+        if second && !self.second_apart() {
+            self.views.secondary_visible = false;
+        }
+        self.forget_closed_box_views();
         #[cfg(target_os = "linux")]
         if read_was_visible
             && !self.desk_view_visible(DeskView::Read)
@@ -1648,7 +1709,7 @@ impl App {
             || match self.desk_view {
                 DeskView::Read => self.commonplace.read.has_panel(),
                 DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
-                DeskView::Write => false,
+                _ => false,
             }
     }
 
@@ -1762,6 +1823,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.paste(text),
             DeskView::Study => self.commonplace.study.paste(text),
+            DeskView::Second => {}
+            view if view.is_box() => self.paste_box_view(text),
             _ => self.commonplace.paste(text),
         }
     }
@@ -1785,6 +1848,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.edit_history(redo),
             DeskView::Study => self.commonplace.study.edit_history(redo),
+            DeskView::Second => {}
+            view if view.is_box() => {}
             _ => {
                 self.commonplace.edit_history(redo);
                 if let Some(notice) = self.commonplace.notice.take() {
@@ -1798,6 +1863,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.scroll(down),
             DeskView::Study => self.commonplace.study.scroll(down),
+            DeskView::Second => {}
+            view if view.is_box() => {}
             _ => {
                 if let Err(error) = self.commonplace.scroll(down) {
                     self.msg = format!("Could not open Outline notes · {error}");
@@ -1866,7 +1933,10 @@ impl App {
         // A tidy that failed can leave the library closed. Read, Study and a box open over the list
         // do nothing without it. Drafts and forms don't need it to be typed in or left, and the
         // list opens it again itself.
-        let other_view = matches!(self.desk_view, DeskView::Read | DeskView::Study);
+        let other_view = matches!(
+            self.desk_view,
+            DeskView::Read | DeskView::Study | DeskView::Second
+        );
         let boxed = !other_view && self.commonplace.box_open();
         if (boxed || other_view) && self.commonplace.store.is_none() {
             if let Err(error) = self.commonplace.reopen_store() {
@@ -1892,6 +1962,15 @@ impl App {
         }
         if self.desk_view == DeskView::Study {
             self.on_study_key(key);
+            return;
+        }
+        if self.desk_view == DeskView::Second {
+            // No scene is open in it.
+            match key.code {
+                KeyCode::Enter => self.open_secondary_picker(),
+                KeyCode::Esc => self.escape(),
+                _ => {}
+            }
             return;
         }
         #[cfg(target_os = "linux")]
@@ -2749,7 +2828,7 @@ mod tests {
     #[test]
     fn desk_view_labels_follow_the_logo() {
         assert_eq!(
-            DeskView::ALL.map(DeskView::label),
+            DeskView::MAIN.map(DeskView::label),
             ["Write", "read", "Outline", "Study"]
         );
     }

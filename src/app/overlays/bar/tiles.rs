@@ -16,6 +16,7 @@ use wros_graphics::unifont::{TILE_POWER, TILE_POWER_LIT, TILES, TILES_LIT};
 
 pub(super) struct ViewTiles<'a> {
     current: DeskView,
+    views: Vec<DeskView>,
     /// Which others are on the screen beside it.
     open: Vec<DeskView>,
     selected: Option<DeskView>,
@@ -35,6 +36,7 @@ impl<'a> ViewTiles<'a> {
     ) -> Self {
         Self {
             current: app.desk_view,
+            views: app.bar_views(),
             open: app.pair.shown(app.desk_view),
             selected,
             study_due: app.commonplace.study.all_due > 0,
@@ -48,7 +50,7 @@ impl<'a> ViewTiles<'a> {
     pub(super) fn areas(&self, area: Rect) -> (Rect, Rect) {
         let power_width = (if self.glyphs { 2 } else { 5 }).min(area.width);
         let space = area.width - power_width;
-        let shown = Self::view_count(space);
+        let shown = self.view_count(space);
         // Leading space, two cells per tile, then a divider if it fits.
         let views_width = (1 + to_u16(shown) * 2 + 1).min(space);
         (
@@ -57,8 +59,8 @@ impl<'a> ViewTiles<'a> {
         )
     }
 
-    fn view_count(width: u16) -> usize {
-        usize::from(width.saturating_sub(1) / 2).min(DeskView::ALL.len())
+    fn view_count(&self, width: u16) -> usize {
+        usize::from(width.saturating_sub(1) / 2).min(self.views.len())
     }
 }
 
@@ -79,10 +81,10 @@ impl StatefulWidget for ViewTiles<'_> {
         };
         let mut spans = vec![Span::raw(" ")];
         let mut x = views.x.saturating_add(1).min(views.right());
-        let shown = Self::view_count(views.width);
+        let shown = self.view_count(views.width);
         // Each tile is two cells: in the native renderer a square around the letter (rc31), in text
         // the letter and a space. The current view is filled; cards due light the S.
-        for (n, view) in DeskView::ALL.into_iter().take(shown).enumerate() {
+        for (n, &view) in self.views.iter().take(shown).enumerate() {
             let width = 2;
             let current = view == self.current;
             let due = view == DeskView::Study && self.study_due;
@@ -103,12 +105,13 @@ impl StatefulWidget for ViewTiles<'_> {
                     (t.accent, ink)
                 },
                 |colours| {
-                    let fill = colour(colours.controls[n]);
+                    let fill = colour(colours.controls[n % colours.controls.len()]);
                     (fill, if quiet && !due { t.dim } else { fill })
                 },
             );
             let selected = self.selected == Some(view);
-            if self.glyphs {
+            // The font has a square for the four main views.
+            if self.glyphs && n < TILES.len() {
                 let (pair, style) = if current {
                     (TILES_LIT[n], base.fg(fill))
                 } else {

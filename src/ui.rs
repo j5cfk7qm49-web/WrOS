@@ -272,7 +272,7 @@ fn draw_surface(
     app.pins.board_hits.borrow_mut().clear();
     app.pins.board_preview.set(Rect::default());
 
-    let nonwriting_view = app.desk_view != DeskView::Write;
+    let nonwriting_view = !app.desk_view.writes();
     let focused = fullscreen || app.focus_mode && !nonwriting_view;
     // The desk draws the bars, and what a click on them does belongs to it.
     let bars = !app.bars_apart;
@@ -314,8 +314,10 @@ fn draw_surface(
                 let visible = matches!(app.overlay, Overlay::None);
                 crate::app::read::draw(f, app, main, &t, pictures, visible);
             }
-            _ => {}
+            _ => app.draw_box_view(f, main, &t),
         }
+    } else if app.desk_view == DeskView::Second {
+        draw_second(f, app, main, &t);
     } else {
         draw_write(f, app, main, &t, compact);
     }
@@ -428,13 +430,17 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
     // Editable documents have independent contexts. Wide terminals put them
     // side by side; 80x24 remains useful by stacking prose vertically. Hidden
     // views retain their buffers but never receive Tab or mouse input.
-    let secondary =
-        !app.focus_mode && app.views.secondary_visible && app.view_open(Pane::Secondary).is_some();
-    app.views.secondary_room = secondary && (edit_area.width >= 72 || edit_area.height >= 12);
-    app.side_room = !app.focus_mode && !app.views.secondary_room && edit_area.width >= 70;
+    let apart = app.second_apart();
+    let secondary = !app.focus_mode
+        && !apart
+        && app.views.secondary_visible
+        && app.view_open(Pane::Secondary).is_some();
+    let split = secondary && (edit_area.width >= 72 || edit_area.height >= 12);
+    app.views.secondary_room = split || apart;
+    app.side_room = !app.focus_mode && !split && edit_area.width >= 70;
     app.rect_codex = Rect::default();
     app.rect_beside = Rect::default();
-    if app.views.secondary_room {
+    if split {
         let percent = app.deck.state.current().secondary_percent;
         let parts = if edit_area.width >= 72 {
             Layout::horizontal([
@@ -452,7 +458,7 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
         app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, parts[0], t));
         app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, parts[1], t));
     } else {
-        if app.focus == Focus::Secondary {
+        if app.focus == Focus::Secondary && !apart {
             app.activate_editor(Pane::Primary);
         }
         if app.side_room && (app.codex.is_some() || app.beside.is_some()) {
@@ -474,6 +480,29 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
     if !app.commonplace.side_area.is_empty() {
         crate::app::outline::draw(f, app, app.commonplace.side_area, t, true);
     }
+}
+
+/// The second editor in a tile of its own.
+fn draw_second(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
+    // Nothing of Write is here for a click to land on.
+    app.rect_tree = Rect::default();
+    app.rect_codex = Rect::default();
+    app.rect_beside = Rect::default();
+    app.create_hits.clear();
+    app.pins.hits.clear();
+    app.scene_visible = false;
+    app.views.secondary_room = true;
+    if app.view_open(Pane::Secondary).is_some() {
+        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, main, t));
+        return;
+    }
+    let block = pane_block("Second editor", true, t);
+    let inner = block.inner(main);
+    f.render_widget(block, main);
+    let hint = Paragraph::new("Press Enter to choose a scene to edit here.")
+        .style(Style::default().fg(t.dim))
+        .wrap(ratatui::widgets::Wrap { trim: true });
+    f.render_widget(hint, inner);
 }
 
 /// How far apart two colours must be for words to read on a highlight.

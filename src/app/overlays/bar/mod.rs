@@ -209,7 +209,10 @@ impl App {
             }
             Title::View => {
                 let mut rows = vec![BarRow::new(
-                    if self.commonplace.side_visible && self.desk_view == DeskView::Write {
+                    if self.desk_view == DeskView::Write
+                        && (self.commonplace.side_visible
+                            || self.pair.shown(self.desk_view).contains(&DeskView::Outline))
+                    {
                         "Hide Outline beside Write"
                     } else {
                         "Outline beside Write"
@@ -661,6 +664,14 @@ impl App {
         };
     }
 
+    /// The views with a tile: the four main ones, and any other that shows.
+    fn bar_views(&self) -> Vec<DeskView> {
+        let mut views = DeskView::MAIN.to_vec();
+        let shown = self.pair.shown(self.desk_view);
+        views.extend(shown.into_iter().filter(|v| !DeskView::MAIN.contains(v)));
+        views
+    }
+
     fn select_bar_tile(&mut self, view: DeskView) {
         self.overlay = Overlay::Bar {
             title: Title::File,
@@ -838,7 +849,8 @@ impl App {
         if let Some(view) = tile {
             match key {
                 Key::Left | Key::Right => {
-                    let Some(at) = DeskView::ALL.iter().position(|&v| v == view) else {
+                    let views = self.bar_views();
+                    let Some(at) = views.iter().position(|&v| v == view) else {
                         return;
                     };
                     let next = if key == Key::Left {
@@ -846,7 +858,7 @@ impl App {
                     } else {
                         at + 1
                     };
-                    if let Some(&view) = DeskView::ALL.get(next) {
+                    if let Some(&view) = views.get(next) {
                         self.select_bar_tile(view);
                     } else {
                         self.open_bar(Some(Title::File), false);

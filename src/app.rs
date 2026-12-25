@@ -36,6 +36,7 @@ use grimoire_core::spell;
 use grimoire_core::timeline::Entry;
 
 mod aids;
+mod box_views;
 pub(crate) mod backup;
 pub(crate) mod checks;
 pub(crate) mod continuity;
@@ -253,6 +254,7 @@ pub struct App {
     pub workflow: workflow::Workflow,
     pub views: documents::Views,
     pub desk_view: outline::DeskView,
+    pub(crate) box_views: box_views::BoxViews,
     pub pair: pair::State,
     pub commonplace: outline::CommonplaceDesk,
     pub project: Project,
@@ -1212,6 +1214,7 @@ impl App {
             workflow,
             views,
             desk_view: outline::DeskView::default(),
+            box_views: box_views::BoxViews::default(),
             pair: Default::default(),
             commonplace: outline::CommonplaceDesk::default(),
             project,
@@ -2967,6 +2970,13 @@ impl App {
                     | Action::EditSecondary(_)
                     | Action::Beside(_)
             )
+            && !(self.desk_view == outline::DeskView::Second
+                && matches!(
+                    action,
+                    Action::ToggleSecondary
+                        | Action::SecondaryPicker
+                        | Action::EditSecondary(_)
+                ))
         {
             return Some("Switch to Write to use this project command.");
         }
@@ -4852,7 +4862,7 @@ impl App {
             appears.len(),
             if appears.len() == 1 { "" } else { "s" }
         );
-        if self.views.secondary_visible {
+        if self.views.secondary_visible && !self.second_apart() {
             self.hide_secondary();
         }
         self.close_beside();
@@ -6631,6 +6641,7 @@ impl App {
             Focus::Editor => self.view_open(Pane::Primary).is_some(),
             Focus::Secondary => {
                 !self.focus_mode
+                    && !self.second_apart()
                     && self.views.secondary_visible
                     && self.views.secondary_room
                     && self.view_open(Pane::Secondary).is_some()
@@ -6644,6 +6655,10 @@ impl App {
 
     /// Tab through every pane that is actually on screen.
     pub fn cycle_focus(&mut self, forward: bool) {
+        if self.desk_view == outline::DeskView::Second {
+            self.switch_desk_view(outline::DeskView::Write);
+            return;
+        }
         const ORDER: [Focus; 7] = [
             Focus::Tree,
             Focus::Editor,
@@ -6816,7 +6831,11 @@ impl App {
             self.commonplace.click(x, y);
             return;
         }
-        if self.desk_view != outline::DeskView::Write && self.overlay == Overlay::None {
+        if self.desk_view.is_box() && self.overlay == Overlay::None {
+            self.box_view_pointer(|app| app.on_click(x, y));
+            return;
+        }
+        if !self.desk_view.writes() && self.overlay == Overlay::None {
             return;
         }
         if self.overlay == Overlay::None {
@@ -7080,8 +7099,12 @@ impl App {
             return;
         }
         if self.overlay == Overlay::None
-            && (self.desk_view != outline::DeskView::Write || hit(self.commonplace.side_area, x, y))
+            && (!self.desk_view.writes() || hit(self.commonplace.side_area, x, y))
         {
+            if self.desk_view.is_box() {
+                self.box_view_pointer(|app| app.on_scroll(x, y, down));
+                return;
+            }
             if self.desk_view == outline::DeskView::Write {
                 self.commonplace.select_side(true);
             }
@@ -7412,7 +7435,7 @@ impl App {
     }
 
     fn show_beside(&mut self, i: usize) {
-        if self.views.secondary_visible {
+        if self.views.secondary_visible && !self.second_apart() {
             self.hide_secondary();
             let outline = if self.deck.state.current().outline {
                 self.deck.state.current().outline_width

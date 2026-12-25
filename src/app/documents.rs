@@ -5,6 +5,8 @@
 //! Switching is a move, not a clone; drawing temporarily borrows each context.
 //! Both flush into the existing Project nodes and use its guarded save/history/
 //! conflict/recovery machinery. The portable registry enforces file identity.
+use super::outline::DeskView;
+use super::pair::Command;
 use super::*;
 use grimoire_core::documents::{Assignment, Pane, Registry};
 use grimoire_core::workspaces::Position;
@@ -267,7 +269,58 @@ impl App {
             self.swap_editor_context(Pane::Primary);
         }
     }
+    /// Has the second editor a tile of its own, and not half of Write?
+    pub(crate) fn second_apart(&self) -> bool {
+        self.on_the_desk(DeskView::Second)
+    }
+
+    /// The editor with the keys is the one in the view with the keyboard.
+    pub(crate) fn focus_view_editor(&mut self) {
+        match self.desk_view {
+            DeskView::Second => self.activate_editor(Pane::Secondary),
+            DeskView::Write if self.focus == Focus::Secondary && self.second_apart() => {
+                self.activate_editor(Pane::Primary)
+            }
+            _ => {}
+        }
+    }
+
+    /// Something in one editor's view can open or focus the other's: go there.
+    pub(crate) fn follow_editor_focus(&mut self) {
+        if !self.second_apart() || self.overlay != Overlay::None {
+            return;
+        }
+        let second = self.focus == Focus::Secondary;
+        match self.desk_view {
+            DeskView::Write if second => self.switch_desk_view(DeskView::Second),
+            DeskView::Second if !second && self.view_open(Pane::Secondary).is_some() => {
+                self.switch_desk_view(DeskView::Write)
+            }
+            _ => {}
+        }
+    }
+
+    /// On the graphical desk the second editor gets a tile, if there's room for one more.
+    fn give_second_a_tile(&mut self) {
+        let open = Command::OpenBeside(DeskView::Second);
+        if self.pair.available
+            && self.desk_view == DeskView::Write
+            && self.pair.check_open(open, self.desk_view).is_ok()
+        {
+            self.pair_command(open);
+            if self.second_apart() {
+                self.switch_desk_view(DeskView::Second);
+            }
+        }
+    }
+
     pub fn hide_secondary(&mut self) {
+        if self.second_apart() {
+            self.switch_desk_view(DeskView::Second);
+            self.pair_command(Command::Close);
+            self.save_deck();
+            return;
+        }
         if self.views.active == Pane::Secondary {
             self.activate_editor(Pane::Primary);
         }
@@ -282,11 +335,14 @@ impl App {
         }
         if self.view_open(Pane::Secondary).is_none() {
             self.open_secondary_picker();
+        } else if self.second_apart() && self.desk_view != DeskView::Second {
+            self.switch_desk_view(DeskView::Second);
         } else if self.views.secondary_visible {
             self.hide_secondary();
         } else {
             self.views.secondary_visible = true;
             self.activate_editor(Pane::Secondary);
+            self.give_second_a_tile();
             self.save_deck();
         }
     }
@@ -413,6 +469,7 @@ impl App {
             self.views.secondary_visible = true;
             self.overlay = Overlay::None;
             self.activate_editor(Pane::Secondary);
+            self.give_second_a_tile();
             self.msg = "independent editor · Tab changes pane · F11 hides without losing selection or undo".into();
             self.save_deck();
         }

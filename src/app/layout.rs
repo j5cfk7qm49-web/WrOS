@@ -822,18 +822,30 @@ impl Command {
             Self::OpenBeside(DeskView::Read) => ("Open read beside", ""),
             Self::OpenBeside(DeskView::Outline) => ("Open Outline beside", ""),
             Self::OpenBeside(DeskView::Study) => ("Open Study beside", ""),
+            Self::OpenBeside(DeskView::Second) => ("Open the second editor beside", ""),
+            Self::OpenBeside(DeskView::Help) => ("Open Help beside", ""),
+            Self::OpenBeside(DeskView::Tutorial) => ("Open the tutorial beside", ""),
+            Self::OpenBeside(DeskView::Music) => ("Open Music beside", ""),
+            Self::OpenBeside(DeskView::Pins) => ("Open the pins beside", ""),
             Self::OpenBelow(DeskView::Write) => ("Open Write below", ""),
             Self::OpenBelow(DeskView::Read) => ("Open read below", ""),
             Self::OpenBelow(DeskView::Outline) => ("Open Outline below", ""),
             Self::OpenBelow(DeskView::Study) => ("Open Study below", ""),
+            Self::OpenBelow(DeskView::Second) => ("Open the second editor below", ""),
+            Self::OpenBelow(DeskView::Help) => ("Open Help below", ""),
+            Self::OpenBelow(DeskView::Tutorial) => ("Open the tutorial below", ""),
+            Self::OpenBelow(DeskView::Music) => ("Open Music below", ""),
+            Self::OpenBelow(DeskView::Pins) => ("Open the pins below", ""),
             Self::ReplaceWith(DeskView::Write) => ("Show Write here", ""),
             Self::ReplaceWith(DeskView::Read) => ("Show read here", ""),
             Self::ReplaceWith(DeskView::Outline) => ("Show Outline here", ""),
             Self::ReplaceWith(DeskView::Study) => ("Show Study here", ""),
+            Self::ReplaceWith(_) => ("Show another view here", ""),
             Self::PairWith(DeskView::Write) => ("Pair with Write", ""),
             Self::PairWith(DeskView::Read) => ("Pair with read", ""),
             Self::PairWith(DeskView::Outline) => ("Pair with Outline", ""),
             Self::PairWith(DeskView::Study) => ("Pair with Study", ""),
+            Self::PairWith(_) => ("Pair with another view", ""),
             Self::Other => ("Focus next view", "Ctrl+Alt+Tab"),
             Self::FocusDirection(Direction::Left) => ("Focus view left", "Ctrl+Alt+Left"),
             Self::FocusDirection(Direction::Right) => ("Focus view right", "Ctrl+Alt+Right"),
@@ -1091,8 +1103,17 @@ impl State {
     }
 
     /// Commands for the View › Open a view submenu: Open … beside and Open … below
-    /// for views that are not open yet (at most 6; empty once all four views are open).
+    /// for the main views that are not open yet, and Open … beside for the others. That is as
+    /// many as a menu has room for: Ctrl-K has the rest.
     pub fn open_choices(&self, current: DeskView) -> Vec<Command> {
+        let mut rows = self.openings(current);
+        rows.retain(|row| {
+            !matches!(row, Command::OpenBelow(view) if !DeskView::MAIN.contains(view))
+        });
+        rows
+    }
+
+    fn openings(&self, current: DeskView) -> Vec<Command> {
         if !self.available {
             return Vec::new();
         }
@@ -1166,7 +1187,7 @@ impl State {
         if !self.available {
             return Vec::new();
         }
-        let mut rows = self.open_choices(current);
+        let mut rows = self.openings(current);
         if self.alone_with_tabs(current) {
             rows.extend(self.choices_alone());
         }

@@ -1056,6 +1056,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             app.msg = format!("♪ {n}");
         }
         app.tick_player();
+        app.tick_music_view();
         if app.pomo.tick() {
             chime::on_phase_end(app.pomo.phase, app.pomodoro_chime, crate::chime::ring);
             app.msg = match app.pomo.phase {
@@ -1395,6 +1396,9 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
             }
             _ => {}
         }
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            app.follow_editor_focus();
+        }
         return false;
     }
 
@@ -1420,6 +1424,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
 fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     app.note_input();
     let leave = route_key(app, k, confirm_quit);
+    app.follow_editor_focus();
     app.capture_productivity();
     leave
 }
@@ -1615,6 +1620,29 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     result
 }
 
+/// A key without its modifiers, as the boxes and panes take it.
+fn plain_key(code: KeyCode) -> Key {
+    match code {
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Esc => Key::Esc,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::BackTab => Key::BackTab,
+        KeyCode::F(n) => Key::F(n),
+        _ => Key::Other,
+    }
+}
+
 fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     // AltGr arrives as Ctrl+Alt on Windows; what it makes (@, €, ł…) is
     // typing, not a shortcut.
@@ -1645,6 +1673,7 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::F(1) => app.open_help(None),
             KeyCode::F(9) => app.open_theme_picker(),
             KeyCode::F(n) => app.on_function_key(n),
+            _ if app.desk_view.is_box() => app.on_box_view_key(k, plain_key(k.code)),
             _ => app.on_desk_key(if command {
                 KeyEvent::new_with_kind(k.code, KeyModifiers::CONTROL, k.kind)
             } else {
@@ -1870,25 +1899,7 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         return false;
     }
 
-    let mut key = match k.code {
-        KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Enter => Key::Enter,
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Delete => Key::Delete,
-        KeyCode::Left => Key::Left,
-        KeyCode::Right => Key::Right,
-        KeyCode::Up => Key::Up,
-        KeyCode::Down => Key::Down,
-        KeyCode::Home => Key::Home,
-        KeyCode::End => Key::End,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Esc => Key::Esc,
-        KeyCode::Tab => Key::Tab,
-        KeyCode::BackTab => Key::BackTab,
-        KeyCode::F(n) => Key::F(n),
-        _ => Key::Other,
-    };
+    let mut key = plain_key(k.code);
 
     // F1 is the help from anywhere; `?` too, wherever it wouldn't be typed.
     let in_help = matches!(app.overlay, Overlay::Help { .. });

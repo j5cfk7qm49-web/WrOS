@@ -3,6 +3,7 @@
 //! the article on its own.
 
 use super::*;
+use crate::app::outline::DeskView;
 use crate::help::{self, Mark, Run};
 
 /// Below this many columns inside the box, the list and the article take
@@ -16,6 +17,9 @@ impl App {
     /// topic for wherever you are. Whatever box was up comes back when the
     /// help closes.
     pub fn open_help(&mut self, topic: Option<&str>) {
+        if self.help_view_shows(topic) {
+            return;
+        }
         let id = topic.unwrap_or_else(|| self.help_context());
         let back = match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::None | Overlay::Palette { .. } => None,
@@ -134,6 +138,12 @@ impl App {
             Overlay::Help { .. } | Overlay::Palette { .. } | Overlay::About | Overlay::Donate => {
                 "getting-started"
             }
+            Overlay::None if self.desk_view.is_box() => match self.desk_view {
+                DeskView::Music => "music",
+                DeskView::Pins => "pins",
+                DeskView::Tutorial => "wros",
+                _ => "getting-started",
+            },
             Overlay::None => match self.focus {
                 Focus::Tree => "outline",
                 Focus::Editor if self.focus_mode => "focus",
@@ -355,7 +365,7 @@ pub(super) fn draw_help(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     };
     let w = area.width.saturating_sub(4).min(118);
     let h = area.height.saturating_sub(2);
-    let box_area = centred(area, w, h);
+    let box_area = app.box_place(area, w, h);
     f.render_widget(Clear, box_area);
     let block = pane_block("HELP", true, t);
     let inner = block.inner(box_area);

@@ -1612,7 +1612,7 @@ fn draw_view(
     let caret = app.caret;
     let modal = (view != active).then(|| std::mem::replace(&mut app.overlay, Overlay::None));
     app.desk_view = view;
-    app.focus_mode = view == DeskView::Write && fullscreen;
+    app.focus_mode = view.writes() && fullscreen;
     let layer = frame_pictures(terminal);
     let result = terminal.draw(|frame| {
         let mut images = layer.as_ref().map(|layer| layer.borrow_mut());
