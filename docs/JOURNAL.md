@@ -4,7 +4,7 @@
 
 ## Two kinds of material, not two text writers
 
-Open **Writing journal** from Tools › Notes or Ctrl-K, or use its Overview widget. Left/Right select the previous/next local date; `t` returns to today. Tab switches between read-only recorded facts and a cached reflection preview. Up/Down/PgUp/PgDn/Home/End scroll only this reader. Escape leaves it.
+Open **Writing journal** from Tools › Notes or Ctrl-K. Left/Right select the previous/next local date; `t` returns to today. Tab switches between read-only recorded facts and a cached reflection preview. Up/Down/PgUp/PgDn/Home/End scroll only this reader. Escape leaves it.
 
 **Facts** are schema-v1 JSON observations, logically append-only through the core API. There is no UI for manually changing a fact or replacing it with an invented achievement. An atomic guarded transaction rewrites the daily JSON representation, but never edits/removes an existing fact. This is not OS-enforced append-only storage, attestation or a file lock.
 
@@ -47,8 +47,8 @@ Read-only `grimoire writingdeck check-config DIR` audits known date JSON files w
 ## Verification
 
 - **10 portable core tests:** side-effect-free reads; exact round-trip/retry; signed/unknown counts and offset/clock behavior; local-date rotation; corrupt/future/nested-unknown/date mismatch preservation; conflict/I/O rollback; schema/size/fact/ID limits; original reflection bytes; early/late metadata/reflection containment and internal notes-to-manuscript role escape refusal.
-- **23 `wros_journal_*` UI tests:** actual four-size flow/restart; no phantom note-only/view facts; negative net; monotonic throttle and request-boundary idempotence; explicit clean snapshot; raw YAML/undo/owner preservation; both editor positions/reader scroll; cached render without I/O; readonly input/drag guard; future/unknown/corrupt/conflicting/failing-I/O logs; pending reload; waiting source save/recovery/quit guard; outside/manuscript/non-UTF-8/ambiguous sources; strict focus; correct date; cross-project separation; cold-start unknown totals and repair without invented net; additive widget/alias/help; real event-gated safe-demo lesson and real-project refusal.
-- **One new optional-alias compatibility test:** existing F10/F11/F12 defaults remain unchanged. These **34 new Rust tests** supplement M4a, not a second count of the full suite.
+- **23 `wros_journal_*` UI tests:** actual four-size flow/restart; no phantom note-only/view facts; negative net; monotonic throttle and request-boundary idempotence; explicit clean snapshot; raw YAML/undo/owner preservation; both editor positions/reader scroll; cached render without I/O; readonly input/drag guard; future/unknown/corrupt/conflicting/failing-I/O logs; pending reload; waiting source save/recovery/quit guard; outside/manuscript/non-UTF-8/ambiguous sources; strict focus; correct date; cross-project separation; cold-start unknown totals and repair without invented net; alias/help; real event-gated safe-demo lesson and real-project refusal.
+- **One new optional-alias compatibility test:** the built-in F10 and F11 keys are unchanged. These **34 new Rust tests** supplement M4a, not a second count of the full suite.
 - **Two compiled-app PTYs:** real palette/CPR/input, saved manuscript observation, explicit original reflection save, bracketed-paste command suppression, isolated undo/redo, normal quit and actual loaded-source restart at **80×24, 100×30, 120×40, 160×50**; separate future-log and unavailable-total scenarios preserve bytes, refuse the first quit and only exit on explicit force after the displayed warning. The latter saves while the reader is open: a count warning with no constructible pending fact cannot hide the force instruction.
 - **One new read-only headless CLI test**, plus two basic ANSI screen-tracker tests. The tracker reconstructs differential cursor/erase/UTF-8 runs for assertions; it is not a complete terminal emulator or physical-keyboard certificate. The retained pin and dual-editor PTYs remain enabled.
 
@@ -58,7 +58,7 @@ The independent whole-VM probe checks boot/system/console integration, **not jou
 
 ## Separate M5 operation ledger
 
-M5 now supplies real source-range operation receipts and conservative observed inter-edit accounting through separate readers/widgets and metadata parts. It does not retroactively upgrade this sampled journal, its historical baselines or manual reflections into gross/active/exclusive-typing facts. See [DAILY_CHALLENGES](DAILY_CHALLENGES.md) for origins, word-unit policy, unavailable gaps, clock/civil-date behavior, checkpoint tail and limits.
+M5 now supplies real source-range operation receipts and conservative observed inter-edit accounting through separate readers and metadata parts. It does not retroactively upgrade this sampled journal, its historical baselines or manual reflections into gross/active/exclusive-typing facts. See [DAILY_CHALLENGES](DAILY_CHALLENGES.md) for origins, word-unit policy, unavailable gaps, clock/civil-date behavior, checkpoint tail and limits.
 
 ## M6 source captures are not writing-time evidence
 

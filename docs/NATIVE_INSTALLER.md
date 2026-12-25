@@ -1,6 +1,7 @@
 # WrOS installer design
 
-The live dashboard and **Settings › System › Storage** can start the installer.
+In a live session, **Power › Install WrOS to disk…** and **Settings › System ›
+Storage** start the installer.
 WrOS’s Rust installer uses the shared theme and keyboard navigation. A supervised
 Python backend speaks its cdebconf-compatible protocol. The NixOS install core
 partitions and encrypts the disk, copies the pre-built system with `nixos-install`,

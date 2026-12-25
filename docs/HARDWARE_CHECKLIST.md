@@ -8,8 +8,8 @@ becomes a final release, and after any change to power, Wi-Fi, the console or
 the boot.
 
 Use a disposable project for anything that types, locks or suspends. Never test
-against the real manuscript. The tutorial's `d` key (F12 › Interactive
-tutorial) makes a safe demo project; Open another project returns to yours.
+against the real manuscript. The tutorial's `d` key (**Help › Interactive
+tutorial…**) makes a safe demo project; Open another project returns to yours.
 
 Write the result of each check in the table at the end, with the release, the
 date, and anything odd. "Pass" means every line under **Pass when** held.

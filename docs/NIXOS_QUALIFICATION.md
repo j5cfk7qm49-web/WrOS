@@ -92,4 +92,4 @@ python3 -I tools/build-nixos-update-bundle.py ./result-update-bundle \
 
 ## Step 7: Physical hardware verification on the HP Stream 11
 
-Flash `result-iso/iso/*.iso` to a USB drive, boot the HP Stream 11 (`Celeron N4000`, `4 GB RAM`, `32 GB eMMC`, `Intel UHD 600`, `RTL8822BE Wi-Fi`) with UEFI and Secure Boot disabled, install to the internal eMMC via **Install WrOS**, and complete every item in [`docs/HARDWARE_CHECKLIST.md`](HARDWARE_CHECKLIST.md). Only after physical verification passes may `docs/feature-status.json` entries be marked `Hardware verified`.
+Flash `result-iso/iso/*.iso` to a USB drive, boot the HP Stream 11 (`Celeron N4000`, `4 GB RAM`, `32 GB eMMC`, `Intel UHD 600`, `RTL8822BE Wi-Fi`) with UEFI and Secure Boot disabled, install to the internal eMMC with **Power › Install WrOS to disk…**, and complete every item in [`docs/HARDWARE_CHECKLIST.md`](HARDWARE_CHECKLIST.md). Only after physical verification passes may `docs/feature-status.json` entries be marked `Hardware verified`.

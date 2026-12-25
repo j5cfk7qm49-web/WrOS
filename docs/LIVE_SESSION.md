@@ -3,7 +3,7 @@
 The current live image is built with `nix build .#wros-iso` from
 [nixos/modules/live.nix](../nixos/modules/live.nix). Grimoire is the actual live writing desk,
 with the same theme, panels, keyboard navigation and settings as the installed
-session. Its home and settings identify the live session and explain that work
+session. Its settings identify the live session and explain that work
 must be saved somewhere persistent before restarting.
 
 The live NixOS configuration declares `wros-live` with UID 1000. Before greetd
@@ -23,10 +23,11 @@ uses username `wros-live` and password `wros-live-session-only`. The account is
 not in `wheel`; installation uses the fixed privileged installer helper. Personal
 screen locking and suspend are unavailable in the live session.
 
-WrOS installs from the live dashboard. NixOS generates the medium's boot menu
+Install with **Power › Install WrOS to disk…** or from **Settings › System ›
+Storage**. Both open a confirmation that defaults to staying in the live session.
+NixOS generates the medium's boot menu
 with WrOS branding and the entry `Start WrOS <version> (try it, or install it from
-the dashboard)`. The dashboard selects **Install WrOS to disk**; it and
-**System › Storage** open a confirmation that defaults to staying in the live session.
+the dashboard)`. That wording is out of date: there is no dashboard.
 
 Current NixOS checks are [live-session](../nixos/tests/live-session.nix) for
 automatic entry and installer cancellation/handoff,

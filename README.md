@@ -8,9 +8,9 @@ Settings. [Writing features](docs/FEATURE_MATRIX.md) · [Backups and sync](docs/
 
 ## Writing and getting help
 
-Press `Esc` for the menu, `F12` for the WrOS dashboard, `F1` for help, and `F9`
-for themes. The dashboard opens the interactive tutorial. Press `d` in the
-tutorial to create a separate practice project. The 50 lessons cover writing and
+Press `Esc` for the menu, `F1` for help, and `F9` for themes. **Help ›
+Interactive tutorial…** opens the tutorial. Press `d` in it to create a separate
+practice project. The 50 lessons cover writing and
 system tasks, including the lid choice, battery warnings, and merge practice.
 [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Tutorial](docs/TUTORIAL.md)
 

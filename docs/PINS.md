@@ -28,17 +28,17 @@ Plain typing does not edit a card body. Pasted prose in Pinboard is ignored rath
 | space / + / - | Collapse / increase or decrease card height |
 | c / g | Cycle color / edit category |
 | J / K | Reorder within the current visible collection |
-| s | Cycle Always, Novel, Chapter, Scene, Dashboard, Hidden |
+| s | Cycle Always, Project, Chapter, Scene, Hidden |
 | a / d / u | Archive card / recoverably trash card / restore it to Active |
 | Tab in Pinboard | Cycle Active, Archived, Trashed collections |
 | R | Explicitly reload pin metadata; source disk adoption remains guarded separately |
 | Esc | Leave Pinboard or return from category input; in the sidebar, hide it (rc13) |
 
-Pinboard, Toggle pins sidebar and Pin current document are optional custom-alias actions. Existing F10/F11/F12 defaults remain unchanged.
+Pinboard, Toggle pins sidebar and Pin current document are optional custom-alias actions. They have no default keys.
 
 ## Scope and layout
 
-All sources and settings are **project-local**. Always spans this project's writing view and dashboard; Novel excludes the dashboard. Chapter and Scene capture the current manuscript context in **Primary**, not the note being edited in Secondary. Dashboard-only and Always cards appear alongside home widgets when width permits and the Dashboard pins widget is visible; overflow is accessible in Pinboard. Hidden retains a card without displaying it in the writing/dashboard views.
+All sources and settings are **project-local**. Always and Project both show the card everywhere in this project's writing view. Chapter and Scene capture the current manuscript context in **Primary**, not the note being edited in Secondary. Cards that don't fit are in Pinboard. Hidden keeps a card without showing it in the writing view. Older versions could also give a card the Dashboard scope. WrOS still reads it from old files, but you can't choose it, and `s` moves such a card to Always.
 
 The sidebar requires its configured width plus at least 34 writing columns, or 72 columns when two editable documents are visible. Height must be at least ten rows. Strict focus hides it. Narrow/tiny layouts retain all cards and normalize focus away from hidden panes; Pinboard remains available. Tab reveals the selected sidebar card instead of focusing offscreen content. These are bounded layouts, not draggable desktop windows or a third editor.
 
@@ -58,19 +58,19 @@ The draw path performs no file reads, metadata saves or system commands. Identit
 
 Free offsets start at the body top; anchored offsets start at a uniquely matching heading/quote, so inserting text above it does not turn a saved line number into a wrong target. ATX labels and quotes are case-sensitive. Fenced/indented code is excluded from heading capture, and overlapping duplicate quotes are ambiguous. Missing/ambiguous anchors require explicit free mode, recapture or relink. Previews are plain Markdown from anchor to source end, not a full CommonMark renderer or a bounded-section editor. Setext heading anchors are not implemented. Reflow can change the text at a saved wrapped-row offset.
 
-This is not an OS file lock, hostile-filesystem-race defense, cross-process compare-and-swap, backup or power-cut qualification. Hard links that an external/atomic replacement separates become distinct filesystem identities. Per-workspace pin sets filter sidebar and dashboard cards. Cross-project global pins, free-position canvas/dragging, category filtering and permanent card purging remain unimplemented. Large-document/card-count input/idle CPU and synchronous metadata-save/flash-wear budgets still require benchmarks; the ordinary boot RSS is not a pin stress result.
+This is not an OS file lock, hostile-filesystem-race defense, cross-process compare-and-swap, backup or power-cut qualification. Hard links that an external/atomic replacement separates become distinct filesystem identities. Per-workspace pin sets filter the sidebar. Cross-project global pins, free-position canvas/dragging, category filtering and permanent card purging remain unimplemented. Large-document/card-count input/idle CPU and synchronous metadata-save/flash-wear budgets still require benchmarks; the ordinary boot RSS is not a pin stress result.
 
 ## Verification
 
 - **14 core pin tests:** metadata-only round-trip, independent state, scopes/lifecycle, unknown nested/future/corrupt data, limits, actual I/O failure/conflict rollback, deleted sources, canonical/alias containment, early and late metadata symlink escape refusal, heading/fence/Unicode/quote behavior and bounded retained preview rows.
-- **31 `wros_pins_*` UI tests:** actual controls and source save/undo/YAML; all four required sizes plus tiny/strict fallback; both editors' cursor/selection preservation; sidebar/list/dashboard scrolling; alias ownership; external source adoption/conflict/rename/Trash/undo; failed-source-save recovery; non-UTF-8 refusal; category input safety; presentation/restart; metadata corruption/conflicts; relink; aliases; real lessons 11/12 against the shipped demo generator and unchanged Pin Practice source; no exercise against an ordinary project.
+- **31 `wros_pins_*` UI tests:** actual controls and source save/undo/YAML; all four required sizes plus tiny/strict fallback; both editors' cursor/selection preservation; sidebar and list scrolling; alias ownership; external source adoption/conflict/rename/Trash/undo; failed-source-save recovery; non-UTF-8 refusal; category input safety; presentation/restart; metadata corruption/conflicts; relink; aliases; real lessons 11/12 against the shipped demo generator and unchanged Pin Practice source; no exercise against an ordinary project.
 - **One new system-alias compatibility test.** These total **46 new Rust tests** beyond M3b, not a second count of the full suite.
 - `os/tests/test_pins_pty.py` uses the actual non-root compiled application/event reader: palette/source picker, real PgUp/PgDn/Home escapes, heading scroll/return, bracketed-paste command suppression, original-source save, duplicate-card independence, archive/Trash/restore, normal quit and restart loaded-state proof at **80×24, 100×30, 120×40, 160×50**; a separate 80×24 corrupt-metadata scenario refuses overwrite. A subsequent real scroll is the paste-processing barrier; differential terminal output is not mistaken for complete emitted title strings.
 - New headless CLI test validates pin metadata without writes and preserves unknown/future files. The prior independent-editor PTY and all upstream regression suites remain enabled.
 
 These PTYs answer the initial cursor query but do not emulate every terminal feature or certify physical layouts. The separate whole-VM probe covers boot/system/console keyboards, **not pin interaction**. Historical Debian aggregate results and source/binary identities are in [archived STATUS](archive/STATUS.md) and [test-results.json](evidence/test-results.json). Current platform procedures are in [NixOS qualification](NIXOS_QUALIFICATION.md).
 
-M4c adds per-workspace card-ID filters to sidebar/dashboard only; Pinboard remains global and no body is copied. A bounded last-row fallback keeps an overscrolled/reflowed cached preview readable without rewriting source/scroll from rendering. Its new core test is counted with M4c, not the historical 46-test M4a increment. See [WORKSPACES](WORKSPACES.md).
+M4c adds per-workspace card-ID filters to the sidebar only; Pinboard remains global and no body is copied. A bounded last-row fallback keeps an overscrolled/reflowed cached preview readable without rewriting source/scroll from rendering. Its new core test is counted with M4c, not the historical 46-test M4a increment. See [WORKSPACES](WORKSPACES.md).
 
 ## rc13: selection and scroll stay in memory
 

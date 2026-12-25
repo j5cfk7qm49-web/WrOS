@@ -5,7 +5,7 @@
 **Repository:** https://github.com/j5cfk7qm49-web/WrOS
 **Editor:** Grimoire, based on GrimoireTUI (retain upstream attribution, MIT notices and compatibility)
 
-WrOS is a **dedicated, offline-first Linux writing appliance**: a complete boot-to-writing OS, not just a TUI application. It targets low-resource laptops with QWERTY/Colemak/Colemak-DH input, a manuscript editor and dashboard, sticky/reference panes, NaNoWriMo-oriented goals and daily challenges, Story Spark creative prompts, offline grammar/prose analysis, a guided tutorial, safe backup and operating-system management.
+WrOS is a **dedicated, offline-first Linux writing appliance**: a complete boot-to-writing OS, not just a TUI application. It targets low-resource laptops with QWERTY/Colemak/Colemak-DH input, a manuscript editor with Write, read, Outline and Study views, sticky/reference panes, NaNoWriMo-oriented goals and daily challenges, Story Spark creative prompts, offline grammar/prose analysis, a guided tutorial, safe backup and operating-system management.
 
 ## Current release work
 

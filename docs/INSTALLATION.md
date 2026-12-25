@@ -8,8 +8,8 @@ hybrid image: write the whole file to the whole stick). Rufus's **DD image mode*
 does that; from rc16 Rufus's default "ISO image mode" (a FAT32 copy of the files) also works.
 Have a verified backup of anything on the target disk. [Release checklist](RELEASE_CHECKLIST.md)
 
-1. Start the laptop from the stick and choose **Start WrOS** in its menu. The live dashboard
-   offers **Install WrOS to disk**. Save live-session work to persistent storage before
+1. Start the laptop from the stick and choose **Start WrOS** in its menu. Choose
+   **Power › Install WrOS to disk…**, or **Settings › System › Storage**. Save live-session work to persistent storage before
    restarting. [Live session](LIVE_SESSION.md)
 2. Choose the keyboard layout, a host name, your name, login name and password, and the disk
    password. Check the layout by typing in the host name field. The installer stops before

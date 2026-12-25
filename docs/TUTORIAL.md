@@ -26,7 +26,7 @@ The demo contains original short text and a deliberate spelling error. Nothing i
 
 | # | Lesson summary | State / actual completion event |
 |---|---|---|
-| 1 | Starting the OS/home | Wired: actual dashboard opened; boot itself separately VM-tested |
+| 1 | Opening the menu bar | Wired: the menu bar opened; boot itself separately VM-tested |
 | 2 | Keyboard layout selection | Wired: helper-confirmed layout; only installed console service can verify it |
 | 3 | Creating a project | Wired: a new project is created successfully |
 | 4 | Writing and Markdown | Wired: actual demo editor text changes |
@@ -67,10 +67,10 @@ The demo contains original short text and a deliberate spelling error. Nothing i
 | 39 | Recovery/troubleshooting | Wired: actual offline recovery manual, which now also explains the Esc recovery menu at boot; not a destructive crash simulation |
 | 40 | Optional local grammar: guarded review (supplemental) | Wired: explicit model permission, real completed grammar finding and actual current original-demo manuscript replacement; opening/navigation alone insufficient |
 | 41 | Linking Google Drive with your phone | Wired: phone linking finished with Drive connected; a helper reply without a connection is insufficient |
-| 42 | Warm screen | Wired: a previewed warmth the writer chose to keep; a cancelled or timed-out preview is insufficient |
+| 42 | Night light and Warm screen | Wired: a previewed warmth the writer chose to keep; a cancelled or timed-out preview is insufficient |
 | 43 | Going back a version | Wired: the Go back screen reached with a kept previous version; nothing is staged, and staying is the default row |
 | 44 | Finding Wi-Fi networks | Wired: a finished Wi-Fi scan; opening the page is insufficient |
-| 45 | Locking and sleep | Wired: the console lock handed the session back after the password; the lock never reads the project's keyboard input |
+| 45 | Locking and sleep | Wired: the graphical or the console lock handed the session back after the password; the lock never reads the project's keyboard input |
 | 46 | Choosing what the lid does | A lid choice was written to settings |
 | 47 | Battery warnings | A new warning appeared during discharge |
 | 48 | Finding files on Google Drive | A folder listing finished while Your Drive files was open |

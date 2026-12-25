@@ -1,10 +1,8 @@
-# Dashboard, workspaces and independent editors
+# Workspaces and independent editors
 
-## Home and workspace slots
+## Workspace slots
 
-F12 opens the home dashboard with existing project data: resume/current manuscript, daily net growth and target, the Project word goal, recorded weekly progress, sprint, recent scenes, battery, backup indication and system status. Missing devices/services show unavailable. Local saving/history is not mislabeled off-device backup.
-
-Arrow keys/Enter navigate; `h` hides a widget; `J`/`K` reorder it; Configure widgets restores hidden widgets. Home scrolls to the selection at 80×24 and is tested at 100×30, 120×40 and 160×50. Start-at-dashboard is optional in System settings; conventional development defaults to writing, appliance first launch to home.
+WrOS opens the workspace you chose. `F12` has no default job.
 
 Workspaces provides Drafting, Planning, Research, Revision and Focus slots. `n` clones a custom slot; `+`/`-` adjust outline width (18–60 columns); `<`/`>` adjust the secondary proportion by five percentage points (25–75%). Slots initially retain a safe empty pane structure except Focus. **M4c adds explicit starter application (`b`) and per-workspace pin sets (`p`)**; neither silently rewrites prose while loading a slot. See below.
 
@@ -56,7 +54,7 @@ If two previously distinct open paths become aliases, saves, reload adoption and
 
 ## Verification
 
-`src/ui_tests.rs` adds **28 `wros_secondary_*` tests**, retaining the original home/layout/help/menu/key regressions. They cover all four terminal sizes, real editing, independent selection/undo/clipboard routing, hidden/tiny/wide layouts, mouse/free scroll, find/spelling, autosave of an inactive hidden buffer, YAML round-trip, alias ownership/revalidation, clean and dirty external changes/renames, ambiguous moves, project-wide replace/undo, save failure, crash rescue and dual recovery, non-UTF-8 refusal, history restore, trash/settled-conflict closure, workspace role swaps/restart and actual lesson 13 completion.
+`src/ui_tests.rs` adds **28 `wros_secondary_*` tests**, retaining the original layout/help/menu/key regressions. They cover all four terminal sizes, real editing, independent selection/undo/clipboard routing, hidden/tiny/wide layouts, mouse/free scroll, find/spelling, autosave of an inactive hidden buffer, YAML round-trip, alias ownership/revalidation, clean and dirty external changes/renames, ambiguous moves, project-wide replace/undo, save failure, crash rescue and dual recovery, non-UTF-8 refusal, history restore, trash/settled-conflict closure, workspace role swaps/restart and actual lesson 13 completion.
 
 Core registry tests cover canonical/device-inode ownership, rejected paths, failed claim retention, missing files and atomic replacement. Workspace tests cover v1 migration, both selections/positions and unknown/future/conflicting data preservation. Editor tests verify Unicode/multiline selection replacement as one undo step.
 
@@ -66,17 +64,17 @@ See [TESTING](TESTING.md), [STATUS](archive/STATUS.md) and retained [test record
 
 ## M4a: source-linked pins — Tested
 
-Pinboard, a responsive writing sidebar and dashboard-scoped cards now reference the same original Project documents. Each card has independent free/semantic-anchor scroll, scope/context, color/category, size/collapse and order; card archive/Trash is recoverable and never deletes its source. Enter explicitly opens/focuses the original through the existing exclusive editor registry. Ambiguous retained editor identities are not guessed. Metadata is guarded, transactional schema-v1 state, separate from layout/text, with unknown/corrupt/future/unwritable/external-conflict preservation.
+Pinboard and a responsive writing sidebar reference the same original Project documents. Each card has independent free/semantic-anchor scroll, scope/context, color/category, size/collapse and order; card archive/Trash is recoverable and never deletes its source. Enter explicitly opens/focuses the original through the existing exclusive editor registry. Ambiguous retained editor identities are not guessed. Metadata is guarded, transactional schema-v1 state, separate from layout/text, with unknown/corrupt/future/unwritable/external-conflict preservation.
 
 See [PINS](PINS.md) and compiled Sticky-note pins help for controls, exact layout thresholds and limits. The sidebar is hidden in strict/tiny layouts and cannot steal hidden focus. Source cursor/selection/undo do not follow card scrolling. All four required terminal sizes, 31 pin UI cases, 14 core cases, one alias case, actual pin PTY/restart/paste-guard tests and read-only CLI validation supplement the retained M3b tests. Ordinary boot probes do not exercise pins.
 
 ## M4b: journal — Tested initial slice
 
-The Writing journal widget and dashboard `j` open a separate reader for sampled saved-Project facts and an ordinary date-path reflection. Automatic immutable observations and editable reflection text never share a generated prose body. Enter/e uses the same exclusive editors; note-only/view operations invent no writing events. Known incomplete totals stay unavailable, not zero-filled. Guarded per-date metadata handles conflicts/future data/pending retry; all four required sizes, actual-binary PTY/restart/force-exit and real lesson 14 are covered. See [JOURNAL](JOURNAL.md). The sampled journal is not the M5 operation ledger; measured/source-unit and observed-time features are described in [DAILY_CHALLENGES](DAILY_CHALLENGES.md).
+**Tools › Notes › Writing journal…** opens a separate reader for sampled saved-Project facts and an ordinary date-path reflection. Automatic immutable observations and editable reflection text never share a generated prose body. Enter/e uses the same exclusive editors; note-only/view operations invent no writing events. Known incomplete totals stay unavailable, not zero-filled. Guarded per-date metadata handles conflicts/future data/pending retry; all four required sizes, actual-binary PTY/restart/force-exit and real lesson 14 are covered. See [JOURNAL](JOURNAL.md). The sampled journal is not the M5 operation ledger; measured/source-unit and observed-time features are described in [DAILY_CHALLENGES](DAILY_CHALLENGES.md).
 
 ## M4 services — Implemented
 
-Scratchpad, session handoff, calendar, daily challenges, milestone collection and Revision widgets are implemented. Explicit starters and per-workspace pin sets are described below. The journal remains sampled saved-Project observations; the separate productivity ledger records operations and observed intervals.
+Scratchpad, session handoff, calendar, daily challenges and the milestone collection open from the Tools menu. Explicit starters and per-workspace pin sets are described below. The journal remains sampled saved-Project observations; the separate productivity ledger records operations and observed intervals.
 
 
 ## M4c explicit starter content and pin sets
@@ -95,14 +93,18 @@ Existing originals are opened without replacing their prose, YAML or undo. Creat
 
 **p** opens a draft pin-set editor: Up/Down select, Space toggles an ID, `a` selects all current cards, `z` selects none, Enter saves the explicit set, **A** follows all current/future cards, Esc cancels. Paste/cut/undo do not execute its letter commands or touch a hidden source. Unknown positive IDs are retained rather than fabricated into cards. IDs must be positive, unique, at most 256.
 
-`pin_ids: null` follows all cards (including future ones); `[]` shows none; an explicit list filters the existing sidebar/dashboard scopes. The global Pinboard, card lifecycle and original bodies are unchanged. These are references to global project cards, not copied note bodies. Selection/commands normalize to cards actually in the visible set, so changing a set cannot edit a hidden old selection.
+`pin_ids: null` follows all cards (including future ones); `[]` shows none; an explicit list filters the sidebar. The global Pinboard, card lifecycle and original bodies are unchanged. These are references to global project cards, not copied note bodies. Selection/commands normalize to cards actually in the visible set, so changing a set cannot edit a hidden old selection.
 
-The layout reader/preflight and save enforce a 1 MiB limit. Invalid/oversized/future/externally replaced layouts remain byte-preserved; source saves remain independent. Four-size real compiled-app PTYs verify actual Research Secondary editing, explicit empty pin-set persistence and refusal to create a Planning original after an external future-layout replacement. Rust UI tests exercise all five starters, existing-source/alias/Waiting/I/O behavior, persistence/migration, sidebar/dashboard filtering and selected-card safety. See [WORKFLOW](WORKFLOW.md) and [TESTING](TESTING.md).
+The layout reader/preflight and save enforce a 1 MiB limit. Invalid/oversized/future/externally replaced layouts remain byte-preserved; source saves remain independent. Four-size real compiled-app PTYs verify actual Research Secondary editing, explicit empty pin-set persistence and refusal to create a Planning original after an external future-layout replacement. Rust UI tests exercise all five starters, existing-source/alias/Waiting/I/O behavior, persistence/migration, sidebar filtering and selected-card safety. See [WORKFLOW](WORKFLOW.md) and [TESTING](TESTING.md).
 
-## M5 additive dashboard tools
+## Progress tools
 
-Six appended optional widgets expose recorded edits, advanced goals, calendar/rest days, advanced sprints, milestone collection and daily challenges. At initial M5 there were 20 widget kinds and 21 alias actions (M6 appends one of each); legacy order/visibility/chord ownership remain intact and old layouts gain the missing widgets additively. Counts are cached checkpointed observations, not an inference from a visible editor. The accounting summary has an explicit civil date and one pending-group label; word gaps are unavailable.
+Recorded edits, goals, the calendar, sprints, the collection and daily challenges open from **Tools › Progress** or Ctrl-K, and each can have a shortcut of its own. Their counts come from saved checkpoints, not from what an editor shows. The accounting summary names its date and says when a group is still waiting to be saved. Where a word count is missing, it says so.
 
-## M6 additive Spark reader
+## Story Spark
 
-Story Spark adds a 21st optional widget and 22nd alias target without a new default chord, schema reset or replacement of saved widget order/visibility. Its cached summary never generates a result during draw. It is reachable through Tools › Progress › Story Spark or Find anything even when the widget is hidden. Read-only Spark overlay paste/cut/undo/mouse paths cannot target a hidden manuscript. Focus and low-power suppress optional roulette. New scratch/scene actions use the real original-source services and owner registry; source-safe pin retries reuse the same active card without changing the generic pinboard's independent duplicate-card behavior. See [STORY_SPARK](STORY_SPARK.md).
+Open it from **Tools › Progress › Story Spark…** or Ctrl-K. Drawing the page never makes a new result. While it is open, paste, cut, undo and the mouse can't reach the manuscript behind it. Focus mode and low-power mode turn off the roulette. New notes and scenes go through the same guarded files as everything else, and trying to pin a note again reuses its card. See [STORY_SPARK](STORY_SPARK.md).
+
+## What the layout file still holds
+
+`layout.json` keeps the old dashboard's widget list and its start setting, so that an older WrOS can still read the file. This version shows neither.

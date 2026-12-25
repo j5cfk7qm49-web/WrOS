@@ -1,8 +1,6 @@
 # Native encrypted backup and restore
 
-Open **Settings › Backups and accounts › Backups › Where backups go**, or open
-Backups from the dashboard backup widget, then choose **Where backups go**.
-Choose **New backup on a local drive** and enter a new absolute repository folder,
+Open **Settings › Backups and accounts › Backups › Where backups go**. Choose **New backup on a local drive** and enter a new absolute repository folder,
 or link Google Drive and choose **New backup on Google Drive**. A folder on the
 same filesystem does not protect against losing that disk.
 
