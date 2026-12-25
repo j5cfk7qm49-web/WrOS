@@ -195,3 +195,62 @@ fn the_text_console_keeps_the_second_editor_inside_write() {
     assert!(!d.app.second_apart());
     assert_eq!(d.app.focus, Focus::Secondary);
 }
+
+fn desk_key(d: &mut Desk, digit: char, more: KeyModifiers) {
+    let mut armed = false;
+    let held = KeyModifiers::SUPER | KeyModifiers::CONTROL | more;
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Char(digit), held),
+        &mut armed,
+    );
+}
+
+/// The desks on the bar, and where to click them.
+fn desks_on_the_bar(d: &mut Desk) -> Vec<(usize, u16)> {
+    use crate::app::overlays::BarHit;
+    let mut term = ratatui::Terminal::new(TestBackend::new(160, 1)).unwrap();
+    term.draw(|f| ui::draw_top_bar(f, &d.app)).unwrap();
+    let hits = d.app.bar_hits.borrow();
+    let desk = |(at, hit): &(ratatui::layout::Rect, BarHit)| match hit {
+        BarHit::Desk(n) => Some((*n, at.x)),
+        _ => None,
+    };
+    hits.iter().filter_map(desk).collect()
+}
+
+#[test]
+fn a_view_goes_to_a_desk_of_its_own_and_the_bar_says_which() {
+    let mut d = beside_write("rc37-desks", DeskView::Help);
+    assert!(desks_on_the_bar(&mut d).is_empty());
+    desk_key(&mut d, '3', KeyModifiers::NONE);
+    assert!(d.app.msg.contains("Desk 3 is empty"), "{}", d.app.msg);
+    assert_eq!(d.app.desk_view, DeskView::Help);
+
+    for c in "sprint".chars() {
+        key(&mut d, KeyCode::Char(c));
+    }
+    desk_key(&mut d, '2', KeyModifiers::SHIFT);
+    assert_eq!((d.app.pair.desk(), d.app.desk_view), (1, DeskView::Help));
+    let bar = desks_on_the_bar(&mut d);
+    assert_eq!(bar.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [0, 1]);
+    assert!(d.app.bar_click(bar[0].1, 0));
+    assert_eq!((d.app.pair.desk(), d.app.desk_view), (0, DeskView::Write));
+
+    // Help kept its search, and F1 finds it over there.
+    key(&mut d, KeyCode::F(1));
+    assert_eq!((d.app.pair.desk(), d.app.desk_view), (1, DeskView::Help));
+    desk_key(&mut d, '1', KeyModifiers::NONE);
+    desk_key(&mut d, '2', KeyModifiers::NONE);
+    assert_eq!(d.app.desk_view, DeskView::Help);
+}
+
+#[test]
+fn an_open_box_keeps_the_desk_in_front() {
+    let mut d = beside_write("rc37-desks-modal", DeskView::Help);
+    desk_key(&mut d, '2', KeyModifiers::SHIFT);
+    d.app.open_kept();
+    desk_key(&mut d, '1', KeyModifiers::NONE);
+    assert_eq!(d.app.pair.desk(), 1);
+    assert!(matches!(d.app.overlay, Overlay::Kept { .. }));
+}

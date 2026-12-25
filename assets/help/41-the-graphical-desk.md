@@ -58,6 +58,24 @@ Views behind a tab keep their place. **Close this view** closes only the one
 you're looking at. If the views no longer fit side by side, WrOS says so and
 keeps them as tabs.
 
+## Four desks
+
+When one arrangement isn't enough, use another desk. There are four, and each
+has its own views.
+
+- **Super+Ctrl+Shift+2** (**Take this view to desk 2**) moves the view you're in
+  to desk 2 and goes there. If there are views on it already, yours goes beside
+  the one you were in last.
+- **Super+Ctrl+1** (**Go to desk 1**) goes back. The same keys with 3 and 4 work
+  the other desks, and so does **View › Desks**.
+
+Once you use more than one, their numbers show beside the W r O S tiles, with
+yours filled. Click a number to go there. An empty desk isn't shown.
+
+A view is open on one desk at a time. If you ask for one that's on another desk,
+with its tile, Super+1 to Super+4 or **Open a view**, WrOS goes there. Your
+desks come back when you open the project again.
+
 ## Move around and arrange views
 
 - **Ctrl-Alt-Left**, **Ctrl-Alt-Right**, **Ctrl-Alt-Up**, and **Ctrl-Alt-Down**
