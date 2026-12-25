@@ -324,8 +324,7 @@ impl Line {
                 }
                 continue;
             }
-            let escaped =
-                chars[i] == '\\' && i + 1 < end && chars[i + 1].is_ascii_punctuation();
+            let escaped = chars[i] == '\\' && i + 1 < end && chars[i + 1].is_ascii_punctuation();
             let to = i + 1 + usize::from(escaped);
             line.cells
                 .push(cell(i, to, chars[to - 1], Kind::Word, None));
@@ -781,7 +780,11 @@ pub fn become_block(text: &str, side: Side, block: Block) -> (String, isize) {
 
 /// What the page shows for a thing that isn't a letter. `chars` is the line,
 /// `names` what a source is called.
-pub fn shown(cell: &Cell, chars: &[char], names: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+pub fn shown(
+    cell: &Cell,
+    chars: &[char],
+    names: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     let said: String = chars.get(cell.from..cell.to)?.iter().collect();
     match cell.kind {
         Kind::Footnote => Some(
@@ -860,7 +863,11 @@ mod tests {
             ("un*real*ly", "unreally", "..iiii.."),
             ("a %%fix this%% b", "a fix this b", "............"),
             ("see [[Wren|her]] now", "see her now", "..........."),
-            ("read [this](http://a.b) now", "read this now", "............."),
+            (
+                "read [this](http://a.b) now",
+                "read this now",
+                ".............",
+            ),
             ("as said [@rao, p. 42].", "as said ¤.", ".........."),
             ("missed it[^1] all", "missed it¤ all", ".............."),
             ("![the weir](weir.png)", "¤", "."),

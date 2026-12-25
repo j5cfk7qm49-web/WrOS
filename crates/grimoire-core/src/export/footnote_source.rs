@@ -1,6 +1,6 @@
 //! Bounded, public-source footnote parsing shared by native publishing adapters.
-use crate::notes;
 use super::{Side, signs};
+use crate::notes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;

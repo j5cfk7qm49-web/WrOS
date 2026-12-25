@@ -317,8 +317,7 @@ impl Editor {
             };
             n += 1;
             if was != n {
-                self.lines[y] =
-                    clean::become_block(&self.lines[y], line.side, Block::Number(n)).0;
+                self.lines[y] = clean::become_block(&self.lines[y], line.side, Block::Number(n)).0;
             }
         }
     }
@@ -525,10 +524,7 @@ impl Editor {
                     b += 1;
                 }
                 let place = |k: usize| (self.cy, k);
-                (
-                    place(line.cells[a].from),
-                    place(line.cells[b - 1].to),
-                )
+                (place(line.cells[a].from), place(line.cells[b - 1].to))
             }
         };
         let mut found = Vec::new();
@@ -618,8 +614,7 @@ impl Editor {
                 }
                 b => b,
             };
-            let (text, moved) =
-                clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
+            let (text, moved) = clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
             self.lines[y] = text;
             if y == self.cy {
                 self.cx = self.cx.saturating_add_signed(moved);
@@ -677,7 +672,10 @@ mod tests {
         let e = page("She *was* **very** tired");
         assert_eq!(screen(&e, 12), ["She was very", "tired"]);
         let e = page("> one two three\n{.right} end\n{.center} abc");
-        assert_eq!(screen(&e, 9), ["  one two", "  three", "      end", "   abc"]);
+        assert_eq!(
+            screen(&e, 9),
+            ["  one two", "  three", "      end", "   abc"]
+        );
         let mut e = page("As said [@rao, p. 42] once");
         e.names = std::sync::Arc::new([("rao".to_string(), "Rao".to_string())].into());
         assert_eq!(screen(&e, 40), ["As said (Rao 42) once"]);
@@ -808,10 +806,16 @@ mod tests {
     fn deleting_and_copying_over_the_edge_of_italics() {
         let mut e = page("One *two three* four\nfive **six** seven");
         e.select((0, 9), (1, 9));
-        assert_eq!(e.selected_text().as_deref(), Some("*three* four\nfive **si**"));
+        assert_eq!(
+            e.selected_text().as_deref(),
+            Some("*three* four\nfive **si**")
+        );
         assert!(e.delete_selection());
         assert_eq!(e.lines.len(), 1);
-        assert_eq!(e.face(0).letters().iter().collect::<String>(), "One two x seven");
+        assert_eq!(
+            e.face(0).letters().iter().collect::<String>(),
+            "One two x seven"
+        );
         assert!(e.undo());
         assert_eq!(e.text(), "One *two three* four\nfive **six** seven");
     }

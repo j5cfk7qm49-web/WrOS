@@ -1,7 +1,7 @@
 //! EPUB notes over the shared parser and maintained pulldown-cmark HTML renderer.
 //! Only controlled markup is injected; manuscript HTML and resources are refused.
-use super::*;
 use super::footnote_source::{Lists, Sign};
+use super::*;
 use anyhow::ensure;
 use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd, html};
 use std::collections::HashMap;
@@ -74,10 +74,7 @@ impl Footnotes {
                 && matches!(
                     event,
                     Event::Start(
-                        Tag::List(_)
-                            | Tag::BlockQuote(_)
-                            | Tag::CodeBlock(_)
-                            | Tag::Heading { .. }
+                        Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Heading { .. }
                     ) | Event::End(TagEnd::Item)
                         | Event::Rule
                 )

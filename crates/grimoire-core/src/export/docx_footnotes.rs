@@ -1,7 +1,7 @@
 //! Manuscript footnotes over the maintained Markdown parser and existing DOCX
 //! package writer. No source rewrite, external resource fetch or converter.
-use super::*;
 use super::footnote_source::{Lists, Sign};
+use super::*;
 use anyhow::ensure;
 use pulldown_cmark::{Event, Tag, TagEnd};
 use std::collections::HashMap;
@@ -113,7 +113,16 @@ impl Footnotes {
                         .pop()
                         .ok_or_else(|| anyhow::anyhow!("link target unavailable"))?;
                     if !url.is_empty() {
-                        let p = paragraph(&mut current, note, front, heading, quote, look, first, &mut sign);
+                        let p = paragraph(
+                            &mut current,
+                            note,
+                            front,
+                            heading,
+                            quote,
+                            look,
+                            first,
+                            &mut sign,
+                        );
                         p.runs.push_str(&run(
                             &format!(" ({url})"),
                             look,
@@ -151,7 +160,16 @@ impl Footnotes {
                         sign = Some(found);
                         text = words.to_string();
                     }
-                    let p = paragraph(&mut current, note, front, heading, quote, look, first, &mut sign);
+                    let p = paragraph(
+                        &mut current,
+                        note,
+                        front,
+                        heading,
+                        quote,
+                        look,
+                        first,
+                        &mut sign,
+                    );
                     p.runs.push_str(&run(
                         &text,
                         look,
@@ -167,22 +185,40 @@ impl Footnotes {
                     previous = None;
                 }
                 Event::SoftBreak => {
-                    paragraph(&mut current, note, front, heading, quote, look, first, &mut sign)
-                        .runs
-                        .push_str(&run(
-                            " ",
-                            look,
-                            strong > 0,
-                            emphasis > 0,
-                            false,
-                            &mut previous,
-                            false,
-                        ));
+                    paragraph(
+                        &mut current,
+                        note,
+                        front,
+                        heading,
+                        quote,
+                        look,
+                        first,
+                        &mut sign,
+                    )
+                    .runs
+                    .push_str(&run(
+                        " ",
+                        look,
+                        strong > 0,
+                        emphasis > 0,
+                        false,
+                        &mut previous,
+                        false,
+                    ));
                 }
                 Event::HardBreak => {
-                    paragraph(&mut current, note, front, heading, quote, look, first, &mut sign)
-                        .runs
-                        .push_str("<w:r><w:br/></w:r>");
+                    paragraph(
+                        &mut current,
+                        note,
+                        front,
+                        heading,
+                        quote,
+                        look,
+                        first,
+                        &mut sign,
+                    )
+                    .runs
+                    .push_str("<w:r><w:br/></w:r>");
                     previous = None;
                 }
                 Event::Rule => {
@@ -206,9 +242,18 @@ impl Footnotes {
                     let paragraphs =
                         self.render(definition, definitions, true, true, look, &mut first_note)?;
                     let reference = self.add(paragraphs)?;
-                    paragraph(&mut current, false, front, heading, quote, look, first, &mut sign)
-                        .runs
-                        .push_str(&reference);
+                    paragraph(
+                        &mut current,
+                        false,
+                        front,
+                        heading,
+                        quote,
+                        look,
+                        first,
+                        &mut sign,
+                    )
+                    .runs
+                    .push_str(&reference);
                 }
                 Event::Html(_)
                 | Event::InlineHtml(_)

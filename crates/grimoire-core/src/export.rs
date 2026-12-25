@@ -1507,7 +1507,10 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
                 if verse && gap && matches!(out.last(), Some(Block::Set(s, _)) if *s == side) {
                     out.push(Block::Set(side, ""));
                 }
-                Block::Set(side, l[l.len() - words.len() - mark.map_or(0, |m| m.len() + 1)..].trim())
+                Block::Set(
+                    side,
+                    l[l.len() - words.len() - mark.map_or(0, |m| m.len() + 1)..].trim(),
+                )
             }
         } else if let Some(mark) = mark {
             Block::Item(mark, words.trim())
@@ -1607,7 +1610,11 @@ fn md_paragraphs(s: &str) -> String {
                     let more = |b: Option<&Block>| matches!(b, Some(Block::Set(s, _)) if s == side);
                     let mut said = String::new();
                     if !more(above) {
-                        let side = if *side == Side::Right { "right" } else { "center" };
+                        let side = if *side == Side::Right {
+                            "right"
+                        } else {
+                            "center"
+                        };
                         let _ = write!(said, "<div align=\"{side}\">\n\n");
                     }
                     said.push_str(if text.is_empty() { "&nbsp;" } else { text });
@@ -4159,11 +4166,11 @@ mod tests {
         );
         assert_eq!(blocks("{.center} \nx"), vec![Block::Para("x")]);
         assert_eq!(blocks("a\\\n\nb"), vec![Block::Para("a"), Block::Para("b")]);
-        assert_eq!(blocks("a\\\\\nb"), vec![Block::Para("a\\\\"), Block::Para("b")]);
         assert_eq!(
-            blocks("a\\\nb\\\nc"),
-            vec![Block::Para("a\\\nb\\\nc")]
+            blocks("a\\\\\nb"),
+            vec![Block::Para("a\\\\"), Block::Para("b")]
         );
+        assert_eq!(blocks("a\\\nb\\\nc"), vec![Block::Para("a\\\nb\\\nc")]);
         assert_eq!(crate::notes::count_words("• a b\n{.center} c"), 3);
     }
 
@@ -4200,7 +4207,10 @@ mod tests {
             assert!(xml.contains("<w:br/>") && xml.contains("<w:tab/>"), "{tag}");
 
             let (files, fodt) = paperback_files(&p, None);
-            let (_, bytes) = files.iter().find(|(n, _)| n == "word/document.xml").unwrap();
+            let (_, bytes) = files
+                .iter()
+                .find(|(n, _)| n == "word/document.xml")
+                .unwrap();
             let paragraphs = docx_paragraphs(std::str::from_utf8(bytes).unwrap());
             let at = paragraphs.iter().position(|p| p.1 == "Bring:").unwrap();
             let printed: Vec<_> = paragraphs[at + 1..at + 11]

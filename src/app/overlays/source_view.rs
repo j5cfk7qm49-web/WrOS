@@ -86,8 +86,7 @@ impl Source {
                 if shades.iter().any(kept) { line } else { words }
             })
             .collect();
-        said.join("
-")
+        said.join("\n")
     }
 
     fn width(&self) -> usize {

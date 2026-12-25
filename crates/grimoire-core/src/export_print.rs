@@ -30,9 +30,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::clean::Side;
-use crate::export::{
-    Block, Book, Piece, blocks, chapter_heading, docx_words, pack, xml_escape,
-};
+use crate::export::{Block, Book, Piece, blocks, chapter_heading, docx_words, pack, xml_escape};
 use crate::project::{EbookMeta, PaperbackMeta};
 use crate::prose::inline;
 

@@ -441,7 +441,9 @@ impl Editor {
             return;
         }
         let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
-            a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum()
+            a.take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.len_utf8())
+                .sum()
         };
         let front = same(&mut old.chars().zip(text.chars()));
         let back = same(&mut old[front..].chars().rev().zip(text[front..].chars().rev()));
@@ -449,9 +451,7 @@ impl Editor {
             &old[front..old.len() - back],
             &text[front..text.len() - back],
         );
-        let kind = if out.contains('
-') || new.contains('
-') || new.chars().count() > 2 {
+        let kind = if out.contains('\n') || new.contains('\n') || new.chars().count() > 2 {
             Edit::Whole
         } else if new.is_empty() {
             Edit::Delete
@@ -461,15 +461,20 @@ impl Editor {
             Edit::Letter
         };
         let place = |text: &str| {
-            let line = text.matches('
-').count();
-            (line, text.rsplit('
-').next().map_or(0, |l| l.chars().count()))
+            let line = text.matches('\n').count();
+            (
+                line,
+                text.rsplit('\n').next().map_or(0, |l| l.chars().count()),
+            )
         };
         self.remember(kind);
-        self.measure_range(place(&old[..front]), place(&old[..old.len() - back]), new, Origin::Typing);
-        self.lines = text.split('
-').map(str::to_string).collect();
+        self.measure_range(
+            place(&old[..front]),
+            place(&old[..old.len() - back]),
+            new,
+            Origin::Typing,
+        );
+        self.lines = text.split('\n').map(str::to_string).collect();
         (self.cy, self.cx) = place(&text[..text.len() - back]);
         self.settle();
         self.anchor = None;
@@ -1539,31 +1544,19 @@ mod tests {
 
     #[test]
     fn following_a_text_typed_elsewhere_undoes_by_the_word() {
-        let mut e = ed("one
-two");
-        for text in ["one
-two ", "one
-two b", "one
-two by", "one
-two by "] {
+        let mut e = ed("one\ntwo");
+        for text in ["one\ntwo ", "one\ntwo b", "one\ntwo by", "one\ntwo by "] {
             e.follow(text);
         }
         assert_eq!((e.cy, e.cx), (1, 7));
-        e.follow("one
-zwo by ");
+        e.follow("one\nzwo by ");
         assert_eq!((e.cy, e.cx), (1, 1));
-        e.follow("one
-
-zwo by ");
-        assert!(e.undo() && e.text() == "one
-zwo by ");
-        assert!(e.undo() && e.text() == "one
-two ");
-        assert!(e.undo() && e.text() == "one
-two");
+        e.follow("one\n\nzwo by ");
+        assert!(e.undo() && e.text() == "one\nzwo by ");
+        assert!(e.undo() && e.text() == "one\ntwo ");
+        assert!(e.undo() && e.text() == "one\ntwo");
         assert!(!e.undo());
-        e.follow("one
-two");
+        e.follow("one\ntwo");
         assert!(!e.undo(), "nothing changed");
     }
 
@@ -1611,7 +1604,8 @@ two");
             e.row_selection(VisRow {
                 line: 0,
                 start: 0,
-                end: 3
+                end: 3,
+                pad: 0,
             }),
             None
         );
@@ -1619,7 +1613,8 @@ two");
             e.row_selection(VisRow {
                 line: 2,
                 start: 0,
-                end: 5
+                end: 5,
+                pad: 0,
             }),
             None
         );
@@ -1627,7 +1622,8 @@ two");
             e.row_selection(VisRow {
                 line: 1,
                 start: 0,
-                end: 3
+                end: 3,
+                pad: 0,
             }),
             Some((0, 3))
         );

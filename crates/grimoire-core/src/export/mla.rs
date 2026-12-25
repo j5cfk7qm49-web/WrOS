@@ -1,9 +1,9 @@
 //! Prepare the same public Markdown and MLA citation runs for Word and PDF.
 
+use super::footnote_source::{Lists, Sign};
 use anyhow::{Context, Result, ensure};
 use hayagriva::Formatted;
 use hayagriva::citationberg::{FontStyle, FontWeight};
-use super::footnote_source::{Lists, Sign};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
@@ -244,24 +244,25 @@ fn parse<'a>(
     // What stands before the words of this paragraph.
     let mut sign: Option<Sign> = None;
     let mut typed = String::new();
-    let flush = |items: &mut Vec<Inline>, out: &mut Vec<Paragraph>, style, sign: &mut Option<Sign>| {
-        let sign = sign.take().unwrap_or_default();
-        if items.is_empty() {
-            return;
-        }
-        let mut items = std::mem::take(items);
-        let style = match sign.side {
-            Side::Left if sign.mark.is_some() && style == "Normal" => "ListItem",
-            Side::Centre | Side::Right if !in_note => docx_side(sign.side),
-            _ => style,
+    let flush =
+        |items: &mut Vec<Inline>, out: &mut Vec<Paragraph>, style, sign: &mut Option<Sign>| {
+            let sign = sign.take().unwrap_or_default();
+            if items.is_empty() {
+                return;
+            }
+            let mut items = std::mem::take(items);
+            let style = match sign.side {
+                Side::Left if sign.mark.is_some() && style == "Normal" => "ListItem",
+                Side::Centre | Side::Right if !in_note => docx_side(sign.side),
+                _ => style,
+            };
+            let mark = sign.mark.map(|mark| {
+                let after = if style == "ListItem" { "\t" } else { " " };
+                Inline::Text(format!("{mark}{after}"), false, false)
+            });
+            items.splice(0..0, mark);
+            out.push(Paragraph { style, items });
         };
-        let mark = sign.mark.map(|mark| {
-            let after = if style == "ListItem" { "\t" } else { " " };
-            Inline::Text(format!("{mark}{after}"), false, false)
-        });
-        items.splice(0..0, mark);
-        out.push(Paragraph { style, items });
-    };
     for event in events {
         match event {
             Event::Start(Tag::Paragraph) => (),
