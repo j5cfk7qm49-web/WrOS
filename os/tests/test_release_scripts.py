@@ -276,6 +276,54 @@ class ReleaseScripts(Scripts):
         self.assertEqual((flag, stdin, src, rest[:3]), ('-I', '-', work + '/src', [serve, '36', '37']))
         self.assertIn("/o'brien/", work)
 
+    @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
+    def test_another_folder_behind_the_same_link_is_not_a_copy(self):
+        folder, link = self.root / 'folder', self.root / 'link'
+        folder.mkdir()
+        (folder / 'flake.nix').touch()
+        link.symlink_to(folder)
+        self.mark(link)
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; folder_ok "$1"'
+        self.assertEqual(self.bash('-c', script, 'bash', link).returncode, 0)
+        folder.rename(self.root / 'moved away')
+        folder.mkdir()
+        (folder / 'draft.txt').touch()
+        done = self.bash('-c', script, 'bash', link)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('is not a folder these scripts filled', done.stderr)
+
+    def test_the_boot_check_takes_folder_names_with_a_space_or_a_comma(self):
+        """QEMU splits its options at commas, and its monitor splits a command at spaces."""
+        scripts = self.root / 'scripts'
+        shutil.copytree(RELEASE, scripts)
+        script = scripts / 'iso-boot-check.sh'
+        text = script.read_text(encoding='utf-8')
+        self.assertEqual(text.count("grep '^/nix/store/'"), 1)
+        script.write_text(text.replace("grep '^/nix/store/'", "grep '/store/'"), encoding='utf-8', newline='\n')
+        for path, body in (
+                ('qemu-1/bin/qemu-system-x86_64', 'printf "%s\\n" "$@" > "$NOTED"'), ('OVMF-1/FV/OVMF.fd', ''),
+                ('netpbm-1/bin/pnmtopng', 'cat "$1"'),
+                ('socat-1/bin/socat', 'read -r what file _; [ "$what" != screendump ] || echo shown > "$file"')):
+            tool = self.root / f'store/x-{path}'
+            tool.parent.mkdir(parents=True)
+            tool.write_text(f'#!{SHELL}\n{body}\n', encoding='utf-8', newline='\n')
+            tool.chmod(0o755)
+        self.shim('nix', 'printf "%s\\n" "$TREES"/store/*')
+        self.shim('sleep', '')
+        folder = self.root / 'rc 37, again'
+        folder.mkdir()
+        (folder / 'wros.iso').touch()
+        done = self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES='uefi',
+                         TREES=self.root.as_posix())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sorted(p.name for p in (folder / 'the pictures, too').glob('*.png')),
+                         ['uefi-3s.png', 'uefi-40s.png', 'uefi-6s.png', 'uefi-75s.png', 'uefi-tty2.png'])
+        options = self.noted.read_text(encoding='utf-8').splitlines()
+        drive = next(option for option in options if option.startswith('if=none'))
+        self.assertTrue(drive.endswith('/rc 37,, again/wros.iso'), drive)
+        for name in ('-monitor', '-serial'):
+            self.assertNotIn('pictures', options[options.index(name) + 1])
+
     def test_a_release_goes_where_the_caller_said(self):
         """A path from the caller's folder, not from the build folder, which the next build empties."""
         (self.root / 'shims/rm').unlink()

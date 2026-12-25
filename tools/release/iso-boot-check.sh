@@ -20,6 +20,10 @@ ovmf="$(pick -OVMF-)/FV/OVMF.fd"
 pnmtopng="$(pick -netpbm-)/bin/pnmtopng"
 socat="$(pick -socat-)/bin/socat"
 for f in "$qemu" "$ovmf" "$pnmtopng" "$socat"; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
+# From in there, so no name given to QEMU has a space or a comma in it: its monitor splits commands at
+# spaces, and its options split at commas (,, is one comma).
+iso=$(realpath -- "$iso") && cd "$out" || exit 1
+iso=${iso//,/,,}; out=.
 # WSL gives it back to root whenever it likes.
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || sudo chown "$(id -u)" /dev/kvm
 
