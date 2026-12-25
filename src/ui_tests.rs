@@ -3391,7 +3391,7 @@ fn name_and_session_lists_keep_a_far_selection_on_screen() {
         )),
     };
     d.draw();
-    assert!(d.shows("▸ scene 39"), "{}", d.screen());
+    assert!(d.shows("▸ Scene 39"), "{}", d.screen());
 }
 
 #[test]
@@ -7649,7 +7649,7 @@ fn a_new_book_never_lands_in_a_folder_with_other_things_in_it() {
     d.app.run_action(palette::Action::NewBook);
     d.typed(&name);
     assert!(
-        d.shows("with other things in it"),
+        d.shows("That folder is there already") && d.shows("things in it."),
         "{}",
         d.rows().join("\n")
     );
@@ -11331,7 +11331,7 @@ fn wros_footnote_switch_updates_bar_progress_and_saved_journal_counts() {
     assert!(d.shows(&format!(" {exclusive} / {goal} ")));
     d.app.run_action(palette::Action::Progress);
     d.draw();
-    assert!(d.shows("Today: 2 words"));
+    assert!(d.shows("2 words of the "), "{}", d.screen());
     assert!(d.shows(&format!(" {exclusive} of {goal} words")));
     assert_eq!(d.app.project.total_words(), native_total);
     d.app.run_action(palette::Action::Journal);

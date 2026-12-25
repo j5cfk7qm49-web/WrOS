@@ -4966,7 +4966,7 @@ mod tests {
             let made: Vec<_> = p
                 .nodes
                 .iter()
-                .filter(|n| n.in_manuscript)
+                .filter(|n| n.in_manuscript && n.kind != Kind::Category)
                 .map(|n| n.title.clone())
                 .collect();
             assert_eq!(made, drawn, "{template:?}");
@@ -4983,8 +4983,9 @@ mod tests {
         Template::Poetry.scaffold(&d, Some("Tides")).unwrap();
         let p = Project::load(&d).unwrap();
         let page = |n: usize| {
-            let pages = p.manuscript();
-            p.nodes[pages[n]].path.clone()
+            let mut poems = p.nodes.iter();
+            let poem = |i: &&Node| i.in_manuscript && i.kind == Kind::Scene;
+            poems.by_ref().filter(poem).nth(n).unwrap().path.clone()
         };
         let one = page(0).parent().unwrap().to_path_buf();
         for (n, words) in [(0, "> Salt on the sill\n"), (1, "> A second tide\n")] {

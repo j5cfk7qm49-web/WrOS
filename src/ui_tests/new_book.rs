@@ -6,7 +6,9 @@ use super::*;
 /// The box over a book called `tag`, and the folder new books go in.
 fn new_book_desk(tag: &str, w: u16, h: u16) -> (Desk, PathBuf) {
     let root = book(tag, true);
-    let books = root.join("Books");
+    // Beside the project: WrOS makes no project inside another.
+    let books = std::env::temp_dir().join(format!("grimoire-ui-{tag}-shelf-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&books);
     fs::create_dir_all(&books).unwrap();
     let mut d = Desk::open(root, w, h);
     d.app.books_home.clone_from(&books);
@@ -136,7 +138,9 @@ fn every_shape_is_made_as_its_drawn_in_the_box() {
             .flat_map(|p| &p.chapters)
             .map(|c| c.scenes.len())
             .sum();
-        assert_eq!(d.app.project.manuscript().len(), scenes, "{shape:?}");
+        let nodes = d.app.project.nodes.iter();
+        let written = nodes.filter(|n| n.in_manuscript && n.kind == project::Kind::Scene);
+        assert_eq!(written.count(), scenes, "{shape:?}");
     }
 }
 
@@ -189,7 +193,7 @@ fn every_row_of_the_new_book_box_takes_a_click() {
     let (mut d, _) = new_book_desk("new-mouse", 120, 35);
     d.click_on("Novel ");
     assert!(d.shows("3 chapters, 9 scenes"), "{}", d.screen());
-    d.click_on("◂");
+    d.click_on("◂ Short story");
     d.click_on("Books");
     assert!(
         drawn_outline(&d).contains(&"▸ Book Two".to_string()),

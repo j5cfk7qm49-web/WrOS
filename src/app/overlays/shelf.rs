@@ -3,7 +3,7 @@
 //! just as quitting would, and the music, the Pomodoro and the look carry
 //! across.
 
-use grimoire_core::import;
+use grimoire_core::{import, names};
 use grimoire_core::projects_shelf::{project_id_of, shelf_books, title_of};
 
 use super::*;
@@ -23,8 +23,22 @@ pub(super) enum Where {
     Copy(PathBuf),
 }
 
+/// Where a project of this name goes. A name can hold marks that a folder
+/// can't have on every drive ("Who Goes There?"), so the folder does without.
+fn on_any_drive(p: PathBuf) -> PathBuf {
+    let name = file_name(&p);
+    let odd = name.contains(['\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.ends_with(['.', ' '])
+        || names::is_reserved(&name);
+    if odd && !p.exists() {
+        p.with_file_name(names::stem(&name).replace('-', " "))
+    } else {
+        p
+    }
+}
+
 pub(super) fn look(home: &Path, typed: &str) -> Where {
-    let Some(p) = books::typed_path(home, typed) else {
+    let Some(p) = books::typed_path(home, typed).map(on_any_drive) else {
         return Where::Nothing;
     };
     if books::is_book(&p) {
