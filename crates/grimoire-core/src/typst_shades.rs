@@ -1,5 +1,6 @@
 //! How Typst source is coloured, and what is wrong with it.
 
+use crate::typst_text::is_closed;
 use std::ops::Range;
 use typst_syntax::{LinkedNode, SyntaxKind, Tag, highlight};
 
@@ -47,6 +48,13 @@ fn walk(node: &LinkedNode, shades: &mut Vec<(Range<usize>, Shade)>, mistakes: &m
             says,
         });
         return;
+    }
+    if node.kind() == SyntaxKind::BlockComment && !is_closed(node.leaf_text()) {
+        // Typst takes the rest of the page for a comment and says nothing.
+        mistakes.push(Mistake {
+            at: node.range(),
+            says: "this comment has no end".to_string(),
+        });
     }
     let shade = match (node.kind(), highlight(node)) {
         (SyntaxKind::HeadingMarker, _) => Some(Shade::Mark),
@@ -96,5 +104,10 @@ mod tests {
         let (_, mistakes) = read("Fine.\n\n#align(center)[four");
         assert_eq!(mistakes.len(), 1, "{mistakes:?}");
         assert!(mistakes[0].at.start >= 7 && !mistakes[0].says.is_empty());
+
+        let (_, mistakes) = read("Fine.\n\n/* a /* b */\n\nHidden.");
+        assert_eq!(mistakes.len(), 1, "{mistakes:?}");
+        assert!(mistakes[0].says.contains("no end"));
+        assert!(read("/* a /* b */ c */ Fine.").1.is_empty());
     }
 }

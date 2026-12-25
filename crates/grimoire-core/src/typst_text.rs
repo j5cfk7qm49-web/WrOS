@@ -170,7 +170,7 @@ fn last_leaf(node: &SyntaxNode) -> &SyntaxNode {
 }
 
 /// Does this comment end? The ones inside it have to end first.
-fn is_closed(comment: &str) -> bool {
+pub(crate) fn is_closed(comment: &str) -> bool {
     let mut open = 0;
     let mut before = '_';
     for c in comment.chars() {
