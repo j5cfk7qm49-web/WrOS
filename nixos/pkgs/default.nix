@@ -67,6 +67,7 @@ let
       pkgs.kbd
       pkgs.console-setup
       pkgs.xkeyboard_config
+      pkgs.rsync
     ];
   } ''
     cp -r ${src} source

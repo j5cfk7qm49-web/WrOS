@@ -20,7 +20,8 @@ dst=${DST:-$HOME/check-$(basename "$src")}
 . "$here/settings.sh"; one_at_a_time
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1
 mkdir -p "$dst"; note_folder "$dst"
-rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
+# As in sync_src: a file is copied if what it says changed, and then has a new time for Cargo.
+rsync -a --checksum --no-times --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
 target=${TARGET:-}; [[ -z $target || $target == /* ]] || target=$PWD/$target
 cd "$dst"

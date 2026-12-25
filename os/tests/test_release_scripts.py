@@ -364,6 +364,29 @@ class ReleaseScripts(Scripts):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLessEqual({'.disk', 'EFI'}, set(self.ran()))
 
+    @unittest.skipUnless(shutil.which('rsync'), 'needs rsync')
+    def test_an_edit_that_keeps_the_size_and_time_is_copied(self):
+        """And Cargo builds it again: it goes by the time, so only a file that changed gets a new one."""
+        (self.root / 'shims/rsync').unlink()
+        self.shim('nix-shell', 'exec bash -c "${@: -1}"')
+        self.shim('nix', '')
+        self.shim('git', '')
+        sync = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=$SRC work=$DST; sync_src'
+        for what, args in (('sync-src.sh', ['-c', sync]), ('check.sh', [RELEASE / 'check.sh', 'py'])):
+            with self.subTest(what):
+                source, copy = self.tree(f'{what}-source'), self.root / f'{what}-copy'
+                for text in ('flag = 0', 'flag = 1'):
+                    (source / 'flake.nix').write_text(text, encoding='utf-8')
+                    for name in ('flake.nix', 'os/VERSION'):
+                        os.utime(source / name, (1_000_000_000, 1_000_000_000))
+                    done = self.bash(*args, SRC=source.as_posix(), DST=copy.as_posix())
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual((copy / 'flake.nix').read_text(encoding='utf-8'), text)
+                    for name in ('flake.nix', 'os/VERSION') if text == 'flag = 0' else ():
+                        os.utime(copy / name, (1_000_000_000, 1_000_000_000))
+                self.assertGreater((copy / 'flake.nix').stat().st_mtime, 1_000_000_000)
+                self.assertEqual((copy / 'os/VERSION').stat().st_mtime, 1_000_000_000)
+
     def test_a_folder_name_with_a_quote_in_it_can_be_copied(self):
         source = self.tree("o'brien/source")
         copy = self.root / "o'brien/copy"

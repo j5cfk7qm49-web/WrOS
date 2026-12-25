@@ -65,9 +65,11 @@ sync_src() {
     mkdir -p "$work" && note_folder "$work" || return 1
     # check.sh's gates leave one, and with it Nix would only see the files it knew then.
     rm -rf "$work/.git" || return 1
+    # --checksum and --no-times: an edit can keep a file's size and time. One that changed gets a new
+    # time, so that Cargo sees it too.
     # The paths go through the environment: in the command itself, a quote in one would end it.
     # shellcheck disable=SC2016
-    from="$src/" to="$work/" nix-shell -p rsync --run 'rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock "$from" "$to"' 2>/dev/null \
+    from="$src/" to="$work/" nix-shell -p rsync --run 'rsync -a --checksum --no-times --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock "$from" "$to"' 2>/dev/null \
       || { echo "could not copy $src to $work" >&2; return 1; }
     echo "source: rsync of the working tree $src"
   fi
