@@ -14,6 +14,7 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use std::fs;
 
+mod boxes;
 #[cfg(target_os = "linux")]
 mod epub_capture;
 mod keeping;

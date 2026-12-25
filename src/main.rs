@@ -1,5 +1,29 @@
 //! grimoire — a terminal writing desk for novels.
 
+// The usual `println!` stops the program when nobody reads what it says any
+// more, as in `grimoire export | head -1`. These go on, and the files are made.
+#[cfg(not(test))]
+macro_rules! print {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($words)*);
+    }};
+}
+#[cfg(not(test))]
+macro_rules! println {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($words)*);
+    }};
+}
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($words)*);
+    }};
+}
+
 mod app;
 mod backup_service;
 mod battery;
@@ -76,8 +100,33 @@ const FAST_TICK: Duration = Duration::from_millis(33);
 /// that the sweep glides rather than steps.
 const RAINBOW_TICK: Duration = Duration::from_millis(80);
 
+/// A path the way a shell takes it back: whole, and as one word.
+fn shell_path(path: &Path) -> Result<String> {
+    let absolute = std::path::absolute(path)?;
+    let value = absolute
+        .to_str()
+        .context("the path cannot be represented in a terminal command")?;
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+/// What stands after `grimoire`. A name in a very old encoding is told, where
+/// `std::env::args` would crash.
+fn arguments() -> Result<std::vec::IntoIter<String>> {
+    let mut all = Vec::new();
+    for word in std::env::args_os().skip(1) {
+        all.push(word.into_string().map_err(|word| {
+            anyhow::anyhow!(
+                "This name has a letter in it that can't be read: {}\n\
+                 Give the file or folder a new name, then try again.",
+                word.to_string_lossy()
+            )
+        })?);
+    }
+    Ok(all.into_iter())
+}
+
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    let mut args = arguments()?;
     let first = args.next();
     if first.as_deref() == Some("--wros-renderers") && args.next().is_none() {
         println!(
@@ -144,6 +193,9 @@ fn main() -> Result<()> {
         } else {
             let c = manuscript::compile(&project)?;
             println!("Compiled {}", pretty(&c.path));
+            if let Some(old) = &c.kept {
+                println!("{}", grimoire_core::made::kept_line(old));
+            }
             for warning in export::citation_warnings(&project) {
                 eprintln!("Citation: {warning}");
             }
@@ -285,8 +337,8 @@ fn main() -> Result<()> {
         println!("Saved a copy of {}:", books::title(&root));
         println!("  {}", file.display());
         println!(
-            "Open it on any computer with:  grimoire \"{}\"",
-            pretty(&file)
+            "Open it on any computer with:  grimoire {}",
+            shell_path(&file)?
         );
         return Ok(());
     }
@@ -297,8 +349,13 @@ fn main() -> Result<()> {
                 "which draft?\n\n  grimoire import <draft.docx|.md|.txt> [project folder]"
             );
         };
+        let destination = args.next();
+        anyhow::ensure!(
+            args.next().is_none(),
+            "import takes a draft and one project folder"
+        );
         let book = grimoire_core::import::read(&draft)?;
-        let dir = match args.next() {
+        let dir = match destination {
             Some(d) => PathBuf::from(d),
             None => books::beside(draft.parent().unwrap_or(Path::new(".")), &book.title),
         };
@@ -306,7 +363,7 @@ fn main() -> Result<()> {
             anyhow::bail!(
                 "{} already has things in it\n\n  grimoire import {} <another folder>",
                 pretty(&dir),
-                pretty(&draft)
+                shell_path(&draft)?
             );
         }
         grimoire_core::import::make_book(&dir, &book)?;
@@ -314,7 +371,7 @@ fn main() -> Result<()> {
         if !book.before.trim().is_empty() {
             println!("What came before the first chapter is in Notes.");
         }
-        println!("Open it with:  grimoire {}", pretty(&dir));
+        println!("Open it with:  grimoire {}", shell_path(&dir)?);
         return Ok(());
     }
 
@@ -328,6 +385,7 @@ fn main() -> Result<()> {
                 None if a.starts_with("--") => anyhow::bail!(
                     "unknown shape {a}\n\n  grimoire new [--short-story | --essay | --blank] <dir>"
                 ),
+                None if dir.is_some() => anyhow::bail!("new takes one project folder"),
                 None => dir = Some(PathBuf::from(a)),
             }
         }
@@ -339,7 +397,7 @@ fn main() -> Result<()> {
         // first can look like another project's manuscript.
         shape.scaffold(&dir, None)?;
         println!("Started a manuscript in {}", pretty(&dir));
-        println!("Open it with:  grimoire {}", pretty(&dir));
+        println!("Open it with:  grimoire {}", shell_path(&dir)?);
         return Ok(());
     }
 
@@ -347,6 +405,10 @@ fn main() -> Result<()> {
     if let Some(option) = first.as_deref().filter(|a| a.starts_with('-')) {
         anyhow::bail!("there's no option '{option}' · grimoire --help lists what there is");
     }
+    anyhow::ensure!(
+        args.next().is_none(),
+        "give one project folder or copy to open"
+    );
     // A .zip copy opens as a project of its own, in the projects
     // folder; the copy is left as it was.
     let mut from_copy = None;
@@ -406,10 +468,11 @@ fn main() -> Result<()> {
     // A paste arrives as one piece instead of a burst of keystrokes, so it
     // lands as one undo step. Windows' legacy console refuses this; that's fine.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableFocusChange);
-    let _ = execute!(
+    let enhanced = execute!(
         std::io::stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
-    );
+    )
+    .is_ok();
     app.alt_menus = display::graphical(&terminal) || session::composited();
     // The ⌘ labels are for a Mac; on WrOS Super has a job of its own.
     app.super_keys =
@@ -425,25 +488,23 @@ fn main() -> Result<()> {
         Err(_) => {
             // ratatui's panic hook has already put the terminal back and
             // printed the panic. Keep every unsaved word before leaving.
-            app.rescue();
-            let _ = execute!(
-                std::io::stdout(),
-                DisableBracketedPaste,
-                DisableMouseCapture,
-                DisableFocusChange
-            );
+            let kept = app.rescue();
+            reset_terminal_modes(&mut std::io::stdout(), enhanced);
             let _ = display::suspend(&mut terminal);
             ratatui::restore();
-            eprintln!("\nWrOS hit a bug and closed. Anything unsaved was kept, and will be");
-            eprintln!("offered back the next time you open this project.");
+            eprintln!("\nWrOS hit a bug and closed.");
+            eprintln!("{}", words_after_a_crash(kept));
             std::process::exit(101);
         }
     };
 
     app.pins.flush();
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste, DisableFocusChange);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    // The terminal or the window failed: what couldn't be saved is kept.
+    let res = res.map_err(|e| {
+        let kept = app.rescue();
+        e.context(words_after_a_crash(kept))
+    });
+    reset_terminal_modes(&mut std::io::stdout(), enhanced);
     let _ = display::suspend(&mut terminal);
     ratatui::restore();
     if sync_after_close {
@@ -459,6 +520,28 @@ fn main() -> Result<()> {
         return restart_app();
     }
     res
+}
+
+/// What became of the words that weren't saved when WrOS closed on its own.
+fn words_after_a_crash(kept: bool) -> &'static str {
+    if kept {
+        "Anything unsaved was kept, and will be offered back the next time you open this project."
+    } else {
+        "Not every unsaved scene could be kept. Look in the project's scenes and in .grimoire/recovery."
+    }
+}
+
+/// Hand the terminal back the way it was: no half-drawn frame held, its own
+/// keys and mouse, and a cursor.
+fn reset_terminal_modes(out: &mut impl std::io::Write, enhanced: bool) {
+    use ratatui::crossterm::{cursor::Show, terminal::EndSynchronizedUpdate};
+    let _ = execute!(out, EndSynchronizedUpdate);
+    let _ = execute!(out, DisableBracketedPaste, DisableFocusChange);
+    let _ = execute!(out, DisableMouseCapture);
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, Show);
 }
 
 /// Set when an installed app-only update means the running binary is the old one.
@@ -607,8 +690,8 @@ fn export_command(mut args: impl Iterator<Item = String>) -> Result<()> {
     for f in &out.files {
         println!("Wrote {}", pretty(f));
     }
-    if let Some(why) = &out.pdf_error {
-        eprintln!("No PDF: {why}");
+    for old in &out.kept {
+        println!("{}", grimoire_core::made::kept_line(old));
     }
     for n in &out.notes {
         eprintln!("{n}");
@@ -630,6 +713,10 @@ fn export_command(mut args: impl Iterator<Item = String>) -> Result<()> {
         manuscript::commas(manuscript::rounded_words(out.words)),
         plural(out.pages, "page")
     );
+    // Said last, and as a failure: a script has to know. The other files stay.
+    if let Some(why) = out.pdf_error {
+        anyhow::bail!("No PDF: {why}");
+    }
     Ok(())
 }
 
@@ -969,6 +1056,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.tick_import();
         app.tick_deck();
         app.tick_project_names();
+        app.tick_openers();
         app.music.drain();
         // The player shows its own notes; anywhere else, the status bar does.
         if let Some(n) = app.music.take_fresh_note()

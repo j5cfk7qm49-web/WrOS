@@ -1,0 +1,140 @@
+//! The boxes that ask for a project's details, and what an export says.
+
+use super::*;
+
+/// What the project's settings file says.
+fn settings(d: &Desk) -> String {
+    fs::read_to_string(d.root.join("project.toml")).unwrap()
+}
+
+/// The last export has an editor's comments in it. It stays, and the box
+/// says where.
+#[test]
+fn an_export_somebody_wrote_in_is_kept_and_the_box_says_so() {
+    let mut d = export_desk("wrote-in", "She took the lamp.");
+    d.typed("x");
+    assert!(d.shows("✓ exports") && !d.shows("it's kept"));
+    let words = || -> Vec<PathBuf> {
+        let mut all: Vec<_> = fs::read_dir(d.root.join("exports"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+            .collect();
+        all.sort();
+        all
+    };
+    let docx = words().remove(0);
+    fs::write(&docx, "Cut the lamp.").unwrap();
+    let before = words().len();
+    d.key(KeyCode::Esc);
+    d.app.open_export();
+    d.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    d.typed("x");
+    assert!(d.shows("it's kept"), "{}", d.rows().join("\n"));
+    assert!(d.shows("(changed "), "{}", d.rows().join("\n"));
+    let all: Vec<_> = fs::read_dir(d.root.join("exports"))
+        .unwrap()
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(all.iter().filter(|b| *b == b"Cut the lamp.").count(), 1);
+    assert_eq!(before, 1);
+}
+
+/// A long address and a third line about the agent have rows of their own:
+/// they used to go when the box was saved.
+#[test]
+fn every_line_of_an_address_and_an_agent_is_kept() {
+    let root = book("long-address", true);
+    let file = root.join("project.toml");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str(
+        "\n[contact]\nlegal_name = \"Jane Q Smith\"\n\
+         address = [\"Flat 4\", \"The Old Mill\", \"12 Weir Lane\", \"Little Haven\", \"Wales\"]\n\
+         agent = [\"Sam Vane\", \"Vane & Co\", \"sam@example.com\"]\n",
+    );
+    fs::write(&file, text).unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    d.app.open_author(None);
+    d.draw();
+    assert!(d.shows("Little Haven") && d.shows("sam@example.com"));
+    // Byline, legal name, five lines and an empty one, and then the phone.
+    d.keys(&[KeyCode::Down; 8]);
+    d.typed("01234 567890");
+    d.key(KeyCode::Esc);
+    let c = Project::load(&d.root).unwrap().meta.contact;
+    assert_eq!(c.address.len(), 5, "{:?}", c.address);
+    assert_eq!(c.address[4], "Wales");
+    assert_eq!(c.agent, ["Sam Vane", "Vane & Co", "sam@example.com"]);
+    assert_eq!(c.phone, "01234 567890");
+}
+
+/// project.toml has a mistake in it, so nothing can be saved there. The box
+/// stays, with everything in it; and nobody is shut in.
+#[test]
+fn a_box_that_cant_save_says_so_and_a_second_esc_leaves_it() {
+    let mut d = export_desk("cant-save", "Words.");
+    let broken = "title = \"The Lamplighters\nauthor = \"\"\n";
+    fs::write(d.root.join("project.toml"), broken).unwrap();
+    d.app.open_author(None);
+    d.draw();
+    d.typed("Jane");
+    d.key(KeyCode::Esc);
+    assert!(d.shows("AUTHOR DETAILS") && d.shows("Jane"));
+    assert!(d.app.msg.contains("Esc again closes"), "{}", d.app.msg);
+    // Something else is typed: that's one more try.
+    d.typed("t");
+    d.key(KeyCode::Esc);
+    assert!(d.shows("Janet"));
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert_eq!(settings(&d), broken, "left the way it was");
+}
+
+/// A box has one line for each thing: lines that are pasted become one, and
+/// the words on both sides of a break stay apart.
+#[test]
+fn pasted_lines_stay_apart_in_a_box() {
+    let mut d = export_desk("paste-lines", "Words.");
+    d.app.open_author(None);
+    dispatch_event(
+        &mut d.app,
+        Event::Paste("Jane\tQ\r\nSmith\n\n".into()),
+        &mut d.armed,
+    );
+    d.draw();
+    assert!(d.shows("Jane Q Smith"), "{}", d.rows().join("\n"));
+    d.key(KeyCode::Esc);
+    assert!(
+        settings(&d).contains("author = \"Jane Q Smith\""),
+        "{}",
+        settings(&d)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_cleanup_releases_frame_keyboard_and_cursor() {
+    let mut out = Vec::new();
+    reset_terminal_modes(&mut out, true);
+    let s = String::from_utf8(out).unwrap();
+    for mode in ["\x1b[?2026l", "\x1b[<1u", "\x1b[?25h", "\x1b[?2004l"] {
+        assert!(s.contains(mode), "missing {mode:?}");
+    }
+    let mut plain = Vec::new();
+    reset_terminal_modes(&mut plain, false);
+    assert!(!String::from_utf8(plain).unwrap().contains("\x1b[<1u"));
+}
+
+/// Opening the look or the author's details to read them changes nothing.
+#[test]
+fn a_look_into_the_boxes_leaves_the_settings_alone() {
+    let mut d = export_desk("only-looking", "Words.");
+    let was = settings(&d);
+    d.app.open_author(None);
+    d.keys(&[KeyCode::Down, KeyCode::Up, KeyCode::Esc]);
+    assert_eq!(d.app.overlay, Overlay::None);
+    d.app.open_look(None);
+    d.keys(&[KeyCode::Down, KeyCode::Up, KeyCode::Esc]);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert_eq!(settings(&d), was);
+}

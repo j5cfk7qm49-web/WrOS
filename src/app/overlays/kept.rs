@@ -100,10 +100,7 @@ impl App {
     }
 
     fn show_in_file_manager(&mut self, dir: &Path, what: &str) {
-        self.msg = match super::about::open_url(&dir.to_string_lossy()) {
-            Ok(()) => format!("opened {what}"),
-            Err(_) => format!("couldn't open it here · it's {}", books::pretty(dir)),
-        };
+        self.open_external(&dir.to_string_lossy(), &format!("opening {what}"));
     }
 
     /// The whole project as one file, in the copies folder, named for the project
@@ -340,7 +337,7 @@ pub(super) fn draw_kept(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 }
 
 /// Break `text` into lines no wider than `width`, at spaces.
-fn wrap_to(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_to(text: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
     for word in text.split(' ') {

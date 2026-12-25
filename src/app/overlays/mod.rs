@@ -97,8 +97,13 @@ impl App {
         }
     }
 
+    /// Paste into the box that's up. Its rows are one line each, so a line
+    /// break in the middle becomes a space, and so does a tab: words that
+    /// were apart stay apart.
     pub(crate) fn paste_overlay(&mut self, text: &str) {
-        for c in text.chars().map(|c| if c == '\t' { ' ' } else { c }) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        for c in text.trim_end_matches('\n').chars() {
+            let c = if matches!(c, '\n' | '\t') { ' ' } else { c };
             if !self.overlay_takes_text() {
                 break;
             }

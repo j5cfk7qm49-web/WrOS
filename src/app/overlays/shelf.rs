@@ -505,6 +505,7 @@ impl App {
         };
         let mut next = App::with(project, setup).map_err(cant)?;
         next.books_home = self.books_home.clone();
+        next.openers = std::mem::take(&mut self.openers);
         next.commonplace = std::mem::take(&mut self.commonplace);
         #[cfg(target_os = "linux")]
         next.commonplace.read.close_readers();

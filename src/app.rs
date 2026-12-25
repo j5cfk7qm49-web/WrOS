@@ -226,6 +226,13 @@ pub(crate) fn write_stamp(path: &Path) -> Option<WriteStamp> {
     Some((meta.modified().ok(), changed.0, changed.1))
 }
 
+/// The byline, the title page's contact block and the manuscript's look.
+pub(crate) type SubmissionBox = (
+    String,
+    grimoire_core::submission::Contact,
+    grimoire_core::submission::Manuscript,
+);
+
 pub struct App {
     pub productivity: productivity::Productivity,
     pub spark: spark::Spark,
@@ -335,6 +342,8 @@ pub struct App {
     unkept: HashMap<PathBuf, String>,
     /// Why earlier versions can't be kept right now, if they can't.
     no_history: Option<String>,
+    /// What the author's or the look box held when it couldn't be saved.
+    stuck_on: Option<SubmissionBox>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
     /// What was at each path when the writer was asked about deleting it for good.
@@ -450,6 +459,8 @@ pub struct App {
     pub merge_panes: std::cell::Cell<[(Rect, usize); 2]>,
     /// The last address handed to a browser (tests read it; nothing opens).
     pub last_opened: Option<String>,
+    /// Addresses and folders handed to the system, until each is open or failed.
+    openers: Vec<std::sync::mpsc::Receiver<String>>,
     /// Whether this app starts threads and reads ~/.config; off in tests.
     background: bool,
     /// The reading aloud in progress, if there is one.
@@ -973,6 +984,8 @@ pub enum Overlay {
     Author {
         sel: usize,
         fields: Vec<String>,
+        /// How many of the fields are lines of the address.
+        address: usize,
         back: Option<Box<Overlay>>,
     },
     /// Where this project is kept, and what can be done about it: how many
@@ -1239,6 +1252,7 @@ impl App {
             pre_snapshotted: HashSet::new(),
             unkept: HashMap::new(),
             no_history: None,
+            stuck_on: None,
             undo_stash: HashMap::new(),
             asked_about: HashMap::new(),
             tree_undo: Vec::new(),
@@ -1294,6 +1308,7 @@ impl App {
             about_game_link: std::cell::Cell::default(),
             merge_panes: std::cell::Cell::default(),
             last_opened: None,
+            openers: Vec::new(),
             background: setup.background,
             day_noted: None,
             reading: None,
@@ -4119,6 +4134,12 @@ impl App {
                         format!("✓ {}  {}", rel.display(), human_size(size))
                     })
                     .collect();
+                // An older file somebody worked in steps aside, and is named.
+                let mut kept = done.kept.clone();
+                let root = self.project.root.clone();
+                let mut make_room = |pdf: &Path| {
+                    kept.extend(grimoire_core::made::step_aside(&root, pdf).ok().flatten());
+                };
                 // The PDFs LibreOffice makes, off the main thread: the
                 // manuscript's from its DOCX, the paperback's from its layout.
                 let mut jobs: Vec<PdfJob> = Vec::new();
@@ -4127,6 +4148,7 @@ impl App {
                     if done.manuscript_footnotes > 0 {
                         self.footnote_export_pending = Some(path.clone());
                     }
+                    make_room(&path);
                     jobs.push((
                         "PDF",
                         Box::new(move || match grimoire_core::pdf::typst(&document, &path) {
@@ -4151,6 +4173,7 @@ impl App {
                             if done.manuscript_footnotes > 0 {
                                 self.footnote_export_pending = Some(docx.with_extension("pdf"));
                             }
+                            make_room(&docx.with_extension("pdf"));
                             jobs.push((
                                 "PDF",
                                 Box::new(move || grimoire_core::pdf::convert(&office, &docx)),
@@ -4164,6 +4187,7 @@ impl App {
                 }
                 if let Some((document, pdf_path)) = done.paperback_document.clone() {
                     if office.is_some() {
+                        make_room(&pdf_path);
                         jobs.push((
                             "paperback PDF",
                             Box::new(move || {
@@ -4177,6 +4201,7 @@ impl App {
                         ));
                     }
                 }
+                lines.extend(kept.iter().map(|k| grimoire_core::made::kept_line(k)));
                 lines.extend(done.notes.iter().cloned());
                 if !jobs.is_empty() {
                     for (label, _) in &jobs {
@@ -4321,22 +4346,53 @@ impl App {
     pub fn open_author(&mut self, back: Option<Box<Overlay>>) {
         let m = &self.project.meta;
         let c = &m.contact;
-        let line = |v: &[String], i: usize| v.get(i).cloned().unwrap_or_default();
+        // A row for every line there is, and an empty one to go on in: a line
+        // that isn't shown would be lost on saving.
+        let lines = |all: &[String], least: usize| {
+            let mut all = all.to_vec();
+            all.resize((all.len() + 1).max(least), String::new());
+            all
+        };
+        let address = lines(&c.address, 3);
+        let rows = address.len();
+        let mut fields = vec![m.author.clone(), c.legal_name.clone()];
+        fields.extend(address);
+        fields.extend([c.phone.clone(), c.email.clone()]);
+        fields.extend(lines(&c.agent, 2));
+        self.caret = None;
         self.overlay = Overlay::Author {
             sel: 0,
-            fields: vec![
-                m.author.clone(),
-                c.legal_name.clone(),
-                line(&c.address, 0),
-                line(&c.address, 1),
-                line(&c.address, 2),
-                c.phone.clone(),
-                c.email.clone(),
-                line(&c.agent, 0),
-                line(&c.agent, 1),
-            ],
+            fields,
+            address: rows,
             back,
         };
+    }
+
+    /// Save what the author's or the look box holds and go back to where it
+    /// was opened from. When the project's settings can't be written the box
+    /// stays, with everything in it, and Esc once more leaves without saving:
+    /// nobody is shut in.
+    pub(crate) fn save_box(&mut self, now: SubmissionBox, said: &str) {
+        let m = &self.project.meta;
+        let was = (m.author.clone(), m.contact.clone(), m.manuscript.clone());
+        if self.stuck_on.as_ref() == Some(&now) {
+            self.msg = "closed without saving".into();
+        } else if now == was {
+            self.msg.clear();
+        } else if self.save_submission(now.0.clone(), now.1.clone(), now.2.clone()) {
+            self.msg = said.into();
+        } else {
+            self.msg.push_str(". Esc again closes without saving");
+            self.stuck_on = Some(now);
+            return;
+        }
+        self.stuck_on = None;
+        self.caret = None;
+        let back = match &mut self.overlay {
+            Overlay::Look { back, .. } | Overlay::Author { back, .. } => back.take(),
+            _ => None,
+        };
+        self.overlay = back.map_or(Overlay::None, |b| *b);
     }
 
     /// Write the byline, contact block and look to novel.toml, and take them
@@ -7430,6 +7486,9 @@ impl App {
                         "Compiled Markdown · {} citation issues · {first}",
                         warnings.len()
                     );
+                }
+                if let Some(old) = &c.kept {
+                    self.msg = format!("{} · {}", self.msg, grimoire_core::made::kept_line(old));
                 }
             }
             Err(e) => self.msg = format!("compile failed: {e}"),

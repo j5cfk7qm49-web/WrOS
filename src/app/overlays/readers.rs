@@ -147,13 +147,7 @@ impl App {
             // file manager, and the list stays up to read.
             if matches!(key, Key::Char('o') | Key::Char('O')) {
                 let dir = self.project.root.join("exports");
-                self.msg = match super::about::open_url(&dir.to_string_lossy()) {
-                    Ok(()) => "opened the exports folder".into(),
-                    Err(_) => format!(
-                        "couldn't open it here · the files are in {}",
-                        crate::books::pretty(&dir)
-                    ),
-                };
+                self.open_external(&dir.to_string_lossy(), "opening the exports folder");
                 return;
             }
             self.overlay = Overlay::None;
@@ -423,7 +417,13 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             } else {
                 Style::default().fg(t.text)
             };
-            lines.push(Line::from(Span::styled(format!(" {l}"), style)));
+            if l.is_empty() {
+                lines.push(Line::from(""));
+            }
+            // A long name or a reason goes on below: its end matters too.
+            for part in super::kept::wrap_to(l, (inner.width as usize).saturating_sub(2)) {
+                lines.push(Line::from(Span::styled(format!(" {part}"), style)));
+            }
         }
         while lines.len() < (inner.height as usize).saturating_sub(1) {
             lines.push(Line::from(""));
@@ -728,22 +728,23 @@ impl App {
             }
             Key::Enter if *sel == KEYWORD_ROW => *sel += 1,
             Key::Enter | Key::Esc if *sel == done || key == Key::Esc => {
-                let (look, back) = (look.clone(), back.take());
+                let look = look.clone();
                 let m = &self.project.meta;
-                let (byline, contact) = (m.author.clone(), m.contact.clone());
-                if self.save_submission(byline, contact, look) {
-                    self.msg = "manuscript look saved".into();
-                    self.overlay = back.map(|b| *b).unwrap_or(Overlay::None);
-                } else if let Overlay::Look { back: b, .. } = &mut self.overlay {
-                    *b = back;
-                }
+                let now = (m.author.clone(), m.contact.clone(), look);
+                self.save_box(now, "manuscript look saved");
             }
             _ => {}
         }
     }
 
     pub(super) fn on_author_key(&mut self, key: Key) {
-        let Overlay::Author { sel, fields, back } = &mut self.overlay else {
+        let Overlay::Author {
+            sel,
+            fields,
+            address,
+            ..
+        } = &mut self.overlay
+        else {
             return;
         };
         let n = fields.len();
@@ -770,27 +771,20 @@ impl App {
                 self.caret = None;
             }
             Key::Enter | Key::Esc => {
-                let (f, back) = (fields.clone(), back.take());
-                let keep = |v: &[String]| -> Vec<String> {
-                    v.iter()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect()
+                let one = |i: usize| fields[i].trim().to_string();
+                let some = |rows: std::ops::Range<usize>| -> Vec<String> {
+                    rows.map(one).filter(|l| !l.is_empty()).collect()
                 };
+                let phone = 2 + *address;
                 let contact = grimoire_core::submission::Contact {
-                    legal_name: f[1].trim().to_string(),
-                    address: keep(&f[2..5]),
-                    phone: f[5].trim().to_string(),
-                    email: f[6].trim().to_string(),
-                    agent: keep(&f[7..9]),
+                    legal_name: one(1),
+                    address: some(2..phone),
+                    phone: one(phone),
+                    email: one(phone + 1),
+                    agent: some(phone + 2..n),
                 };
-                let look = self.project.meta.manuscript.clone();
-                if self.save_submission(f[0].trim().to_string(), contact, look) {
-                    self.msg = "author details saved".into();
-                    self.overlay = back.map(|b| *b).unwrap_or(Overlay::None);
-                } else if let Overlay::Author { back: b, .. } = &mut self.overlay {
-                    *b = back;
-                }
+                let now = (one(0), contact, self.project.meta.manuscript.clone());
+                self.save_box(now, "author details saved");
             }
             _ => {}
         }
@@ -866,20 +860,29 @@ pub(super) fn draw_look(f: &mut Frame, _app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-const AUTHOR_LABELS: [&str; 9] = [
-    "Byline (pen name)",
-    "Legal name",
-    "Address",
-    "",
-    "",
-    "Phone",
-    "Email",
-    "Agent",
-    "",
-];
+/// What stands before row `i`: the lines after the first of an address or an
+/// agent have nothing.
+fn author_label(i: usize, address: usize) -> &'static str {
+    match i.checked_sub(2 + address) {
+        Some(0) => "Phone",
+        Some(1) => "Email",
+        Some(2) => "Agent",
+        Some(_) => "",
+        None => ["Byline (pen name)", "Legal name", "Address"]
+            .get(i)
+            .copied()
+            .unwrap_or_default(),
+    }
+}
 
 pub(super) fn draw_author(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
-    let Overlay::Author { sel, fields, .. } = &app.overlay else {
+    let Overlay::Author {
+        sel,
+        fields,
+        address,
+        ..
+    } = &app.overlay
+    else {
         return;
     };
     let box_area = centred(area, 72, fields.len() as u16 + 7);
@@ -902,7 +905,7 @@ pub(super) fn draw_author(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                     Style::default().fg(t.accent),
                 ),
                 Span::styled(
-                    format!("{:<19}", AUTHOR_LABELS[i]),
+                    format!("{:<19}", author_label(i, *address)),
                     Style::default().fg(if on { t.accent } else { t.text }),
                 ),
             ]
