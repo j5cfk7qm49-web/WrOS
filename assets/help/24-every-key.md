@@ -282,6 +282,11 @@ grade, or `n` or `Esc` to cancel it and set the date first.
 | `Ctrl-C` | copy the selection |
 | `Ctrl-X` | cut the selection |
 | `Ctrl-Shift-Z` | redo, where the terminal can send it |
+| `Shift-Enter` | a new line in the same paragraph, where the terminal can tell it from `Enter` |
+| `Ctrl-Alt-1` | a large heading, or ordinary text again |
+| `Ctrl-Alt-2` | a heading |
+| `Ctrl-Alt-3` | a small heading |
+| `Ctrl-Alt-0` | ordinary text |
 
 Click to place the cursor, drag to select, double-click for a word and click once more for the paragraph. Click or right-click an underlined word for its spellings.
 

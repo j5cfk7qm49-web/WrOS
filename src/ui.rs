@@ -1240,6 +1240,7 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
         return;
     }
 
+    app.look_up_cite_names();
     let rows = app.editor.layout(app.edit_width);
     app.follow_caret(&rows);
 
@@ -1265,6 +1266,8 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
         Vec::new()
     };
     let echo_bg = blend(t.border, t.moon, 0.35);
+    let mut faces: std::collections::HashMap<usize, grimoire_core::clean::Line> =
+        std::collections::HashMap::new();
     let visible: Vec<Line> = rows
         .iter()
         .skip(app.editor.scroll)
@@ -1276,7 +1279,18 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
                 .skip(r.start)
                 .take(r.end - r.start)
                 .collect();
+            let face = faces
+                .entry(r.line)
+                .or_insert_with(|| app.editor.face(r.line));
+            let first = face.cells.partition_point(|c| c.from < r.start);
+            let last = face.slot(r.end).max(first);
             let mut styles = vec![plain; chars.len()];
+            for cell in &face.cells[first..last] {
+                let st = cell_style(plain, face.block, cell, t);
+                for c in cell.from.max(r.start)..cell.to.min(r.end) {
+                    styles[c - r.start] = st;
+                }
+            }
             let mut paint = |from: usize, to: usize, f: &dyn Fn(Style) -> Style| {
                 for c in from.max(r.start)..to.min(r.end) {
                     styles[c - r.start] = f(styles[c - r.start]);
@@ -1336,15 +1350,34 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
                         .fg(if find.is_some() { t.accent } else { t.text })
                 });
             }
+            // What a list or a quotation begins with stands in the empty
+            // columns before the words.
             let mut spans: Vec<Span> = Vec::new();
+            let sign = face.block.shown();
+            let has_sign = r.start == 0 || face.block == grimoire_core::clean::Block::Quote;
+            let room = r.pad.saturating_sub(crate::text::width(&sign));
+            if has_sign && !sign.is_empty() && crate::text::width(&sign) <= r.pad {
+                spans.push(Span::raw(" ".repeat(room)));
+                spans.push(Span::styled(sign, Style::default().fg(t.dim)));
+            } else if r.pad > 0 {
+                spans.push(Span::raw(" ".repeat(r.pad)));
+            }
             let mut run = String::new();
             let mut run_style = plain;
-            for (ch, st) in chars.iter().zip(styles) {
+            for cell in &face.cells[first..last] {
+                // The backslash before a letter is never what was marked.
+                let st = styles
+                    .get(cell.to.saturating_sub(1 + r.start))
+                    .copied()
+                    .unwrap_or(plain);
                 if st != run_style && !run.is_empty() {
                     spans.push(Span::styled(std::mem::take(&mut run), run_style));
                 }
                 run_style = st;
-                run.push(*ch);
+                match app.editor.said(r.line, cell) {
+                    Some(said) => run.push_str(&said),
+                    None => run.push(cell.c),
+                }
             }
             if !run.is_empty() {
                 spans.push(Span::styled(run, run_style));
@@ -1380,6 +1413,32 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
             let y = col.y + (r - app.editor.scroll) as u16;
             f.set_cursor_position((x, y));
         }
+    }
+}
+
+/// What a letter on the page looks like before anything is marked on it.
+fn cell_style(
+    plain: Style,
+    block: grimoire_core::clean::Block,
+    cell: &grimoire_core::clean::Cell,
+    t: &Theme,
+) -> Style {
+    use grimoire_core::clean::{BOLD, Block, ITALIC, Kind};
+    let mut st = plain;
+    if matches!(block, Block::Heading(_)) {
+        st = st.fg(t.accent).add_modifier(Modifier::BOLD);
+    }
+    if cell.look[ITALIC] {
+        st = st.add_modifier(Modifier::ITALIC);
+    }
+    if cell.look[BOLD] {
+        st = st.add_modifier(Modifier::BOLD);
+    }
+    match cell.kind {
+        Kind::Footnote => st.fg(t.accent),
+        Kind::Link => st.add_modifier(Modifier::UNDERLINED),
+        Kind::Picture | Kind::Cite => st.fg(t.dim),
+        Kind::Word | Kind::Note => st,
     }
 }
 

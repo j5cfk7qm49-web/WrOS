@@ -23,10 +23,10 @@ pub struct Inactive {
     click: Option<(Instant, u16, u16, u8)>,
 }
 impl Inactive {
-    fn new(i: usize, body: &str) -> Self {
+    fn new(i: usize, editor: Editor) -> Self {
         Self {
             open: Some(i),
-            editor: productivity::source_editor(body),
+            editor,
             width: 60,
             height: 20,
             rect: Rect::default(),
@@ -254,7 +254,7 @@ impl App {
                             .insert(app.project.nodes[i].path.clone(), app.editor.take_history());
                     }
                     app.open = None;
-                    app.editor = productivity::source_editor("");
+                    app.editor = app.page_editor("");
                 });
                 self.views.registry.release(pane);
                 if pane == Pane::Secondary {
@@ -453,7 +453,7 @@ impl App {
                 old.editor.take_history(),
             );
         }
-        let mut view = Inactive::new(i, &self.project.nodes[i].body);
+        let mut view = Inactive::new(i, self.page_editor(&self.project.nodes[i].body));
         if let Some(h) = self.undo_stash.remove(&path) {
             view.editor.set_history(h);
         }

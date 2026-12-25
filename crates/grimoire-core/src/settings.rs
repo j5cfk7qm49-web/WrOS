@@ -15,6 +15,8 @@ pub struct Settings {
     /// In focus mode, the line being written stays near the middle of the
     /// screen. On unless turned off.
     pub typewriter: bool,
+    /// Italics are italic while you type. Off, the page shows their signs.
+    pub formatting: bool,
     /// Play a chime at the end of each Pomodoro phase. On unless turned off.
     pub pomodoro_chime: bool,
     /// The voice *Read aloud* uses: a Piper voice's file, `say`, `spd-say`,
@@ -42,6 +44,7 @@ impl Default for Settings {
             icons: false,
             line_width: LINE_WIDTH,
             typewriter: true,
+            formatting: true,
             pomodoro_chime: true,
             voice: String::new(),
             spelling: "en_US".into(),
@@ -80,6 +83,7 @@ impl Settings {
                     }
                 }
                 "typewriter" => out.typewriter = v.trim() != "false",
+                "formatting" => out.formatting = v.trim() != "false",
                 "pomodoro_chime" => out.pomodoro_chime = v.trim() != "false",
                 "voice" => out.voice = v.trim().trim_matches('"').to_string(),
                 "spelling" => out.spelling = v.trim().trim_matches('"').to_string(),
@@ -110,6 +114,8 @@ impl Settings {
             "spellcheck = {}\nicons = {}\n\
              # Widest a line of prose runs, in columns; 0 fills the pane.\n\
              line_width = {}\ntypewriter = {}\npomodoro_chime = {}\n\
+             # Formatting shows while you type; false shows its signs.\n\
+             formatting = {}\n\
              # The voice for Read aloud; empty picks the most natural one.\n\
              voice = \"{}\"\n\
              # Which English spellcheck knows: en_US, en_GB, en_CA or en_AU.\n\
@@ -122,6 +128,7 @@ impl Settings {
             self.line_width,
             self.typewriter,
             self.pomodoro_chime,
+            self.formatting,
             self.voice.replace('"', ""),
             self.spelling,
             self.catalogue_search,
@@ -199,6 +206,7 @@ mod tests {
             icons: true,
             line_width: 60,
             typewriter: false,
+            formatting: false,
             pomodoro_chime: false,
             voice: "/home/me/voices/en_US-lessac-high.onnx".into(),
             spelling: "en_GB".into(),

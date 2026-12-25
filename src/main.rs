@@ -1756,6 +1756,18 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
                 app.delete_word(false);
                 return false;
             }
+            KeyCode::Char(c @ '0'..='3') if alt && ctrl => {
+                app.format(match c {
+                    '0' => app::page::Format::Plain,
+                    n => app::page::Format::Heading(n as u8 - b'0'),
+                });
+                return false;
+            }
+            // Where the terminal can tell it from Enter.
+            KeyCode::Enter if shift => {
+                app.format(app::page::Format::NewLine);
+                return false;
+            }
             // Any other Alt-letter is a shortcut the page doesn't have: it
             // mustn't type the bare letter into the prose.
             KeyCode::Char(_) if alt && !ctrl => return false,

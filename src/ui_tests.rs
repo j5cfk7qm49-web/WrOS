@@ -5652,6 +5652,7 @@ fn every_palette_action_is_explained_in_the_help() {
         d.app.spell_on = on;
         d.app.icons_on = on;
         d.app.typewriter = on;
+        d.app.formatting = on;
         d.app.history_in_book = on;
         for e in palette::entries(&d.app) {
             use palette::Action as A;
@@ -5860,6 +5861,11 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("The page", "Ctrl-C", &[]),
     ("The page", "Ctrl-X", &[]),
     ("The page", "Ctrl-Shift-Z", &["x", "Ctrl-Z"]),
+    ("The page", "Shift-Enter", &[]),
+    ("The page", "Ctrl-Alt-1", &[]),
+    ("The page", "Ctrl-Alt-2", &[]),
+    ("The page", "Ctrl-Alt-3", &[]),
+    ("The page", "Ctrl-Alt-0", &["Ctrl-Alt-1"]),
     ("The find bar", "Enter", &[]),
     ("The find bar", "↓", &[]),
     ("The find bar", "↑", &[]),
@@ -14356,6 +14362,8 @@ mod lid_ui_tests;
 mod menu_map_ui_tests;
 #[path = "new_format_ui_tests.rs"]
 mod new_format_ui_tests;
+#[path = "page_ui_tests.rs"]
+mod page_ui_tests;
 #[path = "pins_ui_tests.rs"]
 mod pins_ui_tests;
 #[path = "session_ui_tests.rs"]

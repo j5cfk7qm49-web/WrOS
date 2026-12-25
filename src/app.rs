@@ -51,6 +51,7 @@ pub(crate) mod milestones;
 pub(crate) mod outline;
 pub(crate) mod overlays;
 pub(crate) use layout as pair;
+pub(crate) mod page;
 pub(crate) mod pins;
 pub(crate) mod productivity;
 pub(crate) mod project_names;
@@ -435,6 +436,9 @@ pub struct App {
     /// mode keeps the line being written mid-screen. From settings.toml.
     pub line_width: usize,
     pub typewriter: bool,
+    /// Formatting shows while typing. Without it, its signs do.
+    pub formatting: bool,
+    cite_names: page::CiteNames,
     pub pomodoro_chime: bool,
     /// The editor's whole pane, for clicks: `rect_editor` is only the column
     /// the prose is set in.
@@ -1313,6 +1317,8 @@ impl App {
             strip_hits: Vec::new(),
             line_width: setup.settings.line_width,
             typewriter: setup.settings.typewriter,
+            formatting: setup.settings.formatting,
+            cite_names: Default::default(),
             pomodoro_chime: setup.settings.pomodoro_chime,
             rect_prose: Rect::default(),
             side_room: true,
@@ -1384,7 +1390,7 @@ impl App {
                 app.overlay = Overlay::Recover { items, sel: 0 };
             }
             if let Some(i) = guide.or(first_scene) {
-                app.editor = productivity::source_editor(&app.project.nodes[i].body);
+                app.editor = app.page_editor(&app.project.nodes[i].body);
                 app.open = Some(i);
                 if let Some(pos) = app.visible.iter().position(|&v| v == i) {
                     app.sel = pos;
@@ -1584,7 +1590,7 @@ impl App {
             && self.project.nodes[i].never_read()
         {
             if self.open == Some(i) {
-                self.editor = productivity::source_editor("");
+                self.editor = self.page_editor("");
             }
             self.msg = format!(
                 "{} can't be edited yet: {}",
@@ -1595,7 +1601,7 @@ impl App {
         let _ = self.project.nodes[i].read_disk();
         if self.open == Some(i) {
             let (cy, cx) = (self.editor.cy, self.editor.cx);
-            self.editor = productivity::source_editor(&self.project.nodes[i].body);
+            self.editor = self.page_editor(&self.project.nodes[i].body);
             self.editor.place(cy, cx);
         }
         self.msg = format!(
@@ -1687,7 +1693,7 @@ impl App {
             let path = self.project.nodes[i].path.clone();
             self.undo_stash.insert(path, self.editor.take_history());
         }
-        self.editor = productivity::source_editor(&self.project.nodes[idx].body);
+        self.editor = self.page_editor(&self.project.nodes[idx].body);
         if let Some(h) = self.undo_stash.remove(&self.project.nodes[idx].path) {
             self.editor.set_history(h);
         }
@@ -2356,7 +2362,7 @@ impl App {
         self.undo_stash.remove(&was.path);
         self.with_editor_view(pane, |app| {
             app.open = None;
-            app.editor = productivity::source_editor("");
+            app.editor = app.page_editor("");
         });
         if pane == Pane::Secondary {
             self.views.secondary_visible = false;
@@ -3011,6 +3017,7 @@ impl App {
             | Action::SelectAll
             | Action::Italic
             | Action::Bold
+            | Action::Format(_)
             | Action::InsertFootnote
             | Action::FindInScene
             | Action::FootnoteAtCaret
@@ -3145,6 +3152,7 @@ impl App {
             Action::SpellingLanguage => self.next_spelling_language(),
             Action::Italic => self.emphasis("*"),
             Action::Bold => self.emphasis("**"),
+            Action::Format(to) => self.format(to),
             Action::Paste => self.paste_clipboard(),
             Action::SelectAll => self.select_all(),
             Action::Restore => self.restore_selected(),
@@ -3214,6 +3222,7 @@ impl App {
             }
             Action::LineWidth => self.cycle_line_width(),
             Action::Typewriter => self.toggle_typewriter(),
+            Action::Formatting => self.toggle_formatting(),
             Action::PomodoroChime => {
                 self.pomodoro_chime = !self.pomodoro_chime;
                 Self::save_setting(|s| s.pomodoro_chime = self.pomodoro_chime);
@@ -4213,7 +4222,7 @@ impl App {
         };
         let scene = self.project.nodes[i].path.clone();
         self.reveal(i);
-        self.editor = productivity::source_editor(&self.project.nodes[i].body);
+        self.editor = self.page_editor(&self.project.nodes[i].body);
         self.open = Some(i);
         self.editor.place(r.line, r.column);
         self.focus = self.editor_focus();
@@ -6836,6 +6845,13 @@ impl App {
             (
                 on_off(self.typewriter, "typewriter scrolling"),
                 Action::Typewriter,
+            ),
+            (
+                format!(
+                    "Formatting while typing · {}",
+                    if self.formatting { "shown" } else { "signs" }
+                ),
+                Action::Formatting,
             ),
             (
                 format!(

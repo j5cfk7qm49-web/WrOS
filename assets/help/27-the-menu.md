@@ -41,6 +41,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Find and replace…** (`Ctrl-F`): in this scene; press it again for the whole project.
 - **Search the whole project…** (`/`): a word or phrase in every scene and note, with replace. See *Find & replace*.
 - **Italic** (`Ctrl-I`) and **Bold** (`Ctrl-B`): on the selection or the word at the cursor, and off again.
+- **Format ›** makes the paragraph at the cursor, or the selected ones, something else: **Large heading**, **Heading**, **Small heading**, **Ordinary text**, **Quotation or poem**, **List**, **Numbered list**, **In the middle** or **On the right**. **New line in the paragraph** goes on in a new line. See *Writing*.
 - **Insert footnote here**.
 - In Outline, the menu adds **Place existing item…**, **New child…**, **Make card…** (`Shift-C`), **Item locations** (`I`), **Remove this placement** (`Delete`), **Delete item everywhere…** (`Shift-Delete`) and **Unfiled**. A note can sit in more than one place and stays one note. See *Outline notes and their places*.
 - While placing an item in Outline, `Ctrl-K` hides **Item locations**, **Remove this placement**, and **Delete item everywhere…**, while **Edit** still lists them and rejects them until you press `Enter` or `Esc`. Outline actions also wait while a Connections panel or source editor is open.

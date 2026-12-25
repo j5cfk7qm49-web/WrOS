@@ -52,6 +52,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Where the project is kept, saving a copy, and setting its goals.",
             "books",
         ),
+        Action::Side(crate::palette::Side::Format) => (
+            "Makes the paragraph at the cursor a heading, a quotation or a list, or sets it in the middle or on the right.",
+            "writing",
+        ),
         Action::Side(crate::palette::Side::Revision) => (
             "Notes and TKs, footnotes, names, continuity, milestones and the revision dashboard.",
             "writing",
@@ -192,11 +196,28 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "outline",
         ),
         Action::Italic => (
-            "Italics on the selected words, or the word at the cursor. Again takes them off. They're *stars* in the file.",
+            "Italics on the selected words, or the word at the cursor. Again takes them off.",
             "writing",
         ),
         Action::Bold => (
-            "Bold on the selected words, or the word at the cursor. Again takes it off. It's **double stars** in the file.",
+            "Bold on the selected words, or the word at the cursor. Again takes it off.",
+            "writing",
+        ),
+        Action::Format(to) => (
+            match to {
+                crate::app::page::Format::Plain => {
+                    "Makes the paragraph at the cursor, or the selected ones, ordinary text again."
+                }
+                crate::app::page::Format::NewLine => {
+                    "Goes on in a new line without starting a new paragraph."
+                }
+                crate::app::page::Format::Quote => {
+                    "For a quotation, a poem or a letter. Each line stays a line. Again makes it ordinary text."
+                }
+                _ => {
+                    "For the paragraph at the cursor, or the selected ones. Again takes it back."
+                }
+            },
             "writing",
         ),
         Action::MoveUp => (
@@ -358,6 +379,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::Typewriter => (
             "In focus mode, keeps the line you're writing near the middle of the screen.",
             "focus",
+        ),
+        Action::Formatting => (
+            "Shows italics as italics and headings as headings while you type, or the signs that make them.",
+            "writing",
         ),
         Action::ManuscriptLook => (
             "How the exported manuscript looks: the font, paper, spacing and chapter headings.",

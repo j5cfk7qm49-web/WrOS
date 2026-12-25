@@ -200,6 +200,11 @@ impl App {
                 if writing {
                     rows.push(BarRow::new("Italic", format!("{m}I"), Action::Italic));
                     rows.push(BarRow::new("Bold", format!("{m}B"), Action::Bold));
+                    rows.push(BarRow::new(
+                        Side::Format.label(),
+                        "›",
+                        Action::Side(Side::Format),
+                    ));
                 }
                 rows.push(BarRow::new(
                     "Insert footnote here",
@@ -518,6 +523,13 @@ impl App {
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
                 BarRow::new("Goals…", "", Action::Goals),
             ],
+            Side::Format => crate::app::page::Format::ALL
+                .into_iter()
+                .map(|to| {
+                    BarRow::new(to.label(), to.key(), Action::Format(to))
+                        .dim_unless(writing, WRITE_FIRST)
+                })
+                .collect(),
             Side::Revision => {
                 let mut rows = vec![BarRow::new(
                     "Notes and TKs…",
@@ -663,6 +675,7 @@ impl App {
         let title = match side {
             Side::OpenView | Side::ArrangeViews | Side::Desks => Title::View,
             Side::ThisProject => Title::Book,
+            Side::Format => Title::Edit,
             Side::Revision | Side::Notes | Side::Practice => Title::Tools,
         };
         let sel = self

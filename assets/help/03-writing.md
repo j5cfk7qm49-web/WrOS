@@ -26,7 +26,25 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - `Ctrl-B` does the same with **bold**.
 - Both are on the *Edit* menu too, and in `Ctrl-K` (*Italic*, *Bold*). Some terminals send `Ctrl-I` as `Tab`; the menu always works.
 
-In the file, italics are `*stars*` and bold is `**double stars**`, the way Markdown writes them, and every export turns them into real italics and bold. Stars inside a word (`d**n`) stay as you typed them.
+With nothing selected and no word at the cursor, they're for what you type next. At the end of words in italics, what you type goes on in italics until you press `Ctrl-I`.
+
+You can type the signs instead: `*stars*` turn into italics at the second star, and `**double stars**` into bold. That's how the file keeps them, the way Markdown writes them, and every export turns them into real italics and bold. Stars inside a word (`d**n`) stay as you typed them.
+
+## Headings, lists and lines
+
+*Edit › Format ›* changes the paragraph the cursor is in, or all the selected ones. Choosing the same again makes it ordinary text.
+
+- **Large heading**, **Heading** and **Small heading** (`Ctrl-Alt-1`, `2` and `3`), and **Ordinary text** (`Ctrl-Alt-0`).
+- **Quotation or poem** sets the lines in from the edge and keeps each line a line. It's for letters and songs too.
+- **List** puts a dot before each line and **Numbered list** a number. `Enter` starts the next one, and `Enter` on an empty one ends the list.
+- **In the middle** and **On the right** set where the lines stand.
+- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
+
+A citation, a footnote number and a picture each count as one thing. `Backspace` after one selects it, and a second `Backspace` removes it.
+
+## Seeing the signs
+
+The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. Your text is the same either way.
 
 ## Undo
 

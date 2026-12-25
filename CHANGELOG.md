@@ -2,6 +2,13 @@
 
 ## Next release
 
+- **Formatting shows while you type.** Italics are italic, bold is bold and a heading looks like one.
+  The stars and signs are out of sight, and a citation reads *(Rao 42)*. To see the signs as before,
+  set *Settings › Writing › Editor › Formatting while typing* to *signs*. Nothing changes in your
+  files.
+- **Headings, lists, quotations and alignment** are in *Edit › Format ›* and `Ctrl-K`. `Shift-Enter`
+  goes on in a new line of the same paragraph. RC36 opens these, but prints the signs for alignment
+  and for a new line as they are in the file.
 - **The corkboard is new.** It has the whole screen, room for three lines about what happens on each
   card, and a bar for the scene's word target. The names of who tells each scene are along the top:
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project

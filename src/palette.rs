@@ -135,6 +135,8 @@ pub enum Action {
     Beside(std::path::PathBuf),
     LineWidth,
     Typewriter,
+    /// Formatting shows while typing, or its signs do.
+    Formatting,
     PomodoroChime,
     /// An older book keeps its writing history in `.git` inside it: move it
     /// to this machine's data folder, where no sync client can damage it.
@@ -165,6 +167,8 @@ pub enum Action {
     /// Italics or bold on the selection, or off again.
     Italic,
     Bold,
+    /// What the paragraph at the cursor is.
+    Format(crate::app::page::Format),
     Paste,
     SelectAll,
     Cut,
@@ -268,6 +272,7 @@ pub enum Side {
     ArrangeViews,
     Desks,
     ThisProject,
+    Format,
     Revision,
     Notes,
     /// Labelled "Progress" (rc23): the progress tools, Story Spark and the challenges.
@@ -276,11 +281,12 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 7] = [
+    pub const ALL: [Side; 8] = [
         Side::OpenView,
         Side::ArrangeViews,
         Side::Desks,
         Side::ThisProject,
+        Side::Format,
         Side::Revision,
         Side::Notes,
         Side::Practice,
@@ -292,6 +298,7 @@ impl Side {
             Side::ArrangeViews => "Arrange views",
             Side::Desks => "Desks",
             Side::ThisProject => "This project",
+            Side::Format => "Format",
             Side::Revision => "Revision",
             Side::Notes => "Notes",
             Side::Practice => "Progress",
@@ -311,6 +318,7 @@ impl Action {
                 | Action::Icons
                 | Action::LineWidth
                 | Action::Typewriter
+                | Action::Formatting
                 | Action::PomodoroChime
         )
     }
@@ -428,6 +436,15 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             },
             "",
             Action::Typewriter,
+        ),
+        Entry::new(
+            if app.formatting {
+                "Show the signs for formatting"
+            } else {
+                "Show formatting while typing"
+            },
+            "",
+            Action::Formatting,
         ),
         Entry::new("Undo", &format!("{m}Z"), Action::Undo),
         Entry::new("Redo", &format!("{m}Y"), Action::Redo),
@@ -585,6 +602,11 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Compile manuscript (Markdown)", "", Action::Compile),
         Entry::new("Themes", "F9", Action::Themes),
     ];
+    v.extend(
+        crate::app::page::Format::ALL
+            .into_iter()
+            .map(|to| Entry::new(to.label(), to.key(), Action::Format(to))),
+    );
     if app.desk_view != DeskView::Write {
         v.insert(
             0,
