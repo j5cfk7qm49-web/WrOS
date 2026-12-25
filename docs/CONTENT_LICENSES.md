@@ -31,13 +31,11 @@ A full OS also contains GPL and other independently licensed packages. The repos
 
 `python3 tools/generate-wros-manifests.py` uses cached `cargo metadata --locked --offline`, retains Rust package notices in `os/licenses/RUST-THIRD-PARTY-NOTICES.txt`, hashes bundled original/dictionary files, and inventories the **staged guest** Debian packages. It marks which resolved crates belong to the Linux no-audio native build. These totals describe the recorded generated snapshot. The generator's selected graph is Linux without audio, and its OS inventory is Debian-only. It does not certify the NixOS release's `audio` graph or system closure. Regenerate and review the release graph and separately inventory NixOS packages, firmware and corresponding-source obligations before claiming release coverage. The clock widget's repository-root notices come from its packaged source revision. For `drm-fourcc` 2.2.0, WrOS retains the MIT text the maintainer later added for the existing license declaration. The manifest pins the package and notice revisions separately. Full OS corresponding-source review remains open. [Upstream license change](https://github.com/dzfranklin/drm-fourcc-rs/pull/21) · [Retained notice sources](upstream-notice-sources.json)
 
-`assets/WrOSMono.ttf` extends the existing DejaVu Sans Mono 2.37 font with the
-Braille block from DejaVu Sans 2.37. WrOS fits the added outlines to the mono
-advance and gives the resulting font its own family name. The packaged notice
-covers both source fonts. `assets/wros-startup.png` colours the owner's four-box
+The boot menu is drawn with DejaVu Sans Mono from nixpkgs
+(`nixos/pkgs/branding.nix`), and its notice ships with WrOS. `assets/wros-startup.png` colours the owner's four-box
 WrOS sketch from `crates/wros-shell/src/logo.rs`. [Font notice](../assets/DEJAVU-LICENSE)
 
-The native graphical session draws in GNU Unifont. rc36 embeds version 18.0.02
+WrOS's screens draw in GNU Unifont. rc36 embeds version 18.0.02
 (`assets/fonts/unifont-18.0.02.hex.gz`, unmodified upstream file, signature
 checked against Paul Hardy's key 95D2E9AB8740D8046387FD151A09227B1F435A33).
 WrOS modifies some glyphs: at build time `crates/wros-graphics/build.rs` refits
@@ -47,8 +45,7 @@ re-thinned), then replaces 23 of them with hand drawings
 `grimoire`, `wros-greeter` and `wros-boot`; the OFL text and the source notice
 ship under `share/doc/wros/` in the `wros-licenses` Nix store output. WrOS uses Unifont under the SIL Open Font License 1.1
 (Unifont is also offered under GPL 2 or later with the font-embedding
-exception); no Reserved Font Name is declared. `assets/WrOSMono.ttf` stays for
-the optional windowed renderer and is no longer used by the native session.
+exception); no Reserved Font Name is declared.
 [Unifont source and hashes](../assets/fonts/UNIFONT-SOURCE.md) · [OFL text](../assets/fonts/UNIFONT-OFL-1.1.txt)
 
 ## M3b content review

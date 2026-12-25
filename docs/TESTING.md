@@ -72,10 +72,10 @@ The terminal snapshots expect the uninstalled update-helper path.
 
 ~~~sh
 cargo clippy -p grimoire-brain -p grimoire-tui -p wros-input --all-targets \
-  --features grimoire-brain/qualification,wros-input/native --no-default-features \
+  --features grimoire-brain/qualification --no-default-features \
   --locked -- -D warnings
 cargo test -p grimoire-tui --no-default-features --locked --bin grimoire
-cargo test -p wros-input --features native --locked
+cargo test -p wros-input --locked
 WROS_PATH_HELPER_UPDATE=/usr/libexec/wros-update cargo test --no-default-features --features test-driver,pty-qa --test driven --locked
 nix build -L .#checks.x86_64-linux.brain-backup
 ~~~

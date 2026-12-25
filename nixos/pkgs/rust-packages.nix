@@ -22,7 +22,6 @@ let
   commonBuildInputs = [
     pkgs.alsa-lib
     pkgs.openssl
-    pkgs.libdrm
     pkgs.linux-pam
     pkgs.systemd
     pkgs.libxkbcommon
