@@ -48,6 +48,11 @@ folder_ok() {  # FOLDER [KIND]
       echo "$1 is not a folder these scripts filled with ${2:-a copy of the source}: name a new or empty one, or delete it yourself" >&2
       return 1
     fi
+    # Emptying it would take the source away too. The slash: "copy" isn't in "copy of mine".
+    if [ -d "${src:-}" ] && [[ $(cd -P "$src" && pwd)/ == "$(cd -P "$1" && pwd)"/* ]]; then
+      echo "$1 holds the source it would be filled from, $src: move one of them" >&2
+      return 1
+    fi
   fi
 }
 # It empties the folder rather than making it again, so a link to one on another disk stays a link.

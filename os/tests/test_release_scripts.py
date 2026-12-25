@@ -205,6 +205,35 @@ class ReleaseScripts(Scripts):
                 done = self.bash('-c', script, 'bash', path.as_posix())
                 self.assertEqual((done.returncode, done.stderr), (0, ''))
 
+    def test_a_copy_that_holds_the_source_is_not_emptied(self):
+        """Somebody put the project into an earlier copy. Filling that copy would delete the project."""
+        copy = self.root / 'copy'
+        project = copy / 'project'
+        project.mkdir(parents=True)
+        (project / 'flake.nix').write_text('mine', encoding='utf-8')
+        self.mark(copy)
+        beside = self.root / 'copy of mine'
+        beside.mkdir()
+        (beside / 'flake.nix').touch()
+        sources = {'inside': (project, False), 'the same': (copy, False), 'beside': (beside, True)}
+        if os.name == 'posix':
+            (self.root / 'link').symlink_to(project)
+            sources['behind a link'] = (self.root / 'link', False)
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=$1; folder_ok "$2"'
+        for what, (source, allowed) in sources.items():
+            with self.subTest(what):
+                done = self.bash('-c', script, 'bash', source.as_posix(), copy.as_posix())
+                self.assertEqual(done.returncode == 0, allowed, done.stderr)
+                if not allowed:
+                    self.assertIn('holds the source', done.stderr)
+        for run, env in ((('build.sh', 'x', 'y'), {'WROS_SRC': project.as_posix(), 'WROS_BUILD_TREE': copy.as_posix()}),
+                         (('check.sh', 'gates'), {'SRC': project.as_posix(), 'DST': copy.as_posix()})):
+            with self.subTest(run[0]):
+                done = self.bash(RELEASE / run[0], *run[1:], WROS_GIT='git', WROS_LOCK='/x', **env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('holds the source', done.stderr)
+                self.assertEqual((project / 'flake.nix').read_text(encoding='utf-8'), 'mine')
+
     def test_a_copy_that_fails_is_not_reported_as_the_source(self):
         script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; sync_src'
         copy = self.root / 'copy'
