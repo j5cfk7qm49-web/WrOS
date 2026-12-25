@@ -263,6 +263,11 @@ impl WaylandEvents {
         frame_done
     }
 
+    /// Is a pointer move the next event to be read?
+    fn pointer_move_next(&self) -> bool {
+        !self.input_held() && matches!(self.queued.front(), Some(WindowEvent::PointerMove { .. }))
+    }
+
     fn confirm_unlock(
         &mut self,
         id: wros_wayland::WindowId,
@@ -570,6 +575,12 @@ impl Backend {
         }
     }
 
+    /// Is a pointer move already waiting to be received next?
+    #[cfg(target_os = "linux")]
+    pub fn pointer_move_next(&self) -> bool {
+        matches!(self, Self::Wayland(wl) if wl.events.pointer_move_next())
+    }
+
     pub fn service_locked(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
@@ -659,6 +670,38 @@ impl ratatui::backend::Backend for Backend {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pointer_move_is_kept_and_a_waiting_one_is_seen() {
+        use wros_wayland::{PixelSize, PointerButton, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let window = table
+            .open_window(
+                WindowConfig::new("wros.grimoire", "Grimoire"),
+                PixelSize {
+                    width: 640,
+                    height: 400,
+                },
+            )
+            .unwrap();
+        table.handle_pointer_enter(window, 0.0, 0.0);
+        table.drain_events();
+        table.handle_pointer_motion(8.0, 1.0);
+        table.handle_pointer_motion(8.0, 2.0);
+        table.handle_pointer_button(PointerButton::Left, true);
+        table.handle_pointer_motion(8.0, 3.0);
+
+        let mut events = WaylandEvents::default();
+        assert!(!events.pointer_move_next());
+        events.queue(window, table.drain_events());
+        let mut next = Vec::new();
+        while !events.queued.is_empty() {
+            next.push(events.pointer_move_next());
+            events.queued.pop_front();
+        }
+        assert_eq!(next, [true, true, false, true]);
+    }
 
     #[test]
     fn wayland_handoff_keeps_keys_sent_with_restored_focus() {
