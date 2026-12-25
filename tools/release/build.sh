@@ -7,6 +7,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT
 one_at_a_time
+[ $# -ge 2 ] || { echo "usage: build.sh <name> <attr>..." >&2; exit 2; }
 name="$1"; shift
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC

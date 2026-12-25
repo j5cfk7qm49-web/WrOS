@@ -97,6 +97,44 @@ class ReleaseScripts(Scripts):
         self.assertEqual((done.returncode, done.stdout), (0, '/from the file|/keys $(touch oops)|'), done.stderr)
         self.assertEqual(self.bash('-c', script, WROS_WORK='/mine').stdout, '/mine|/keys $(touch oops)|')
 
+    def test_a_settings_line_is_read_as_meant_or_refused(self):
+        (self.home / '.config').mkdir()
+        file = self.home / '.config/wros-release.env'
+        script = f'. "{(RELEASE / "settings.sh").as_posix()}" WROS_WORK; printf "%s|" "$WROS_WORK"'
+        file.write_bytes(b'# saved on Windows\r\n\r\nWROS_WORK=/a=b c\r\n')
+        done = self.bash('-c', script)
+        self.assertEqual((done.returncode, done.stdout), (0, '/a=b c|'), done.stderr)
+        for line in ('WROS_WORK = /x', ' WROS_WORK=/x', 'export WROS_WORK=/x', 'WROS_WORK="/x"', "WROS_WORK='/x'",
+                     'WROS_WORK= /x', 'WROS_WORK'):
+            with self.subTest(line):
+                file.write_text(line + '\n', encoding='utf-8', newline='\n')
+                done = self.bash('-c', script, WROS_WORK='/mine')
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn('no quotes', done.stderr)
+
+    def test_a_build_with_nothing_to_build_is_refused(self):
+        have = {name: self.root.as_posix() for name in SETTINGS['build.sh']}
+        done = self.bash(RELEASE / 'build.sh', 'smoke', **have)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('usage: build.sh', done.stderr)
+        self.assertEqual(self.ran(), [])
+
+    @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
+    def test_emptying_a_linked_folder_keeps_the_link(self):
+        (self.root / 'shims/rm').unlink()
+        folder, link = self.root / 'folder', self.root / 'link'
+        (folder / 'os').mkdir(parents=True)
+        (folder / '.hidden').touch()
+        link.symlink_to(folder)
+        self.mark(link)
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; empty_folder "$1" && folder_ok "$1"'
+        for path in (link, self.root / 'new/one'):
+            done = self.bash('-c', script, 'bash', path)
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            self.assertEqual(list(path.iterdir()), [])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_a_build_folder_with_anything_else_in_it_is_left_alone(self):
         """Copying the source empties the build folder first, so a wrong setting must not lose work."""
         def folder(name, *files):

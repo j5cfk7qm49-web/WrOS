@@ -28,7 +28,10 @@ folder_ok() {
     fi
   fi
 }
-empty_folder() { folder_ok "$1" && rm -rf "$1" && mkdir -p "$1" && note_folder "$1"; }
+# It empties the folder rather than making it again, so a link to one on another disk stays a link.
+empty_folder() {
+  folder_ok "$1" && mkdir -p "$1" && find -H "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && note_folder "$1"
+}
 
 sync_src() {
   folder_ok "$work" || return 1

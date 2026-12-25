@@ -7,9 +7,10 @@ first.
 ## Settings
 
 The scripts have no built-in folders. Put yours in `~/.config/wros-release.env` in NixOS-WSL,
-one `NAME=value` on a line, or set them when you run a script. A script that is missing a setting
-says which one and stops before it does anything. Keep the settings file, the keys and the Google
-clients out of the repository.
+one `NAME=value` on a line, or set them when you run a script. The file is read as plain text: use no
+quotes, no `export` and no spaces around the `=`. (If `XDG_CONFIG_HOME` is set, the file is in there.)
+A script that is missing a setting says which one and stops before it does anything. Keep the settings
+file, the keys and the Google clients out of the repository.
 
 | Setting | What it is |
 |---|---|
