@@ -76,6 +76,18 @@ A view is open on one desk at a time. If you ask for one that's on another desk,
 with its tile, Super+1 to Super+4 or **Open a view**, WrOS goes there. Your
 desks come back when you open the project again.
 
+## Two screens
+
+With a second screen connected, **Super+Ctrl+Tab** (**Take this view to the next
+screen**, also under **View › Desks**) moves the view you're in to it. Press it
+again to bring the view back. A view you open lands on the screen with the
+keyboard, and Ctrl-Alt with an arrow goes from one screen to the other. A desk
+can cover both, with four views in all.
+
+Unplug the screen and WrOS brings back the arrangement it had without it. A view
+that was only on the other screen is closed then, and nothing you wrote is lost:
+open it again, or plug the screen back in and it returns.
+
 ## Move around and arrange views
 
 - **Ctrl-Alt-Left**, **Ctrl-Alt-Right**, **Ctrl-Alt-Up**, and **Ctrl-Alt-Down**

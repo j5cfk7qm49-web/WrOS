@@ -50,6 +50,7 @@ those belong to the app and not to the window.
 | Music in sway's scratchpad | A box over the desk, and also a view | Above |
 | Floating boxes are sway windows named `wros.grimoire.box` | Layer-shell surfaces | No sway rules, can't be tiled or lost |
 | A view can be open once on each desk | A view is open once in all | The app has one place in a book and one cursor in a scene. Two of the same would fight over them. Opening a view that's on another desk goes there |
+| Each screen has its own desks | A desk covers all screens | One arrangement to think about, and the keys for moving around cross screens |
 | Unplugged screen: its desks go past the limit of four for a while | They wait in the saved setup | Each screen setup has its own arrangements. Views from the unplugged screen come back with it. Nothing is open only there: the same views can be opened on the screen that's left |
 
 ## The pieces
@@ -89,9 +90,12 @@ Super+Ctrl+Shift+1 to 4 takes the view there. A desk with nothing on it isn't sh
 
 ### 5. Two screens
 
-Each screen has its own desks. The windows of every showing desk are arranged in turn, each on its own output, with RC36's
-checks. The first window belongs to the first screen that has a view. A screen with no view shows its bars and a line that says
-how to put one there.
+A desk covers every screen: its arrangement has a tree for each one. Going to another desk changes them all. That is one thing to
+learn instead of two, and Ctrl-Alt with an arrow crosses from screen to screen because all the views are in one arrangement.
+Four views is still the most, over all screens. `Layout::root` is the tree of the screen with the keyboard, so splitting,
+closing and tabs work there with no code of their own. The windows are in the order of the screens' names, which doesn't
+change when the keyboard moves. Each screen's windows are moved to it by name and arranged in turn, with RC36's checks. A
+screen with no view shows its bars. Super+Ctrl+Tab takes the view to the next screen.
 
 When a screen goes, its arrangement stays saved under that screen setup and the other setup's arrangement comes. When it comes
 back, so does its arrangement. The keyboard goes to a view that shows.

@@ -27,6 +27,13 @@ impl Desks {
         self.front == 0 && self.others.is_empty()
     }
 
+    /// Leave out what was on screens that aren't connected.
+    pub(super) fn fit(&mut self, setup: &str) {
+        for layout in self.others.values_mut() {
+            layout.fit(setup);
+        }
+    }
+
     /// Can `front` stand with them: no view twice, and no desk past the last?
     pub(super) fn valid(&self, front: &Layout) -> bool {
         let mut views = front.all_views();
@@ -49,6 +56,7 @@ impl Layout {
             root: Node::leaf(view),
             focus: view,
             book: None,
+            screens: Default::default(),
         }
     }
 }
@@ -93,6 +101,7 @@ impl State {
         let any = (0..DESKS).filter(behind);
         let mut rows: Vec<_> = used.map(Command::Desk).collect();
         rows.extend(any.map(Command::TakeToDesk));
+        rows.extend(self.has_screens().then_some(Command::ToScreen));
         rows
     }
 
@@ -151,9 +160,8 @@ impl State {
             if current == DeskView::Read {
                 book = layout.book.take();
             }
-            match layout.root.remove_view(current) {
-                Some(next) => layout.focus = next,
-                None => left = None,
+            if layout.remove(current).is_none() {
+                left = None;
             }
         }
         let mut there = match self.desks.others.get(&desk).cloned() {
@@ -200,7 +208,7 @@ impl State {
 
     /// Sway couldn't show the last change, and `layout` comes back. Go to the desk it's on.
     pub(crate) fn go_back_to(&mut self, layout: &Layout) {
-        let there = |other: &Layout| other.root == layout.root;
+        let there = |other: &Layout| other.trees() == layout.trees();
         if self.saved.as_ref().is_some_and(there) {
             return;
         }

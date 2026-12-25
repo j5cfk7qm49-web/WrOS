@@ -1612,6 +1612,7 @@ fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
         root,
         focus: DeskView::Write,
         book: None,
+        screens: Default::default(),
     };
     let layouts: Vec<(&str, Option<Layout>, bool)> = vec![
         ("1-view solo", None, false),

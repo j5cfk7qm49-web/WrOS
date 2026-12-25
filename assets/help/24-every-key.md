@@ -194,7 +194,7 @@ dividers with more views open, including nested splits.
 When you open a view beside or below the current one, the keyboard stays
 with the current view.
 Super+Ctrl+1 to Super+Ctrl+4 go to a desk. With Shift as well, they take the
-view there. F11 gives the second editor a view of its own.
+view there. Super+Ctrl+Tab takes it to the next screen. F11 gives the second editor a view of its own.
 
 On the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
 the current view open, and Ctrl-D toggles Write's focus mode.

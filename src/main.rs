@@ -1493,8 +1493,9 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         return false;
     }
-    if let Some(command @ (app::pair::Command::Desk(_) | app::pair::Command::TakeToDesk(_))) =
-        app::pair::Command::from_key(k)
+    if k.modifiers
+        .contains(KeyModifiers::SUPER | KeyModifiers::CONTROL)
+        && let Some(command) = app::pair::Command::from_key(k)
     {
         if k.kind == KeyEventKind::Press && app.overlay == Overlay::None && app.pair.available {
             app.pair_command(command);

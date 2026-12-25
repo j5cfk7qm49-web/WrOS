@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 use super::outline::DeskView;
 
 mod desks;
+mod screens;
 mod tabs;
 pub use desks::DESKS;
 use desks::Desks;
+pub use screens::Screens;
 pub use tabs::{Show, Tabs};
 
 /// Maximum leaves in a single desk layout.
@@ -602,6 +604,8 @@ pub struct Layout {
     pub focus: DeskView,
     #[serde(default)]
     pub book: Option<String>,
+    #[serde(default, skip_serializing_if = "Screens::is_empty")]
+    pub screens: Screens,
 }
 
 impl Layout {
@@ -613,14 +617,16 @@ impl Layout {
             ),
             focus: first,
             book: None,
+            screens: Default::default(),
         }
     }
 
     pub fn valid(&self) -> bool {
         let mut seen = Vec::with_capacity(MAX_LEAVES);
         self.root.valid_depth(0, false, &mut seen)
+            && self.screens.valid(&mut seen)
             && self.leaf_count() <= MAX_LEAVES
-            && self.contains(self.focus)
+            && self.root.contains(self.focus)
             && self
                 .book
                 .as_ref()
@@ -628,11 +634,12 @@ impl Layout {
     }
 
     pub fn views(&self) -> Vec<DeskView> {
-        self.root.views()
+        let trees = self.trees().into_iter();
+        trees.flat_map(|(_, tree)| tree.views()).collect()
     }
 
     pub fn leaf_count(&self) -> usize {
-        self.root.leaf_count()
+        self.trees().iter().map(|(_, tree)| tree.leaf_count()).sum()
     }
 
     pub fn is_multi(&self) -> bool {
@@ -640,7 +647,7 @@ impl Layout {
     }
 
     pub fn contains(&self, view: DeskView) -> bool {
-        self.root.contains(view)
+        self.trees().iter().any(|(_, tree)| tree.contains(view))
     }
 
     pub fn focus_slot(&self) -> usize {
@@ -660,12 +667,16 @@ impl Layout {
         let rects = if let Some(rects) = actual {
             rects
         } else {
-            model = self.root.leaf_rects(ViewRect {
-                x: 0,
-                y: 0,
-                width: 1000,
-                height: 1000,
-            });
+            // Screens side by side, by name, until sway says where they are.
+            let on = |(n, (_, tree)): (i64, (&str, &Node))| {
+                tree.leaf_rects(ViewRect {
+                    x: n * 1000,
+                    y: 0,
+                    width: 1000,
+                    height: 1000,
+                })
+            };
+            model = (0..).zip(self.trees()).flat_map(on).collect::<Vec<_>>();
             &model
         };
         let (_, cur) = rects.iter().find(|(v, _)| *v == self.focus)?;
@@ -820,6 +831,8 @@ pub enum Command {
     Desk(usize),
     /// Take the focused view to a desk, and go there with it.
     TakeToDesk(usize),
+    /// Take the focused view to the next screen.
+    ToScreen,
 }
 
 impl Command {
@@ -878,6 +891,7 @@ impl Command {
             Self::Show(Show::Tabs) => ("Show as tabs", "Ctrl+Alt+T"),
             Self::Show(Show::Stack) => ("Show as a stack", "Ctrl+Alt+T"),
             Self::Show(Show::Split) | Self::NextShow => ("Show side by side", "Ctrl+Alt+T"),
+            Self::ToScreen => ("Take this view to the next screen", "Super+Ctrl+Tab"),
             Self::Desk(0) => ("Go to desk 1", "Super+Ctrl+1"),
             Self::Desk(1) => ("Go to desk 2", "Super+Ctrl+2"),
             Self::Desk(2) => ("Go to desk 3", "Super+Ctrl+3"),
@@ -893,6 +907,9 @@ impl Command {
         let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
         let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
         let desk = KeyModifiers::SUPER | KeyModifiers::CONTROL;
+        if key.modifiers == desk && key.code == KeyCode::Tab {
+            return Some(Self::ToScreen);
+        }
         if key.modifiers.contains(desk) {
             let KeyCode::Char(digit @ '1'..='4') = key.code else {
                 return None;
@@ -967,6 +984,8 @@ pub struct State {
     persisted: Option<Layout>,
     desks: Desks,
     persisted_desks: Desks,
+    /// The screen with the keyboard, as sway last said.
+    pub(crate) on: String,
     /// The desks as they were before a change that sway hasn't shown yet.
     desks_before: Option<Desks>,
     imported: bool,
@@ -1293,6 +1312,7 @@ impl State {
             return Some(CANNOT_CLOSE_LAST);
         }
         match command {
+            Command::ToScreen => return self.to_next_screen(current),
             Command::OpenBeside(other) => {
                 return self.open_adjacent(current, other, Orientation::Horizontal);
             }
@@ -1370,7 +1390,7 @@ impl State {
             }
             Command::FocusDirection(dir) => {
                 if let Some(next) = layout.neighbor(dir, rects) {
-                    layout.focus = next;
+                    layout.go_to(next);
                 } else {
                     changed = false;
                 }
@@ -1381,22 +1401,21 @@ impl State {
                 let a = layout.focus;
                 let b = views[next];
                 if a != b {
-                    layout.root.swap_views(a, b);
+                    layout.swap(a, b);
                 } else {
                     changed = false;
                 }
             }
             Command::SwapDirection(dir) => {
                 if let Some(other) = layout.neighbor(dir, rects) {
-                    layout.root.swap_views(layout.focus, other);
+                    layout.swap(layout.focus, other);
                 } else {
                     changed = false;
                 }
             }
             Command::Close => {
                 let target = layout.focus;
-                if let Some(next_focus) = layout.root.remove_view(target) {
-                    layout.focus = next_focus;
+                if layout.remove(target).is_some() {
                     if !layout.holds(DeskView::Read) {
                         layout.book = None;
                     }
@@ -1464,7 +1483,8 @@ impl State {
             | Command::ReplaceWith(_)
             | Command::PairWith(_)
             | Command::Desk(_)
-            | Command::TakeToDesk(_) => return None,
+            | Command::TakeToDesk(_)
+            | Command::ToScreen => return None,
         }
 
         if !changed {
@@ -1518,6 +1538,7 @@ impl State {
             && layout.contains(current)
         {
             let mut layout = layout.clone();
+            layout.turn_to(current);
             if layout.go_to(other) {
                 return Ok(Some(layout));
             }
@@ -1671,9 +1692,12 @@ fn record_desks(record: &Record, setup_key: &str) -> Option<(Layout, Desks)> {
         .into_iter()
         .flatten()
         .find_map(|key| record.setups.get_key_value(key))?;
-    let layout = layout.clone().filter(Layout::valid)?;
+    let mut layout = layout.clone().filter(Layout::valid)?;
     let desks = record.desks.get(key).filter(|desks| desks.valid(&layout));
-    Some((layout, desks.cloned().unwrap_or_default()))
+    let mut desks = desks.cloned().unwrap_or_default();
+    layout.fit(setup_key);
+    desks.fit(setup_key);
+    Some((layout, desks))
 }
 
 fn load_legacy_pair(path: &Path) -> Option<Layout> {
@@ -2171,6 +2195,7 @@ mod tests {
             },
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!five_leaves.valid());
 
@@ -2193,6 +2218,7 @@ mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!too_deep.valid());
 
@@ -2203,6 +2229,7 @@ mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!duplicate.valid());
     }
@@ -2321,6 +2348,7 @@ mod tests {
             },
             focus: DeskView::Outline,
             book: None,
+            screens: Default::default(),
         };
         save_record(&path, "Virtual-1:1280x800", Some(&layout)).unwrap();
         // At sign-in the screens aren't known yet, so the key is the default.
@@ -2348,6 +2376,7 @@ mod tests {
             ),
             focus: DeskView::Outline,
             book: Some("a".repeat(64)),
+            screens: Default::default(),
         };
         layout.root.set_focused_preset(DeskView::Write, 600);
         save_record(&path, &setup, Some(&layout)).unwrap();

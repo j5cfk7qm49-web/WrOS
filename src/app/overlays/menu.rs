@@ -45,7 +45,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "the-graphical-desk",
         ),
         Action::Side(crate::palette::Side::Desks) => (
-            "Goes to another desk with views of its own, or takes this view there.",
+            "Goes to another desk with views of its own, or takes this view there or to the next screen.",
             "the-graphical-desk",
         ),
         Action::Side(crate::palette::Side::ThisProject) => (

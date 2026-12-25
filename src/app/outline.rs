@@ -1541,7 +1541,10 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
-        if matches!(command, Command::Desk(_) | Command::TakeToDesk(_)) {
+        if matches!(
+            command,
+            Command::Desk(_) | Command::TakeToDesk(_) | Command::ToScreen
+        ) {
             self.desk_command(command);
             return;
         }
@@ -1590,7 +1593,7 @@ impl App {
             else {
                 return;
             };
-            layout.focus = view;
+            layout.go_to(view);
         } else {
             if setup_changed
                 && self

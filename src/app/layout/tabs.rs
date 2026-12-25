@@ -157,17 +157,21 @@ impl Layout {
     }
 
     pub fn all_views(&self) -> Vec<DeskView> {
-        self.root.all_views()
+        let trees = self.trees().into_iter();
+        trees.flat_map(|(_, tree)| tree.all_views()).collect()
     }
 
     /// Is it in the layout, in front or behind another?
     pub fn holds(&self, view: DeskView) -> bool {
-        self.root.tile(view).is_some()
+        self.trees()
+            .iter()
+            .any(|(_, tree)| tree.tile(view).is_some())
     }
 
     /// The views that share this one's tile.
     pub fn tabs(&self, view: DeskView) -> Option<&Tabs> {
-        match self.root.tile(view)? {
+        let tile = self.trees().into_iter().find_map(|(_, t)| t.tile(view));
+        match tile? {
             Node::Leaf { tabs, .. } => tabs.as_deref(),
             Node::Container { .. } => None,
         }
@@ -175,6 +179,7 @@ impl Layout {
 
     /// Give the keyboard to a view, and show it if it's behind another.
     pub fn go_to(&mut self, target: DeskView) -> bool {
+        self.turn_to(target);
         let Some(Node::Leaf { view, .. }) = self.root.tile_mut(target) else {
             return false;
         };

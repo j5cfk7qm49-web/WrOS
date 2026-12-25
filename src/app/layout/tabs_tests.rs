@@ -27,6 +27,7 @@ fn nested() -> Layout {
         ),
         focus: Outline,
         book: None,
+        screens: Default::default(),
     }
 }
 
@@ -201,6 +202,7 @@ fn a_split_that_no_longer_fits_stays_as_it_is_and_says_why() {
         ),
         focus: Read,
         book: None,
+        screens: Default::default(),
     };
     assert!(deep.valid());
     deep.show(Show::Stack).unwrap();
@@ -256,6 +258,7 @@ fn records_with_tabs_are_checked_and_an_older_wros_can_read_them() {
             focus: root.views()[0],
             root,
             book: None,
+            screens: Default::default(),
         };
         assert!(!layout.valid(), "{layout:?}");
     }

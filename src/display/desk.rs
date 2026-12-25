@@ -148,12 +148,13 @@ fn wayland(terminal: &Terminal) -> Option<&WaylandState> {
 }
 
 fn two_view_axis(layout: &Layout) -> Option<(Orientation, u16)> {
-    if let Node::Container {
-        orientation,
-        shares,
-        children,
-        ..
-    } = &layout.root
+    if !layout.on_two_screens()
+        && let Node::Container {
+            orientation,
+            shares,
+            children,
+            ..
+        } = &layout.root
         && children.len() == 2
         && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
     {
@@ -286,7 +287,13 @@ impl Desk {
                 let wide = fullscreen.then(|| layout.focus_slot());
                 Arrange::Layout(layout, wide)
             }
-            None => Arrange::Solo { fullscreen },
+            None => Arrange::Solo {
+                fullscreen,
+                screen: layout
+                    .as_ref()
+                    .and_then(|layout| layout.screen_of(layout.focus))
+                    .map(str::to_owned),
+            },
         };
         self.asked_full = Some(fullscreen);
         let (send, result) = mpsc::sync_channel(1);
@@ -372,7 +379,7 @@ impl Desk {
                 && (focus != failed_layout.focus || next_focus == Some(focus))
                 && prev.contains(focus)
             {
-                prev.focus = focus;
+                prev.go_to(focus);
             }
             self.restore_arrangement(app, prev, self.confirmed_mode());
             return;
@@ -492,6 +499,7 @@ impl Desk {
             self.between_bars = result.is_ok() && self.asked_full == Some(false);
             if let Ok(Some(tiles)) = &result {
                 self.on.clone_from(&tiles.on);
+                app.pair.on.clone_from(&tiles.on);
             }
             let expected_companions = flight
                 .layout
@@ -989,7 +997,7 @@ impl Desk {
                 [flight.layout.as_ref(), app.pair.saved.as_ref()]
                     .into_iter()
                     .flatten()
-                    .any(|request| request.root != previous.root)
+                    .any(|request| request.trees() != previous.trees())
             });
         if !discarded_edit {
             return self.load_project(app, setup);
@@ -1083,6 +1091,22 @@ impl Desk {
             None
         };
         if let Some(slot) = self.full.filter(|&slot| slot < views.len()) {
+            // The views on another screen are still between their bars.
+            app.bars_apart = self.bars.ready() && self.between_bars;
+            for (other, &view) in views.iter().enumerate() {
+                if other == slot || !apart(&layout, &views, self.full, view) {
+                    continue;
+                }
+                let drawn = match other.checked_sub(1) {
+                    None => draw_view(primary, app, (view, None), true, false),
+                    Some(at) => draw_view(&mut self.companions[at], app, (view, None), true, false),
+                };
+                if drawn.is_err() {
+                    self.fail_to_solo(app);
+                    return None;
+                }
+            }
+            app.bars_apart = false;
             if slot == 0 {
                 return Some(draw_view(primary, app, (views[0], None), false, true));
             }
@@ -1242,7 +1266,7 @@ impl Desk {
             }
             return None;
         }
-        if self.full.is_some_and(|wide| wide != slot) {
+        if self.full.is_some_and(|wide| wide != slot) && !apart(&layout, &views, self.full, view) {
             return None;
         }
         if !requested_view(app, view) {
@@ -1543,10 +1567,16 @@ fn notice_input(app: &App, modal: bool, event: Event) -> Option<Event> {
 
 fn same_placement(left: Option<&Layout>, right: Option<&Layout>) -> bool {
     match (left, right) {
-        (Some(left), Some(right)) => left.root == right.root && left.focus == right.focus,
+        (Some(left), Some(right)) => left.trees() == right.trees() && left.focus == right.focus,
         (None, None) => true,
         _ => false,
     }
+}
+
+/// In focus mode, is this view on another screen than the one that fills its own?
+fn apart(layout: &Layout, views: &[DeskView], full: Option<usize>, view: DeskView) -> bool {
+    let wide = full.and_then(|slot| views.get(slot));
+    wide.is_some_and(|&wide| layout.screen_of(wide) != layout.screen_of(view))
 }
 
 fn requested_view(app: &App, view: DeskView) -> bool {
@@ -2021,7 +2051,13 @@ mod tests {
         let sock = base.path().join("sway-tiled.sock");
         let commands = Arc::new(Mutex::new(Vec::new()));
         let server = spawn_sway_stuck_in_tiled_mode(&sock, commands.clone());
-        let result = sway::arrange(&sock, Arrange::Solo { fullscreen: true });
+        let result = sway::arrange(
+            &sock,
+            Arrange::Solo {
+                fullscreen: true,
+                screen: None,
+            },
+        );
         server.join().unwrap();
         assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
         assert!(
@@ -2370,6 +2406,7 @@ mod tests {
             root: Node::leaf(DeskView::Read),
             focus: DeskView::Read,
             book: Some("a".repeat(64)),
+            screens: Default::default(),
         };
         app.pair.saved = Some(read);
         app.activate_paired_view(DeskView::Read);
@@ -2535,6 +2572,7 @@ mod tests {
             root: Node::leaf(DeskView::Study),
             focus: DeskView::Study,
             book: None,
+            screens: Default::default(),
         };
         restore_saved_layout(&mut app, &study);
         assert!(app.msg.contains(layout::UNAVAILABLE));

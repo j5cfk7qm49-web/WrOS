@@ -7,6 +7,13 @@ use super::pair::Command;
 impl App {
     /// Go to a desk, or take the view with the keyboard there.
     pub(super) fn desk_command(&mut self, command: Command) {
+        if command == Command::ToScreen {
+            if !self.pair_modal() {
+                let said = self.pair.command(command, self.desk_view);
+                self.msg = said.unwrap_or_default().into();
+            }
+            return;
+        }
         let (Command::Desk(desk) | Command::TakeToDesk(desk)) = command else {
             return;
         };
