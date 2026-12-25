@@ -2,6 +2,12 @@
 
 ## Next release
 
+- **The corkboard is new.** It has the whole screen, room for three lines about what happens on each
+  card, and a bar for the scene's word target. The names of who tells each scene are along the top:
+  click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
+  on one board. `i` opens a scene's details. Cards take clicks, and `Ctrl-Z` takes back what you
+  wrote on one or did to it.
+- `Ctrl-Z` takes back a change made in *Scene details*, too.
 - **WrOS now builds on Grimoire 0.10.1.** Its look, menu and keys stay as they were. These are the
   fixes you may notice.
 

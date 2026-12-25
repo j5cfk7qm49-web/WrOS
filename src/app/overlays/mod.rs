@@ -25,6 +25,7 @@ mod footnotes;
 mod help;
 pub(crate) mod import;
 mod kept;
+mod kit;
 mod line;
 mod looks;
 mod marks;
@@ -60,6 +61,13 @@ pub(super) use sources::catalogue_row;
 pub(crate) use sources::quote::AFTER_QUOTE_SOURCE_SAVE;
 
 impl App {
+    /// Whether the box that's up lies over the whole desk. What the corkboard
+    /// asks (a name, a yes) does too, as the board did.
+    pub(crate) fn box_over_the_desk(&self) -> bool {
+        self.overlay.over_the_desk()
+            || (self.cork_back.is_some() && self.overlay != Overlay::None)
+    }
+
     /// Whether the box that's up has somewhere for typed words to go. A
     /// paste only ever goes into one of those: pasted over a list, every
     /// letter would run as a key ("Tuesday" on the corkboard sends a scene
@@ -123,6 +131,7 @@ impl App {
         // A different box starts with its caret at the end of its words.
         if std::mem::discriminant(&self.overlay) != was {
             self.caret = None;
+            self.box_hits.get_mut().clear();
         }
         if shell_panel {
             self.return_to_settings();
@@ -138,10 +147,11 @@ impl App {
                 Overlay::Create { .. }
                     | Overlay::Rename { .. }
                     | Overlay::Confirm { .. }
+                    | Overlay::Details { .. }
                     | Overlay::Help { .. }
             )
         {
-            self.back_to_cork(None);
+            self.back_to_cork();
         }
     }
 
@@ -291,7 +301,7 @@ pub(crate) fn list_nav(key: Key, sel: &mut usize, len: usize, nav: Nav) -> bool 
 impl Overlay {
     /// Does it belong to the whole desk? Then it opens over all of it, and not
     /// inside the view with the keyboard, which may be narrow.
-    pub(crate) fn over_the_desk(&self) -> bool {
+    fn over_the_desk(&self) -> bool {
         // A quote is taken from the page behind it, so that box stays with the page.
         matches!(self, Self::ProjectSources(dialog) if !dialog.is_quote())
             || matches!(
@@ -300,7 +310,16 @@ impl Overlay {
                     | Self::Widget { .. }
                     | Self::Palette { .. }
                     | Self::Player { .. }
+                    | Self::Cork { .. }
             )
+    }
+
+    /// The row that's picked in the box that's up, for a click on another.
+    pub(super) fn row_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::Cork { sel, .. } => Some(sel),
+            _ => None,
+        }
     }
 
     /// One that a click anywhere else closes.
@@ -312,6 +331,11 @@ impl Overlay {
 
 /// Draw whichever overlay is up, over the desk.
 pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
+    // A view that is a box draws itself this way too, and leaves the clicks of
+    // the box over it alone.
+    if app.overlay != Overlay::None && !app.draws_a_view() {
+        app.box_hits.borrow_mut().clear();
+    }
     match &app.overlay {
         Overlay::None => {}
         Overlay::Widget { kind, sel } => widgets::draw(f, app, area, info, *kind, *sel, t),
@@ -348,21 +372,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Look { .. } => readers::draw_look(f, app, area, t),
         Overlay::Author { .. } => readers::draw_author(f, app, area, t),
         Overlay::Spelling { .. } => spelling::draw_spelling(f, app, area, t),
-        Overlay::Cork {
-            scope,
-            sel,
-            pov,
-            typing,
-        } => cards::draw_cork(
-            f,
-            app,
-            area,
-            t,
-            scope,
-            *sel,
-            pov.as_deref(),
-            typing.as_ref(),
-        ),
+        Overlay::Cork { .. } => cards::draw_cork(f, app, area, t),
         Overlay::Names { .. } => spelling::draw_names(f, app, area, t),
         Overlay::Recover { .. } => recover::draw_recover(f, app, area, t),
         Overlay::History { .. } => versions::draw_history(f, app, area, t),

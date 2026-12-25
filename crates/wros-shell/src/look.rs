@@ -76,7 +76,7 @@ pub fn hint_parts(text: &str) -> Vec<(String, bool)> {
         let key = if hint == "type" || hint.starts_with("type ") {
             0
         } else {
-            ["any other key", "any key", "PgUp PgDn", "[ ]"]
+            ["any other key", "any key", "PgUp PgDn", "[ ]", "< >"]
                 .into_iter()
                 .find(|k| hint.starts_with(k))
                 .map_or_else(|| hint.find(' ').unwrap_or(hint.len()), str::len)

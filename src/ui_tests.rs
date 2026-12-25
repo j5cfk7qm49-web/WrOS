@@ -15,6 +15,7 @@ use ratatui::style::Modifier;
 use std::fs;
 
 mod boxes;
+mod cork;
 #[cfg(target_os = "linux")]
 mod epub_capture;
 mod keeping;
@@ -1676,6 +1677,45 @@ impl Desk {
 
     fn key(&mut self, code: KeyCode) {
         self.press(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        self.app.on_click(x, y);
+        if let Some(key) = self.app.clicked.take() {
+            self.press(key);
+        }
+        self.app.drop_tree_drag();
+        self.draw();
+    }
+
+    /// Where `words` are on the screen: the last place, as a box lies over
+    /// the desk.
+    fn place(&self, words: &str) -> Option<(u16, u16)> {
+        let buf = self.term.backend().buffer();
+        let want: Vec<String> = words.chars().map(String::from).collect();
+        let at = |x: u16, y: u16| {
+            let mut x = x;
+            want.iter().all(|g| {
+                let there = x < buf.area.width && buf[(x, y)].symbol() == g;
+                x += crate::text::width(g).max(1) as u16;
+                there
+            })
+        };
+        (0..buf.area.height)
+            .rev()
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .find(|&(x, y)| at(x, y))
+    }
+
+    fn click_on(&mut self, words: &str) {
+        let Some((x, y)) = self.place(words) else {
+            panic!("{words:?} is not on the screen:\n{}", self.screen());
+        };
+        self.click(x, y);
+    }
+
+    fn screen(&self) -> String {
+        self.rows().join("\n")
     }
 
     fn keys(&mut self, codes: &[KeyCode]) {
@@ -8097,7 +8137,7 @@ fn cards_are_added_renamed_moved_and_deleted_from_the_corkboard() {
     let mut d = Desk::open(root, 150, 44);
     d.key(KeyCode::Char('b'));
     assert!(matches!(d.app.overlay, Overlay::Cork { .. }));
-    assert!(d.shows("n new"), "{}", d.rows().join("\n"));
+    assert!(d.shows("n new scene"), "{}", d.screen());
     let scenes = |d: &Desk| {
         d.app
             .project

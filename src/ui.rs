@@ -363,7 +363,7 @@ fn draw_surface(
 
     if matches!(app.overlay, Overlay::None) {
         app.caret = None;
-    } else if bars || !app.overlay.over_the_desk() {
+    } else if bars || !app.box_over_the_desk() {
         let mut overlay_area = area;
         if matches!(app.overlay, Overlay::Bar { .. }) {
             overlay_area.height = info.y.saturating_sub(overlay_area.y);

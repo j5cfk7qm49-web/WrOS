@@ -39,6 +39,7 @@ mod epub_image;
 mod gauges;
 mod geometry;
 mod help;
+mod hint;
 mod library;
 mod lid;
 #[cfg(target_os = "linux")]
@@ -57,6 +58,7 @@ mod shutdown;
 mod sync_service;
 #[cfg(feature = "test-driver")]
 mod test_driver;
+mod text;
 mod theme;
 mod ui;
 mod visualizer;
@@ -1399,6 +1401,10 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
         if matches!(m.kind, MouseEventKind::Down(_)) {
             app.follow_editor_focus();
         }
+        // A click on a box's hint or button is the key it stands for.
+        if let Some(key) = app.clicked.take() {
+            return dispatch_event(app, Event::Key(key), confirm_quit);
+        }
         return false;
     }
 
@@ -1879,6 +1885,10 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::Char('o') if matches!(app.overlay, Overlay::None) => app.open_codex(),
             KeyCode::Char('t') if matches!(app.overlay, Overlay::None) => app.open_marks(),
             KeyCode::Char('d') if matches!(app.overlay, Overlay::None) => app.toggle_focus_mode(),
+            // On the corkboard, what was done to the cards.
+            KeyCode::Char(c @ ('z' | 'Z' | 'y')) if matches!(app.overlay, Overlay::Cork { .. }) => {
+                app.undo_on_board(c == 'z' && !shift);
+            }
             KeyCode::Char('z' | 'Z' | 'y')
                 if !matches!(app.overlay, Overlay::None | Overlay::Find { .. }) => {}
             KeyCode::Char('z') if shift => app.redo(),

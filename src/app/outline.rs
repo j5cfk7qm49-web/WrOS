@@ -1736,7 +1736,7 @@ impl App {
     /// Is a box open inside the view, and not over the whole desk?
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn box_in_view(&self) -> bool {
-        self.pair_modal() && !(self.bars_apart && self.overlay.over_the_desk())
+        self.pair_modal() && !(self.bars_apart && self.box_over_the_desk())
     }
 
     pub(crate) fn commonplace_store_if_present(

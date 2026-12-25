@@ -38,6 +38,7 @@ use grimoire_core::timeline::Entry;
 mod aids;
 pub(crate) mod backup;
 mod box_views;
+pub(crate) mod click;
 pub(crate) mod checks;
 pub(crate) mod continuity;
 mod day_words;
@@ -164,6 +165,14 @@ enum TreeStep {
         what: String,
         scenes: Vec<(PathBuf, String, String)>,
         metrics: HashMap<PathBuf, grimoire_core::measure::Counts>,
+    },
+    /// What's written about a scene or a note (how far along, what happens,
+    /// who tells it): all of its frontmatter, before and after.
+    Details {
+        what: String,
+        path: PathBuf,
+        before: Option<String>,
+        after: Option<String>,
     },
     /// A conflict copy settled: what moved (to the trash, or into place as a
     /// scene of its own) and whole files whose text changed, so one Ctrl-Z
@@ -487,6 +496,12 @@ pub struct App {
     /// The corkboard to come back to after naming, renaming or deleting a
     /// card from it.
     pub cork_back: Option<(Overlay, Focus)>,
+    /// How many columns the corkboard's cards had when it was drawn.
+    pub cork_room: std::cell::Cell<usize>,
+    /// What a click does on the box that's up, by where it was drawn.
+    pub box_hits: std::cell::RefCell<Vec<(Rect, click::Hit)>>,
+    /// The key a click on a box stands for, until it's pressed.
+    pub clicked: Option<ratatui::crossterm::event::KeyEvent>,
     /// The sessions list a change was opened from, kept so that closing the
     /// change comes back to the same session and the same row.
     pub sessions_back: Option<Overlay>,
@@ -563,9 +578,6 @@ pub enum CardField {
     Synopsis,
     Pov,
 }
-
-/// Width of one index card, border included, plus the gap after it.
-pub const CARD_W: u16 = 30;
 
 /// The export dialog's "How much" choices.
 pub const SAMPLE_KINDS: [&str; 4] = [
@@ -1340,6 +1352,9 @@ impl App {
             day_noted: None,
             reading: None,
             cork_back: None,
+            cork_room: std::cell::Cell::default(),
+            box_hits: std::cell::RefCell::default(),
+            clicked: None,
             sessions_back: None,
             book_find: None,
             from_sheet: None,
@@ -5323,7 +5338,11 @@ impl App {
     /// Open the naming prompt for `n`, `c`, `p` or `N`, or say why not.
     /// Where things go is `create::plan`'s job.
     pub fn start_create(&mut self, want: New) {
-        let sel = self.visible.get(self.sel).copied();
+        self.start_create_by(self.visible.get(self.sel).copied(), want);
+    }
+
+    /// The same, judged from `sel` instead of the outline's highlight.
+    fn start_create_by(&mut self, sel: Option<usize>, want: New) {
         // Made in the Trash, a new scene would quietly land in the
         // manuscript instead. Say so, and make nothing.
         if sel.is_some_and(|i| self.project.in_trash(i)) {
@@ -5470,9 +5489,6 @@ impl App {
             String::new()
         };
         self.msg = format!("made {made}{next}{also}");
-        if self.cork_back.is_some() && !matches!(self.overlay, Overlay::Create { .. }) {
-            self.back_to_cork(Some(&path));
-        }
     }
 
     // ---- renaming and deleting ---------------------------------------------
@@ -5574,7 +5590,6 @@ impl App {
                     .push_str(&format!(" · check the links in {}", at.display()));
             }
         }
-        self.back_to_cork(Some(&to));
     }
 
     pub fn start_delete(&mut self) {
@@ -5988,46 +6003,6 @@ impl App {
         )
     }
 
-    // ---- the corkboard --------------------------------------------------
-
-    pub fn cork_cols(&self) -> usize {
-        ((self.screen.0.saturating_sub(4)) / CARD_W).max(1) as usize
-    }
-
-    pub fn cork_scope(&self, scope: &Option<PathBuf>) -> Option<usize> {
-        scope
-            .as_ref()
-            .and_then(|p| self.project.nodes.iter().position(|n| &n.path == p))
-    }
-
-    pub fn open_cork(&mut self) {
-        self.flush();
-        let at = match self.focus {
-            Focus::Editor | Focus::Secondary => self.open,
-            _ => self.visible.get(self.sel).copied().or(self.open),
-        };
-        let parts = cork::parts(&self.project);
-        let part = at
-            .and_then(|i| cork::part_of(&self.project, &self.parents, i))
-            .or_else(|| parts.first().copied());
-        let groups = cork::board(&self.project, part);
-        if groups.is_empty() {
-            self.msg = "no scenes to put on the board yet".into();
-            return;
-        }
-        let sel = groups
-            .iter()
-            .flat_map(|g| &g.cards)
-            .position(|c| Some(c.idx) == at)
-            .unwrap_or(0);
-        self.overlay = Overlay::Cork {
-            scope: part.map(|i| self.project.nodes[i].path.clone()),
-            sel,
-            pov: None,
-            typing: None,
-        };
-    }
-
     // ---- undoing what the tree did ---------------------------------------
 
     fn record(&mut self, step: TreeStep) {
@@ -6042,6 +6017,70 @@ impl App {
             self.tree_undo.remove(0);
         }
         self.tree_redo.clear();
+    }
+
+    /// Whether it's the page that Ctrl-Z would be meant for.
+    fn on_the_page(&self) -> bool {
+        self.focus.is_editor()
+            && self.open.is_some()
+            && self.cork_back.is_none()
+            && !matches!(self.overlay, Overlay::Cork { .. })
+    }
+
+    /// Change what's written about a scene or a note, as one thing to undo.
+    /// `change` says whether it did anything. When this is false nothing was
+    /// written, and the message says why.
+    fn change_details(
+        &mut self,
+        i: usize,
+        what: String,
+        change: impl FnOnce(&mut project::Node) -> bool,
+    ) -> bool {
+        let before = self.project.nodes[i].front.clone();
+        if !change(&mut self.project.nodes[i]) {
+            self.msg = format!("{} · nothing changed", self.project.nodes[i].title);
+            return false;
+        }
+        let after = self.project.nodes[i].front.clone();
+        self.mark_changed(i);
+        if !self.project.nodes[i].dirty {
+            // A file that's only shown: it was put back, and the message
+            // says why.
+            return false;
+        }
+        let path = self.project.nodes[i].path.clone();
+        self.record(TreeStep::Details {
+            what,
+            path,
+            before,
+            after,
+        });
+        // Changed while writing, Ctrl-Z on the page takes it back until
+        // something is typed.
+        self.replace_undoable = self.on_the_page();
+        true
+    }
+
+    /// Give a scene the frontmatter `to` again, as long as it still has the
+    /// one that `to` was changed into.
+    fn put_details(
+        &mut self,
+        path: &Path,
+        from: &Option<String>,
+        to: &Option<String>,
+    ) -> Result<()> {
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+            bail!("it isn't there any more");
+        };
+        if &self.project.nodes[i].front != from {
+            bail!("it was changed somewhere else since");
+        }
+        self.apply_frontmatter_and_reindex(i, to.clone());
+        self.mark_changed(i);
+        if !self.commit_saves() {
+            bail!("it couldn't be saved");
+        }
+        Ok(())
     }
 
     /// Ctrl-Z (`back`) or Ctrl-Y outside the editor: take back the last thing
@@ -6218,6 +6257,29 @@ impl App {
                     None,
                     label,
                 )
+            }
+            TreeStep::Details {
+                what,
+                path,
+                before,
+                after,
+            } => {
+                let result = if back {
+                    self.put_details(&path, &after, &before)
+                } else {
+                    self.put_details(&path, &before, &after)
+                };
+                let page = self.on_the_page();
+                self.replace_undoable = page && !back;
+                self.replace_redoable = page && back;
+                let show = Some(path.clone());
+                let step = TreeStep::Details {
+                    what: what.clone(),
+                    path,
+                    before,
+                    after,
+                };
+                (result, step, show, what)
             }
             TreeStep::Settled {
                 what,
@@ -6869,6 +6931,9 @@ impl App {
         // The spelling popup takes clicks on itself; any other click closes
         // it and goes on as usual.
         if matches!(self.overlay, Overlay::Spelling { .. }) && self.click_spelling(x, y) {
+            return;
+        }
+        if self.overlay != Overlay::None && self.box_click(x, y) {
             return;
         }
         // Any other box on top: a click mustn't reach the panes under it.

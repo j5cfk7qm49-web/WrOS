@@ -216,6 +216,10 @@ impl App {
         self.overlay = over;
     }
 
+    pub(crate) fn draws_a_view(&self) -> bool {
+        self.box_views.drawing
+    }
+
     /// Where a box goes: in the middle, or all of the view it is.
     pub(crate) fn box_place(&self, area: Rect, width: u16, height: u16) -> Rect {
         if self.box_views.drawing {

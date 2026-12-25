@@ -61,7 +61,7 @@ impl App {
             status: n.status.clone().unwrap_or_default(),
             pov: get("pov"),
             synopsis: get("synopsis"),
-            target: get("target"),
+            target: line::in_threes(&get("target")),
             compile: n.compile,
             aliases,
         };
@@ -119,7 +119,7 @@ impl App {
                 *compile = !*compile;
             }
             _ if field == Field::Target => {
-                line::edit(target, &mut self.caret, key, 7, |c| c.is_ascii_digit());
+                line::number(target, &mut self.caret, key, 7, &mut false);
             }
             _ => {
                 if let Some(t) = text {
@@ -156,63 +156,64 @@ impl App {
         else {
             return;
         };
-        let node = &mut self.project.nodes[idx];
-        // Only what changed is written, so a key nobody set isn't added.
-        let set = |node: &mut project::Node, key: &str, now: &str| {
-            if node.meta(key).unwrap_or_default().trim() != now.trim() {
-                node.set_meta(key, now);
-                true
-            } else {
-                false
-            }
-        };
-        let mut changed = false;
-        for f in &fields {
-            changed |= match f {
-                Field::Status => set(node, "status", status.as_str()),
-                Field::Pov => set(node, "pov", pov.as_str()),
-                Field::Synopsis => set(node, "synopsis", synopsis.as_str()),
-                Field::Target => set(node, "target", target.as_str()),
-                Field::InExports => {
-                    if node.compile != compile {
+        let title = self.project.nodes[idx].title.clone();
+        let saved = self.change_details(idx, format!("the details of {title}"), |node| {
+            let mut changed = false;
+            for f in &fields {
+                changed |= match f {
+                    Field::Status => set(node, "status", &status),
+                    Field::Pov => set(node, "pov", &pov),
+                    Field::Synopsis => set(node, "synopsis", &synopsis),
+                    Field::Target => {
+                        let was = line::in_threes(node.meta("target").unwrap_or_default().trim());
+                        was != target && set(node, "target", &target.replace(',', ""))
+                    }
+                    Field::InExports if node.compile != compile => {
                         node.set_meta("compile", if compile { "true" } else { "false" });
                         node.compile = compile;
                         true
-                    } else {
-                        false
                     }
-                }
-                Field::Aliases => {
-                    let list: Vec<String> = aliases
-                        .split(',')
-                        .map(|a| a.trim().to_string())
-                        .filter(|a| !a.is_empty())
-                        .collect();
-                    let was = node
-                        .front
-                        .as_deref()
-                        .map(grimoire_core::codex::aliases)
-                        .unwrap_or_default();
-                    if was != list {
-                        node.set_meta_list("aliases", &list);
-                        true
-                    } else {
-                        false
+                    Field::InExports => false,
+                    Field::Aliases => {
+                        let was = node
+                            .front
+                            .as_deref()
+                            .map(grimoire_core::codex::aliases)
+                            .unwrap_or_default();
+                        let list: Vec<String> = aliases
+                            .split(',')
+                            .map(|a| a.trim().to_string())
+                            .filter(|a| !a.is_empty())
+                            .collect();
+                        // As the box showed them: a name with a comma in it is
+                        // left alone until somebody types here.
+                        let new = aliases.trim() != was.join(", ") && was != list;
+                        if new {
+                            node.set_meta_list("aliases", &list);
+                        }
+                        new
                     }
-                }
-            };
-        }
-        let title = self.project.nodes[idx].title.clone();
-        if changed {
-            self.mark_changed(idx);
+                };
+            }
+            changed
+        });
+        if saved {
             if fields.contains(&Field::Aliases) {
                 self.rebuild_codex();
             }
             self.msg = format!("{title} · details saved");
-        } else {
-            self.msg = format!("{title} · nothing changed");
         }
     }
+}
+
+/// Write one line of what's known about a scene, only when it says something
+/// new: a key that nobody set isn't added. Says whether it did.
+pub(super) fn set(node: &mut project::Node, key: &str, now: &str) -> bool {
+    let new = node.meta(key).unwrap_or_default().trim() != now.trim();
+    if new {
+        node.set_meta(key, now);
+    }
+    new
 }
 
 pub(super) fn draw_details(f: &mut Frame, app: &App, area: Rect, t: &Theme) {

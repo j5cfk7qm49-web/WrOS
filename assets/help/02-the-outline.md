@@ -50,7 +50,7 @@ On a note in the notebook, `i` sets its **other names**, with commas between (*K
 
 ## Taking it back
 
-`Ctrl-Z` in the outline undoes the last delete, rename, move or new item; `Ctrl-Y` redoes it. A deleted scene comes back out of the Trash to exactly where it was. A rename you take back leaves the file, its title and every link just as they were.
+`Ctrl-Z` in the outline undoes the last delete, rename, move, new item or change in a details box; `Ctrl-Y` redoes it. A deleted scene comes back out of the Trash to exactly where it was. A rename you take back leaves the file, its title and every link just as they were.
 
 A scene's title stays exactly as you type it, with its colons and question marks. A part or a chapter takes its title from its folder, and a folder's name can't hold every sign.
 

@@ -273,7 +273,7 @@ impl Bars {
     }
 
     fn draw_over(&mut self, app: &App) -> io::Result<()> {
-        let screen = self.screens.last().filter(|_| app.overlay.over_the_desk());
+        let screen = self.screens.last().filter(|_| app.box_over_the_desk());
         let Some(screen) = screen else {
             self.close_over();
             return Ok(());
@@ -421,7 +421,10 @@ fn over_input(app: &mut App, event: &WindowEvent, (x, y): (u16, u16)) -> Option<
             button: PointerButton::Left,
             pressed: true,
             ..
-        } => app.desk_click(x + cell.column, y + cell.row),
+        } => {
+            app.desk_click(x + cell.column, y + cell.row);
+            return app.clicked.take().map(Event::Key);
+        }
         WindowEvent::PointerMove { cell, .. } => app.bar_hover(x + cell.column, y + cell.row),
         WindowEvent::PointerScroll { vertical, cell, .. } if *vertical != 0 => {
             app.on_scroll(x + cell.column, y + cell.row, *vertical > 0);
