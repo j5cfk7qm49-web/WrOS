@@ -5771,6 +5771,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Everywhere", "Ctrl-Y", &["n", "Enter", "Ctrl-Z"]),
     ("Everywhere", "Ctrl-F", &["Tab"]),
     ("Everywhere", "Ctrl-D", &[]),
+    ("Everywhere", "Ctrl-P", &[]),
     ("Everywhere", "Ctrl-T", &[]),
     ("Everywhere", "Ctrl-O", &["Tab"]),
     ("Everywhere", "Ctrl-V", &["Tab"]),

@@ -599,3 +599,121 @@ fn title_only(p: &Project) -> Book<'_> {
         to_the_end: true,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(tag: &str, scenes: &[&str]) -> (PathBuf, Project) {
+        let root = std::env::temp_dir().join(format!("grimoire-leaf-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let chapter = root.join("manuscript/01-Low Tide");
+        std::fs::create_dir_all(&chapter).unwrap();
+        let about = "title = \"The Lantern\"\nauthor = \"Ada Quill\"\n";
+        std::fs::write(root.join("novel.toml"), about).unwrap();
+        for (i, text) in scenes.iter().enumerate() {
+            std::fs::write(chapter.join(format!("{:02}-Scene.md", i + 1)), text).unwrap();
+        }
+        let p = Project::load(&root).unwrap();
+        (root, p)
+    }
+
+    fn scene(p: &Project, n: usize) -> usize {
+        let scenes = |i: &usize| p.nodes[*i].kind == Kind::Scene && p.nodes[*i].in_manuscript;
+        (0..p.nodes.len()).filter(scenes).nth(n).unwrap()
+    }
+
+    fn laid(p: &Project, n: usize, text: &str, line: usize) -> Chapter {
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let open = Open {
+            scene: scene(p, n),
+            lines: &lines,
+            line,
+        };
+        let name = |key: &str| (key == "rao").then(|| "(Rao 42)".to_string());
+        chapter(p, &open, &name).unwrap()
+    }
+
+    fn words(piece: &Piece) -> String {
+        piece.letters.iter().map(|l| l.c).collect()
+    }
+
+    /// Every piece is a string of the source, at the place it says.
+    fn holds(c: &Chapter) {
+        for piece in &c.pieces {
+            let said = typst_string(&words(piece));
+            assert!(c.typst[piece.at..].starts_with(&said), "{said}");
+            assert_eq!(&c.typst[piece.at - 1..piece.at], "#");
+            for l in &piece.letters {
+                assert!(words(piece)[l.byte as usize..].starts_with(l.c));
+            }
+        }
+    }
+
+    #[test]
+    fn each_letter_knows_the_letter_of_the_scene_it_is() {
+        let (root, p) = book("letters", &["x", "The second scene."]);
+        let text = "# Dawn\n\n\"She *was* early--very,\" he said...\n\n• salt\n";
+        let c = laid(&p, 0, text, 0);
+        holds(&c);
+        assert_eq!(c.scenes, [scene(&p, 0), scene(&p, 1)]);
+        let all: Vec<String> = c.pieces.iter().map(words).collect();
+        assert_eq!(
+            all,
+            [
+                "Dawn",
+                "“She ",
+                "was",
+                " early—very,” he said…",
+                "salt",
+                "The second scene."
+            ]
+        );
+        assert!(c.typst.contains("#text(style: \"italic\")[#\"was\"]"));
+        assert!(c.typst.contains("#item(\"•\")["));
+        assert!(c.typst.contains("#mark[\\#]"), "a break between the scenes");
+        // `was` is three chars into its line, after the quote mark and star.
+        let was = &c.pieces[2].letters[0];
+        assert_eq!((c.pieces[2].line, was.from, was.to), (2, 6, 7));
+        // One dash is both hyphens, and one ellipsis all three dots.
+        let dash = c.pieces[3].letters.iter().find(|l| l.c == '—').unwrap();
+        assert_eq!(dash.to - dash.from, 2);
+        let dots = c.pieces[3].letters.last().unwrap();
+        assert_eq!((dots.to - dots.from, dots.to), (3, 37));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nothing_a_writer_types_is_read_as_typst() {
+        let (root, p) = book("strings", &["x"]);
+        let text = "#panic() \\ \"half [a call $x$ `code` // *so* ]\n";
+        let c = laid(&p, 0, text, 0);
+        holds(&c);
+        assert!(!c.typst.contains("\n#panic") && !c.typst.contains("[#panic"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn notes_citations_tables_and_empty_lines_have_their_place() {
+        let (root, p) = book("blocks", &["x"]);
+        let text = "It rained [@rao].[^1]\n\n```typst\n#table()\n```\n\n\n[^1]: All *day*.\n";
+        let c = laid(&p, 0, text, 5);
+        holds(&c);
+        let all: Vec<(String, usize)> = c.pieces.iter().map(|p| (words(p), p.line)).collect();
+        assert_eq!(all[0], ("It rained (Rao 42).".to_string(), 0));
+        // Every letter of a citation is the whole of it.
+        let cite = &c.pieces[0].letters[12];
+        assert_eq!((cite.from, cite.to), (10, 16));
+        assert_eq!(all[1..4], [
+            ("All ".to_string(), 7),
+            ("day".to_string(), 7),
+            (".".to_string(), 7)
+        ]);
+        assert!(c.typst.contains("#footnote[#\"All \""));
+        assert!(c.pieces[4].locked && c.pieces[4].line == 2);
+        // The empty line the cursor is in, and not the others.
+        assert_eq!(all[5], (NOTHING.to_string(), 5));
+        assert_eq!(all.len(), 6);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

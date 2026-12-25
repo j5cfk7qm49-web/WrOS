@@ -69,6 +69,8 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Hide Outline beside Write** closes the project notes pane.
 - **Show the second pane** / **Hide the second pane** (`F11`): a second document you can edit beside the first.
 - **Writing view ›** opens beside the menu:
+  - **Page** (`Ctrl-P`): the chapter as it will print, to write on. See *Writing*.
+  - **Page beside** (`Ctrl-Alt-P`): the same page next to the text. It follows you.
   - **Source of this scene**: the scene as Typst, the language that makes the printed page. See *Writing*.
   - **Open a scene beside…** (`v`).
   - **Choose second document…**: which document the second pane shows.

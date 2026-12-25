@@ -46,6 +46,18 @@ A citation, a footnote number and a picture each count as one thing. `Backspace`
 
 The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. Your text is the same either way.
 
+## The page
+
+*View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print, and you write on it. Typing, selecting, clicking, `Ctrl-Z` and *Edit › Format* all work as they do in the text, because it's the same text. `Ctrl-P` again goes back. The page looks like your manuscript's PDF, or like an MLA paper if your project is an essay. *Settings › Writing › Manuscript* has the choices.
+
+- *View › Writing view › Page beside* (`Ctrl-Alt-P`) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on.
+- Notes to yourself show in grey on the page. They don't print.
+- A table or a formula has a dashed edge. The page can't change it: press `Enter` there to open it in the source.
+- The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
+- The page needs the desk. The text console has text only.
+
+If the page ever can't be shown, WrOS says so and you're back in the text with every word in place.
+
 ## The source
 
 *View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own.

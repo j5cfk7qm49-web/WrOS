@@ -14,6 +14,10 @@
   is part of WrOS, instead of LibreOffice. They can look slightly different from before: lines and
   pages may break elsewhere. Where the paperback's font isn't on the laptop, its PDF is set in
   Libertinus Serif.
+- **Write on the page.** *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print,
+  and you type, click, select and undo right on it. *Page beside* (`Ctrl-Alt-P`) puts it next to the
+  text, where it follows you. A table or a formula can't be changed there: `Enter` opens it in the
+  source. The page needs the desk. The text console has text only.
 - **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
   same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
   second document…* moved into that group too.
