@@ -68,12 +68,15 @@ fn places(s: &State) -> Places {
 /// writer asked for a draft with both versions of a paragraph.
 type Place = Vec<(String, String)>;
 
+/// Each decision about one word: where it ended up, on which device and when.
+type Decisions = Vec<(Place, (usize, u32))>;
+
 /// What the writer decided about each word, on which device and when, without
 /// looking at any merge.
 #[derive(Clone, Default)]
 struct Known {
     clock: [u32; 3],
-    words: BTreeMap<String, Vec<(Place, (usize, u32))>>,
+    words: BTreeMap<String, Decisions>,
 }
 
 impl Known {
