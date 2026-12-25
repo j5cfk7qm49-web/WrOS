@@ -100,6 +100,8 @@ A project is a folder, so any sync service carries it: Dropbox, Google Drive, pC
 
 Sync services make their own copies when two devices clash: Dropbox's "conflicted copy", pCloud's "(conflicted)", Box's "(1)", and so on. WrOS recognises all of them. They appear right under their scene, marked with where they came from ("Dropbox copy"), and they're never counted or exported twice. They move with their scene.
 
+A name alone isn't enough: *Letter 2* beside *Letter* may be the second letter. There WrOS compares the words, and a scene with words of its own stays a scene.
+
 While there are any, the status bar says `⚠ 1 conflict`.
 
 ## Settling a conflict

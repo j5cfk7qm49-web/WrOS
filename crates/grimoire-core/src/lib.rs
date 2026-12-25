@@ -8,6 +8,7 @@
 //! either way.
 
 pub mod accounting;
+mod alike;
 pub mod atomic;
 pub mod book_copy;
 pub mod challenges;
@@ -18,21 +19,28 @@ pub mod cork;
 pub mod create;
 pub mod days;
 pub mod diagnostics;
+#[cfg(test)]
+mod dice;
 pub mod documents;
 pub mod editor;
 pub mod epub;
 pub mod epub_names;
 pub mod export;
 pub mod export_print;
+mod front;
 pub mod history;
 pub mod import;
 pub mod journal;
+pub mod letters;
 pub mod lexicon;
+pub mod made;
 pub mod manuscript;
 pub mod measure;
 pub mod merge;
+mod moving;
 pub mod names;
 pub mod notes;
+pub mod novel_toml;
 pub mod paths;
 pub mod pdf;
 pub mod pins;
@@ -40,9 +48,11 @@ pub mod productivity;
 pub mod project;
 pub mod project_files;
 pub mod projects_shelf;
+pub mod prose;
 pub mod prose_metrics;
 pub mod prose_tools;
 pub mod recovery;
+mod rename;
 pub mod resume;
 pub mod revision;
 pub mod search;
@@ -56,6 +66,7 @@ pub mod statefile;
 pub mod submission;
 pub mod sync;
 pub mod timeline;
+pub mod titles;
 pub mod typeset;
 
 pub mod tutorial;

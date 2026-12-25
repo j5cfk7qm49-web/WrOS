@@ -11,9 +11,10 @@
 //! is written and the caller is handed both versions to sort out — which is
 //! the one thing a writing app must never get wrong.
 
-#[cfg(not(target_os = "linux"))]
-use crate::project::write_atomic;
+use crate::atomic;
+use crate::names;
 use anyhow::{Context, Result};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -168,34 +169,29 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
         let on_disk = fs::read_to_string(path).unwrap_or_default();
         return Ok(SaveOutcome::Conflict { on_disk });
     }
+    #[cfg(test)]
+    BEFORE_PUBLISH.with(|cb| {
+        if let Some(change) = cb.take() {
+            change(path);
+        }
+    });
     publish_guarded(path, text, seen, &|| {}, &|| {})
 }
 
-/// Swap two files in one step, so that neither is ever missing or lost.
-#[cfg(target_os = "linux")]
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let name = |p: &Path| {
-        CString::new(p.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))
-    };
-    let (a, b) = (name(a)?, name(b)?);
-    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+#[cfg(test)]
+thread_local! {
+    /// The other program, saving between the check and the save. For tests elsewhere too.
+    pub(crate) static BEFORE_PUBLISH: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static JUST_SWAPPED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn just_swapped(path: &Path) {
+    JUST_SWAPPED.with(|cb| {
+        if let Some(look) = cb.take() {
+            look(path);
+        }
+    });
 }
 
 /// The folder whose lock stands for `folder`. The project's own folder is locked for as long as a
@@ -243,21 +239,15 @@ pub(crate) fn swap_turn(path: &Path) -> SwapTurn {
     SwapTurn::Busy
 }
 
-/// This drive has no such operation, as opposed to the operation failing.
-#[cfg(target_os = "linux")]
-fn unsupported(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-    )
-}
-
 /// Put `text` at `path`, whose bytes matched `seen` a moment ago. Writing and flushing the new
 /// text takes long enough for Drive sync or another program to save there too, so the check is
 /// made again on whatever the new text replaced. If that was something unseen, it is put
 /// straight back and reported as the conflict it is. `staged` runs once the text is on disk and
 /// before it takes its place, and `swapped` before a replaced version goes back; tests use them
 /// to be the other program.
+///
+/// A scene that is a link stays one: its file is written where it really is. A file of another
+/// account is written where it stands, since a new one would shut them out of it.
 #[cfg(target_os = "linux")]
 fn publish_guarded(
     path: &Path,
@@ -266,90 +256,154 @@ fn publish_guarded(
     staged: &dyn Fn(),
     swapped: &dyn Fn(),
 ) -> Result<SaveOutcome> {
-    let replace = |tmp: &Path| -> Result<SaveOutcome> {
-        fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-        crate::atomic::sync_parent(path);
-        Ok(SaveOutcome::Written)
+    let file = &atomic::real(path);
+    let replacing = || format!("replacing {}", path.display());
+    let Some(seen) = seen else {
+        return publish_first(path, file, text, staged);
     };
-    let conflict = || {
-        let on_disk = read_ordinary(path).ok();
-        Ok(SaveOutcome::Conflict {
-            on_disk: on_disk
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .unwrap_or_default(),
-        })
-    };
-    let tmp = crate::atomic::stage(path, text.as_bytes())?;
+    let same = |bytes: &[u8]| Fingerprint::of_bytes(bytes) == seen;
+    let (tmp, alike) = atomic::stage_over(file, text.as_bytes())?;
     let _turn = swap_turn(path);
     staged();
-    let Some(seen) = seen else {
-        // Nothing was there. Anything that is now belongs to someone else.
-        return match publish_no_clobber(&tmp, path) {
-            Ok(()) => {
-                crate::atomic::sync_parent(path);
-                Ok(SaveOutcome::Written)
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&tmp);
-                conflict()
-            }
-            // No way to refuse an existing file here: look once more, then write as before.
-            Err(_) if fs::symlink_metadata(path).is_ok() => {
-                let _ = fs::remove_file(&tmp);
-                conflict()
-            }
-            Err(_) => replace(&tmp).inspect_err(|_| {
-                let _ = fs::remove_file(&tmp);
-            }),
-        };
-    };
+    if !alike {
+        return Ok(
+            match atomic::write_inside(file, text.as_bytes(), &tmp, &same)? {
+                true => SaveOutcome::Written,
+                false => conflict(path),
+            },
+        );
+    }
     let ours = held(&tmp);
-    match exchange(&tmp, path) {
+    match atomic::exchange(&tmp, file) {
         Ok(()) => {}
-        Err(e) if unsupported(&e) => {
-            // Look once more, then write as before.
-            if Fingerprint::read(path) != Some(seen) {
-                let _ = fs::remove_file(&tmp);
-                return conflict();
-            }
-            return replace(&tmp).inspect_err(|_| {
-                let _ = fs::remove_file(&tmp);
-            });
-        }
+        // Look once more, then write as before.
+        Err(e) if atomic::cannot(&e) => return by_hand(&tmp, path, file, &same),
         // Deleted or moved since the first look.
         Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() => {
             let _ = fs::remove_file(&tmp);
-            return conflict();
+            return Ok(conflict(path));
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
-            return Err(e).with_context(|| format!("replacing {}", path.display()));
+            return Err(e).with_context(replacing);
         }
     }
+    #[cfg(test)]
+    just_swapped(path);
     // The new text is in place and `tmp` holds what it replaced.
-    if matches!(probe(&tmp), Probe::Bytes(b) if Fingerprint::of_bytes(&b) == seen) {
+    if matches!(probe(&tmp), Probe::Bytes(b) if same(&b)) {
         let _ = fs::remove_file(&tmp);
-        crate::atomic::sync_parent(path);
+        atomic::sync_parent(file);
         return Ok(SaveOutcome::Written);
     }
     // Someone else's version came out, so nothing here may be reported as saved.
-    let settled = put_back(&tmp, path, ours, swapped);
-    crate::atomic::sync_parent(path);
+    let settled = put_back(&tmp, path, file, ours, swapped);
+    atomic::sync_parent(file);
     settled?;
-    conflict()
+    Ok(conflict(path))
+}
+
+/// What's on disk now, for a save that didn't happen.
+fn conflict(path: &Path) -> SaveOutcome {
+    let on_disk = read_ordinary(path).ok();
+    SaveOutcome::Conflict {
+        on_disk: on_disk
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default(),
+    }
+}
+
+/// The first save of a scene: nothing was there. Anything that is now belongs to someone else.
+fn publish_first(path: &Path, file: &Path, text: &str, staged: &dyn Fn()) -> Result<SaveOutcome> {
+    let tmp = atomic::stage(file, text.as_bytes())?;
+    #[cfg(target_os = "linux")]
+    let _turn = swap_turn(path);
+    staged();
+    match atomic::publish_new(&tmp, file) {
+        Ok(()) => {
+            atomic::sync_parent(file);
+            Ok(SaveOutcome::Written)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            if e.kind() == io::ErrorKind::AlreadyExists || fs::symlink_metadata(file).is_ok() {
+                return Ok(conflict(path));
+            }
+            Err(e).with_context(|| format!("publishing {}", path.display()))
+        }
+    }
+}
+
+/// A save on a drive that can't swap two files: the last look comes right before the rename, and
+/// what was replaced stays within reach until it's known to be the version that was read.
+#[cfg(target_os = "linux")]
+fn by_hand(
+    tmp: &Path,
+    path: &Path,
+    file: &Path,
+    same: &dyn Fn(&[u8]) -> bool,
+) -> Result<SaveOutcome> {
+    let done = atomic::swap_by_hand(tmp, file, same).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    });
+    settle_replaced(
+        done.with_context(|| format!("replacing {}", path.display()))?,
+        tmp,
+        path,
+        file,
+        same,
+    )
+}
+
+/// What came of [`atomic::replace_keep`] or [`atomic::swap_by_hand`]: a version nobody had seen
+/// goes on show beside the scene, and the known one is let go.
+fn settle_replaced(
+    done: atomic::Replaced,
+    tmp: &Path,
+    path: &Path,
+    file: &Path,
+    same: &dyn Fn(&[u8]) -> bool,
+) -> Result<SaveOutcome> {
+    use atomic::Replaced;
+    let hidden = match done {
+        Replaced::Changed => {
+            let _ = fs::remove_file(tmp);
+            return Ok(conflict(path));
+        }
+        Replaced::Done => None,
+        Replaced::Kept(hidden) => Some(hidden),
+    };
+    #[cfg(test)]
+    just_swapped(path);
+    atomic::sync_parent(file);
+    if let Some(hidden) = hidden {
+        if matches!(probe(&hidden), Probe::Bytes(b) if same(&b)) {
+            let _ = fs::remove_file(hidden);
+        } else {
+            on_show(&hidden, path, file);
+        }
+    }
+    Ok(SaveOutcome::Written)
 }
 
 /// `tmp` holds a version that `ours` replaced at `path` before anyone had seen it. Put it back. A
 /// program that saves on top meanwhile has seen what it replaced, so its version is the newest
 /// and stays the scene. Whatever ends up in `tmp` gets a name beside the scene, even `ours`: it was
 /// the scene for an instant, and a program that opened it then may still write to it.
-/// `swapped` runs before each swap; tests use it to be the other program.
+/// `swapped` runs before each swap; tests use it to be the other program. `file` is where the
+/// scene really is, when `path` is a link.
 #[cfg(target_os = "linux")]
-fn put_back(tmp: &Path, path: &Path, ours: Option<Held>, swapped: &dyn Fn()) -> Result<()> {
+fn put_back(
+    tmp: &Path,
+    path: &Path,
+    file: &Path,
+    ours: Option<Held>,
+    swapped: &dyn Fn(),
+) -> Result<()> {
     // It gets its name before anything else, and whatever comes out of the scene takes that name
     // in turn. If this stops anywhere, each version is where the writer can see it.
     let hidden = tmp;
-    let tmp = &preserve_exchanged_inode(hidden, path);
+    let tmp = &on_show(hidden, path, file);
     let mut placed = ours;
     let mut settled = false;
     let mut failed = None;
@@ -357,9 +411,9 @@ fn put_back(tmp: &Path, path: &Path, ours: Option<Held>, swapped: &dyn Fn()) -> 
     for _ in 0..8 {
         swapped();
         let putting = held(tmp);
-        if let Err(e) = exchange(tmp, path) {
+        if let Err(e) = atomic::exchange(tmp, file) {
             // The scene was taken away, so its name is free.
-            if publish_no_clobber(tmp, path).is_ok() {
+            if atomic::publish_new(tmp, file).is_ok() {
                 return Ok(());
             }
             failed = Some(e);
@@ -372,7 +426,7 @@ fn put_back(tmp: &Path, path: &Path, ours: Option<Held>, swapped: &dyn Fn()) -> 
         }
         placed = putting;
     }
-    crate::atomic::sync_parent(path);
+    atomic::sync_parent(file);
     if let Some(e) = failed {
         return Err(e).with_context(|| {
             format!(
@@ -414,12 +468,20 @@ fn held(path: &Path) -> Option<Held> {
 fn publish_guarded(
     path: &Path,
     text: &str,
-    _seen: Option<Fingerprint>,
-    _staged: &dyn Fn(),
+    seen: Option<Fingerprint>,
+    staged: &dyn Fn(),
     _swapped: &dyn Fn(),
 ) -> Result<SaveOutcome> {
-    write_atomic(path, text)?;
-    Ok(SaveOutcome::Written)
+    let file = &atomic::real(path);
+    let Some(seen) = seen else {
+        return publish_first(path, file, text, staged);
+    };
+    staged();
+    let same = |bytes: &[u8]| Fingerprint::of_bytes(bytes) == seen;
+    let done = atomic::replace_keep(file, text.as_bytes(), &same)
+        .with_context(|| format!("publishing {}", path.display()))?;
+    // There's no hidden copy of the new words left to clear away by now.
+    settle_replaced(done, &atomic::temp_path(file), path, file, &same)
 }
 
 #[derive(Debug, PartialEq)]
@@ -462,73 +524,34 @@ pub fn rollback_guarded(path: &Path, text: &str, expected: Fingerprint) -> Resul
 
 #[cfg(target_os = "linux")]
 fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
-    use std::ffi::CString;
-    use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "scene.md".into());
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(
-        ".{name}.grimoire-rollback-{}-{n}",
-        std::process::id()
-    ));
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .with_context(|| format!("creating rollback temp file {}", tmp.display()))?;
-        f.write_all(text.as_bytes())
-            .with_context(|| format!("writing rollback temp file {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| format!("syncing rollback temp file {}", tmp.display()))?;
-    }
-
-    let from = CString::new(tmp.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-    let to = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-    // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
+    let unchanged = || {
+        let on_disk = fs::read_to_string(path).unwrap_or_default();
+        Ok(RollbackOutcome::Unchanged { on_disk })
     };
-    if rc != 0 {
-        let err = io::Error::last_os_error();
+    let file = &atomic::real(path);
+    let (tmp, alike) = atomic::stage_over(file, text.as_bytes())
+        .with_context(|| format!("staging the rollback of {}", path.display()))?;
+    if !alike {
+        // Another account's file can only be written where it stands, and that isn't one step.
         let _ = fs::remove_file(&tmp);
-        if matches!(
-            err.raw_os_error(),
-            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-        ) {
-            let on_disk = fs::read_to_string(path).unwrap_or_default();
-            return Ok(RollbackOutcome::Unchanged { on_disk });
-        }
-        return Err(err)
-            .with_context(|| format!("exchanging rollback file for {}", path.display()));
+        return unchanged();
     }
-
+    if let Err(e) = atomic::exchange(&tmp, file) {
+        let _ = fs::remove_file(&tmp);
+        if atomic::cannot(&e) {
+            return unchanged();
+        }
+        return Err(e).with_context(|| format!("exchanging rollback file for {}", path.display()));
+    }
     // Make the swapped names durable before reporting the rollback, as the
     // conflict-copy publish does.
-    if let Ok(d) = fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
+    atomic::sync_parent(file);
     let prev =
         fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
     // Never delete or copy-then-delete the exchanged-out inode: an outside
     // writer may still hold an open descriptor to it. Move the inode itself
     // under a no-clobber conflict-copy name beside the scene.
-    let preserved = preserve_exchanged_inode(&tmp, path);
+    let preserved = on_show(&tmp, path, file);
     if Fingerprint::of_bytes(&prev) == expected {
         return Ok(RollbackOutcome::Restored { kept: preserved });
     }
@@ -536,45 +559,22 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
     Ok(RollbackOutcome::ExchangedWithConflict { preserved })
 }
 
-#[cfg(target_os = "linux")]
-fn preserve_exchanged_inode(tmp: &Path, scene: &Path) -> PathBuf {
-    let dir = scene.parent().unwrap_or(Path::new("."));
-    let stem = scene
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "scene".into());
-    let ext = scene
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_else(|| "md".into());
-    let machine = crate::resume::machine_name();
-    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
-    let base = format!("{stem} (from {machine}, {when})");
-    let mut n = 1usize;
-    while n < 1000 {
-        let name = if n == 1 {
-            format!("{base}.{ext}")
-        } else {
-            format!("{base} {n}.{ext}")
-        };
-        let dest = dir.join(name);
-        match publish_no_clobber(tmp, &dest) {
-            Ok(()) => {
-                if let Ok(d) = fs::File::open(dir) {
-                    let _ = d.sync_all();
-                }
-                return dest;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                n += 1;
-            }
-            Err(_) => {
-                // Keep the exchanged inode at `tmp` rather than deleting it.
-                return tmp.to_path_buf();
-            }
+/// Give a version that's only in a hidden file a conflict-copy name beside its scene, moving the
+/// file itself. Beside the file the scene links to when the link is on another drive. It stays
+/// where it is if neither can be done.
+fn on_show(hidden: &Path, scene: &Path, file: &Path) -> PathBuf {
+    let when = chrono::Local::now().format(PARKED).to_string();
+    for scene in [scene, file] {
+        let dir = scene.parent().unwrap_or(Path::new("."));
+        let shown = publish_parked(dir, scene, &when, |copy, _| {
+            atomic::publish_new(hidden, copy)
+        });
+        if let Ok(shown) = shown {
+            atomic::sync_parent(&shown);
+            return shown;
         }
     }
-    tmp.to_path_buf()
+    hidden.to_path_buf()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -596,9 +596,12 @@ pub fn write_conflict_copy(path: &Path, text: &str) -> Result<PathBuf> {
 /// clashes in the same minute get "… 2", "… 3": a parked version must never
 /// land on top of another one.
 fn park(dir: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
-    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    let when = chrono::Local::now().format(PARKED).to_string();
     park_with(dir, scene, text, &when, &|_| {})
 }
+
+/// The time in a conflict copy's name.
+const PARKED: &str = "%Y-%m-%d %H-%M";
 
 fn park_with(
     dir: &Path,
@@ -607,141 +610,77 @@ fn park_with(
     when: &str,
     after_pick: &dyn Fn(&Path),
 ) -> Result<PathBuf> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-
-    let stem = scene
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "scene".into());
-    let ext = scene
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_else(|| "md".into());
-    let machine = crate::resume::machine_name();
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let base = format!("{stem} (from {machine}, {when})");
-
     // Stage the full, synced bytes in a private sibling that sync clients ignore.
-    let seed = dir.join(format!("{base}.{ext}"));
-    let mut tmp = crate::atomic::temp_path(&seed);
-    let mut f = loop {
-        match fs::File::create_new(&tmp) {
-            Ok(file) => break file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let base_tmp = crate::atomic::temp_path(&seed);
-                let name = base_tmp.file_name().unwrap_or_default().to_string_lossy();
-                tmp = base_tmp.with_file_name(format!(
-                    "{}.{}.tmp",
-                    name.trim_end_matches(".tmp"),
-                    NEXT_TMP.fetch_add(1, Ordering::Relaxed)
-                ));
-            }
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("creating conflict copy in {}", dir.display()));
-            }
+    let name = scene.file_name().unwrap_or("scene.md".as_ref());
+    let staged = atomic::stage_like(&dir.join(name), text.as_bytes(), scene)?;
+    let parked = publish_parked(dir, scene, when, |copy, first| {
+        if first {
+            after_pick(copy);
         }
-    };
-    let written = (|| -> io::Result<()> {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()
-    })();
-    drop(f);
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("writing conflict copy in {}", dir.display()));
+        let mut done = atomic::publish_new(&staged, copy);
+        for pause in [10, 25, 50, 100] {
+            match &done {
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !staged.exists() => break,
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidFilename
+                    ) => {}
+                _ => break,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+            done = atomic::publish_new(&staged, copy);
+        }
+        done
+    });
+    match &parked {
+        Ok(copy) => atomic::sync_parent(copy),
+        Err(_) => {
+            let _ = fs::remove_file(staged);
+        }
     }
-
-    let mut n = 1usize;
-    loop {
-        let copy = if n == 1 {
-            dir.join(format!("{base}.{ext}"))
-        } else {
-            dir.join(format!("{base} {n}.{ext}"))
-        };
-        if n == 1 {
-            after_pick(&copy);
-        }
-        let mut last_err = None;
-        let mut already_exists = false;
-        for pause in [0u64, 10, 25, 50, 100] {
-            if pause > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(pause));
-            }
-            match publish_no_clobber(&tmp, &copy) {
-                Ok(()) => {
-                    #[cfg(unix)]
-                    if let Ok(d) = fs::File::open(dir) {
-                        let _ = d.sync_all();
-                    }
-                    return Ok(copy);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    already_exists = true;
-                    break;
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
-                    last_err = Some(e);
-                    break;
-                }
-                Err(e) => {
-                    last_err = Some(e);
-                }
-            }
-        }
-        if already_exists {
-            n += 1;
-            continue;
-        }
-        let _ = fs::remove_file(&tmp);
-        let e =
-            last_err.unwrap_or_else(|| io::Error::other("conflict copy could not be published"));
-        return Err(e).with_context(|| format!("publishing conflict copy {}", copy.display()));
-    }
+    parked
 }
 
-/// Publish a fully written private sibling `tmp` to `dest` without replacing
-/// any existing file. Retrying on `AlreadyExists` lets concurrent callers land
-/// under distinct names even where hard links are unavailable.
-pub(crate) fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let from = CString::new(tmp.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-        let to = CString::new(dest.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-        // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
-        let rc = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
+/// Find the conflict-copy name for `scene` that `publish` can have. It's told whether this is the
+/// first one tried.
+fn publish_parked(
+    dir: &Path,
+    scene: &Path,
+    when: &str,
+    publish: impl Fn(&Path, bool) -> io::Result<()>,
+) -> Result<PathBuf> {
+    let part = |s: Option<&std::ffi::OsStr>, or: &str| {
+        s.map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| or.into())
+    };
+    let stem = part(scene.file_stem(), "scene");
+    let ext = part(scene.extension(), "md");
+    let machine = names::cut(&crate::resume::machine_name(), 40);
+    let from = format!(" (from {machine}, {when})");
+    // The longest name a disk takes, in bytes: 255 nearly everywhere, 143 in
+    // an encrypted home on Linux. The scene's own name may use all of it.
+    let mut room = 255;
+    let mut n = 1;
+    let mut first = true;
+    loop {
+        let tail = match n {
+            1 => format!("{from}.{ext}"),
+            n => format!("{from} {n}.{ext}"),
         };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EEXIST) {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
-        }
-        if !matches!(
-            err.raw_os_error(),
-            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-        ) {
-            return Err(err);
+        let stem = names::cut(&stem, room.max(tail.len()) - tail.len());
+        let copy = dir.join(format!("{stem}{tail}"));
+        match publish(&copy, std::mem::take(&mut first)) {
+            Ok(()) => return Ok(copy),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) if e.kind() == io::ErrorKind::InvalidFilename && room > 143 => room = 143,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("publishing conflict copy {}", copy.display()));
+            }
         }
     }
-    fs::hard_link(tmp, dest)?;
-    let _ = fs::remove_file(tmp);
-    Ok(())
 }
 
 /// A scene that vanished from disk (deleted or moved by something else) while
@@ -750,7 +689,7 @@ pub(crate) fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
 /// book's trash instead, under the conflict-copy name: on screen, and nothing
 /// lost.
 pub fn park_in_trash(root: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
-    park(&crate::project::trash_dir(root), scene, text)
+    park(&crate::project::own_dir(root, "trash")?, scene, text)
 }
 
 // ── other programs' conflict copies ─────────────────────────────────
@@ -844,16 +783,33 @@ pub fn provider_of(path: &Path) -> Option<Source> {
     })
 }
 
-/// Is the file stem `stem` a conflict copy, and of what? `has` says whether
-/// a sibling `.md` with a given stem exists. The names that could be an
-/// ordinary title — "Part (1)", "Draft 2", "Notes-NYC2" — only count when the
-/// file they'd be a copy of is right there beside them; the unmistakable
-/// ones ("… conflicted copy …", ".sync-conflict-…") always do. A copy of a
-/// copy resolves to the first original. `hint` is [`provider_of`] the book.
-pub fn copy_of(stem: &str, has: &dyn Fn(&str) -> bool, hint: Option<Source>) -> Option<CopyOf> {
+/// Is `stem.md` in `dir` a conflict copy, and of what? `stems` are the `.md`
+/// files there ([`md_stems`]), and `hint` is [`provider_of`] the book. A copy
+/// of a copy resolves to the first original.
+///
+/// The unmistakable names ("… conflicted copy …", ".sync-conflict-…") always
+/// count. The ones that could be a title of their own ("Part (1)", "Letter 2",
+/// "Draft-V2") only do beside the file they'd be a copy of, and when it has a
+/// number (two scenes never share one) or most of the same words: a second
+/// letter is a scene, and has to be counted, exported and left alone.
+pub fn copy_of(
+    dir: &Path,
+    stem: &str,
+    stems: &HashSet<String>,
+    hint: Option<Source>,
+) -> Option<CopyOf> {
+    let version_of = |base: &str| {
+        let text = |stem: &str| match probe(&dir.join(format!("{stem}.md"))) {
+            Probe::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        };
+        stems.contains(base)
+            && (crate::titles::order_number(base).is_some()
+                || crate::alike::same_scene(&text(stem), &text(base)))
+    };
     let mut base = stem;
     let mut outer = None;
-    while let Some((source, shorter)) = strip_once(base, has, hint) {
+    while let Some((source, shorter)) = strip_once(base, &version_of, hint) {
         outer.get_or_insert(source);
         base = shorter;
     }
@@ -870,13 +826,12 @@ pub fn copy_of_path(path: &Path) -> Option<CopyOf> {
     if path.extension().and_then(|e| e.to_str()) != Some("md") {
         return None;
     }
-    let stem = path.file_stem()?.to_string_lossy().to_string();
-    let stems = md_stems(path.parent()?);
-    copy_of(&stem, &|s| stems.contains(s), provider_of(path))
+    let (dir, stem) = (path.parent()?, path.file_stem()?.to_string_lossy());
+    copy_of(dir, &stem, &md_stems(dir), provider_of(path))
 }
 
 /// The stems of the `.md` files in `dir`, hidden ones left out.
-pub fn md_stems(dir: &Path) -> std::collections::HashSet<String> {
+pub fn md_stems(dir: &Path) -> HashSet<String> {
     fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -902,7 +857,7 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, CopyOf)> {
         .iter()
         .filter(|s| **s != stem)
         .filter_map(|s| {
-            copy_of(s, &|x| stems.contains(x), hint)
+            copy_of(dir, s, &stems, hint)
                 .filter(|c| c.original == stem)
                 .map(|c| (dir.join(format!("{s}.md")), c))
         })
@@ -912,9 +867,11 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, CopyOf)> {
 }
 
 /// One layer of copy-naming taken off the end of `stem`, if there is one.
+/// `beside` settles the names that could be a title: is this shorter one the
+/// original?
 fn strip_once<'a>(
     stem: &'a str,
-    has: &dyn Fn(&str) -> bool,
+    beside: &dyn Fn(&str) -> bool,
     hint: Option<Source>,
 ) -> Option<(Source, &'a str)> {
     // Grimoire's own: "<scene> (from <machine>, <when>)", maybe " 2" after.
@@ -995,14 +952,14 @@ fn strip_once<'a>(
             return Some((Source::PCloud, base));
         }
         // Ambiguous: only beside the original.
-        if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) && has(base) {
+        if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) && beside(base) {
             let source = match hint {
                 Some(s @ (Source::Box | Source::GoogleDrive)) => s,
                 _ => Source::SyncApp,
             };
             return Some((source, base));
         }
-        if inner.contains('@') && !inner.contains(' ') && has(base) {
+        if inner.contains('@') && !inner.contains(' ') && beside(base) {
             return Some((Source::Box, base));
         }
     }
@@ -1015,7 +972,7 @@ fn strip_once<'a>(
             && n != "0"
             && n != "1"
             && i > 0
-            && has(&stem[..i])
+            && beside(&stem[..i])
         {
             return Some((Source::ICloud, &stem[..i]));
         }
@@ -1032,7 +989,7 @@ fn strip_once<'a>(
             && device.chars().any(|c| c.is_ascii_uppercase())
             && !device.starts_with('-')
             && (device.len() >= 5 || device.chars().any(|c| c.is_ascii_digit()));
-        if looks && i > 0 && has(&stem[..i]) {
+        if looks && i > 0 && beside(&stem[..i]) {
             return Some((Source::OneDrive, &stem[..i]));
         }
     }
@@ -1073,6 +1030,200 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn review_a_save_between_check_and_publish_survives() {
+        let root = scratch("race-saves");
+        let path = root.join("scene.md");
+        fs::write(&path, "start").unwrap();
+        let seen = Fingerprint::read(&path);
+        BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "other writing").unwrap())));
+        save_guarded(&path, "my writing", seen).unwrap();
+        let words: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| fs::read_to_string(e.path()).ok())
+            .collect();
+        assert!(words.contains(&"other writing".to_owned()));
+        assert!(words.contains(&"my writing".to_owned()));
+    }
+
+    use crate::atomic::drive::{self, Cant};
+
+    /// What anyone looking at the folder sees, sorted: a sync app, Obsidian,
+    /// a second Grimoire.
+    fn shown(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn all(dir: &Path) -> usize {
+        fs::read_dir(dir).unwrap().count()
+    }
+
+    /// Drives that can't trade two files in one step, from the ones that only
+    /// miss that (exFAT, SMB) to the ones with no hard links either.
+    fn plain_drives() -> [(&'static str, Cant); 3] {
+        let cant = Cant::default();
+        [
+            ("no swap", Cant { swap: true, ..cant }),
+            (
+                "no claim",
+                Cant {
+                    swap: true,
+                    claim: true,
+                    ..cant
+                },
+            ),
+            (
+                "no links",
+                Cant {
+                    swap: true,
+                    claim: true,
+                    link: true,
+                    ..cant
+                },
+            ),
+        ]
+    }
+
+    /// Every save used to put the version before it on show as "scene (from
+    /// this-computer, …).md" for a moment: long enough for a sync app to
+    /// upload it, and it stayed when the power went.
+    #[test]
+    fn a_save_never_shows_a_second_file() {
+        let d = scratch("noshow");
+        let f = d.join("scene.md");
+        fs::write(&f, "morning").unwrap();
+        JUST_SWAPPED.with(|cb| {
+            cb.set(Some(|p| {
+                assert_eq!(shown(p.parent().unwrap()), ["scene.md"]);
+                assert_eq!(fs::read_to_string(p).unwrap(), "evening");
+            }))
+        });
+        let seen = Fingerprint::read(&f);
+        assert_eq!(
+            save_guarded(&f, "evening", seen).unwrap(),
+            SaveOutcome::Written
+        );
+        assert!(JUST_SWAPPED.with(|cb| cb.take()).is_none(), "it looked");
+        assert_eq!(all(&d), 1);
+    }
+
+    #[test]
+    fn a_save_works_on_a_drive_that_cant_swap_files() {
+        for (what, cant) in plain_drives() {
+            let d = scratch("plain-drive");
+            let f = d.join("scene.md");
+            let _back = drive::that_cant(cant);
+            let mut seen = None;
+            for text in ["first", "second", "third"] {
+                let out = save_guarded(&f, text, seen).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                assert_eq!(out, SaveOutcome::Written, "{what}");
+                assert_eq!(fs::read_to_string(&f).unwrap(), text, "{what}");
+                assert_eq!(all(&d), 1, "{what}: {:?}", shown(&d));
+                seen = Some(Fingerprint::of(text));
+            }
+        }
+    }
+
+    /// Someone else's save lands between the check and ours, on a drive that
+    /// can't swap: their words and ours both survive.
+    #[test]
+    fn a_race_on_a_plain_drive_keeps_both_versions() {
+        for (what, cant) in plain_drives() {
+            let d = scratch("plain-race");
+            let f = d.join("scene.md");
+            fs::write(&f, "start").unwrap();
+            let seen = Fingerprint::read(&f);
+            let _back = drive::that_cant(cant);
+            BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "other writing").unwrap())));
+            let out =
+                save_guarded(&f, "my writing", seen).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+            let words: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .flatten()
+                .filter_map(|e| fs::read_to_string(e.path()).ok())
+                .collect();
+            assert!(words.contains(&"other writing".to_owned()), "{what}");
+            assert!(
+                words.contains(&"my writing".to_owned())
+                    || matches!(out, SaveOutcome::Conflict { .. }),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scene_with_the_longest_name_saves_and_parks() {
+        let d = scratch("longest");
+        let f = d.join(format!(
+            "{}.md",
+            "a very long title ".repeat(20).get(..252).unwrap()
+        ));
+        fs::write(&f, "theirs").unwrap();
+        let seen = Fingerprint::read(&f);
+        assert_eq!(
+            save_guarded(&f, "mine", seen).unwrap(),
+            SaveOutcome::Written
+        );
+        let a = write_conflict_copy(&f, "parked").unwrap();
+        let b = write_conflict_copy(&f, "parked too").unwrap();
+        assert_ne!(a, b);
+        for (copy, text) in [(&a, "parked"), (&b, "parked too")] {
+            assert_eq!(fs::read_to_string(copy).unwrap(), text);
+            assert!(is_conflict_copy(copy), "{}", copy.display());
+        }
+        assert_eq!(all(&d), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_scene_saves_into_the_real_file() {
+        let d = scratch("linked");
+        fs::create_dir_all(d.join("shared")).unwrap();
+        fs::create_dir_all(d.join("book")).unwrap();
+        fs::write(d.join("shared/scene.md"), "old").unwrap();
+        let link = d.join("book/scene.md");
+        std::os::unix::fs::symlink("../shared/scene.md", &link).unwrap();
+        let seen = Fingerprint::read(&link);
+        save_guarded(&link, "new", seen).unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(
+            fs::read_to_string(d.join("shared/scene.md")).unwrap(),
+            "new"
+        );
+        // And a race is parked in the book, where the writer sees it. The scene stays the version
+        // nobody had seen.
+        BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "other writing").unwrap())));
+        let raced = save_guarded(&link, "newer", Some(Fingerprint::of("new"))).unwrap();
+        assert!(matches!(raced, SaveOutcome::Conflict { on_disk } if on_disk == "other writing"));
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "other writing");
+        assert_eq!(shown(&d.join("book")).len(), 2, "the scene and the copy");
+        assert_eq!(all(&d.join("shared")), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_of_a_private_scene_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("private");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for want in [0o600, 0o640, 0o644] {
+            let f = d.join(format!("scene-{want:o}.md"));
+            fs::write(&f, "words").unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(want)).unwrap();
+            let copy = write_conflict_copy(&f, "other words").unwrap();
+            assert_eq!(mode(&copy), want, "the copy is as open as the scene");
+        }
     }
 
     #[test]
@@ -1136,7 +1287,7 @@ mod tests {
         };
         if rc != 0 {
             let e = io::Error::last_os_error();
-            assert!(unsupported(&e), "{e}");
+            assert!(atomic::cannot(&e), "{e}");
         }
         rc == 0
     }
@@ -1664,22 +1815,8 @@ mod tests {
 "
             ]
         );
-        assert!(
-            copy_of(
-                &p1.file_stem().unwrap().to_string_lossy(),
-                &|s| s == "01-Scene",
-                None
-            )
-            .is_some()
-        );
-        assert!(
-            copy_of(
-                &p2.file_stem().unwrap().to_string_lossy(),
-                &|s| s == "01-Scene",
-                None
-            )
-            .is_some()
-        );
+        assert!(copy_of_path(&p1).is_some());
+        assert!(copy_of_path(&p2).is_some());
 
         // 2. Same invariant in Trash for a deleted original.
         fs::remove_file(&scene).unwrap();

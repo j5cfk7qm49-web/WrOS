@@ -334,6 +334,8 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
 pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     let file = file_for(root, scene)
         .with_context(|| format!("{} isn't inside this project", scene.display()))?;
+    // What was made in the empty place of a drive would be hidden when it's back.
+    anyhow::ensure!(project::is_here(root), project::AWAY);
     if let Some(d) = file.parent() {
         verify_real_dir_chain(root, d, true)?;
     }
@@ -343,7 +345,7 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("checking {}", file.display())),
     }
-    project::write_atomic(&file, text)?;
+    crate::atomic::write_copy(&file, text.as_bytes(), scene)?;
     ours().insert(file, text.to_owned());
     Ok(())
 }
@@ -433,7 +435,7 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
         let to = fresh_set_aside(root).join(&rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
         verify_real_dir_chain(root, parent, true)?;
-        let staged = crate::atomic::stage(&to, item.text.as_bytes())?;
+        let staged = crate::atomic::stage_like(&to, item.text.as_bytes(), &item.scene)?;
         let kept = (|| {
             if let Some(when) = item.when {
                 // Listed by when the words were kept, not when they were set aside.
@@ -442,7 +444,7 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
                     .open(&staged)?
                     .set_modified(when)?;
             }
-            crate::sync::publish_no_clobber(&staged, &to)?;
+            crate::atomic::publish_new(&staged, &to)?;
             // Each new folder's name has to be on disk too, up to the recovery folder.
             for folder in to.ancestors().skip(1).take_while(|f| f.starts_with(&base)) {
                 #[cfg(unix)]

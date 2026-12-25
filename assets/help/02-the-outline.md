@@ -21,7 +21,7 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 
 ## Renaming and deleting
 
-- `r` renames what's selected. The file is renamed to match, and keeps its number and place. WrOS updates `[[links]]` to it in real files inside the project, skipping linked files and folders.
+- `r` renames what's selected. The file is renamed to match, and keeps its number and place. A `[[link]]` that means this one alone goes with it, in real files inside the project, and the words you wrote stay on the page. Linked files and folders are skipped. If two notes share the name, the link stays as written and WrOS names the file to check.
 - `d` deletes it. WrOS asks first, by name, and moves it to the **Trash** section at the bottom of the outline.
 - Deleting something that is **already in the Trash** removes it for good. That one asks too.
 - `d` on the **Trash** itself empties it: the items counted in the confirmation go for good.
@@ -46,11 +46,13 @@ On a note in the notebook, `i` sets its **other names**, with commas between (*K
 - `K` and `J`, or `Alt-↑` and `Alt-↓`, move the selected scene or folder up and down (*Move up* and *Move down* in `Ctrl-K`). At the ends of a chapter a scene crosses into the next one.
 - You can also **drag** a row with the mouse.
 - On a section heading (Characters, Places…), the same keys change the order of the sections. WrOS leaves unrelated settings untouched and refuses to rewrite an unreadable or unusual `sections` layout.
-- `[[links]]` in your notes follow a scene when it moves. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.
+- `[[links]]` in your notes follow a scene when it moves. So do its conflict copies, if it has any. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.
 
 ## Taking it back
 
-`Ctrl-Z` in the outline undoes the last delete, rename, move or new item; `Ctrl-Y` redoes it. A deleted scene comes back out of the Trash to exactly where it was.
+`Ctrl-Z` in the outline undoes the last delete, rename, move or new item; `Ctrl-Y` redoes it. A deleted scene comes back out of the Trash to exactly where it was. A rename you take back leaves the file, its title and every link just as they were.
+
+A scene's title stays exactly as you type it, with its colons and question marks. A part or a chapter takes its title from its folder, and a folder's name can't hold every sign.
 
 ## Other keys here
 

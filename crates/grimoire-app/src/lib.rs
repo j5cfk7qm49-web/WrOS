@@ -14,6 +14,7 @@
 
 use anyhow::{Context, Result};
 use grimoire_core::project::{Kind, Project};
+use grimoire_core::project_files::{self, FileKind};
 use grimoire_core::search;
 use grimoire_core::sync::{self, Fingerprint, SaveOutcome};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ pub struct Book {
     /// work rather than a folder name.
     pub words: usize,
     pub scenes: usize,
+    #[serde(default)]
+    pub conflict_copies: usize,
 }
 
 /// A scene as the outline lists it: enough to show a row and open it.
@@ -130,20 +133,18 @@ pub enum Saved {
 }
 
 /// Every book directly under `base` — a folder is a book when it has the
-/// `novel.toml` that `Project::scaffold` writes.
+/// settings file that `Project::scaffold` writes.
 pub fn books(base: &Path) -> Vec<Book> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(base) else {
         return out;
     };
     for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
         let dir = entry.path();
-        if !grimoire_core::project_files::path(
-            &dir,
-            grimoire_core::project_files::FileKind::Settings,
-        )
-        .is_file()
-        {
+        if !project_files::path(&dir, FileKind::Settings).is_file() {
             continue;
         }
         let loaded = Project::load(&dir).ok();
@@ -156,22 +157,26 @@ pub fn books(base: &Path) -> Vec<Book> {
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default()
             });
-        let (words, scenes) = match loaded {
+        let (words, scenes, conflict_copies) = match loaded {
             Some(p) => {
                 let live: Vec<_> = (0..p.nodes.len())
                     .filter(|&i| {
                         p.nodes[i].kind == Kind::Scene && p.nodes[i].in_manuscript && !p.in_trash(i)
                     })
                     .collect();
-                (live.iter().map(|&i| p.nodes[i].words()).sum(), live.len())
+                {
+                    let copies = live.iter().filter(|&&i| p.nodes[i].parked).count();
+                    (p.total_words(), live.len() - copies, copies)
+                }
             }
-            None => (0, 0),
+            None => (0, 0, 0),
         };
         out.push(Book {
             title,
             path: dir,
             words,
             scenes,
+            conflict_copies,
         });
     }
     out.sort_by_key(|a| a.title.to_lowercase());
@@ -180,16 +185,22 @@ pub fn books(base: &Path) -> Vec<Book> {
 
 /// Start a new book under `base`, named for its folder.
 pub fn create_book(base: &Path, name: &str) -> Result<Book> {
-    let dir = base.join(name);
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    grimoire_core::project::scaffold(&dir)?;
-    let made = books(base).into_iter().find(|b| b.path == dir);
-    Ok(made.unwrap_or(Book {
-        title: name.to_string(),
-        path: dir,
-        words: 0,
-        scenes: 0,
-    }))
+    let title = name.trim();
+    anyhow::ensure!(!title.is_empty(), "enter a book title");
+    let folder = grimoire_core::names::stem(title).replace('-', " ");
+    let dir = base.join(folder);
+    fs::create_dir_all(base)?;
+    fs::create_dir(&dir)
+        .with_context(|| format!("creating {}: choose an unused book name", dir.display()))?;
+    grimoire_core::project::scaffold_with(
+        &dir,
+        Some(title),
+        &grimoire_core::project::Shape::novel(),
+    )?;
+    books(base)
+        .into_iter()
+        .find(|b| b.path == dir)
+        .context("new book did not appear on the shelf")
 }
 
 /// Every manuscript scene in book order, with where it sits and how long it is.
@@ -199,16 +210,13 @@ pub fn outline(book: &Path) -> Result<Outline> {
     let p = Project::load(book).with_context(|| format!("opening {}", book.display()))?;
     let parents = p.parents();
     let mut scenes = Vec::new();
-    let mut words = 0;
+    let words = p.total_words();
     for (i, n) in p.nodes.iter().enumerate() {
         if n.kind != Kind::Scene || !n.in_manuscript || p.in_trash(i) {
             continue;
         }
         // A conflict copy is shown, never counted: it's a second version of
         // a scene, not more book.
-        if !n.parked {
-            words += n.words();
-        }
         scenes.push(Row {
             title: n.title.clone(),
             place: place_above(&p, &parents, i),
@@ -261,13 +269,7 @@ pub fn read_scene(path: &Path) -> Result<Scene> {
 /// `title: "Scene One"` out of the frontmatter, so the bar shows the scene's
 /// name rather than its file name.
 fn front_title(front: &str) -> Option<String> {
-    front
-        .lines()
-        .find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            (k.trim() == "title").then(|| v.trim().trim_matches('"').to_string())
-        })
-        .filter(|t| !t.is_empty())
+    grimoire_core::project::front_scalar(front, "title")
 }
 
 /// Prose plus the frontmatter it came with, in the same shape the terminal app
@@ -317,9 +319,25 @@ pub fn save_scene(path: &Path, text: &str, front: Option<&str>, seen: &Stamp) ->
     }
 }
 
-/// Keep a draft beside the current scene without changing the scene itself.
-pub fn park_scene(path: &Path, text: &str, front: Option<&str>) -> Result<PathBuf> {
-    sync::write_conflict_copy(path, &whole_file(front, text))
+/// Accept the exact version compared on the phone.
+pub fn save_compared_scene(
+    book: &Path,
+    path: &Path,
+    text: &str,
+    front: Option<&str>,
+    seen: &Stamp,
+) -> Result<Saved> {
+    let current = fs::read_to_string(path)?;
+    if Some(Fingerprint::of(&current)) == seen.fingerprint() {
+        grimoire_core::history::snapshot(book, path, &current, None)?;
+    } else {
+        let kept = sync::write_conflict_copy(path, &whole_file(front, text))?;
+        return Ok(Saved::Conflict {
+            theirs: grimoire_core::project::split_frontmatter(&current).1,
+            kept,
+        });
+    }
+    save_scene(path, text, front, seen)
 }
 
 /// Throw away a parked version once the writer has settled the conflict —
@@ -346,6 +364,8 @@ pub struct Resuming {
     pub title: String,
     pub place: String,
     pub paragraph: usize,
+    pub line: usize,
+    pub column: usize,
     pub machine: String,
     /// Already a phrase, not a timestamp: "Thursday 18 September, 11:47 am".
     pub when: String,
@@ -354,6 +374,33 @@ pub struct Resuming {
 /// The most recent stopping point across every book on the shelf. `None` when
 /// nothing has been written yet, or when the scene it names has since gone —
 /// a button that opens nothing is worse than no button.
+/// Resolve one book directly under the selected shelf.
+pub fn shelf_book(base: &Path, book: &Path) -> Result<PathBuf> {
+    let base = base.canonicalize()?;
+    let book = book.canonicalize()?;
+    anyhow::ensure!(
+        book.parent() == Some(base.as_path())
+            && project_files::path(&book, FileKind::Settings).is_file(),
+        "book is outside the selected shelf"
+    );
+    Ok(book)
+}
+
+/// Read and write only scenes offered in this book's outline.
+pub fn checked_scene(book: &Path, scene: &Path) -> Result<Row> {
+    let root = book.canonicalize()?;
+    let path = scene.canonicalize()?;
+    let relative = path
+        .strip_prefix(&root)
+        .context("scene is outside the selected book")?;
+    let shelf_path = book.join(relative);
+    outline(book)?
+        .scenes
+        .into_iter()
+        .find(|r| r.path == shelf_path)
+        .context("scene is missing from this book's outline")
+}
+
 pub fn resuming(base: &Path) -> Option<Resuming> {
     let mut best: Option<(chrono::DateTime<chrono::Local>, Resuming)> = None;
     for book in books(base) {
@@ -365,22 +412,18 @@ pub fn resuming(base: &Path) -> Option<Resuming> {
         let Some(scene) = grimoire_core::names::resolve(&book.path.join(&r.scene)) else {
             continue;
         };
-        if !scene.is_file() {
+        let Ok(row) = checked_scene(&book.path, &scene) else {
             continue;
-        }
-        let row = outline(&book.path)
-            .ok()
-            .and_then(|o| o.scenes.into_iter().find(|s| s.path == scene));
+        };
         let here = Resuming {
             book: book.path.clone(),
             book_title: book.title.clone(),
-            title: row
-                .as_ref()
-                .map(|s| s.title.clone())
-                .unwrap_or_else(|| scene_title(&scene)),
-            place: row.map(|s| s.place).unwrap_or_default(),
-            path: scene,
-            paragraph: r.line + 1,
+            title: row.title,
+            place: row.place,
+            path: row.path,
+            paragraph: r.line.saturating_add(1),
+            line: r.line,
+            column: r.column,
             machine: r.machine.clone(),
             when: r.when.format("%A %-d %B, %-I:%M %P").to_string(),
         };
@@ -394,31 +437,20 @@ pub fn resuming(base: &Path) -> Option<Resuming> {
 /// Remember this scene as the place to pick up. Called when a scene is saved,
 /// so the desktop's shelf offers the paragraph the phone was just in.
 pub fn mark_place(book: &Path, scene: &Path, line: usize) -> Result<()> {
+    mark_position(book, scene, line, 0)
+}
+
+pub fn mark_position(book: &Path, scene: &Path, line: usize, column: usize) -> Result<()> {
     let p = Project::load(book)?;
-    let place = outline(book)
-        .ok()
-        .and_then(|o| {
-            o.scenes
-                .into_iter()
-                .find(|s| s.path == scene)
-                .map(|s| s.place)
-        })
-        .unwrap_or_default();
+    let row = checked_scene(book, scene)?;
     let r = grimoire_core::resume::Resume {
-        scene: grimoire_core::resume::relative(book, scene),
+        scene: grimoire_core::resume::relative(book, &row.path),
         line,
-        column: 0,
+        column,
         machine: grimoire_core::resume::machine_name(),
         when: chrono::Local::now(),
     };
-    grimoire_core::resume::write(book, &r, &p.meta.title, &place)
-}
-
-/// A scene's name when the outline cannot supply one: its file name, tidied.
-fn scene_title(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default()
+    grimoire_core::resume::write(book, &r, &p.meta.title, &row.place)
 }
 
 /// Where the books live.
@@ -559,81 +591,134 @@ pub mod shelf {
     /// book is left alone: the new folder may be someone else's vault, full of
     /// notes that are none of Grimoire's business.
     pub fn move_books(from: &Path, to: &Path) -> Result<usize> {
-        let from = from.canonicalize()?;
         fs::create_dir_all(to)?;
-        let to = to.canonicalize()?;
+        let to = fs::canonicalize(to)?;
+        let from = fs::canonicalize(from)?;
         if from == to {
             return Ok(0);
         }
         let books = books(&from);
-        // Check every book before moving any of them. Copying a book into
-        // itself recurses into the copy indefinitely on a cross-device move.
+        let mut pending = Vec::new();
+        // Check the whole batch before moving the first book.
         for book in &books {
-            anyhow::ensure!(
-                !to.starts_with(book.path.canonicalize()?),
-                "The new shelf cannot be inside a book being moved."
-            );
-        }
-        let mut moved = 0;
-        for book in books {
-            let Some(name) = book.path.file_name() else {
-                continue;
-            };
-            let target = to.join(name);
-            if target.exists() {
-                continue; // never write over a book already standing there
+            if to.starts_with(fs::canonicalize(&book.path)?) {
+                anyhow::bail!("choose a shelf outside {}", book.path.display());
             }
-            match fs::rename(&book.path, &target) {
-                Ok(()) => moved += 1,
-                // across devices rename fails; a phone's private folder and a
-                // vault on shared storage are exactly that case
-                Err(_) => {
-                    move_by_copy(&book.path, &target)?;
-                    moved += 1;
+            let target = to.join(book.path.file_name().context("missing book name")?);
+            if target.symlink_metadata().is_ok() {
+                if fs::read(receipt(&target)?).ok() == Some(serde_json::to_vec(&book.path)?)
+                    && same_tree(&book.path, &target)?
+                {
+                    continue;
+                }
+                anyhow::bail!(
+                    "{} already exists. Choose another shelf or move that folder aside.",
+                    target.display()
+                );
+            }
+            pending.push((&book.path, target));
+        }
+        for (source, target) in pending {
+            match grimoire_core::atomic::publish_new(source, &target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                    move_by_copy(source, &target)?;
+                }
+                Err(e) => return Err(e).with_context(|| format!("moving {}", source.display())),
+            }
+        }
+        Ok(books.len())
+    }
+
+    fn receipt(target: &Path) -> Result<PathBuf> {
+        Ok(target
+            .parent()
+            .context("missing shelf")?
+            .join(".grimoire-transfers")
+            .join(target.file_name().context("missing book name")?))
+    }
+
+    // Compare each file in bounded chunks. A folder with extra files, or a
+    // linked entry, cannot stand in for an earlier completed transfer.
+    fn same_tree(a: &Path, b: &Path) -> Result<bool> {
+        use std::io::{BufRead, BufReader};
+        let left = fs::symlink_metadata(a)?;
+        let right = fs::symlink_metadata(b)?;
+        if left.file_type() != right.file_type() {
+            return Ok(false);
+        }
+        if left.is_dir() {
+            let names = |p: &Path| {
+                fs::read_dir(p)?
+                    .map(|e| e.map(|e| e.file_name()))
+                    .collect::<std::io::Result<std::collections::BTreeSet<_>>>()
+            };
+            let children = names(a)?;
+            if children != names(b)? {
+                return Ok(false);
+            }
+            for child in children {
+                if !same_tree(&a.join(&child), &b.join(&child))? {
+                    return Ok(false);
                 }
             }
+            return Ok(true);
         }
-        Ok(moved)
-    }
-
-    /// Copy `from` to `to`, then take away from `from` only what the copy
-    /// holds byte for byte. A file a sync client drops in, or changes, while
-    /// the copy runs is copied then; one that keeps changing is left behind,
-    /// and so is its folder, renamed to say so — nothing is removed that
-    /// isn't safe at `to`. True when nothing was left behind.
-    pub(crate) fn move_by_copy(from: &Path, to: &Path) -> Result<bool> {
-        anyhow::ensure!(
-            from.symlink_metadata()?.is_dir(),
-            "Only ordinary book folders can be moved."
+        if !left.is_file() || left.len() != right.len() {
+            return Ok(false);
+        }
+        let (mut a, mut b) = (
+            BufReader::new(fs::File::open(a)?),
+            BufReader::new(fs::File::open(b)?),
         );
-        copy_dir(from, to)?;
-        let left = take_copied(from, to)?;
-        if left == 0 {
-            // A sync client can add a file after the last read. Only remove
-            // an empty directory; a late arrival must remain at the old shelf.
-            match fs::remove_dir(from) {
-                Ok(()) => return Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-                Err(error) => return Err(error.into()),
+        loop {
+            let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+            let n = x.len().min(y.len());
+            if n == 0 {
+                return Ok(x.is_empty() && y.is_empty());
             }
+            if x[..n] != y[..n] {
+                return Ok(false);
+            }
+            a.consume(n);
+            b.consume(n);
         }
-        let name = from
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let kept = from.with_file_name(format!("{name} (left behind while moving)"));
-        if !kept.exists() {
-            let _ = fs::rename(from, &kept);
-        }
-        Ok(false)
     }
 
-    /// Remove each file of `from` whose bytes `to` already holds (copying it
-    /// first if it arrived or changed after the copy). Returns how many
-    /// files stayed.
-    fn take_copied(from: &Path, to: &Path) -> Result<usize> {
-        let mut left = 0;
+    /// On another volume there is no atomic copy-and-remove. Keep the original.
+    pub(crate) fn move_by_copy(from: &Path, to: &Path) -> Result<()> {
+        let parent = to.parent().context("missing destination folder")?;
+        fs::create_dir_all(parent)?;
+        if fs::canonicalize(parent)?.starts_with(fs::canonicalize(from)?) {
+            anyhow::bail!("choose a destination outside the book");
+        }
+        let staging = grimoire_core::atomic::temp_path(to);
+        // Never remove another transfer's staging area.
+        fs::create_dir(&staging).context("starting the book copy")?;
+        let result = (|| {
+            copy_dir(from, &staging)?;
+            // Refresh the snapshot if sync delivered new words during the first pass.
+            copy_dir(from, &staging)?;
+            if to.symlink_metadata().is_ok() {
+                anyhow::bail!("{} is already in use", to.display());
+            }
+            anyhow::ensure!(
+                same_tree(from, &staging)?,
+                "{} changed during the copy. Retry when syncing finishes.",
+                from.display()
+            );
+            let record = receipt(to)?;
+            fs::create_dir_all(record.parent().context("missing transfer folder")?)?;
+            grimoire_core::atomic::write(&record, &serde_json::to_vec(&from.canonicalize()?)?)?;
+            grimoire_core::atomic::publish_new(&staging, to).context("finishing the book copy")
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        result
+    }
+
+    fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             let path = entry.path();
@@ -641,49 +726,31 @@ pub mod shelf {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 fs::create_dir_all(&target)?;
-                left += take_copied(&path, &target)?;
-                let _ = fs::remove_dir(&path); // only if now empty
-                continue;
-            }
-            anyhow::ensure!(
-                kind.is_file(),
-                "Linked and special files cannot be moved by copying."
-            );
-            let original = fs::read(&path)?;
-            let matches = match fs::read(&target) {
-                Ok(copy) => copy == original,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error.into()),
-            };
-            if !matches {
-                fs::copy(&path, &target)?;
-            }
-            if fs::read(&target)? == fs::read(&path)? {
-                fs::remove_file(&path)?;
-            } else {
-                left += 1;
-            }
-        }
-        Ok(left)
-    }
-
-    fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-        fs::create_dir_all(to)?;
-        for entry in fs::read_dir(from)? {
-            let entry = entry?;
-            let path = entry.path();
-            let target = to.join(entry.file_name());
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
                 copy_dir(&path, &target)?;
-            } else {
-                anyhow::ensure!(
-                    kind.is_file(),
-                    "Linked and special files cannot be moved by copying."
-                );
+            } else if kind.is_file() {
+                // A second pass can encounter a read-only file from the first pass.
+                if target.is_file() && same_tree(&path, &target)? {
+                    continue;
+                }
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create(true).truncate(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                // Windows needs a writable handle to flush the copy. Keep it open
+                // before fs::copy applies the source file's permissions.
+                let destination = options.open(&target)?;
                 fs::copy(&path, &target)?;
+                grimoire_core::atomic::flush(&destination)?;
                 #[cfg(test)]
                 super::tests::copied(&path);
+            } else {
+                anyhow::bail!(
+                    "{} is a link or special file. The original book is safe.",
+                    path.display()
+                );
             }
         }
         Ok(())
@@ -819,17 +886,27 @@ mod tests {
         fs::create_dir_all(&from).unwrap();
         let original = from.join("scene.md");
         fs::write(&original, "keep these words").unwrap();
-        let copied = to.join("scene.md");
-        let locked = copied.clone();
+        let shelf_of_both = base.clone();
         COPIED.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move |source| {
-                fs::set_permissions(source, fs::Permissions::from_mode(0o000)).unwrap();
-                fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+                // The copy is made in a folder of its own and named when it's whole.
+                let staged = fs::read_dir(&shelf_of_both)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| grimoire_core::atomic::is_temp(p))
+                    .unwrap();
+                for file in [source, &staged.join("scene.md")] {
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+                }
             }));
         });
         let result = shelf::move_by_copy(&from, &to);
         COPIED.with(|hook| *hook.borrow_mut() = None);
         assert!(result.is_err());
+        assert!(
+            !to.exists(),
+            "a copy that can't be checked isn't put on the shelf"
+        );
         assert!(original.exists());
         fs::set_permissions(&original, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read_to_string(original).unwrap(), "keep these words");
@@ -871,7 +948,7 @@ mod tests {
             }))
         });
         let target = to.join(book.path.file_name().unwrap());
-        let clean = shelf::move_by_copy(&book.path, &target).unwrap();
+        shelf::move_by_copy(&book.path, &target).unwrap();
         COPIED.with(|h| *h.borrow_mut() = None);
         let rel = scene.strip_prefix(&book.path).unwrap();
         assert!(
@@ -884,12 +961,94 @@ mod tests {
             fs::read_to_string(target.join("manuscript/arrived-while-moving.md")).unwrap(),
             "arrived mid-copy\n"
         );
-        assert!(clean, "nothing was left behind");
+
         assert!(
-            !book.path.exists(),
-            "and the old place is gone only once it's all across"
+            book.path.exists(),
+            "the source stays safe if sync keeps writing"
         );
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn review_phone_preserves_the_displaced_desktop_text() {
+        let base = shelf("conflict-history");
+        let book = create_book(&base, "Novel").unwrap();
+        let path = outline(&book.path).unwrap().scenes[0].path.clone();
+        fs::write(&path, "desktop revision\n").unwrap();
+        let shown = read_scene(&path).unwrap();
+        save_compared_scene(&book.path, &path, "phone revision", None, &shown.seen).unwrap();
+        assert!(
+            grimoire_core::history::versions(&book.path, &path)
+                .iter()
+                .any(|v| v.text == "desktop revision\n")
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn review_completed_cross_volume_book_can_resume() {
+        let base = shelf("resume-transfer");
+        let old = base.join("old");
+        let new = base.join("new");
+        let from = create_book(&old, "Novel").unwrap().path;
+        let to = new.join("Novel");
+        shelf::move_by_copy(&from, &to).unwrap();
+        assert_eq!(shelf::move_books(&old, &new).unwrap(), 1);
+        fs::write(to.join("project.toml"), "different text").unwrap();
+        assert!(shelf::move_books(&old, &new).is_err());
+        assert_eq!(
+            fs::read_to_string(to.join("project.toml")).unwrap(),
+            "different text"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn review_cross_volume_retains_source() {
+        let base = shelf("retain-source");
+        let source = create_book(&base.join("old"), "Novel").unwrap().path;
+        let dest = base.join("new/Novel");
+        shelf::move_by_copy(&source, &dest).unwrap();
+        assert!(source.join("project.toml").is_file());
+        assert!(dest.join("project.toml").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_cross_volume_refuses_links_without_touching_targets() {
+        let base = shelf("linked-research");
+        let source = create_book(&base.join("old"), "Novel").unwrap().path;
+        let research = base.join("shared");
+        fs::create_dir(&research).unwrap();
+        fs::write(research.join("draft.md"), "original").unwrap();
+        std::os::unix::fs::symlink(&research, source.join("linked")).unwrap();
+        let dest = base.join("new/Novel");
+        let result = shelf::move_by_copy(&source, &dest);
+        assert!(research.join("draft.md").exists());
+        assert!(result.is_err());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn review_shelf_collision_keeps_current_shelf() {
+        let base = shelf("partial-destination");
+        let from = base.join("old");
+        let to = base.join("new");
+        create_book(&from, "Novel").unwrap();
+        fs::create_dir_all(to.join("Novel")).unwrap();
+        fs::write(to.join("Novel/incomplete"), "partial").unwrap();
+        assert!(shelf::move_books(&from, &to).is_err());
+        assert!(from.join("Novel/project.toml").is_file());
+    }
+
+    #[test]
+    fn review_shelf_rejects_nested_destination_before_copy() {
+        let base = shelf("nested-destination");
+        let from = base.join("old");
+        let source = create_book(&from, "Novel").unwrap().path;
+        let to = source.join("new");
+        assert!(shelf::move_books(&from, &to).is_err());
+        assert!(!to.join("Novel").exists());
     }
 
     fn shelf(tag: &str) -> PathBuf {
@@ -897,6 +1056,26 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn review_phone_titles_and_parked_copies_on_shelf() {
+        let base = shelf("phone-title-slash");
+        let b = create_book(&base, "Series/Book").unwrap();
+        assert_eq!(b.path.parent(), Some(base.as_path()));
+        assert_eq!(b.title, "Series/Book");
+        let scene = outline(&b.path).unwrap().scenes[0].path.clone();
+        fs::write(&scene, "two words").unwrap();
+        let copy = scene.with_file_name(format!(
+            "{} (from Laptop, 2026-12-04).md",
+            scene.file_stem().unwrap().to_string_lossy()
+        ));
+        fs::copy(&scene, copy).unwrap();
+        let row = books(&base).remove(0);
+        assert_eq!(row.conflict_copies, 1);
+        assert_eq!(row.words, 2);
+        assert_eq!(row.words, outline(&b.path).unwrap().words);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1087,6 +1266,46 @@ mod tests {
         );
         assert!(scene.exists(), "and it is still there");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn review_resume_requires_a_scene_in_this_book() {
+        let base = shelf("resume-boundary");
+        let book = create_book(&base, "First").unwrap();
+        let other = create_book(&base, "Second").unwrap();
+        let foreign = outline(&other.path).unwrap().scenes[0].path.clone();
+        let record = grimoire_core::resume::Resume {
+            scene: foreign.to_string_lossy().into_owned(),
+            line: 0,
+            column: 0,
+            machine: "phone".into(),
+            when: chrono::Local::now(),
+        };
+        grimoire_core::resume::write(&book.path, &record, "First", "").unwrap();
+        assert!(resuming(&base).is_none());
+        assert!(mark_place(&book.path, &foreign, 0).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_uses_the_shelf_path_and_keeps_the_bookmark_portable() {
+        let base = shelf("resume-alias");
+        let real = base.join("books");
+        let alias = base.join("alias");
+        let book = create_book(&real, "Novel").unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let opened = alias.join("Novel");
+        let scene = outline(&book.path).unwrap().scenes[0].path.clone();
+        mark_position(&opened, &scene, 7, 4).unwrap();
+        assert_eq!(resuming(&alias).unwrap().column, 4);
+        let rel = scene.strip_prefix(&book.path).unwrap();
+        assert_eq!(
+            grimoire_core::resume::read(&opened).unwrap().scene,
+            rel.to_string_lossy()
+        );
+        assert_eq!(resuming(&alias).unwrap().path, opened.join(rel));
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

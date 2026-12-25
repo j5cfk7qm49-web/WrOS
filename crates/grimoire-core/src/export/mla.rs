@@ -368,14 +368,16 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         crate::names::stem(&b.title)
     );
     let mut files = Vec::new();
+    let mut kept = Vec::new();
     let mut pdf_error = None;
     let mut mla_document = None;
     if let Some((bytes, _)) = &word {
         let docx = dir.join(format!("{stem}.docx"));
-        crate::atomic::write(&docx, bytes)?;
+        kept.extend(crate::made::put(&p.root, &docx, bytes)?);
         files.push(docx.clone());
         if let Some(paper) = paper.as_ref().filter(|_| opts.pdf) {
             let path = docx.with_extension("pdf");
+            kept.extend(crate::made::step_aside(&p.root, &path)?);
             match crate::pdf::typst(&paper.typst(), &path) {
                 Ok(()) => files.push(path),
                 Err(e) => {
@@ -401,7 +403,7 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
             .map(|&i| notes::strip_notes(&p.nodes[i].body))
             .collect::<Vec<_>>()
             .join("\n\n");
-        crate::atomic::write_text(&path, &raw)?;
+        kept.extend(crate::made::put(&p.root, &path, raw.as_bytes())?);
         files.push(path);
     }
     Ok(Exported {
@@ -411,6 +413,7 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         pages: pages(b),
         tks: b.tks.clone(),
         empty: b.empty,
+        kept,
         pdf_error,
         notes: findings.into_iter().map(|i| i.message).collect(),
         manuscript_footnotes: word.map_or(0, |(_, n)| n),

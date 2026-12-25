@@ -27,6 +27,7 @@ sha2 = "=0.10.9"
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 unicode-normalization = "0.1"
+# What a reader sees as one letter: an accent on its own, a joined emoji.
 unicode-segmentation = "=1.13.3"
 unicode-bidi = "=0.3.18"
 # Reading a Word draft brought in as a new book.
@@ -46,3 +47,6 @@ harper-pos-utils = { version = "=3.2.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security_Authorization"] }

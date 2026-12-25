@@ -95,7 +95,8 @@ pub fn typst(layout: &str, output: &Path) -> Result<()> {
     if !bytes.starts_with(b"%PDF-") {
         bail!("Typst didn't write a PDF");
     }
-    crate::atomic::write(output, &bytes)
+    crate::made::put(crate::made::book_of(output), output, &bytes)?;
+    Ok(())
 }
 
 /// LibreOffice, if this machine has it.
@@ -145,13 +146,17 @@ pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
             .and_then(|made| {
                 let out = docx.with_extension("pdf");
                 let bytes = std::fs::read(&made).context("reading the PDF")?;
-                crate::atomic::write(&out, &bytes)?;
+                crate::made::put(crate::made::book_of(&out), &out, &bytes)?;
                 Ok(out)
             });
         let _ = std::fs::remove_dir_all(&stage);
         return result;
     }
-    convert_here(office, docx)
+    let root = crate::made::book_of(docx);
+    crate::made::step_aside(root, &docx.with_extension("pdf"))?;
+    let pdf = convert_here(office, docx)?;
+    crate::made::left(root, &pdf);
+    Ok(pdf)
 }
 
 /// `path` as a file URL on every system: file:///tmp/… and file:///C:/Users/….

@@ -24,6 +24,10 @@ Keep projects side by side. WrOS also lists older projects nested within its usu
 
 Folders are containers, at any depth, and `.md` files are scenes or notes. A leading number like `01-` sets the order and is hidden in the outline.
 
+Names without a number come after the ones that have one, in the order you'd expect: *Chapter 2* before *Chapter 10*, *apple* before *Zebra*. So a folder of scenes from another app reads in the right order as it is. The first time you move one of them, WrOS puts numbers in front of the names in that folder.
+
+A date or a year at the start of a name isn't a place in the order. `2024-12-24 Diary.md` keeps its date in the outline, and when you move it.
+
 The writing journal keeps its saved facts and companion footnote counts in `.grimoire/writingdeck/journal/`.
 
 Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format.md` was `Novel-Format.md`. WrOS still reads the old names and renames the files when it opens the project. The guide is titled *Project Format* in new projects.
@@ -33,7 +37,7 @@ Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format
 Both are in `Ctrl-K`:
 
 - *Update project map* writes `project.md`: every part, chapter and scene, with word counts and a link to each file, in a marked block WrOS rewrites each time. Anything you write above or below the block is left alone. From a terminal, run `grimoire index`.
-- *Compile manuscript (Markdown)* writes the whole project as one Markdown file, `title-manuscript.md` beside `project.toml`, through the same compile as Export. From a terminal, run `grimoire compile`.
+- *Compile manuscript (Markdown)* writes the whole project as one Markdown file, `title-manuscript.md` beside `project.toml`, through the same compile as Export. If you wrote in the last one, it stays beside the new one, with the day in its name. From a terminal, run `grimoire compile`.
 
 ## A scene's frontmatter
 
@@ -44,7 +48,7 @@ The lines between `---` at the top of a scene:
 - `target`: the scene's word target.
 - `compile: false`: keep it in the outline but out of exports.
 
-A note can have `aliases` too. WrOS only changes the one line it means to, so Obsidian and anything else can keep fields of their own there.
+A note can have `aliases` too. WrOS only changes the one field it means to, so Obsidian and anything else can keep fields of their own there. A synopsis that runs over several lines is fine, and so is a remark of yours after a `#`. If a scene opens with a line of `---` and ordinary words follow, they are part of the scene, not fields.
 
 ## project.toml
 

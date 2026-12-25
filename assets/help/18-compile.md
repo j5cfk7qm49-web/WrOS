@@ -7,7 +7,10 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 - **A title page**: your contact block top left, "about 82,000 words" top right (rounded the way publishers expect), the title halfway down, and your byline under it.
 - **Every page after it**: Times New Roman 12, double-spaced, one-inch margins, half-inch indents, and `Surname / KEYWORD / page` in the top right corner.
 - **Chapters** start a third of the way down a new page; a part shares its first chapter's page. A Prologue or Epilogue keeps its own heading.
-- **Scene breaks** are a centred `#`, and the manuscript ends with END.
+- **Scene breaks** are a centred `#`, and the manuscript ends with END. A break you typed inside a scene counts too: `***`, `* * *`, `---`, `#`, `~` or `⁂`, alone on its line.
+- **Letters and verses**, the lines that start with `>`, are set in from both sides, here and in every other export. Lines that follow each other stay together, so a poem keeps its lines, and an empty `>` line between them is the gap between two verses.
+- **Links** to your notebook come out as their words: `[[Vess]]` is Vess in the book.
+- **Stars inside a word** that you'd rather not spell out (`d**n`) stay stars.
 - **Typography**: curly quotes and apostrophes, real dashes and ellipses. Your own files stay exactly as you typed them.
 - **Nothing half-finished goes out quietly**: empty scenes and chapters are left out, `%% notes %%` are removed, and every TK is listed before anything is written.
 
@@ -84,6 +87,9 @@ such as `[@baron, p. 194]`.
   refuses the review instead of displaying a partial report.
 - `x` (or `Enter` on the Export button) exports into the project's `exports/` folder. Files are named the way agents ask: `Surname_Title_Manuscript.docx`.
 - After exporting, `o` opens the exports folder in the file manager.
+- Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
+- A sample, or a choice of parts, gets a file name of its own in every format, so it never takes the place of the whole project's file.
+- Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
 
 ## Look…
 

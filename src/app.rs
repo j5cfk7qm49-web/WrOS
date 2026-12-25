@@ -135,13 +135,9 @@ enum TreeStep {
         batches: Vec<Vec<(PathBuf, PathBuf)>>,
         links: bool,
     },
-    /// A rename, by name, so a scene's `title:` goes back too.
-    Renamed {
-        from: PathBuf,
-        to: PathBuf,
-        old: String,
-        new: String,
-    },
+    /// A rename, with what it takes to undo it to the letter: the file name,
+    /// a scene's `title:`, and the links that followed.
+    Renamed { done: project::Renamed, new: String },
     /// The sections were put in a new order.
     Sections {
         what: String,
@@ -1245,7 +1241,8 @@ impl App {
             spell_lang: spell::Language::parse(&setup.settings.spelling),
             icons_on: setup.settings.icons,
             speller: None,
-            user_dict: setup.background.then(spell::user_dictionary),
+            user_dict: setup.background
+                .then(|| spell::user_dictionary(&grimoire_core::paths::config_dir())),
             speller_rx: None,
             tree_drag: None,
             screen: (120, 40),
@@ -3157,15 +3154,15 @@ impl App {
     }
 
     fn replace_current(&mut self, query: &str, with: &str) {
-        let is_match = self.editor.selection().is_some_and(|((l1, s), (l2, e))| {
-            l1 == l2
-                && self.editor.lines.get(l1).is_some_and(|line| {
-                    search::matches_with(line, query, self.find_opts).contains(&(s, e))
-                })
+        let put = self.editor.selection().and_then(|((l1, s), (l2, e))| {
+            let line = self.editor.lines.get(l1).filter(|_| l1 == l2)?;
+            search::matches_with(line, query, self.find_opts)
+                .contains(&(s, e))
+                .then(|| search::replaced(line, (s, e), query, with))
         });
-        if is_match {
+        if let Some(put) = put {
             self.editor
-                .replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
+                .replace_selection_with_as(&put, grimoire_core::measure::Origin::Replace);
             self.flush();
         }
         self.find_step(query, true, None);
@@ -3306,15 +3303,20 @@ impl App {
             false,
             Some(&hit.path),
             |editor| {
-                let valid = editor.lines.get(hit.line).is_some_and(|l| {
-                    l.as_str() == &*hit.text
-                        && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
-                });
-                if !valid {
+                let at = (hit.start, hit.end);
+                let put = editor
+                    .lines
+                    .get(hit.line)
+                    .filter(|l| {
+                        l.as_str() == &*hit.text
+                            && search::matches_with(l, query, opts).contains(&at)
+                    })
+                    .map(|l| search::replaced(l, at, query, with));
+                let Some(put) = put else {
                     return 0;
-                }
+                };
                 editor.select((hit.line, hit.start), (hit.line, hit.end));
-                editor.replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
+                editor.replace_selection_with_as(&put, grimoire_core::measure::Origin::Replace);
                 1
             },
         ) {
@@ -5218,29 +5220,27 @@ impl App {
         };
     }
 
+    /// A word anybody uses, so no name of a note's.
+    fn is_ordinary(&self, word: &str) -> bool {
+        self.speller.as_ref().is_some_and(|s| s.is_correct(word))
+    }
+
     fn finish_rename(&mut self, path: PathBuf, name: String) {
         self.flush();
         if !self.commit_saves() {
             return;
         }
-        let old = self
-            .project
-            .nodes
-            .iter()
-            .find(|n| n.path == path)
-            .map(|n| n.title.clone())
-            .unwrap_or_default();
-        let to = match project::rename(&path, &name) {
-            Ok(p) => p,
+        let done = project::rename_with_dictionary(&path, &name, &|w| self.is_ordinary(w));
+        let done = match done {
+            Ok(done) => done,
             Err(e) => {
                 self.msg = format!("couldn't rename it: {e}");
                 return;
             }
         };
+        let (to, pending) = (done.to.clone(), done.pending.clone());
         self.record(TreeStep::Renamed {
-            from: path.clone(),
-            to: to.clone(),
-            old,
+            done,
             new: name.trim().to_string(),
         });
         self.follow_paths(&path, &to);
@@ -5253,6 +5253,11 @@ impl App {
                 self.sel = pos;
             }
             self.msg = format!("renamed to {}", self.project.nodes[i].title);
+            for file in pending {
+                let at = file.strip_prefix(&self.project.root).unwrap_or(&file);
+                self.msg
+                    .push_str(&format!(" · check the links in {}", at.display()));
+            }
         }
         self.back_to_cork(Some(&to));
     }
@@ -5722,22 +5727,25 @@ impl App {
                 links,
             } => {
                 let order: Vec<Vec<(PathBuf, PathBuf)>> = if back {
-                    batches
-                        .iter()
-                        .rev()
-                        .map(|b| b.iter().map(|(f, t)| (t.clone(), f.clone())).collect())
-                        .collect()
+                    batches.iter().rev().map(|b| turned(b)).collect()
                 } else {
                     batches.clone()
                 };
                 let mut result = Ok(());
                 let mut show = None;
-                for batch in &order {
-                    self.close_if_trashed(batch);
+                for (n, batch) in order.iter().enumerate() {
                     if let Err(e) = project::apply_moves(&root, batch, links) {
+                        // All of the step or nothing of it.
+                        for batch in order[..n].iter().rev() {
+                            let back = turned(batch);
+                            if project::apply_moves(&root, &back, links).is_ok() {
+                                self.follow_many(&back);
+                            }
+                        }
                         result = Err(e);
                         break;
                     }
+                    self.close_if_trashed(batch);
                     self.follow_many(batch);
                     show = batch.first().map(|(_, t)| t.clone());
                 }
@@ -5752,14 +5760,16 @@ impl App {
                     what,
                 )
             }
-            TreeStep::Renamed { from, to, old, new } => {
-                let (at, name) = if back { (&to, &old) } else { (&from, &new) };
-                let result = project::rename(at, name).map(|now| {
-                    self.follow_paths(at, &now);
+            TreeStep::Renamed { mut done, new } => {
+                // To the letter: the steps before this one know the files by
+                // the names they had.
+                let result = project::rename_back(&done, &|w| self.is_ordinary(w)).map(|now| {
+                    self.follow_paths(&now.from, &now.to);
+                    done = now;
                 });
-                let show = Some(if back { from.clone() } else { to.clone() });
+                let show = Some(done.to.clone());
                 let what = format!("rename to {new}");
-                (result, TreeStep::Renamed { from, to, old, new }, show, what)
+                (result, TreeStep::Renamed { done, new }, show, what)
             }
             TreeStep::Sections {
                 what,
@@ -5961,10 +5971,16 @@ impl App {
                 return;
             }
         };
-        self.follow_many(&moved.renames);
+        let batches = moved.batches();
+        if batches.is_empty() {
+            return; // It was there already.
+        }
+        for batch in &batches {
+            self.follow_many(batch);
+        }
         self.record(TreeStep::Moved {
             what: format!("move {name}"),
-            batches: vec![moved.renames.clone()],
+            batches,
             links: true,
         });
         if let Err(e) = self.reload_tree() {
@@ -7360,6 +7376,12 @@ pub enum Ignore {
     Now,
     Book,
     Everywhere,
+}
+
+/// The same renames, back again.
+fn turned(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let back = |(from, to): &(PathBuf, PathBuf)| (to.clone(), from.clone());
+    renames.iter().map(back).collect()
 }
 
 /// The best few suggestions for a misspelt word, each in the word's own

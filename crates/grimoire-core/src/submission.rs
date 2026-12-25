@@ -35,9 +35,9 @@
 //! couldn't see.
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Deserializer};
 use std::path::Path;
 
+use crate::novel_toml::{items, words};
 use crate::typeset::SpacedHyphen;
 
 /// The contact block on a novel's title page.
@@ -324,45 +324,21 @@ impl Choice for SpacedHyphen {
 
 // ── reading ──────────────────────────────────────────────────────────
 
-fn string(v: &toml::Value, key: &str) -> String {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
-/// A list of lines, or one string with its lines in it.
-fn lines(v: &toml::Value, key: &str) -> Vec<String> {
-    match v.get(key) {
-        Some(toml::Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str())
-            .map(str::to_string)
-            .collect(),
-        Some(toml::Value::String(s)) => s.lines().map(str::to_string).collect(),
-        _ => Vec::new(),
-    }
-}
-
 fn choice<C: Choice + Default>(v: &toml::Value, key: &str) -> C {
-    v.get(key)
-        .and_then(|x| match x {
-            toml::Value::String(s) => C::from_key(s),
-            toml::Value::Float(f) => C::from_key(&f.to_string()),
-            toml::Value::Integer(i) => C::from_key(&i.to_string()),
-            _ => None,
-        })
+    words(v, key)
+        .and_then(|key| C::from_key(&key))
         .unwrap_or_default()
 }
 
 impl Contact {
     pub fn from_value(v: &toml::Value) -> Contact {
+        let one = |key| words(v, key).unwrap_or_default();
         Contact {
-            legal_name: string(v, "legal_name"),
-            address: lines(v, "address"),
-            phone: string(v, "phone"),
-            email: string(v, "email"),
-            agent: lines(v, "agent"),
+            legal_name: one("legal_name"),
+            address: items(v, "address", '\n'),
+            phone: one("phone"),
+            email: one("email"),
+            agent: items(v, "agent", '\n'),
         }
     }
 }
@@ -376,23 +352,10 @@ impl Manuscript {
             chapter_heading: choice(v, "chapter_heading"),
             first_paragraph: choice(v, "first_paragraph"),
             ending: choice(v, "ending"),
-            header_keyword: string(v, "header_keyword"),
+            header_keyword: words(v, "header_keyword").unwrap_or_default(),
             spaced_hyphen: choice(v, "spaced_hyphen"),
         }
     }
-}
-
-/// For `ProjectMeta`: read the table however it's written, never failing.
-pub fn lenient_contact<'de, D: Deserializer<'de>>(d: D) -> Result<Contact, D::Error> {
-    Ok(toml::Value::deserialize(d)
-        .map(|v| Contact::from_value(&v))
-        .unwrap_or_default())
-}
-
-pub fn lenient_manuscript<'de, D: Deserializer<'de>>(d: D) -> Result<Manuscript, D::Error> {
-    Ok(toml::Value::deserialize(d)
-        .map(|v| Manuscript::from_value(&v))
-        .unwrap_or_default())
 }
 
 // ── writing ──────────────────────────────────────────────────────────
@@ -710,6 +673,14 @@ pub fn save_goals(root: &Path, book: usize, day: usize) -> Result<()> {
     let text = put_key(&old, "target_words", &book.to_string())?;
     let text = put_key(&text, "daily_target", &day.to_string())?;
     verify_only_keys_changed(&old, &text, &name, &["target_words", "daily_target"])?;
+    crate::atomic::write_text(&path, &text)
+}
+
+/// Write what the project calls its largest division.
+pub(crate) fn save_part_label(root: &Path, word: &str) -> Result<()> {
+    let (path, name, old) = settings_text(root)?;
+    let text = put_key(&old, "part_label", &quoted(word))?;
+    verify_only_keys_changed(&old, &text, &name, &["part_label"])?;
     crate::atomic::write_text(&path, &text)
 }
 

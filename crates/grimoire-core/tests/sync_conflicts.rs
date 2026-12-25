@@ -437,3 +437,151 @@ fn another_machines_half_finished_move_is_left_for_that_machine() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+#[cfg(unix)]
+#[test]
+fn review_link_updates_stay_inside_the_book() {
+    let root = book("links-boundary");
+    let outside = book("linked-research");
+    let reference = outside.join("reference.md");
+    fs::write(&reference, "[[01-Scene-One]]").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("shared")).unwrap();
+    std::os::unix::fs::symlink(&reference, root.join("reference.md")).unwrap();
+    let from = chapter(&root).join("01-Scene-One.md");
+    project::rename(&from, "Morning").unwrap();
+    assert_eq!(text(&reference), "[[01-Scene-One]]");
+    assert!(root.join("reference.md").is_symlink());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn review_active_move_owns_recovery() {
+    let root = book("outline-lock");
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    let lock = fs::File::create(root.join(".grimoire/outline.lock")).unwrap();
+    lock.lock().unwrap();
+    let stage = chapter(&root).join(".grimoire-moving-0-0-Held.md");
+    fs::write(&stage, "my words").unwrap();
+    assert!(project::restore_stranded(&root).is_empty());
+    assert!(stage.exists());
+    drop(lock);
+    assert_eq!(project::restore_stranded(&root).len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Another machine deleted the scene, and only the copy with the words it had
+/// here is left: that copy can be the scene again.
+#[test]
+fn a_copy_whose_scene_is_gone_can_take_its_place() {
+    let d = book("lone-copy");
+    let scene = chapter(&d).join("01-Scene-One.md");
+    let copy = put(
+        &d,
+        "01-Scene-One (Ada's conflicted copy 2026-09-25).md",
+        "Scene One",
+        "The ferry left at noon.",
+    );
+    fs::remove_file(&scene).unwrap();
+    let settled = project::settle(&d, &copy, Settle::TakeCopy, None).unwrap();
+    assert!(text(&scene).contains("left at noon"));
+    assert!(!copy.exists());
+    let p = Project::load(&d).unwrap();
+    assert!(node(&p, "01-Scene-One.md").copy_of.is_none());
+    undo(&d, &settled);
+    assert!(text(&copy).contains("left at noon"));
+    assert!(!scene.exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Names as other apps make them, without a number: "Letter 2" is most often
+/// the second letter, not iCloud's copy of the first.
+#[test]
+fn a_scene_that_is_only_named_like_a_copy_is_a_scene() {
+    let d = book("named-alike");
+    let ch = chapter(&d);
+    let plain = |name: &str, body: &str| fs::write(ch.join(name), body).unwrap();
+    // A folder of notes: every new one is "Untitled", "Untitled 2"…, and
+    // begins with the same template.
+    let sheet = "---\nstatus: draft\n---\n\n## Where\n\n## Who wants what\n\n";
+    plain(
+        "Letter.md",
+        "Dear Mara,\n\nThe harbor froze last night and the boats are still in it.\n\nYours, Tom\n",
+    );
+    plain(
+        "Letter 2.md",
+        "Dear Mara,\n\nNo word from you. I sold the piano and kept the stool.\n\nYours, Tom\n",
+    );
+    plain("Letter 3.md", "Come home.\n");
+    plain(
+        "Draft-V2.md",
+        "A chapter about the lighthouse keeper's daughter.\n",
+    );
+    plain("Draft.md", "Things I know about ropes, and one I don't.\n");
+    plain("Storm (1).md", "Then the roof went.\n");
+    plain("Storm.md", "It began with the gulls leaving.\n");
+    plain(
+        "Untitled 2.md",
+        &format!(
+            "{sheet}The cellar. Ivo wants the key and says he wants the wine, and nobody in the house believes him.\n"
+        ),
+    );
+    plain(
+        "Untitled.md",
+        &format!(
+            "{sheet}The attic. Nell wants the letters burned before the notary gets up those stairs with his lamp.\n"
+        ),
+    );
+    // And one that is a copy: the same scene, a bit further on.
+    let harbor = "The ferry left at dawn with nobody on it but the cook. The gulls went along as far as the bar, and there they sat down on the water and waited.";
+    plain("Harbor.md", &format!("{harbor}\n"));
+    plain("Harbor 2.md", &format!("{harbor} Nobody came back.\n"));
+
+    let p = Project::load(&d).unwrap();
+    let copies: Vec<_> = p
+        .nodes
+        .iter()
+        .filter(|n| n.parked)
+        .map(|n| n.path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(copies, ["Harbor 2.md"]);
+    let all: usize = p
+        .nodes
+        .iter()
+        .filter(|n| n.in_manuscript && !n.parked)
+        .map(|n| grimoire_core::notes::count_words(&n.body))
+        .sum();
+    assert_eq!(p.total_words(), all, "every scene counts");
+    assert!(node(&p, "Letter 2.md").compile && node(&p, "Draft-V2.md").compile);
+
+    // Renamed or moved, a scene takes its versions along and nothing else.
+    project::rename(&ch.join("Letter.md"), "First letter").unwrap();
+    project::rename(&ch.join("Harbor.md"), "Quay").unwrap();
+    let now = names(&d);
+    for name in ["Letter 2.md", "Letter 3.md", "Quay.md", "Quay 2.md"] {
+        assert!(now.contains(&name.to_string()), "{name}: {now:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// "Letter 2" is a scene here, so the copy Dropbox made of it is a version of
+/// the second letter, not of the first.
+#[test]
+fn a_copy_of_a_second_letter_isnt_a_copy_of_the_first() {
+    let d = book("second-letter");
+    let ch = chapter(&d);
+    let second = "No word from you. I sold the piano and kept the stool.";
+    let copy = ch.join("Letter 2 (Ada's conflicted copy 2026-05-01).md");
+    fs::write(ch.join("Letter.md"), "The harbor froze last night.\n").unwrap();
+    fs::write(ch.join("Letter 2.md"), format!("{second}\n")).unwrap();
+    fs::write(&copy, format!("{second} Come home.\n")).unwrap();
+
+    let of = sync::copy_of_path(&copy).unwrap();
+    assert_eq!(of.original, "Letter 2");
+    let seen = sync::Fingerprint::read(&ch.join("Letter 2.md"));
+    project::settle(&d, &copy, Settle::TakeCopy, seen).unwrap();
+    let read = |name: &str| fs::read_to_string(ch.join(name)).unwrap();
+    assert_eq!(read("Letter.md"), "The harbor froze last night.\n");
+    assert_eq!(read("Letter 2.md"), format!("{second} Come home.\n"));
+    let _ = fs::remove_dir_all(&d);
+}

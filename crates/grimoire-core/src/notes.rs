@@ -130,7 +130,8 @@ pub fn strip_notes(text: &str) -> Cow<'_, str> {
 }
 
 /// Also report the source piece directly before each removed note and the
-/// piece's end in the output, after trimming and dropping private lines.
+/// piece's end in the output, after trimming and dropping private lines. A
+/// piece that lost the spaces at its end isn't reported.
 pub(crate) fn strip_notes_with_seams(
     text: &str,
     mut seam: impl FnMut(Range<usize>, Range<usize>, usize),
@@ -155,7 +156,7 @@ pub(crate) fn strip_notes_with_seams(
         while let Some(&(a, b)) = notes.peek().filter(|&&(a, _)| a < end) {
             touched = true;
             if a > pos {
-                let skipped = join(&mut out, &text[pos..a]);
+                let skipped = join(&mut out, &text[pos..a], &mut seams);
                 seams.push((pos + skipped..a, a..b, out.len()));
             }
             pos = b.min(end);
@@ -165,7 +166,7 @@ pub(crate) fn strip_notes_with_seams(
             notes.next();
         }
         let kept = if touched {
-            join(&mut out, &text[pos..end]);
+            join(&mut out, &text[pos..end], &mut seams);
             out.trim_end()
         } else {
             line
@@ -193,15 +194,33 @@ pub(crate) fn strip_notes_with_seams(
     Cow::Owned(public)
 }
 
-/// Append `piece` after a removed note, keeping a single space at the seam.
-fn join(out: &mut String, piece: &str) -> usize {
+/// The piece before a removed note, the note, and where the piece ends.
+type Seam = (Range<usize>, Range<usize>, usize);
+
+/// Append `piece` after a removed note, keeping a single space at the seam,
+/// and none where the piece goes on with the end of a sentence. Gives back
+/// how much of the piece was left off its front, and forgets the seams whose
+/// words were cut short.
+fn join(out: &mut String, piece: &str, seams: &mut Vec<Seam>) -> usize {
     let kept = if out.ends_with(' ') {
         piece.trim_start_matches(' ')
     } else {
         piece
     };
+    if kept.len() == piece.len() && goes_on(piece) && !out.trim_end_matches(' ').is_empty() {
+        out.truncate(out.trim_end_matches(' ').len());
+        while seams.pop_if(|(_, _, end)| *end > out.len()).is_some() {}
+    }
     out.push_str(kept);
     piece.len() - kept.len()
+}
+
+/// Does `piece` begin with a sign that ends the words before it? One right
+/// before a letter belongs to the next word: “’twas”, “.45”.
+fn goes_on(piece: &str) -> bool {
+    let sign = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+    piece.starts_with(|c| ",.;:!?…)]}’”»\"'".contains(c))
+        && !(piece.trim_start_matches(sign)).starts_with(char::is_alphanumeric)
 }
 
 /// Lines back into text; `None` is a line that held only a note, dropped with
@@ -422,6 +441,41 @@ mod tests {
         let t = "Kept words %% forgot to close\nNext line counts.";
         assert_eq!(count_words(t), 5);
         assert_eq!(strip(t), "Kept words\nNext line counts.");
+    }
+
+    #[test]
+    fn a_note_before_a_comma_leaves_no_gap() {
+        for (with, without) in [
+            (
+                "It was dark %% how? %%, and cold.",
+                "It was dark, and cold.",
+            ),
+            ("It was dark %% how? %%.", "It was dark."),
+            (
+                "“Is it dark %% how? %%?” she said.",
+                "“Is it dark?” she said.",
+            ),
+            (
+                "(It was dark %% how? %%) She left.",
+                "(It was dark) She left.",
+            ),
+            ("It was %% how? %%... dark.", "It was... dark."),
+            // These belong to the word that comes next.
+            (
+                "She had a %% check %%.45 with her.",
+                "She had a .45 with her.",
+            ),
+            ("Then %% check %%’twas dark.", "Then ’twas dark."),
+            ("He said %% check %%\"Go.\"", "He said \"Go.\""),
+            ("It was dark %% how? %%— or not.", "It was dark — or not."),
+            // And here the writer has a space before the sign.
+            (
+                "Il fait noir %% ? %% ; elle part.",
+                "Il fait noir ; elle part.",
+            ),
+        ] {
+            assert_eq!(strip_notes(with), without);
+        }
     }
 
     #[test]

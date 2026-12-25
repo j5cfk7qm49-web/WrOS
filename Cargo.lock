@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-app"
-version = "0.9.1"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-brain"
-version = "0.9.1"
+version = "0.10.1"
 dependencies = [
  "automerge",
  "chrono",
@@ -3258,7 +3258,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-core"
-version = "0.9.1"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "biblatex",
@@ -3284,12 +3284,13 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
+ "windows-sys 0.61.2",
  "zip 8.6.0",
 ]
 
 [[package]]
 name = "grimoire-tui"
-version = "0.9.1"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "chrono",

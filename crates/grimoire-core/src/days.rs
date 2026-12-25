@@ -39,56 +39,59 @@ fn path(root: &Path) -> PathBuf {
 /// Every day written down, oldest first. A line that can't be read is
 /// skipped rather than losing the rest.
 pub fn read(root: &Path) -> Vec<Day> {
-    let Ok(text) = std::fs::read_to_string(path(root)) else {
+    let Ok(text) = std::fs::read(path(root)) else {
         return Vec::new();
     };
-    let mut days: Vec<Day> = text
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split_whitespace();
-            Some(Day {
-                date: NaiveDate::parse_from_str(f.next()?, "%Y-%m-%d").ok()?,
-                total: f.next()?.parse().ok()?,
-                written: f.next()?.parse().ok()?,
-                without_footnotes: (|| {
-                    Some(DayCounts {
-                        total: f.next()?.parse().ok()?,
-                        written: f.next()?.parse().ok()?,
-                    })
-                })(),
-            })
-        })
-        .collect();
+    let mut days: Vec<Day> = text.split(|&b| b == b'\n').filter_map(day_on).collect();
     days.sort_by_key(|d| d.date);
     days.dedup_by_key(|d| d.date);
     days
 }
 
-/// Write `day` down, replacing what was there for its date.
+fn day_on(line: &[u8]) -> Option<Day> {
+    let mut f = std::str::from_utf8(line).ok()?.split_whitespace();
+    Some(Day {
+        date: NaiveDate::parse_from_str(f.next()?, "%Y-%m-%d").ok()?,
+        total: f.next()?.parse().ok()?,
+        written: f.next()?.parse().ok()?,
+        without_footnotes: (|| {
+            Some(DayCounts {
+                total: f.next()?.parse().ok()?,
+                written: f.next()?.parse().ok()?,
+            })
+        })(),
+    })
+}
+
+/// Write `day` down, replacing what was there for its date. A line that can't
+/// be read stays where it is.
 pub fn record(root: &Path, day: Day) -> Result<()> {
-    let mut days = read(root);
-    days.retain(|d| d.date != day.date);
-    days.push(day);
-    days.sort_by_key(|d| d.date);
-    let mut text = String::new();
-    for d in days {
-        text.push_str(&format!(
-            "{} {} {}",
-            d.date.format("%Y-%m-%d"),
-            d.total,
-            d.written
-        ));
-        if let Some(counts) = d.without_footnotes {
-            // Older readers use only the original three fields.
-            text.push_str(&format!(" {} {}", counts.total, counts.written));
-        }
-        text.push('\n');
-    }
     let file = path(root);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+    let before = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // Out of reach for a moment: the days in it are worth more than this.
+        Err(e) => return Err(e.into()),
+    };
+    let mut lines: Vec<&[u8]> = before
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty() && day_on(l).is_none_or(|d| d.date != day.date))
+        .collect();
+    let after = lines
+        .iter()
+        .position(|l| day_on(l).is_some_and(|d| d.date > day.date))
+        .unwrap_or(lines.len());
+    let date = day.date.format("%Y-%m-%d");
+    let mut line = format!("{date} {} {}", day.total, day.written);
+    if let Some(counts) = day.without_footnotes {
+        // Older readers use only the original three fields.
+        line.push_str(&format!(" {} {}", counts.total, counts.written));
     }
-    crate::atomic::write_text(&file, &text)
+    lines.insert(after, line.as_bytes());
+    let mut text = lines.join(&b'\n');
+    text.push(b'\n');
+    crate::project::own_dir(root, "")?;
+    crate::atomic::write(&file, &text)
 }
 
 /// The Monday of `date`'s week.
@@ -174,6 +177,7 @@ mod tests {
     fn a_day_is_replaced_not_repeated_and_read_back_in_order() {
         let root = std::env::temp_dir().join(format!("grimoire-days-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
         record(&root, day("2026-09-27", 1200, 300)).unwrap();
         record(&root, day("2026-09-25", 900, 900)).unwrap();
         record(&root, day("2026-09-27", 1500, 600)).unwrap();
@@ -181,6 +185,30 @@ mod tests {
             read(&root),
             vec![day("2026-09-25", 900, 900), day("2026-09-27", 1500, 600)]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A sync app can leave its marks in the file, and a newer Grimoire can
+    /// write more on a line than this one knows. The days around it stay.
+    #[test]
+    fn writing_a_day_down_keeps_every_line_it_cant_read() {
+        let root = std::env::temp_dir().join(format!("grimoire-days-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
+        std::fs::create_dir_all(root.join(".grimoire")).unwrap();
+        let odd = b"2026-09-20 900 900\ncaf\xe9 >>> mine\n2026-09-21 1200 300\n";
+        std::fs::write(path(&root), odd).unwrap();
+        assert_eq!(read(&root).len(), 2, "the days that can be read are");
+        record(&root, day("2026-09-22", 1500, 300)).unwrap();
+        record(&root, day("2026-09-22", 1600, 400)).unwrap();
+        let after = std::fs::read(path(&root)).unwrap();
+        let mut want = odd.to_vec();
+        want.extend_from_slice(b"2026-09-22 1600 400\n");
+        assert_eq!(
+            String::from_utf8_lossy(&after),
+            String::from_utf8_lossy(&want)
+        );
+        assert!(after == want);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -220,6 +248,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("grimoire-split-days-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".grimoire")).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
         std::fs::write(path(&root), "2026-09-22 1000 100\n").unwrap();
         let split = Day {
             without_footnotes: Some(DayCounts {

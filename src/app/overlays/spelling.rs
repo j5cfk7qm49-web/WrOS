@@ -353,7 +353,7 @@ impl App {
             .collect();
         if self.background {
             words.extend(
-                spell::words_in(&spell::user_dictionary())
+                spell::words_in(&spell::user_dictionary(&grimoire_core::paths::config_dir()))
                     .into_iter()
                     .map(|w| (w, false)),
             );
@@ -376,7 +376,7 @@ impl App {
                 let list = if book {
                     spell::book_dictionary(&self.project.root)
                 } else {
-                    spell::user_dictionary()
+                    spell::user_dictionary(&grimoire_core::paths::config_dir())
                 };
                 match spell::remove_word(&list, &word) {
                     Ok(_) => {

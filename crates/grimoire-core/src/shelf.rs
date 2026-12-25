@@ -208,9 +208,24 @@ pub fn facts(root: &Path) -> Facts {
     f
 }
 
+/// The room for the project's name in the name of a copy. A date, a number and
+/// `.zip` come after it, and some disks take 143 bytes in all.
+const NAME_MAX: usize = 110;
+
 /// A name for the book that's safe in a file name anywhere, and still reads
 /// as its title.
 fn file_name_for(title: &str, root: &Path) -> String {
+    let name = safe_name(title, root);
+    let mut short = crate::names::cut(&name, NAME_MAX);
+    if short.len() < name.len()
+        && let Some(i) = short.rfind(' ').filter(|i| *i >= NAME_MAX / 2)
+    {
+        short.truncate(i);
+    }
+    short.trim_end_matches([' ', '.']).to_string()
+}
+
+fn safe_name(title: &str, root: &Path) -> String {
     let cleaned: String = title
         .chars()
         .map(|c| match c {
@@ -291,12 +306,18 @@ where
     {
         let mut z = zip::ZipWriter::new(io::BufWriter::new(tmp.as_file_mut()));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.set_comment(archive_origin(root)?)?;
         let mut written_total: u64 = 0;
         for (path, inside, directory) in &entries {
             let name = format!("{folder}/{inside}");
             if *directory {
                 z.add_directory(name, opts)?;
             } else {
+                if let Some(real) = crate::project::icloud_stub_for(path)
+                    && !real.exists()
+                {
+                    bail!("download {} before saving a copy", real.display());
+                }
                 let file = open_regular_nofollow(path)?;
                 let remaining = max_unpacked.saturating_sub(written_total);
                 let mut limited = io::Read::take(file, remaining.saturating_add(1));
@@ -315,6 +336,7 @@ where
         }
         z.finish()?.flush()?;
     }
+    crate::atomic::flush(tmp.as_file())?;
     // Checked before it's given its name: every entry is in it, and the actual
     // unpacked ZIP total stays within the same budget `open_copy` enforces.
     let mut archive = fs::File::open(tmp.path())
@@ -405,17 +427,22 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File> {
 
 fn publish_copy(tmp: &Path, into: &Path, name: &str, mut dest: PathBuf) -> Result<PathBuf> {
     loop {
-        match fs::hard_link(tmp, &dest) {
-            Ok(()) => return Ok(dest),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => dest = unique(into, name),
-            Err(_) => {
-                // Some filesystems don't support hard links.
-                let dest = unique(into, name);
-                fs::rename(tmp, &dest).with_context(|| format!("naming {}", dest.display()))?;
+        match crate::atomic::publish_new(tmp, &dest) {
+            Ok(()) => {
+                crate::atomic::sync_parent(&dest);
                 return Ok(dest);
             }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => dest = unique(into, name),
+            Err(e) => return Err(e).with_context(|| format!("naming {}", dest.display())),
         }
     }
+}
+
+// Identify the local source without putting the writer's home path in a shared ZIP.
+fn archive_origin(root: &Path) -> Result<String> {
+    let root = fs::canonicalize(root)?;
+    let fp = crate::sync::Fingerprint::of_bytes(root.as_os_str().as_encoded_bytes());
+    Ok(format!("Grimoire source 1 {:016x}", fp.hash))
 }
 
 /// The newest copy of this book in `dir`, if there is one: its file and
@@ -425,15 +452,31 @@ pub fn newest_copy(
     title: &str,
     root: &Path,
 ) -> Option<(PathBuf, std::time::SystemTime)> {
-    let lead = format!("{} ", file_name_for(title, root));
+    let origin = archive_origin(root).ok()?;
+    // Copies from before the name was kept short have all of it.
+    let leads = [file_name_for(title, root), safe_name(title, root)];
     fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            n.starts_with(&lead) && n.to_lowercase().ends_with(".zip")
+            let Some(dated) = leads
+                .iter()
+                .find_map(|lead| n.strip_prefix(lead.as_str())?.strip_prefix(' '))
+                .and_then(|n| n.strip_suffix(".zip"))
+            else {
+                return false;
+            };
+            let (date, number) = dated.split_once(' ').unwrap_or((dated, "1"));
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+                && number.parse::<u64>().is_ok()
         })
-        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .filter_map(|e| {
+            let zip = zip::ZipArchive::new(fs::File::open(e.path()).ok()?).ok()?;
+            // One from before WrOS wrote where a copy is from has nothing there.
+            (zip.comment().is_empty() || zip.comment() == origin.as_bytes())
+                .then_some((e.path(), e.metadata().ok()?.modified().ok()?))
+        })
         .max_by_key(|(_, when)| *when)
 }
 
@@ -576,6 +619,7 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         {
             bail!("{}: {name:?} is larger than it says", not_ours());
         }
+        crate::atomic::flush(&file)?;
     }
     // A hand-made archive can identify an empty project by its settings alone.
     fs::create_dir_all(staging.path().join("manuscript"))?;
@@ -969,6 +1013,152 @@ mod tests {
         let opened = open_copy(&hand, &home).unwrap();
         assert_eq!(opened, home.join("settings-only"));
         assert!(is_book(&opened));
+    }
+
+    #[test]
+    fn a_copy_refuses_a_scene_that_is_still_online() {
+        let d = tmp("online-stub");
+        let root = book(&d, "book");
+        fs::write(root.join("manuscript/.Scene.md.icloud"), "stub").unwrap();
+        let error = save_copy(&root, "Book", &d.join("backups"), day()).unwrap_err();
+        assert!(error.to_string().contains("Scene.md"), "{error}");
+    }
+
+    /// A copy has a whole project in it, so only its writer may read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("private");
+        let copy = save_copy(&book(&d, "Ash"), "Ash", &d.join("copies"), day()).unwrap();
+        let mode = fs::metadata(copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn review_backup_size_policy_is_symmetric() {
+        let d = tmp("size-policy");
+        let root = book(&d, "Novel");
+        let dest = d.join("Copies");
+        assert!(save_copy_with(&root, "Novel", &dest, day(), 8, &default_read_dir).is_err());
+        assert_eq!(fs::read_dir(dest).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn review_empty_book_archive_round_trips() {
+        let d = tmp("empty-book");
+        let root = d.join("Novel");
+        fs::create_dir_all(root.join("manuscript/01-Act-One/01-Chapter-One")).unwrap();
+        let copy = save_copy(&root, "Novel", &d.join("backups"), day()).unwrap();
+        let restored = open_copy(&copy, &d.join("open")).unwrap();
+        assert!(
+            restored
+                .join("manuscript/01-Act-One/01-Chapter-One")
+                .is_dir()
+        );
+    }
+
+    #[test]
+    fn review_parallel_copies_never_replace_an_archive() {
+        let d = tmp("parallel-archives");
+        let root = book(&d, "Novel");
+        let out = d.join("Copies");
+        let barrier = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        save_copy(&root, "Novel", &out, day()).unwrap()
+                    })
+                })
+                .collect();
+            let names: std::collections::HashSet<_> =
+                jobs.into_iter().map(|j| j.join().unwrap()).collect();
+            assert_eq!(names.len(), 6);
+        });
+    }
+
+    #[test]
+    fn review_latest_copy_belongs_to_this_book() {
+        let d = tmp("archive-identity");
+        let root = book(&d, "Novel");
+        let other = book(&d, "Other");
+        let out = d.join("Copies");
+        save_copy(&other, "Novel Part Two", &out, day()).unwrap();
+        assert!(newest_copy(&out, "Novel", &root).is_none());
+        save_copy(&other, "Novel", &out, day()).unwrap();
+        assert!(newest_copy(&out, "Novel", &root).is_none());
+        let own = save_copy(&root, "Novel", &out, day()).unwrap();
+        assert_eq!(newest_copy(&out, "Novel", &root).unwrap().0, own);
+        // One that an older WrOS made doesn't say where it's from.
+        let old = tmp("archive-of-old").join("Novel 2026-10-01.zip");
+        zip::ZipWriter::new(fs::File::create(&old).unwrap())
+            .finish()
+            .unwrap();
+        let found = newest_copy(old.parent().unwrap(), "Novel", &root);
+        assert_eq!(found.unwrap().0, old);
+    }
+
+    #[test]
+    fn review_backup_rejects_descendants() {
+        let d = tmp("nested-backup");
+        let root = book(&d, "Novel");
+        assert!(save_copy(&root, "Novel", &root.join("Copies"), day()).is_err());
+    }
+
+    #[test]
+    fn a_book_with_a_very_long_title_can_be_copied() {
+        let d = tmp("long-title");
+        let root = book(&d, "Long");
+        for title in ["The Long Way Home ".repeat(30), "長い道".repeat(120)] {
+            let copy = save_copy(&root, &title, &d.join("copies"), day()).unwrap();
+            let newest = newest_copy(&d.join("copies"), &title, &root).map(|(p, _)| p);
+            assert_eq!(newest, Some(copy));
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A book's folder can have the same name as the folder in it that holds
+    /// the scenes. The copy still opens as the book it was.
+    #[test]
+    fn a_book_in_a_folder_called_manuscript_opens_as_it_was() {
+        let d = tmp("called-manuscript");
+        let root = book(&d, "manuscript");
+        let copy = save_copy(&root, "Ash", &d.join("copies"), day()).unwrap();
+        let home = d.join("Documents");
+        let opened = open_copy(&copy, &home).unwrap();
+        assert_eq!(
+            entries_of(&opened).unwrap().len(),
+            entries_of(&root).unwrap().len()
+        );
+        assert_eq!(opened, home.join("manuscript"));
+        for (was, inside, _) in entries_of(&root).unwrap() {
+            let now = opened.join(&inside);
+            assert_eq!(now.is_dir(), was.is_dir(), "{inside}");
+            assert_eq!(fs::read(&now).ok(), fs::read(&was).ok(), "{inside}");
+        }
+    }
+
+    /// The inside of a book zipped by hand can have an act called
+    /// `manuscript`. That one isn't the book.
+    #[test]
+    fn an_act_called_manuscript_is_not_taken_for_the_book() {
+        let d = tmp("act-manuscript");
+        let hand = d.join("My Novel.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&hand).unwrap());
+        for (name, text) in [
+            ("manuscript/manuscript/01-Scene.md", "Once."),
+            ("novel.toml", "title = \"My Novel\"\n"),
+        ] {
+            z.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let opened = open_copy(&hand, &d.join("home")).unwrap();
+        assert!(opened.join("manuscript/manuscript/01-Scene.md").is_file());
+        assert!(opened.join("novel.toml").is_file());
     }
 
     #[test]
