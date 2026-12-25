@@ -1,0 +1,3 @@
+# Stored bytes, kept exactly: never normalise line endings or show them as text.
+library/** -text -diff
+cache/** -text -diff
