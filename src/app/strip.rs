@@ -1,10 +1,10 @@
 //! The names at the top of a tile that holds more than one view.
 
+use grimoire_core::unicode_width::UnicodeWidthStr;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use unicode_width::UnicodeWidthStr;
 
 use super::App;
 use super::outline::DeskView;

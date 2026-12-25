@@ -288,14 +288,12 @@ impl Bars {
                 canvas
             }
             none => {
-                let made = ratatui::Terminal::new(TestBackend::new(size.0, size.1));
-                none.insert(made.map_err(|never| match never {})?)
+                let Ok(made) = ratatui::Terminal::new(TestBackend::new(size.0, size.1));
+                none.insert(made)
             }
         };
         let mut drawn = None;
-        canvas
-            .draw(|f| drawn = ui::draw_over(f, app))
-            .map_err(|never| match never {})?;
+        let Ok(_) = canvas.draw(|f| drawn = ui::draw_over(f, app));
         let Some(ui::Over { at, cells }) = drawn else {
             self.close_over();
             return Ok(());

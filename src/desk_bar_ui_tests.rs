@@ -1,6 +1,5 @@
 //! The bars, menus and boxes the desk draws on surfaces of their own.
 use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
 
 use super::*;
 use crate::app::outline::DeskView;
