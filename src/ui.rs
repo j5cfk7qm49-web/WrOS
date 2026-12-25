@@ -1577,9 +1577,9 @@ fn draw_big(
                 height: (u16::from(shown(y)) + u16::from(shown(y + 1))).min(col.height),
             };
             let top = (i32::from(col.y) + y) * 16;
-            let along = app.big_letters.draw(
-                pictures, area, col, top, row.line, &row.said, &row.edges,
-            );
+            let along = app
+                .big_letters
+                .draw(pictures, area, col, top, row.line, &row.said, &row.edges);
             if caret == Some(row.at) {
                 let here = row.edges.partition_point(|&e| e < app.editor.cx);
                 let x = along[here.min(along.len() - 1)];

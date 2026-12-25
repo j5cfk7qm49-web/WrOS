@@ -433,7 +433,8 @@ impl App {
         let mut maker = "LibreOffice";
         let typst = pdf::has_typst();
         let print = |document: String, path: PathBuf| -> PdfWork {
-            Box::new(move || pdf::print(&document, &path).map(|_| path))
+            let pictures = done.pictures.clone();
+            Box::new(move || pdf::print(&document, &pictures, &path).map(|_| path))
         };
         let typeset = with_pdf && done.mla_document.is_some();
         if with_pdf && let Some((document, path)) = done.mla_document.clone() {
@@ -442,9 +443,10 @@ impl App {
             }
             make_room(&path);
             maker = "Typst";
+            let pictures = done.pictures.clone();
             jobs.push((
                 "PDF",
-                Box::new(move || match pdf::typst(&document, &path) {
+                Box::new(move || match pdf::typst(&document, &pictures, &path) {
                     Ok(()) => Ok(path),
                     Err(e) if path.is_file() => {
                         Err(e.context("The existing PDF is from an earlier export"))
@@ -484,9 +486,10 @@ impl App {
             && office.is_some()
         {
             make_room(&path);
+            let pictures = done.pictures.clone();
             jobs.push((
                 "paperback PDF",
-                Box::new(move || export_print::to_pdf(&document, &path)),
+                Box::new(move || export_print::to_pdf(&document, &pictures, &path)),
             ));
         }
         if !typst

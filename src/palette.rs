@@ -460,7 +460,11 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "",
             Action::Formatting,
         ),
-        Entry::new("Change how headings look while typing", "", Action::Headings),
+        Entry::new(
+            "Change how headings look while typing",
+            "",
+            Action::Headings,
+        ),
         Entry::new(
             if app.outline_beside {
                 "Give the chapter the whole screen"

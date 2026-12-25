@@ -217,9 +217,11 @@ fn a_heading_can_be_in_the_books_font() {
     let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut l = Leaf::open("page-view-heading", 120, 40);
     let open = l.d.app.open.unwrap();
-    l.d.app.editor = l.d.app.page_editor("# The Harbour
+    l.d.app.editor = l.d.app.page_editor(
+        "# The Harbour
 
-Low tide.");
+Low tide.",
+    );
     l.d.app.project.nodes[open].body = l.d.app.editor.text();
     let wide = |l: &Leaf| -> Vec<(u32, u32)> {
         let tiles = l.pictures.iter().filter_map(|p| p.bitmap());

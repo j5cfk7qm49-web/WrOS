@@ -10,9 +10,17 @@ use std::collections::HashMap;
 pub(super) struct Footnotes {
     notes: Vec<String>,
     bytes: usize,
+    pub pictures: Pictures,
 }
 
 impl Footnotes {
+    pub fn with(pictures: &Pictures) -> Footnotes {
+        Footnotes {
+            pictures: pictures.clone(),
+            ..Footnotes::default()
+        }
+    }
+
     pub fn scene(
         &mut self,
         source: &str,
@@ -53,8 +61,22 @@ impl Footnotes {
                 out.push(p);
             }
         };
-        for event in events {
+        let mut skip = 0;
+        for (i, event) in events.iter().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             match event {
+                Event::Start(Tag::Image { .. })
+                    if !note && let Some((paras, more)) = self.picture(events, i, look) =>
+                {
+                    flush(&mut current, &mut out);
+                    previous = None;
+                    out.extend(paras);
+                    skip = more;
+                    *first = true;
+                }
                 Event::Start(Tag::Paragraph) => {
                     flush(&mut current, &mut out);
                     previous = None;
@@ -270,6 +292,13 @@ impl Footnotes {
         }
         flush(&mut current, &mut out);
         Ok(out)
+    }
+
+    /// A picture on a line of its own, and how many events more it takes.
+    fn picture(&self, events: &[Event], at: usize, look: &Look) -> Option<(Vec<Para>, usize)> {
+        let (line, more) = super::footnote_source::picture_at(events, at)?;
+        let paras = drawn::word_paras(&self.pictures, alone(&line)?, look)?;
+        Some((paras, more))
     }
 
     pub(super) fn add(&mut self, mut paragraphs: Vec<Para>) -> Result<String> {

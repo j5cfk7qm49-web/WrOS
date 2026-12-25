@@ -239,8 +239,11 @@ fn a_click_and_a_paste_work_in_the_source() {
 
 #[test]
 fn the_chapter_can_have_the_screen_to_itself() {
-    let mut d = page("page-alone", "One.
-");
+    let mut d = page(
+        "page-alone",
+        "One.
+",
+    );
     assert!(!d.app.rect_tree.is_empty());
     d.app.run_action(palette::Action::OutlineBeside);
     d.draw();
@@ -262,16 +265,25 @@ fn the_chapter_can_have_the_screen_to_itself() {
 
 #[test]
 fn big_headings_take_two_rows_and_the_cursor_knows_it() {
-    let mut d = page("page-big", "Before.
+    let mut d = page(
+        "page-big",
+        "Before.
 # The Harbour
 After.
 ### Small
-");
+",
+    );
     let after = d.place("After.").unwrap();
     d.app.run_action(palette::Action::Headings);
     d.draw();
-    assert!(d.shows("T h e   H a r b o u r"), "{}", d.rows().join("
-"));
+    assert!(
+        d.shows("T h e   H a r b o u r"),
+        "{}",
+        d.rows().join(
+            "
+"
+        )
+    );
     assert!(d.shows("Small"), "a small heading stays small");
     assert_eq!(d.place("After.").unwrap().1, after.1 + 1);
     // Down and Up go by lines, not by halves of one.

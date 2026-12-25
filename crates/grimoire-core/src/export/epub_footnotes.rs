@@ -10,8 +10,15 @@ use std::collections::HashMap;
 pub(super) struct Footnotes {
     count: usize,
     bytes: usize,
+    pictures: Pictures,
 }
 impl Footnotes {
+    pub fn with(pictures: &Pictures) -> Footnotes {
+        Footnotes {
+            pictures: pictures.clone(),
+            ..Footnotes::default()
+        }
+    }
     pub fn css(&self) -> String {
         if self.count == 0 {
             return EPUB_CSS.into();
@@ -30,7 +37,7 @@ impl Footnotes {
                 body.push_str("</section>\n");
             }
             Ok(body)
-        })?.unwrap_or_else(|| html_blocks(source)))
+        })?.unwrap_or_else(|| html_blocks(source, &self.pictures)))
     }
 
     fn render<'a>(
@@ -57,13 +64,20 @@ impl Footnotes {
         let (mut open, mut bare) = (false, false);
         // Signs at the start of the next text that its paragraph shows already.
         let mut read = 0;
+        let mut skip = 0;
         for (index, event) in events.iter().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             let inline = matches!(
                 event,
                 Event::Text(_)
                     | Event::Code(_)
                     | Event::FootnoteReference(_)
-                    | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Link { .. })
+                    | Event::Start(
+                        Tag::Emphasis | Tag::Strong | Tag::Link { .. } | Tag::Image { .. }
+                    )
             );
             if inline && !open && !code {
                 let start;
@@ -204,6 +218,17 @@ impl Footnotes {
                         first = true;
                         visible = true;
                     }
+                }
+                Event::Start(Tag::Image { .. })
+                    if !note
+                        && let Some((line, more)) =
+                            super::footnote_source::picture_at(events, index)
+                        && let Some(said) =
+                            alone(&line).and_then(|found| self.pictures.html(found)) =>
+                {
+                    output.push(Event::InlineHtml(said.into()));
+                    visible = true;
+                    skip = more;
                 }
                 Event::FootnoteReference(label) => {
                     ensure!(

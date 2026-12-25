@@ -39,14 +39,17 @@ use crate::clean::Side;
 use crate::codex;
 use crate::manuscript::{Section, commas, numbered, rounded_words, section_of, spell};
 use crate::notes;
+use crate::pictures::{Alone, alone};
 use crate::project::{Kind, Node, Project};
 use crate::prose::{heading, inline, is_scene_break, plain, without_links};
 use crate::submission::{
     ChapterHeading, Contact, FirstParagraph, Format, Manuscript, Paper, Spacing,
 };
 use crate::typeset;
+pub use drawn::Pictures;
 
 mod docx_footnotes;
+mod drawn;
 mod epub_footnotes;
 mod footnote_source;
 mod mla;
@@ -176,6 +179,8 @@ pub struct Exported {
     /// LibreOffice ([`crate::pdf::print`]).
     pub manuscript_typst: Option<String>,
     pub paperback_typst: Option<String>,
+    /// For the PDFs that are still to be made.
+    pub pictures: Pictures,
 }
 
 /// The book's top-level parts (acts), in order: node index and title.
@@ -354,6 +359,27 @@ pub fn preflight(p: &Project, opts: &ExportOptions) -> Result<ExportPreflight> {
     Ok(ExportPreflight { report })
 }
 
+/// Every picture this export shows, read before anything is written.
+fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> {
+    let mut others = Vec::new();
+    if !p.meta.uses_mla() {
+        for edition in editions(opts) {
+            others.extend(front_pages(p, edition));
+            if edition != Edition::Manuscript {
+                others.extend(back_pages(p, edition));
+            }
+        }
+    }
+    let scenes = b.pieces.iter().flat_map(|piece| match piece {
+        Piece::Part { .. } => &[][..],
+        Piece::Chapter { scenes, .. } => &scenes[..],
+        Piece::Scene(scene) => std::slice::from_ref(scene),
+    });
+    let hyphen = (!p.meta.uses_mla()).then_some(p.meta.manuscript.spaced_hyphen);
+    let texts = scenes.chain(&others).map(|text| &**text);
+    Pictures::of(&p.root, texts, hyphen)
+}
+
 /// Write the chosen formats to `<book>/exports/`.
 #[expect(
     clippy::expect_used,
@@ -371,6 +397,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
     if !crate::project::is_here(&p.root) {
         bail!(crate::project::AWAY);
     }
+    book.pictures = pictures_of(p, &book, opts)?;
     if p.meta.uses_mla() {
         return mla::export(p, &book, opts);
     }
@@ -432,7 +459,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         if opts.pdf && crate::pdf::has_typst() {
             let path = docx_path.with_extension("pdf");
             let document = &manuscript_docx.as_ref().expect("Word edition prepared").2;
-            match crate::pdf::print(document, &path) {
+            match crate::pdf::print(document, &book.pictures, &path) {
                 Ok(aside) => {
                     kept.extend(aside);
                     files.push(path);
@@ -499,7 +526,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         if opts.paperback_pdf
             && let Some(document) = &paperback_typst
         {
-            match crate::pdf::print(document, &pdf_path) {
+            match crate::pdf::print(document, &book.pictures, &pdf_path) {
                 Ok(aside) => {
                     kept.extend(aside);
                     files.push(pdf_path);
@@ -510,7 +537,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
             if crate::pdf::find().is_some() {
                 kept.extend(crate::made::step_aside(&p.root, &pdf_path)?);
             }
-            match crate::export_print::to_pdf(&document, &pdf_path) {
+            match crate::export_print::to_pdf(&document, &book.pictures, &pdf_path) {
                 Ok(pdf) => files.push(pdf),
                 Err(e) => notes.push(format!("{e:#}")),
             }
@@ -535,6 +562,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         mla_document: None,
         manuscript_typst: manuscript_docx.map(|(_, _, typst)| typst),
         paperback_typst,
+        pictures: book.pictures.clone(),
     })
 }
 
@@ -594,6 +622,8 @@ pub(crate) struct Book<'a> {
     /// count, whatever part of it this export holds.
     pub total: usize,
     pub pieces: Vec<Piece<'a>>,
+    /// The pictures its scenes name, once an export has read them.
+    pub pictures: Pictures,
     /// Project indices retained only for this in-memory compiled selection.
     source_indices: Vec<usize>,
     /// Words, chapters and scenes in this export.
@@ -895,7 +925,9 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
             return trimmed;
         }
     }
-    let typeset = match typeset::body(&trimmed, hyphen, is_scene_break) {
+    // A picture's line has the name of a file in it.
+    let as_typed = |l: &str| is_scene_break(l) || (l.contains("![") && alone(l).is_some());
+    let typeset = match typeset::body(&trimmed, hyphen, as_typed) {
         Cow::Owned(o) => Some(o),
         Cow::Borrowed(_) => None,
     };
@@ -1007,6 +1039,7 @@ pub(crate) fn book<'a>(p: &'a Project, parts: Option<&[usize]>, scope: Scope) ->
         front: front_pages(p, Edition::Manuscript),
         total: 0,
         pieces: Vec::new(),
+        pictures: Pictures::default(),
         source_indices: Vec::new(),
         words: 0,
         chapters: 0,
@@ -1486,6 +1519,8 @@ pub(crate) enum Block<'a> {
     /// In the middle of the page, or on the right. An empty one is the gap
     /// between two verses.
     Set(Side, &'a str),
+    /// A picture, and its line as it was typed.
+    Picture(Alone<'a>, &'a str),
 }
 
 /// The side a paragraph keeps to, its place in a list, and its words.
@@ -1534,6 +1569,8 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
         let block = if l.is_empty() {
             gap = true;
             continue;
+        } else if let Some(found) = alone(words) {
+            Block::Picture(found, l)
         } else if side != Side::Left {
             let verse = l[side.sign().len()..].starts_with('>');
             if words.trim().is_empty() {
@@ -1618,7 +1655,7 @@ pub(crate) fn xml_escape(s: &str) -> String {
 ///
 /// Items of one list stand line under line. Markdown has no way of its own to
 /// put words in the middle, so HTML does.
-fn md_paragraphs(s: &str) -> String {
+fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
     let quoted = |lines: Vec<&str>| {
@@ -1643,6 +1680,12 @@ fn md_paragraphs(s: &str) -> String {
                 Block::Break => "\\#".into(),
                 Block::Heading(text) => format!("### {text}"),
                 Block::Para(text) => text.to_string(),
+                // The Markdown file is in a folder of its own.
+                Block::Picture(found, _) if pictures.find(found.file).is_some() => {
+                    let up = format!("../{}", found.file);
+                    crate::pictures::line(&pictures.words(found.words), &up)
+                }
+                Block::Picture(_, typed) => typed.to_string(),
                 Block::Quote(lines) => quoted(lines.clone()),
                 Block::Item(mark, text) => {
                     format!("{} {text}", if *mark == "•" { "-" } else { mark })
@@ -1769,7 +1812,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                     if i > 0 {
                         let _ = writeln!(out, "\n\\#\n");
                     }
-                    let _ = writeln!(out, "{}", md_paragraphs(s));
+                    let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
                 }
             }
             Piece::Scene(s) => {
@@ -1778,7 +1821,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                 if matches!(last, Some(Piece::Scene(_))) {
                     let _ = writeln!(out, "\n\\#\n");
                 }
-                let _ = writeln!(out, "{}", md_paragraphs(s));
+                let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
             }
         }
         last = Some(piece);
@@ -2087,6 +2130,14 @@ fn docx_blocks(
                 *first = true;
                 Para::new(docx_side(side), docx_runs(t, look))
             }
+            Block::Picture(found, typed) => {
+                match drawn::word_paras(&footnotes.pictures, found, look) {
+                    Some(paras) => out.extend(paras),
+                    None => out.push(Para::new("Centered", docx_text(typed))),
+                }
+                *first = true;
+                continue;
+            }
         };
         out.push(para);
     }
@@ -2106,7 +2157,7 @@ fn title_line(b: &Book, look: &Look) -> String {
 /// The Word file, how many footnotes it has, and the same pages as Typst.
 fn docx(b: &Book) -> Result<(Vec<u8>, usize, String)> {
     let look = Look::of(b.look);
-    let mut footnotes = docx_footnotes::Footnotes::default();
+    let mut footnotes = docx_footnotes::Footnotes::with(&b.pictures);
     // Section one: the title page, or the author's own front matter. No
     // running header here.
     let count = format!("about {} words", commas(rounded_words(b.total)));
@@ -2341,7 +2392,8 @@ fn docx_package(
         }
         entries.push(("word/footnotes.xml".into(), footnotes.xml()));
     }
-    Ok((pack(&entries)?, footnotes.len()))
+    let parts = footnotes.pictures.into_word(entries);
+    Ok((pack(&parts)?, footnotes.len()))
 }
 
 const DOCX_CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
@@ -2405,7 +2457,7 @@ fn docx_styles(look: &Look) -> String {
         "<w:tabs><w:tab w:val=\"right\" w:pos=\"{right}\"/></w:tabs>{single}<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>"
     );
     // (id, name, pPr contents)
-    let styles: [(&str, &str, String); 13] = [
+    let styles: [(&str, &str, String); 15] = [
         (
             "Heading1",
             "heading 1",
@@ -2457,6 +2509,17 @@ fn docx_styles(look: &Look) -> String {
             "RightAligned",
             "Right Aligned",
             "<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>".into(),
+        ),
+        // A line as high as the picture in it, whatever the others are.
+        (
+            "Picture",
+            "Picture",
+            "<w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/>".into(),
+        ),
+        (
+            "Caption",
+            "caption",
+            "<w:spacing w:after=\"240\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/>".into(),
         ),
         // The dot or number stands left of the words.
         (
@@ -2570,7 +2633,7 @@ fn html_inline(text: &str) -> String {
 }
 
 /// Paragraphs in book style: the first after a heading or break isn't indented.
-fn html_blocks(body: &str) -> String {
+fn html_blocks(body: &str, pictures: &Pictures) -> String {
     let mut out = String::new();
     let mut first = true;
     for block in blocks(body) {
@@ -2614,6 +2677,11 @@ fn html_blocks(body: &str) -> String {
                     html_inline(t)
                 };
                 let _ = writeln!(out, "<p class=\"{}\">{words}</p>", html_side(side));
+                first = true;
+            }
+            Block::Picture(found, typed) => {
+                let said = pictures.html(found).unwrap_or_else(|| xml_escape(typed));
+                let _ = writeln!(out, "<p class=\"center\">{said}</p>");
                 first = true;
             }
         }
@@ -2681,6 +2749,8 @@ blockquote p.gap { margin-top: 1.4em; }
 p.center { text-align: center; text-indent: 0; }
 p.right { text-align: right; text-indent: 0; }
 p.item { margin-left: 3em; text-indent: -1.5em; }
+img.picture { display: block; margin: 1em auto 0.5em; max-width: 100%; max-height: 90vh; }
+span.caption { display: block; margin-bottom: 1em; text-align: center; text-indent: 0; font-size: 0.9em; }
 .cover { margin: 0; padding: 0; text-align: center; }
 .cover img { max-width: 100%; max-height: 100%; height: 100%; }
 .titlepage { text-align: center; }
@@ -2789,7 +2859,7 @@ fn unique_id<T, U>(docs: &[(String, String, T, U)], id: String) -> String {
 }
 
 fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
-    let mut footnotes = epub_footnotes::Footnotes::default();
+    let mut footnotes = epub_footnotes::Footnotes::with(&b.pictures);
     let lang = xml_escape(x.meta.language());
     let page = |title: &str, body: &str| xhtml_lang(title, body, &lang);
     // (file, id, xhtml, properties)
@@ -3083,6 +3153,16 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
             "<item id=\"cover-image\" href=\"{href}\" media-type=\"image/{kind}\" properties=\"cover-image\"/>"
         );
     }
+    let shown = b
+        .pictures
+        .in_pages(docs.iter().map(|(_, _, text, _)| text.as_str()));
+    for (n, (href, media, _)) in shown.iter().enumerate() {
+        let _ = writeln!(
+            opf,
+            "<item id=\"picture-{}\" href=\"{href}\" media-type=\"{media}\"/>",
+            n + 1
+        );
+    }
     for (file, id, _, props) in &docs {
         let props = if props.is_empty() {
             String::new()
@@ -3174,6 +3254,9 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
         ("OEBPS/style.css".into(), footnotes.css().into_bytes()),
     ];
     if let Some((href, _, bytes)) = &cover {
+        entries.push((format!("OEBPS/{href}"), bytes.to_vec()));
+    }
+    for (href, _, bytes) in shown {
         entries.push((format!("OEBPS/{href}"), bytes.to_vec()));
     }
     entries.extend(
@@ -4378,7 +4461,7 @@ mod tests {
                 assert_eq!(printed.replacen(&note, "", 1), words, "{what}");
                 if crate::pdf::has_typst() {
                     let pdf = d.join(format!("{what}.pdf"));
-                    crate::pdf::print(pages, &pdf).unwrap();
+                    crate::pdf::print(pages, &Pictures::default(), &pdf).unwrap();
                     assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
                 }
             };

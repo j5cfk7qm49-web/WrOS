@@ -81,6 +81,13 @@ fn paragraph(p: &Para, line: f64, notes: &[String], s: &mut String) -> Result<()
             "Heading1" => format!("{block}, align(center, heading(level: 1)["),
             "Heading2" => format!("{block}, align(center, heading(level: 2)["),
             "Title" | "ChapterTitle" | "SceneBreak" => format!("{block}, align(center)["),
+            "Picture" => {
+                "#block(width: 100%, above: 12pt, below: 6pt, sticky: true, align(center)[".into()
+            }
+            "Caption" => format!(
+                "#block(width: 100%, below: 12pt, {{ set text(top-edge: {:.3}em); align(center)[",
+                SINGLE / 12.0 - FEET
+            ),
             "Centered" => "#block(width: 100%, align(center)[".into(),
             "RightAligned" => "#block(width: 100%, align(right)[".into(),
             "Unindented" => "#block(width: 100%, par[".into(),
@@ -96,7 +103,7 @@ fn paragraph(p: &Para, line: f64, notes: &[String], s: &mut String) -> Result<()
         };
         let close = match p.style {
             "Heading1" | "Heading2" => "]))\n",
-            "TitlePageLine" => "] })\n",
+            "TitlePageLine" | "Caption" => "] })\n",
             _ => "])\n",
         };
         s.push_str(&open);
@@ -179,6 +186,7 @@ fn said(root: roxmltree::Node, notes: &[String], style: &str) -> String {
                     s.push('#');
                     s.push_str(&words);
                 }
+                "drawing" => s.extend(drawn::typst_of(bit)),
                 "br" => s.push_str("#linebreak()"),
                 "tab" if style == "TitlePageLine" => s.push_str("#h(1fr)"),
                 "tab" if style == "ListItem" => {

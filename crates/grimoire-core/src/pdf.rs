@@ -10,6 +10,7 @@
 //! (`org.libreoffice.LibreOffice`). When none is there, [`find`] says so and
 //! the caller says how to get it — never a silent nothing.
 
+use crate::export::Pictures;
 use crate::export_print::Face;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -59,15 +60,15 @@ pub fn has_typst() -> bool {
 }
 
 /// Compile a generated MLA layout with the pinned fonts and publish it atomically.
-pub fn typst(layout: &str, output: &Path) -> Result<()> {
-    compile(layout, output, true).map(drop)
+pub fn typst(layout: &str, pictures: &Pictures, output: &Path) -> Result<()> {
+    compile(layout, pictures, output, true).map(drop)
 }
 
 /// Print a manuscript or a paperback. Any font on this computer will do, and
 /// Typst brings one for books. What was at `output` steps aside if somebody
 /// worked in it: the answer is its new place.
-pub fn print(document: &str, output: &Path) -> Result<Option<PathBuf>> {
-    compile(document, output, false)
+pub fn print(document: &str, pictures: &Pictures, output: &Path) -> Result<Option<PathBuf>> {
+    compile(document, pictures, output, false)
 }
 
 /// The font a book asks for, or the nearest there is.
@@ -115,7 +116,12 @@ fn nearest(wanted: &str, here: &[String]) -> Face {
 /// The book font inside Typst.
 const BOOK_FACE: &str = "Libertinus Serif";
 
-fn compile(layout: &str, output: &Path, paper: bool) -> Result<Option<PathBuf>> {
+fn compile(
+    layout: &str,
+    pictures: &Pictures,
+    output: &Path,
+    paper: bool,
+) -> Result<Option<PathBuf>> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     let (command, fonts) = typst_paths().context("a PDF needs Typst and Liberation Serif")?;
@@ -124,6 +130,7 @@ fn compile(layout: &str, output: &Path, paper: bool) -> Result<Option<PathBuf>> 
     let result = stage.path().join("paper.pdf");
     let trouble = stage.path().join("trouble.txt");
     std::fs::write(&input, layout)?;
+    pictures.put_beside(layout, stage.path())?;
     // A long book takes a small laptop a while.
     let patience = Duration::from_secs(if paper { 45 } else { 300 });
     let mut child = Command::new(command)

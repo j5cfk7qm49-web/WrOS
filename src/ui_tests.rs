@@ -16390,7 +16390,7 @@ fn epub_quote_crosses_a_window_and_exports_after_the_media_is_deleted() {
         }
     }
     if grimoire_core::pdf::has_typst() {
-        grimoire_core::pdf::typst(&typst, &pdf).unwrap();
+        grimoire_core::pdf::typst(&typst, &Default::default(), &pdf).unwrap();
         assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
         match std::process::Command::new("pdftotext")
             .arg(&pdf)

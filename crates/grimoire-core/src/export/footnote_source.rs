@@ -115,3 +115,32 @@ pub(super) fn with_scene<T>(
     }
     Ok(Some(render(&body, &definitions)?))
 }
+
+/// The picture whose event is `at`, as its line, if it's all there is on that
+/// line; and how many events come after this one before it ends.
+pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usize)> {
+    let Some(Event::Start(Tag::Image { dest_url, .. })) = events.get(at) else {
+        return None;
+    };
+    let starts = at == 0
+        || matches!(
+            events[at - 1],
+            Event::Start(Tag::Paragraph) | Event::SoftBreak
+        );
+    let mut words = String::new();
+    let mut more = 0;
+    for event in &events[at + 1..] {
+        more += 1;
+        match event {
+            Event::Text(text) => words.push_str(text),
+            Event::End(TagEnd::Image) => break,
+            _ => return None,
+        }
+    }
+    let ends = matches!(
+        events.get(at + more + 1),
+        None | Some(Event::End(TagEnd::Paragraph) | Event::SoftBreak)
+    );
+    let line = crate::pictures::line(&words, dest_url);
+    (starts && ends && crate::pictures::alone(&line).is_some()).then_some((line, more))
+}

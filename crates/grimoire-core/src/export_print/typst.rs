@@ -205,6 +205,11 @@ fn style_of(style: Style, l: &Layout) -> String {
 
 fn paragraph(p: &Para, l: &Layout, notes: &[Note], joined: bool, joins: bool, s: &mut String) {
     let k = look(p.style, l);
+    if let Some(drawn) = &p.picture {
+        let (above, below) = (number(k.before), number(k.after));
+        let _ = writeln!(s, "#sPicture({above}pt, {below}pt)[{}]", drawn.typst);
+        return;
+    }
     if p.style == Style::Blank || p.spans.is_empty() {
         let _ = writeln!(s, "#v({}pt)", number(k.line));
         return;

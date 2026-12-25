@@ -1,0 +1,487 @@
+//! Pictures in a scene. One stands on a line of its own, `![words](pictures/map.png)`:
+//! the file is in the project, and the words are printed under it. Anything else
+//! that looks like a picture is text, and stays as it's typed.
+
+use anyhow::{Context, Result, bail};
+use std::path::{Component, Path, PathBuf};
+
+/// Where the pictures a writer puts in are kept, inside the project.
+pub const FOLDER: &str = "pictures";
+/// The biggest file taken. A photo from a phone is well under it.
+pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// More dots than this and it can't be shown on a small laptop.
+pub const MAX_DOTS: u64 = 60_000_000;
+/// The signs that would end the picture's words, or turn into something else.
+pub const NOT_IN_WORDS: [char; 6] = ['[', ']', '*', '_', '\\', '%'];
+
+/// A line that is a picture and nothing more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alone<'a> {
+    pub words: &'a str,
+    pub file: &'a str,
+}
+
+/// The picture on this line, if that's all there is on it. The same signs that
+/// [`crate::typst_text`] reads. A picture on the web isn't one: nothing here
+/// fetches it.
+pub fn alone(line: &str) -> Option<Alone<'_>> {
+    let inside = line.trim().strip_prefix("![")?.strip_suffix(')')?;
+    let (words, file) = inside.split_once("](")?;
+    let good = !words.contains(NOT_IN_WORDS)
+        && !file.is_empty()
+        && !file.contains(|c: char| c.is_whitespace() || "()<>\\".contains(c))
+        && !file.contains("://");
+    good.then_some(Alone { words, file })
+}
+
+/// The line for the picture `file`, with `words` under it.
+pub fn line(words: &str, file: &str) -> String {
+    format!("![{}]({file})", words.trim())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Jpeg,
+    Png,
+}
+
+impl Kind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Kind::Jpeg => "jpg",
+            Kind::Png => "png",
+        }
+    }
+
+    pub fn media(self) -> &'static str {
+        match self {
+            Kind::Jpeg => "image/jpeg",
+            Kind::Png => "image/png",
+        }
+    }
+}
+
+/// What the start of a file says about the picture in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Facts {
+    pub kind: Kind,
+    /// As it is seen, so after `turn`.
+    pub width: u32,
+    pub height: u32,
+    /// Quarter turns to the right that a camera asks for.
+    pub turn: u8,
+}
+
+/// Read them. None if it's no JPEG or PNG, or a broken one.
+pub fn facts(bytes: &[u8]) -> Option<Facts> {
+    let found = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if bytes.get(12..16)? != b"IHDR" {
+            return None;
+        }
+        let side = |at: usize| {
+            let four = bytes.get(at..at + 4)?;
+            Some(u32::from_be_bytes(four.try_into().ok()?))
+        };
+        Facts {
+            kind: Kind::Png,
+            width: side(16)?,
+            height: side(20)?,
+            turn: 0,
+        }
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        jpeg(bytes)?
+    } else {
+        return None;
+    };
+    (found.width > 0 && found.height > 0).then_some(found)
+}
+
+fn two(bytes: &[u8], at: usize) -> Option<usize> {
+    let two = bytes.get(at..at + 2)?;
+    Some(usize::from(u16::from_be_bytes([two[0], two[1]])))
+}
+
+/// A JPEG is a row of parts, each with its length. One of them has the size.
+fn jpeg(bytes: &[u8]) -> Option<Facts> {
+    let mut at = 2;
+    let mut turn = 0;
+    loop {
+        // Any number of FF may stand before a part.
+        while *bytes.get(at)? == 0xFF && *bytes.get(at + 1)? == 0xFF {
+            at += 1;
+        }
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let part = *bytes.get(at + 1)?;
+        at += 2;
+        match part {
+            // These have nothing after them.
+            0x01 | 0xD0..=0xD8 => continue,
+            // The picture itself, or its end, before any size.
+            0xD9 | 0xDA => return None,
+            _ => {}
+        }
+        let len = two(bytes, at)?;
+        if len < 2 {
+            return None;
+        }
+        match part {
+            0xC0..=0xCF if !matches!(part, 0xC4 | 0xC8 | 0xCC) => {
+                let (height, width) = (two(bytes, at + 3)? as u32, two(bytes, at + 5)? as u32);
+                let on_its_side = turn % 2 == 1;
+                return Some(Facts {
+                    kind: Kind::Jpeg,
+                    width: if on_its_side { height } else { width },
+                    height: if on_its_side { width } else { height },
+                    turn,
+                });
+            }
+            0xE1 => {
+                if let Some(asked) = bytes.get(at + 2..at + len).and_then(camera_turn) {
+                    turn = asked;
+                }
+            }
+            _ => {}
+        }
+        at += len;
+    }
+}
+
+/// How a camera was held, from its EXIF part. Mirrored pictures stay as they are.
+fn camera_turn(part: &[u8]) -> Option<u8> {
+    let tiff = part.strip_prefix(b"Exif\0\0")?;
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let short = |at: usize| {
+        let b: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let long = |at: usize| {
+        let b: [u8; 4] = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        } as usize)
+    };
+    let list = long(4)?;
+    let entries = usize::from(short(list)?);
+    (0..entries.min(512))
+        .map(|i| list + 2 + 12 * i)
+        .find(|&at| short(at) == Some(0x0112))
+        .and_then(|at| match short(at + 8)? {
+            3 => Some(2),
+            6 => Some(1),
+            8 => Some(3),
+            _ => Some(0),
+        })
+}
+
+/// A picture as it is in its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub facts: Facts,
+    pub bytes: Vec<u8>,
+}
+
+impl Picture {
+    /// Its size on paper in points: 150 dots to the inch, and never more than
+    /// `width` and `height`.
+    pub fn fit(&self, width: f64, height: f64) -> (f64, f64) {
+        let (w, h) = (f64::from(self.facts.width), f64::from(self.facts.height));
+        let scale = (72.0 / 150.0_f64).min(width / w).min(height / h);
+        (w * scale, h * scale)
+    }
+}
+
+/// Where `file` is, if it's in the project: no way out of it, and no links.
+pub fn place(root: &Path, file: &str) -> Option<PathBuf> {
+    let inside = Path::new(file);
+    if file.is_empty()
+        || file.contains('\\')
+        || !inside
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    let at = root.join(inside);
+    let facts = std::fs::symlink_metadata(&at).ok()?;
+    if !facts.is_file() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    at.canonicalize().ok()?.starts_with(root).then_some(at)
+}
+
+/// Read a picture, wherever it is. The error is for the writer.
+pub fn read(at: &Path) -> Result<Picture> {
+    use std::io::Read;
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let file = std::fs::File::open(at).with_context(|| format!("couldn't read {name}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("couldn't read {name}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        bail!("{name} is over {} MB", MAX_BYTES / 1024 / 1024);
+    }
+    let Some(facts) = facts(&bytes) else {
+        bail!("{name} isn't a JPEG or a PNG");
+    };
+    if u64::from(facts.width) * u64::from(facts.height) > MAX_DOTS {
+        bail!("{name} has too many dots. Save a smaller copy of it");
+    }
+    Ok(Picture { facts, bytes })
+}
+
+/// The picture a scene names.
+pub fn open(root: &Path, file: &str) -> Result<Picture> {
+    match place(root, file) {
+        Some(at) => read(&at),
+        None => bail!("the picture {file} isn't in the project"),
+    }
+}
+
+/// Put the picture at `from` in the project, and say what a scene calls it. One
+/// that's in the project already stays where it is. Nothing is overwritten.
+pub fn bring(root: &Path, from: &Path) -> Result<String> {
+    let picture = read(from)?;
+    if let Some(inside) = already_in(root, from) {
+        return Ok(inside);
+    }
+    let folder = root.join(FOLDER);
+    match std::fs::symlink_metadata(&folder) {
+        Ok(there) if !there.is_dir() => {
+            bail!("the project's {FOLDER} folder is a link or a file, so WrOS can't use it")
+        }
+        Ok(_) => {}
+        Err(_) => std::fs::create_dir(&folder)
+            .with_context(|| format!("couldn't make the {FOLDER} folder"))?,
+    }
+    let stem = crate::names::stem(&from.file_stem().unwrap_or_default().to_string_lossy());
+    let ext = picture.facts.kind.ext();
+    for n in 1..10_000 {
+        let name = match n {
+            1 => format!("{stem}.{ext}"),
+            n => format!("{stem}-{n}.{ext}"),
+        };
+        let to = folder.join(&name);
+        match std::fs::symlink_metadata(&to) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::atomic::write(&to, &picture.bytes)
+                    .with_context(|| format!("couldn't put {name} in the project"))?;
+                return Ok(format!("{FOLDER}/{name}"));
+            }
+            // The same picture again is the one that's there.
+            Ok(there)
+                if there.is_file() && std::fs::read(&to).is_ok_and(|b| b == picture.bytes) =>
+            {
+                return Ok(format!("{FOLDER}/{name}"));
+            }
+            _ => {}
+        }
+    }
+    bail!("there are too many pictures called {stem}")
+}
+
+/// What a scene calls the file at `from`, if the project has it and its name can
+/// stand in the text. If it can't, a copy gets a simpler name.
+fn already_in(root: &Path, from: &Path) -> Option<String> {
+    let (root, from) = (root.canonicalize().ok()?, from.canonicalize().ok()?);
+    let inside = from.strip_prefix(&root).ok()?;
+    let parts: Option<Vec<&str>> = inside
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect();
+    let said = parts?.join("/");
+    (!said.starts_with('.') && alone(&line("", &said)).is_some()).then_some(said)
+}
+
+#[cfg(test)]
+pub(crate) mod samples {
+    /// A PNG of one colour, that any decoder can read.
+    pub fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for _ in 0..height {
+            raw.push(0);
+            raw.extend((0..width).flat_map(|_| [40u8, 90, 140]));
+        }
+        // Stored, not packed: a zlib stream of plain blocks.
+        let mut packed = vec![0x78, 0x01];
+        let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+        for (i, block) in blocks.iter().enumerate() {
+            packed.push(u8::from(i + 1 == blocks.len()));
+            let len = block.len() as u16;
+            packed.extend(len.to_le_bytes());
+            packed.extend((!len).to_le_bytes());
+            packed.extend(*block);
+        }
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in &raw {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        packed.extend(((b << 16) | a).to_be_bytes());
+
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut part = |name: &[u8; 4], data: &[u8]| {
+            out.extend((data.len() as u32).to_be_bytes());
+            let mut said = name.to_vec();
+            said.extend(data);
+            let mut crc = u32::MAX;
+            for &byte in &said {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+                }
+            }
+            out.extend(&said);
+            out.extend((!crc).to_be_bytes());
+        };
+        let mut head = Vec::new();
+        head.extend(width.to_be_bytes());
+        head.extend(height.to_be_bytes());
+        head.extend([8, 2, 0, 0, 0]);
+        part(b"IHDR", &head);
+        part(b"IDAT", &packed);
+        part(b"IEND", &[]);
+        out
+    }
+
+    /// The start of a JPEG: enough to read its size, held as a camera says.
+    pub fn jpeg(width: u16, height: u16, held: u16) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        exif.extend(held.to_be_bytes());
+        exif.extend([0; 6]);
+        out.extend((exif.len() as u16 + 2).to_be_bytes());
+        out.extend(exif);
+        out.extend([0xFF, 0xFF, 0xC0, 0, 11, 8]);
+        out.extend(height.to_be_bytes());
+        out.extend(width.to_be_bytes());
+        out.extend([1, 1, 0x11, 0]);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn only_a_line_of_its_own_is_a_picture() {
+        let found = alone("  ![The harbour, 1911](pictures/harbour.png) ").unwrap();
+        assert_eq!(found.words, "The harbour, 1911");
+        assert_eq!(found.file, "pictures/harbour.png");
+        assert_eq!(alone("![](a.jpg)").unwrap().words, "");
+        for text in [
+            "See ![the map](map.png)",
+            "![the map](map.png) shows it",
+            "![one](a.png) ![two](b.png)",
+            "![web](https://example.invalid/a.png)",
+            "![](my map.png)",
+            "![]()",
+            "[a link](map.png)",
+            "!",
+            "",
+        ] {
+            assert_eq!(alone(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_picture_says_how_big_it_is() {
+        let png = facts(&samples::png(30, 20)).unwrap();
+        assert_eq!((png.kind, png.width, png.height), (Kind::Png, 30, 20));
+        let flat = facts(&samples::jpeg(400, 300, 1)).unwrap();
+        assert_eq!((flat.width, flat.height, flat.turn), (400, 300, 0));
+        // A phone held upright says so, and saves it on its side.
+        let upright = facts(&samples::jpeg(400, 300, 6)).unwrap();
+        assert_eq!((upright.width, upright.height, upright.turn), (300, 400, 1));
+        // A file that stops early is no picture, and no crash.
+        let whole = samples::jpeg(400, 300, 6);
+        for end in 0..whole.len() - 6 {
+            assert_eq!(facts(&whole[..end]), None, "{end}");
+        }
+        assert_eq!(facts(b"GIF89a"), None);
+        assert_eq!(facts(&samples::png(0, 4)), None);
+    }
+
+    #[test]
+    fn it_fits_on_the_page_and_keeps_its_shape() {
+        let picture = |w, h| Picture {
+            facts: facts(&samples::jpeg(w, h, 1)).unwrap(),
+            bytes: Vec::new(),
+        };
+        assert_eq!(picture(150, 75).fit(400.0, 400.0), (72.0, 36.0));
+        let (w, h) = picture(4000, 1000).fit(400.0, 400.0);
+        assert!((w - 400.0).abs() < 0.01 && (h - 100.0).abs() < 0.01);
+        let (w, h) = picture(1000, 4000).fit(400.0, 400.0);
+        assert!((w - 100.0).abs() < 0.01 && (h - 400.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn bringing_one_in_copies_it_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, elsewhere) = (dir.path().join("book"), dir.path().join("camera"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let photo = elsewhere.join("The harbour (2).PNG");
+        fs::write(&photo, samples::png(4, 4)).unwrap();
+        let first = bring(&root, &photo).unwrap();
+        assert_eq!(first, "pictures/The-harbour-2.png");
+        assert_eq!(fs::read(root.join(&first)).unwrap(), samples::png(4, 4));
+        assert_eq!(bring(&root, &photo).unwrap(), first, "the same one again");
+        fs::write(&photo, samples::png(5, 4)).unwrap();
+        assert_eq!(
+            bring(&root, &photo).unwrap(),
+            "pictures/The-harbour-2-2.png"
+        );
+        assert_eq!(fs::read(root.join(&first)).unwrap(), samples::png(4, 4));
+        // One in the project is used where it is.
+        assert_eq!(bring(&root, &root.join(&first)).unwrap(), first);
+
+        let not = elsewhere.join("notes.png");
+        fs::write(&not, "words").unwrap();
+        let why = bring(&root, &not).unwrap_err().to_string();
+        assert!(why.contains("isn't a JPEG or a PNG"), "{why}");
+        assert!(bring(&root, &elsewhere.join("gone.png")).is_err());
+    }
+
+    #[test]
+    fn a_scene_cannot_name_a_file_outside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("book");
+        fs::create_dir_all(root.join("pictures")).unwrap();
+        fs::write(dir.path().join("secret.png"), samples::png(2, 2)).unwrap();
+        fs::write(root.join("pictures/a.png"), samples::png(2, 2)).unwrap();
+        assert!(open(&root, "pictures/a.png").is_ok());
+        for file in [
+            "../secret.png",
+            "pictures/../../secret.png",
+            "pictures",
+            "gone.png",
+        ] {
+            assert!(open(&root, file).is_err(), "{file}");
+        }
+        let whole = dir.path().join("secret.png");
+        assert!(open(&root, &whole.to_string_lossy()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&whole, root.join("pictures/link.png")).unwrap();
+            assert!(open(&root, "pictures/link.png").is_err());
+            std::os::unix::fs::symlink(dir.path(), root.join("out")).unwrap();
+            assert!(open(&root, "out/secret.png").is_err());
+        }
+    }
+}

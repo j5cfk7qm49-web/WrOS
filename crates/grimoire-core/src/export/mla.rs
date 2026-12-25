@@ -23,6 +23,8 @@ enum Inline {
     Text(String, bool, bool),
     Citation(usize),
     Footnote(Vec<Paragraph>),
+    /// The line it was typed on.
+    Picture(String),
     Break,
 }
 
@@ -31,6 +33,7 @@ struct Paper<'a> {
     title: &'a str,
     paragraphs: Vec<Paragraph>,
     citations: citations::mla::PaperCitations,
+    pictures: Pictures,
 }
 
 pub(super) fn issues(p: &Project, b: &Book, options: &ExportOptions) -> Vec<PreflightIssue> {
@@ -211,6 +214,12 @@ fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
         .with_context(|| format!("Preparing {}", p.nodes[id].path.display()))?;
         paragraphs.extend(scene);
     }
+    // MLA numbers its figures through the whole paper.
+    let captions = paragraphs.iter_mut().filter(|p| p.style == "Caption");
+    for (i, caption) in captions.enumerate() {
+        let number = format!("Fig. {}. ", i + 1);
+        caption.items.insert(0, Inline::Text(number, false, false));
+    }
     let sources = if ordered.is_empty() {
         sources::Sources::default()
     } else {
@@ -222,6 +231,7 @@ fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
         title: &p.meta.title,
         paragraphs,
         citations,
+        pictures: b.pictures.clone(),
     })
 }
 
@@ -263,8 +273,30 @@ fn parse<'a>(
             items.splice(0..0, mark);
             out.push(Paragraph { style, items });
         };
-    for event in events {
+    let mut skip = 0;
+    for (i, event) in events.iter().enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         match event {
+            Event::Start(Tag::Image { .. })
+                if !in_note
+                    && let Some((line, more)) = super::footnote_source::picture_at(events, i) =>
+            {
+                flush(&mut items, &mut out, style, &mut sign);
+                let words = alone(&line).map_or("", |found| found.words).to_string();
+                out.push(Paragraph {
+                    style: "Picture",
+                    items: vec![Inline::Picture(line)],
+                });
+                let said = (!words.is_empty()).then_some(Inline::Text(words, false, false));
+                out.push(Paragraph {
+                    style: "Caption",
+                    items: said.into_iter().collect(),
+                });
+                skip = more;
+            }
             Event::Start(Tag::Paragraph) => (),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock) => {
                 flush(&mut items, &mut out, style, &mut sign);
@@ -415,7 +447,7 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         if let Some(paper) = paper.as_ref().filter(|_| opts.pdf) {
             let path = docx.with_extension("pdf");
             kept.extend(crate::made::step_aside(&p.root, &path)?);
-            match crate::pdf::typst(&paper.typst(), &path) {
+            match crate::pdf::typst(&paper.typst(), &b.pictures, &path) {
                 Ok(()) => files.push(path),
                 Err(e) => {
                     pdf_error = Some(if path.is_file() {
@@ -437,7 +469,7 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         let raw = b
             .source_indices
             .iter()
-            .map(|&i| notes::strip_notes(&p.nodes[i].body))
+            .map(|&i| beside_the_pictures(&notes::strip_notes(&p.nodes[i].body)))
             .collect::<Vec<_>>()
             .join("\n\n");
         kept.extend(crate::made::put(&p.root, &path, raw.as_bytes())?);
@@ -458,7 +490,20 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         mla_document,
         manuscript_typst: None,
         paperback_typst: None,
+        pictures: b.pictures.clone(),
     })
+}
+
+/// The Markdown file is in a folder of its own, so its pictures are one up.
+fn beside_the_pictures(text: &str) -> String {
+    let lines = text.split('\n').map(|line| match alone(line) {
+        Some(found) => {
+            let up = format!("../{}", found.file);
+            Cow::Owned(crate::pictures::line(found.words, &up))
+        }
+        None => Cow::Borrowed(line),
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 impl Paper<'_> {
@@ -473,7 +518,7 @@ impl Paper<'_> {
             .map(|(_, (_, value))| Para::new("Unindented", docx_text(value.trim())))
             .collect::<Vec<_>>();
         paragraphs.push(Para::new("Centered", docx_text(self.title)));
-        let mut footnotes = docx_footnotes::Footnotes::default();
+        let mut footnotes = docx_footnotes::Footnotes::with(&self.pictures);
         for p in &self.paragraphs {
             paragraphs.push(self.word_para(p, &mut footnotes)?);
         }
@@ -519,6 +564,11 @@ impl Paper<'_> {
                     runs.extend(self.citations.citations[*i].iter().map(word_citation))
                 }
                 Inline::Break => runs.push_str("<w:r><w:br/></w:r>"),
+                Inline::Picture(line) => {
+                    if let Some((shown, words, size)) = self.shown(line) {
+                        runs.push_str(&shown.word(words, size));
+                    }
+                }
                 Inline::Footnote(contents) => {
                     let paragraphs = contents
                         .iter()
@@ -529,6 +579,14 @@ impl Paper<'_> {
             }
         }
         Ok(Para::new(p.style, runs))
+    }
+
+    /// A picture, its words, and its size on the paper.
+    fn shown<'s>(&'s self, line: &'s str) -> Option<(drawn::Shown<'s>, &'s str, (f64, f64))> {
+        let found = alone(line)?;
+        let shown = self.pictures.find(found.file)?;
+        let (width, height) = Look::of(&Manuscript::default()).picture_room();
+        Some((shown, found.words, shown.picture.fit(width, height)))
     }
 
     fn typst(&self) -> String {
@@ -572,7 +630,9 @@ impl Paper<'_> {
     fn typst_paragraph(&self, p: &Paragraph, out: &mut String) {
         out.push_str(match p.style {
             "Normal" => "#par(first-line-indent:(amount:0.5in, all:true))[",
-            "Centered" => "#align(center)[#par[",
+            "Centered" | "Caption" => "#align(center)[#par[",
+            // It stays on the page of its words.
+            "Picture" => "#block(sticky:true, width:100%)[#align(center)[",
             "RightAligned" => "#align(right)[#par[",
             "ListItem" => "#pad(left:0.5in)[#par(hanging-indent:0.25in)[",
             "Quote" => "#pad(left:0.5in)[#par[",
@@ -589,7 +649,10 @@ impl Paper<'_> {
             items = words;
         }
         self.typst_items(items, out);
-        if matches!(p.style, "Centered" | "RightAligned" | "ListItem" | "Quote") {
+        if matches!(
+            p.style,
+            "Centered" | "Caption" | "Picture" | "RightAligned" | "ListItem" | "Quote"
+        ) {
             out.push(']');
         }
         out.push_str("]\n\n");
@@ -605,6 +668,11 @@ impl Paper<'_> {
                     }
                 }
                 Inline::Break => out.push_str("#linebreak()"),
+                Inline::Picture(line) => {
+                    if let Some((shown, _, size)) = self.shown(line) {
+                        out.push_str(&shown.typst(size));
+                    }
+                }
                 Inline::Footnote(note) => {
                     out.push_str("#footnote[");
                     for (i, p) in note.iter().enumerate() {
@@ -761,7 +829,7 @@ mod tests {
         assert_eq!(fs::read_to_string(source).unwrap(), original);
         if crate::pdf::has_typst() {
             let (layout, path) = result.mla_document.unwrap();
-            crate::pdf::typst(&layout, &path).unwrap();
+            crate::pdf::typst(&layout, &Pictures::default(), &path).unwrap();
             assert!(fs::read(path).unwrap().starts_with(b"%PDF-"));
         }
     }

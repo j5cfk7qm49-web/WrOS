@@ -44,6 +44,7 @@ pub mod notes;
 pub mod novel_toml;
 pub mod paths;
 pub mod pdf;
+pub mod pictures;
 pub mod pins;
 pub mod productivity;
 pub mod project;

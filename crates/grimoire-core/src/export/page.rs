@@ -597,6 +597,7 @@ fn title_only(p: &Project) -> Book<'_> {
         empty: 0,
         tks: Vec::new(),
         to_the_end: true,
+        pictures: Default::default(),
     }
 }
 
