@@ -20,3 +20,6 @@ libpam0g-dev libsystemd-dev libwayland-dev libwayland-bin wordnet-base.
 | 6 | claude/rc37-editor | 7cc61d8 | **no**: 5 errors | fmt fails (1 diff) | not run | 3 test calls missing `&Pictures`, missing `Color` import, private `inspector_wheel`, and two features both named `OutlineBeside` (needs a product choice); partial fix on duet/fix-rc37-editor |
 | 7 | claude/rc37-history | 86280f0 | yes | fmt fails (1 diff); clippy: storage-design errors only | 3786 / 15 / 14 | nothing new besides formatting; fix on duet/fix-rc37-history |
 | 8 | claude/rc37-leftovers | 01bb3a9 | yes | clean | 3763 / 14 / 14 | none found |
+| base | claude/rc37-grimoire-0.10.1 | c6f05ae | yes | clean | 3755 / 14 / 14 | baseline: the same 14 machine failures as every branch (pdf_review x3, prose_ui_tests x10, unlock_pty timing) |
+
+Second pass (branches that moved after the first pass): storage-design 9f89ef5 -> 44ee4ba and leftovers 01bb3a9 -> 27ba2c6. Results follow below as they finish.
