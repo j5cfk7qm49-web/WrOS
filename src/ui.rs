@@ -202,9 +202,10 @@ pub(crate) fn draw_bottom_bars(f: &mut Frame, app: &mut App, first: u16) {
     finish(f.buffer_mut(), &t, area, area);
 }
 
-/// What an overlay's cells hold until something is drawn on them.
+/// What an overlay's cells hold until something is drawn on them: a sign that
+/// no text has.
 #[cfg(any(target_os = "linux", test))]
-const UNTOUCHED: &str = "\u{1}";
+const UNTOUCHED: &str = "\u{fdd0}";
 
 /// The open menu or box, drawn as it is on a whole screen, and the part of the
 /// screen it takes up. Cells of it that hold nothing are `None`.
