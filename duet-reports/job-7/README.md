@@ -88,6 +88,21 @@ Rows 126 and 127 are done in the draft: no help topic names LibreOffice any more
 5. **Strix.** Gone for good? I'd remove it from AGENTS.md and ROADMAP.
 6. **Developer pages on the laptop.** All of `docs/*.md` is copied there. I'd copy only what the program or the help names (INSTALLATION, FEATURE_MATRIX, NATIVE_BACKUP) and the licence pages. `nixos/pkgs/licenses.nix` does the copying.
 
+## The owner's answers (25 December 2026)
+
+> 1. I don't have any dashboard pins, we can drop them.
+>
+> The others look good
+
+They were asked in the chat about five of the six questions above, with these results:
+- **Question 1:** drop support for the old "Dashboard" place. This differs from my pick.
+- **Question 2:** archive RC-FORWARD-DESIGN-NOTES with the next edit of ROADMAP.
+- **Question 4:** keep laptop results in HARDWARE_CHECKLIST only.
+- **Question 5:** remove Strix from AGENTS.md and ROADMAP.
+- **Question 6:** copy to the laptop only the pages the program or the help names, and the licence pages.
+
+Question 3 was already settled by the draft. All five changes are in files that these jobs may not touch, so none of them has been made here. They are for the RC37 session.
+
 ## What I didn't check
 
 - No build, Rust test, Nix check or VM ran. Everything comes from reading the code, except the scripts named above.
