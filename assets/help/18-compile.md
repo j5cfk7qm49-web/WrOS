@@ -34,6 +34,7 @@ keep when both this desk and Google Drive changed the same source.
 
 Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
+On the graphical desk the list opens over all your views, so it has room.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
 address or type it and press Enter. If the address has a user name or
 password before the @ (`https://name:secret@…`), take that part out first.

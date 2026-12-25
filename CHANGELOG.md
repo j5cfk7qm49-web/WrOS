@@ -118,8 +118,8 @@
   If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
   know the book file or the plain copies. What you write there is taken in when you're back on RC37.
 - **The graphical desk has one set of bars.** The menu bar and the status bars run across the whole
-  screen, however many views are open, and the tiles show which views you can see. A menu or a small
-  panel opens over everything, so a narrow view no longer cuts it off.
+  screen, however many views are open, and the tiles show which views you can see. A menu, a small
+  panel or the search for a source opens over everything, so a narrow view no longer cuts it off.
 - **Views can share a place, as tabs or as a stack.** Press Ctrl-Alt-T to change the views of a split
   to tabs, to a stack and back. If you go back to RC36, it shows only the view that was in front.
 - **Help, the tutorial, Music and your pins can stay open beside the page.** Open them from
