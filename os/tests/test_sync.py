@@ -2,6 +2,7 @@
 alias remote standing in for Drive. Google is never contacted."""
 import contextlib
 from datetime import datetime, timedelta
+import hashlib
 import importlib.machinery
 import io
 import json
@@ -378,16 +379,90 @@ class Sync(unittest.TestCase):
         self.sync()
         scene = 'manuscript/01-Part/01-Scene.md'
         (self.book / '.grimoire/moved-to-new-format.json').write_text('{}')
-        (self.book / scene).write_text('Written in the old project.
-')
+        (self.book / scene).write_text('Written in the old project.\n')
         with self.assertRaisesRegex(ValueError, 'moved to the new format'):
             self.sync()
-        self.assertEqual((self.remote / scene).read_text(), 'Opening.
+        self.assertEqual((self.remote / scene).read_text(), 'Opening.\n\nMiddle.\n\nEnd.\n')
 
-Middle.
+    def write_files(self, root, files):
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
 
-End.
-')
+    def typst_files(self, root):
+        return {p.relative_to(root).as_posix(): p.read_text() for p in (root / 'typst').rglob('*') if p.is_file()}
+
+    def test_the_typst_copies_wros_makes_stay_out_of_the_sync(self):
+        copies = {'typst/wros.typ': 'Helpers.', 'typst/manuscript/01-Part/01-Scene.typ': 'Opening.'}
+        self.write_files(self.book, copies)
+        self.write_files(self.book, {'research/typst/wros.typ': 'Mine.', 'research/typst/paper.typ': 'Mine too.'})
+        self.service.enable(str(self.book))
+        self.assertEqual(self.sync()['uploaded'], 5)
+        self.assertFalse((self.remote / 'typst').exists())
+        # Only the folder at the top is WrOS's.
+        self.assertEqual((self.remote / 'research/typst/paper.typ').read_text(), 'Mine too.')
+        theirs = {'typst/wros.typ': 'Other helpers.', 'typst/notes/ideas.typ': 'From another laptop.'}
+        self.write_files(self.remote, theirs)
+        (self.remote / 'research/typst/paper.typ').write_text('From the phone.')
+        result = self.sync()
+        self.assertEqual((result['status'], result['downloaded'], result['parked']), ('synced', 1, []))
+        self.assertEqual((self.book / 'research/typst/paper.typ').read_text(), 'From the phone.')
+        self.assertEqual(self.typst_files(self.book), copies)
+        self.assertEqual(self.typst_files(self.remote), theirs)
+
+    def test_typst_copies_an_earlier_sync_took_along_are_left_where_they_are(self):
+        copies = {'typst/wros.typ': 'Helpers.'} | {f'typst/notes/{n}.typ': f'Note {n}.' for n in range(7)}
+        changed = {path: text + ' Changed.' for path, text in copies.items()}
+        note = self.book / 'notes/ideas.md'
+        self.service.enable(str(self.book))
+        self.sync()
+        state = self.service.state / self.service.identity(self.book)['project_id'] / 'base.json'
+        for name, here, there in (('gone here', {}, copies), ('gone on Drive', copies, {}), ('gone on both', {}, {}),
+                                  ('one left here', {'typst/wros.typ': 'Helpers.'}, copies),
+                                  ('changed here', changed, copies), ('changed on Drive', copies, changed),
+                                  ('changed on both', changed, {path: 'Other.' for path in copies})):
+            with self.subTest(name):
+                for root, files in ((self.book, here), (self.remote, there)):
+                    shutil.rmtree(root / 'typst', ignore_errors=True)
+                    self.write_files(root, files)
+                base = json.loads(state.read_text())
+                state.write_text(json.dumps(base | {
+                    path: hashlib.md5(text.encode()).hexdigest() for path, text in copies.items()}))
+                note.write_text(f'Ideas, {name}.')
+                result = self.sync()
+                self.assertEqual((result['status'], result['deletes'], result['uploaded'], result['downloaded'],
+                                  result['deleted'], result['parked']), ('synced', 0, 1, 0, 0, []))
+                self.assertEqual((self.remote / 'notes/ideas.md').read_text(), f'Ideas, {name}.')
+                self.assertEqual((self.typst_files(self.book), self.typst_files(self.remote)), (here, there))
+                self.assertEqual([p for p in json.loads(state.read_text()) if p.startswith('typst/')], [])
+
+    def test_what_an_earlier_sync_left_among_the_typst_copies_stays_there(self):
+        parked = 'typst/notes/ideas (from Drive, 2026-11-16 21-40).typ'
+        files = {'typst/wros.typ': 'Helpers.', 'typst/notes/ideas.typ': 'Ideas.', parked: 'Ideas from Drive.',
+                 'typst/notes/.wros-sync-0123456789abcdef-ideas.typ': 'Older ideas.'}
+        self.write_files(self.book, files)
+        self.service.enable(str(self.book))
+        home = self.service.state / self.service.identity(self.book)['project_id']
+        home.mkdir()
+        (home / 'pending.json').write_text(json.dumps([
+            {'path': 'typst/notes/ideas.typ', 'parked': parked, 'merge_base': None}]))
+        result = self.sync()
+        # Nobody is asked to settle a conflict between two copies.
+        self.assertEqual((result['status'], result['pending'], result['changed']), ('synced', [], []))
+        self.assertEqual(self.typst_files(self.book), files)
+
+    def test_a_typst_folder_the_writer_made_syncs_and_what_it_replaces_is_kept(self):
+        path = 'typst/paper.typ'
+        self.write_files(self.book, {path: 'My paper.'})
+        self.service.enable(str(self.book))
+        self.assertEqual(self.sync()['uploaded'], 4)
+        (self.remote / path).write_text('My paper, on the phone.')
+        self.assertEqual(self.sync(timeline=True)['downloaded'], 1)
+        self.assertEqual((self.book / path).read_text(), 'My paper, on the phone.')
+        # The timeline has nothing from this folder, so the earlier version has to go to History.
+        history = history_files(self.drive)
+        self.assertEqual(len(history), 1, history)
+        self.assertEqual((self.drive / 'WrOS-History' / history[0]).read_text(), 'My paper.')
 
     def test_upload_updates_the_live_file_without_a_history_copy(self):
         self.service.enable(str(self.book))

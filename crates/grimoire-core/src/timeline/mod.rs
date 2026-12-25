@@ -481,8 +481,14 @@ mod tests {
             "chapters/01.md",
             "notes/x.md",
             "novel.toml",
+            // Only the folder at the top is made by WrOS.
+            "research/typst/paper.typ",
         ];
         for path in recorded.into_iter().chain([
+            ".grimoire/book/book.wros",
+            ".grimoire/book/seen.json",
+            "typst/wros.typ",
+            "typst/chapters/01.typ",
             ".grimoire/history/a/1.md",
             ".grimoire/recovery/r",
             ".grimoire/retained-history/h",
@@ -590,6 +596,42 @@ mod tests {
             fs::read_to_string(root.join(conflict)).unwrap(),
             "Parked copy.\n"
         );
+        clean_book(&root);
+    }
+
+    #[test]
+    fn an_older_timeline_lets_go_of_the_book_file_without_a_word() {
+        let Some(root) = book("timeline-book-file") else {
+            return;
+        };
+        write(&root, SCENE, "First draft.\n");
+        enable(&root).unwrap();
+        // An earlier version recorded these. They hold the scenes' words again.
+        let words = "word ".repeat(400) + "\n";
+        let again = [".grimoire/book/book.wros", "typst/wros.typ"];
+        for path in again {
+            write(&root, path, &words);
+        }
+        git(&root, ["add", "--force", "--"].into_iter().chain(again))
+            .stdout()
+            .unwrap();
+        sessions::commit(&root, "change").unwrap();
+        let older = timeline_head(&root).unwrap();
+
+        // The writer changed nothing, so there is nothing to record.
+        assert_eq!(record(&root, &Entry::Save).unwrap(), None);
+        assert_eq!(timeline_head(&root).unwrap(), older);
+
+        write(&root, SCENE, "First draft, revised.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert_eq!(committed_files(&root), [".grimoire/project-id", SCENE]);
+        // The label counts the writer's words, not the ones that were let go.
+        let versions = scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let labels: Vec<_> = versions.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(labels, ["minor fix", "Timeline begins"]);
+        for path in again {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), words);
+        }
         clean_book(&root);
     }
 
