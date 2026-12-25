@@ -77,6 +77,14 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: Some(0x03af_606d_b05c_ff4a),
     },
+    // `grimoire-book` `convert_tests::own_data`: test builds only. Set once in a
+    // process, to a per-PID temp folder, before the first conversion.
+    ReviewedSite {
+        path: "crates/grimoire-book/src/convert_tests.rs",
+        line: "paths::set_data_dir(std::env::temp_dir().join(name));",
+        count: 1,
+        fn_hash: Some(0x167d_00e7_4253_a2ac),
+    },
 ];
 
 const DEFINITION_PATH: &str = "crates/grimoire-core/src/paths.rs";
