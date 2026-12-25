@@ -287,7 +287,10 @@ fn a_title_page_is_put_into_the_book_from_its_details() {
     assert!(compiled(&d), "{}", d.screen());
     assert!(d.app.commit_saves());
     let text = fs::read_to_string(&path).unwrap();
-    assert!(!text.contains("compile: false"), "{text}");
+    // The page itself tells the writer about "compile: false": only the lines
+    // above its text count.
+    let details = text.split("---").nth(1).expect("the page has details");
+    assert!(!details.contains("compile: false"), "{text}");
     d.ctrl('z');
     assert!(!compiled(&d), "and undo takes it out again: {}", d.screen());
 }
