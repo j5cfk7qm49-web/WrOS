@@ -86,7 +86,7 @@ pub(crate) struct ImportDone {
     merge: Option<MergeReport>,
     sync: bool,
     sync_failed: bool,
-    history_notice: Option<String>,
+    notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +179,13 @@ pub(crate) enum How {
     Replace(PathBuf),
     Merge(PathBuf),
     KeepBoth,
+}
+
+/// Does Drive's marker say that this project had a book file?
+fn had_book_file(marker: &Path) -> bool {
+    let value = fs::read(marker).ok();
+    let value = value.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    value.is_some_and(|v| v["book_file"] == true)
 }
 
 fn entries(dir: &Path, drafts: bool, epubs: bool) -> Result<Vec<Entry>, String> {
@@ -908,6 +915,7 @@ impl App {
                         None
                     };
                     let sync = project_id.is_some();
+                    let mut without_book = None;
                     if drive {
                         anyhow::ensure!(
                             !cancel.load(std::sync::atomic::Ordering::Relaxed),
@@ -942,6 +950,14 @@ impl App {
                         } else if identity.exists() {
                             // Keep both and ordinary copies must not inherit a stale link.
                             fs::remove_file(identity)?;
+                        }
+                        // Drive has the words of a project in the new format, and not its book
+                        // file. Without one it opens as an older project, and can move later.
+                        if !matches!(how, How::Merge(_))
+                            && had_book_file(&marker)
+                            && !grimoire_book::store::is_there(source)
+                        {
+                            without_book = crate::book_file::give(source).err();
                         }
                     }
                     // Drive's history is brought in only for a book that is new on this laptop:
@@ -1034,12 +1050,18 @@ impl App {
                     } else {
                         None
                     };
+                    let without_book = without_book.map(|e| {
+                        format!(
+                            "Its book file couldn't be made: {e:#}. You can write in it as usual, and move it to the new format later."
+                        )
+                    });
+                    let notices: Vec<_> = without_book.into_iter().chain(history_notice).collect();
                     Ok(ImportDone {
                         path,
                         merge,
                         sync,
                         sync_failed,
-                        history_notice,
+                        notice: (!notices.is_empty()).then(|| notices.join(" ")),
                     })
                 };
                 let result = copy();
@@ -1221,7 +1243,7 @@ impl App {
                         " The first sync didn't finish; it runs again when the project is open.",
                     );
                 }
-                if let Some(notice) = done.history_notice {
+                if let Some(notice) = done.notice {
                     text.push(' ');
                     text.push_str(&notice);
                 }

@@ -179,9 +179,11 @@ impl BookFile {
     }
 
     /// The app is closing. A folder that doesn't answer isn't waited for: the
-    /// next opening takes in what's missing.
-    pub(crate) fn finish(self, wait: Duration) {
-        self.leave(wait).wait();
+    /// next opening takes in what's missing. Says whether the thread has ended.
+    pub(crate) fn finish(self, wait: Duration) -> bool {
+        let turn = self.leave(wait);
+        turn.wait();
+        !turn.is_open()
     }
 }
 
@@ -484,7 +486,7 @@ mod tests {
         assert!(turn.is_open());
         assert!(from.elapsed() >= Duration::from_millis(200));
         // Closing after that doesn't start to wait again.
-        book.finish(Duration::from_secs(60));
+        assert!(!book.finish(Duration::from_secs(60)));
         assert!(from.elapsed() < Duration::from_secs(3));
     }
 

@@ -60,20 +60,17 @@ pub fn is_file(unit: &str) -> bool {
 /// How the app was left standing, or a count it keeps, and not something
 /// anybody wrote: the last one will do.
 fn only_state(name: &str) -> bool {
-    let Some(own) = name.strip_prefix(".grimoire/") else {
-        return false;
-    };
-    own.starts_with("writingdeck/ledger")
+    name.starts_with(".grimoire/writingdeck/ledger")
         || matches!(
-            own,
-            "progress.toml"
-                | "days.txt"
-                | "writingdeck/journal.json"
-                | "writingdeck/layout.json"
-                | "writingdeck/shell.json"
-                | "writingdeck/shortcuts.json"
-                | "writingdeck/tutorial.json"
-                | "writingdeck/workspaces.json"
+            name,
+            ".grimoire/progress.toml"
+                | ".grimoire/days.txt"
+                | ".grimoire/writingdeck/journal.json"
+                | ".grimoire/writingdeck/layout.json"
+                | ".grimoire/writingdeck/shell.json"
+                | ".grimoire/writingdeck/shortcuts.json"
+                | ".grimoire/writingdeck/tutorial.json"
+                | ".grimoire/writingdeck/workspaces.json"
         )
 }
 
@@ -285,6 +282,23 @@ fn small_file(name: &str, b: Option<&String>, m: &str, t: &str) -> Option<String
         .filter(|s| !m.starts_with('{') || serde_json::from_str::<serde_json::Value>(s).is_ok())
 }
 
+/// The sources of both, and mine where both changed the same one. One that was
+/// taken out on one side and changed on the other stays.
+fn both_sources(b: &str, m: &str, t: &str) -> Option<String> {
+    let list = |s: &str| sources::Sources::parse(s).ok();
+    let (b, mut m, mut t) = (list(b)?, list(m)?, list(t)?);
+    let clash = sources::Sources::merge(&b, &m, &t).err();
+    for key in clash.unwrap_or_default() {
+        let one = m.get(&key).or(t.get(&key))?.clone();
+        for side in [&mut m, &mut t] {
+            side.remove(&key);
+            side.add(one.clone()).ok()?;
+        }
+    }
+    let all = sources::Sources::merge(&b, &m, &t).ok()?;
+    all.to_json().ok()
+}
+
 impl Trial {
     /// What the merged book has to say where nobody needs to be asked:
     /// places, details and small files, one side's or both sides'.
@@ -367,7 +381,13 @@ impl Trial {
             if is_file(unit) {
                 let mut file = side.files.get(unit).cloned();
                 if pick == Pick::Both {
-                    file = file.or_else(|| self.theirs.files.get(unit).cloned());
+                    let theirs = self.theirs.files.get(unit);
+                    let base = self.base.as_ref().and_then(|b| b.files.get(unit));
+                    let base = base.map_or("[]", |b| b.as_str());
+                    if let (sources::FILENAME, Some(m), Some(t)) = (unit.as_str(), &file, theirs) {
+                        file = both_sources(base, m, t).or(file);
+                    }
+                    file = file.or_else(|| theirs.cloned());
                 }
                 out.files.extend(file.map(|f| (unit.clone(), f)));
                 continue;

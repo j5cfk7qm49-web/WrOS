@@ -360,6 +360,7 @@ class Service:
         self.env.update(PATH='/usr/bin:/bin', RCLONE_CONFIG=str(self.config))
         self.listings = {}  # Drive folder -> (when, its files), for this run's late checks
         self.sizes = {}  # path -> bytes on Drive, from the last full listing
+        self.book_files = set()  # Drive folders whose marker says that the project has a book file
         self.busy = []  # copies holding the newest save of a scene that something keeps saving
         self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
         self.no_room = []  # files too large to send until this laptop has more room
@@ -480,15 +481,22 @@ class Service:
                 return None
             raise Offline('Could not check which book owns this Google Drive folder.')
         try:
-            owner = json.loads(result.stdout).get('project_id')
+            value = json.loads(result.stdout)
+            owner = value.get('project_id')
         except (ValueError, AttributeError):
             owner = None
         require(isinstance(owner, str) and owner.strip(), 'Unreadable Google Drive book marker.')
+        if value.get('book_file') is True:
+            self.book_files.add(folder)
         return owner
 
-    def write_marker(self, folder, project_id):
-        self.rclone('rcat', REMOTE + f'{LIVE}/{folder}/{MARKER}',
-                    data=json.dumps({'version': 1, 'project_id': project_id}).encode())
+    def write_marker(self, folder, project_id, root):
+        """Say whose folder this is, and whether the project has a book file. That and the plain
+        copies stay on the laptop, so an import (import.rs) couldn't tell. Once said, it stays."""
+        value = {'version': 1, 'project_id': project_id}
+        if folder in self.book_files or (root / COPIES_SIGN).is_file():
+            value['book_file'] = True
+        self.rclone('rcat', REMOTE + f'{LIVE}/{folder}/{MARKER}', data=json.dumps(value).encode())
 
     def book(self, project):
         root = Path(project).resolve(strict=True)
@@ -515,7 +523,7 @@ class Service:
         else:
             require(self.marker(folder) in (None, project_id),
                     f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
-        self.write_marker(folder, project_id)
+        self.write_marker(folder, project_id, root)
         identity = {'version': 1, 'project_id': project_id, 'drive_folder': folder}
         if restored:
             # The original project's last agreement with Drive does not
@@ -697,7 +705,8 @@ class Service:
             remote = self.scan_remote(folder)
             # Each laptop makes its own copies, so they stay out of this, and what an earlier sync
             # took along is left where it is. The sign can be gone from here, or only be here.
-            copies = copies or any(COPIES_SIGN in side for side in (local, remote, base))
+            copies = (copies or folder in self.book_files
+                      or any(COPIES_SIGN in side for side in (local, remote, base)))
             if copies:
                 local, remote, base = ({path: md5 for path, md5 in side.items() if not is_copy(path)}
                                        for side in (local, remote, base))
@@ -804,8 +813,8 @@ class Service:
                           if action == 'history' and path not in protected}
             if len(protected) > before:
                 record('restored.json', protected)
-            if owner is None:
-                self.write_marker(folder, project_id)
+            if owner is None or (root / COPIES_SIGN).is_file() and folder not in self.book_files:
+                self.write_marker(folder, project_id, root)
             stamp = datetime.now().astimezone()
             unnoted = False
             for index, (path, action) in enumerate(work):
@@ -823,9 +832,11 @@ class Service:
                     continue
                 landed, self.replaced = len(self.landed), False
                 try:
-                    # The timeline leaves out every folder with this name, the writer's too.
+                    # The timeline leaves out exports, and every folder with this name, the
+                    # writer's too.
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
-                                      remote.get(path), stamp, timeline and not is_copy(path))
+                                      remote.get(path), stamp,
+                                      timeline and not is_copy(path) and not path.startswith('exports/'))
                 except BaseException as exc:
                     if self.replaced or len(self.landed) > landed:
                         summary['changed'].append(path)

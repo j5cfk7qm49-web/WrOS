@@ -21,7 +21,7 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 ## The book file and the plain copies
 
-Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS makes it again from your folder.
+Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS goes back to the one before it, or makes a new one from your folder, and tells you. It keeps the damaged one.
 
 If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update.
 
@@ -41,7 +41,7 @@ A few things to know first:
 - **Move it once, on one laptop.** WrOS won't move the same project twice. Two moved copies would be two projects.
 - **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it.
 - **The new project starts out on this laptop.** If the old one was on Google Drive, turn sync on again in the new one.
-- **A `typst` folder of your own needs another place.** WrOS keeps its copies in `typst/` at the top of the project, and that folder doesn't sync. If you made one with that name, move your files to another folder first, like `research/`.
+- **A `typst` folder of your own needs another place.** WrOS keeps its copies in `typst/` at the top of the project, and that folder doesn't sync. If you made one with that name, WrOS asks you to rename it first, or to move your files to another folder, like `research/`.
 - **Linked folders stay behind.** WrOS doesn't follow a link to somewhere else, so it asks you to replace it with the real folder.
 
 ## A copy of the project as one file

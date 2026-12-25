@@ -54,7 +54,7 @@
   those copies in another program and WrOS asks before it takes the change in. Your dictionary,
   pins and settings stay as they are when it does. The book file and the copies stay on the laptop.
   Google Drive sync and the project's history leave them out, because they have your scenes and
-  notes already.
+  notes already. When you import a project from Drive, WrOS makes them again.
 
   New projects start this way. An older one moves when you say so, from *Project › This project ›
   Where this project is kept…*. WrOS makes a new project beside the old one, compares every word,

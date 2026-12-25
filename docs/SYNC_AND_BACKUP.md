@@ -63,8 +63,9 @@ can interrupt the final sync.
   in Drive's version history (Manage versions on drive.google.com). WrOS normally
   stops making dated copies in `WrOS-History/<project>/<date>/`. If it cannot record
   the timeline before sync, it still makes a dated copy before replacing or deleting
-  a local file. Drive's trash handles remote deletions. A `typst` folder of the
-  writer's own isn't in the timeline, so its files always get the dated copy.
+  a local file. Drive's trash handles remote deletions. Exports and a
+  `typst` folder of the writer's own aren't in the timeline, so they always get the
+  dated copy.
 - **Conflicts.** A file changed on both sides keeps the WrOS version in place and
   parks Drive's as `<name> (from Drive, <date> <time>).md` beside it; that file pauses
   until merged. Edits to different paragraphs merge by themselves; where both sides
@@ -76,7 +77,9 @@ can interrupt the final sync.
 
 The project's identity is `.grimoire/sync.json` plus a `.wros-sync.json` marker in the Drive
 folder, so a second computer can join the same folder later. Encrypted backups are
-unchanged and remain the recovery path.
+unchanged and remain the recovery path. In the marker, `"book_file": true` says that
+the project has a book file, so an import makes a new one. Without it, the import opens as
+a project from RC36 or earlier.
 
 ## Project timeline
 

@@ -2190,6 +2190,9 @@ impl App {
         match change {
             DiskChange::Same => {}
             DiskChange::Adopted => {
+                if let Some(book) = &mut self.book_file {
+                    book.saved(Instant::now());
+                }
                 if open {
                     self.update_document_editor(i);
                     let m = self.mod_label();
