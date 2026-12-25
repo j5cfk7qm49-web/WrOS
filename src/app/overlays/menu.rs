@@ -214,9 +214,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
                 crate::app::page::Format::Quote => {
                     "For a quotation, a poem or a letter. Each line stays a line. Again makes it ordinary text."
                 }
-                _ => {
-                    "For the paragraph at the cursor, or the selected ones. Again takes it back."
-                }
+                _ => "For the paragraph at the cursor, or the selected ones. Again takes it back.",
             },
             "writing",
         ),

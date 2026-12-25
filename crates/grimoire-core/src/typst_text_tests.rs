@@ -29,7 +29,21 @@ const FORMS: &[(&str, &str)] = &[
     ("### *The* Door", "=== _The_ Door"),
     ("***", "#scene-break(\"***\")"),
     ("#", "#scene-break(\"#\")"),
-    ("- eggs", "- eggs"),
+    ("• eggs", "- eggs"),
+    // A line of talk that begins with a hyphen is no list.
+    ("- eggs", "\\- eggs"),
+    ("{.center} The *End*", "#align(center)[The _End_]"),
+    (
+        "{.right} # One\n{.center} ",
+        "#align(right)[= One]\n\n#align(center)[]",
+    ),
+    ("{.right} • eggs", "#align(right)[- eggs]"),
+    (
+        "{.center} > Roses\n{.center} > are red",
+        "#align(center)[#quote(block: true)[\n  Roses \\\n  are red\n]]",
+    ),
+    ("{.center} Red\\\nblue", "#align(center)[Red\\\nblue]"),
+    ("{.left} Red", "{.left} Red"),
     ("12. eggs", "12. eggs"),
     ("+ eggs", "\\+ eggs"),
     ("= eggs", "\\= eggs"),
@@ -178,6 +192,10 @@ const PIECES: &[&str] = &[
     "\\\n",
     "!",
     "&",
+    "• ",
+    "{.center} ",
+    "{.right} ",
+    "\n{.center} > ",
     "=",
     "/",
 ];
@@ -241,6 +259,9 @@ fn any_typst_comes_back_letter_for_letter() {
         "\"",
         "#scene-break(\"#\")",
         "#to(\"Wren\")",
+        "#align(center)[a]",
+        "#align(right)[- a]",
+        "#align(center)[",
         "https://a.example",
     ];
     many(20_000, |_, d| {

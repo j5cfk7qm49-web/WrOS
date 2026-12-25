@@ -58,7 +58,10 @@ fn the_page_shows_formatting_and_the_file_keeps_its_signs() {
     assert!(d.shows("# The Harbour"));
     assert_eq!(d.app.editor.text(), body.trim_end());
     let rows = d.app.setting_rows();
-    assert!(rows.iter().any(|r| r.0 == "Formatting while typing · signs"));
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "Formatting while typing · signs")
+    );
     d.app.run_action(palette::Action::Formatting);
     d.draw();
     assert!(d.shows("She was very tired."));
@@ -101,7 +104,10 @@ fn the_cursor_stands_where_the_letters_are() {
     d.app.on_click(r.x + "He said so, no".len() as u16, r.y);
     d.draw();
     d.typed("t");
-    assert_eq!(d.app.editor.text().replace('*', ""), "He said so, not twice");
+    assert_eq!(
+        d.app.editor.text().replace('*', ""),
+        "He said so, not twice"
+    );
 }
 
 #[test]
@@ -116,7 +122,11 @@ fn a_paragraph_becomes_what_the_menu_says_and_goes_back() {
     assert_eq!(d.app.editor.text(), "{.center} Lost at sea");
     let r = d.app.rect_editor;
     let row = &d.rows()[r.y as usize];
-    let before = row.chars().skip(r.x as usize).take_while(|c| *c == ' ').count();
+    let before = row
+        .chars()
+        .skip(r.x as usize)
+        .take_while(|c| *c == ' ')
+        .count();
     assert_eq!(before, (r.width as usize - "Lost at sea".len()) / 2);
     d.app.format(Format::Centre);
     d.app.format(Format::Bullets);

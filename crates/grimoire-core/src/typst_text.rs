@@ -26,6 +26,7 @@
 //! between two. So *n* line ends there are *n + 1* here.
 
 use crate::citations;
+use crate::clean::{BULLET, Side};
 use crate::prose;
 use std::fmt::Write as _;
 use typst_syntax::{SyntaxKind, SyntaxNode};
@@ -97,9 +98,11 @@ fn unit(text: &str) -> usize {
         // Never closed: a line like any other.
         return first;
     }
-    if text.starts_with('>') {
+    let (side, words) = Side::of(text);
+    if words.starts_with('>') {
+        let next = format!("\n{}>", side.sign());
         let mut at = first;
-        while text[at..].starts_with("\n>") {
+        while text[at..].starts_with(&next) {
             at = line_at(at + 1);
         }
         return at;
@@ -188,11 +191,34 @@ fn say(text: &str) -> Option<String> {
         let fits = !text[ticks..].starts_with("typst\n") && !text.contains("\n#scene(");
         return fits.then(|| text.to_string());
     }
-    if text.starts_with('>') {
-        return say_quote(text);
-    }
     if prose::is_scene_break(text) {
         return Some(format!("#scene-break({})", string(text)));
+    }
+    let (side, words) = Side::of(text);
+    let to = match side {
+        Side::Left => return say_block(text),
+        Side::Centre => "center",
+        Side::Right => "right",
+    };
+    let said = if words.is_empty() {
+        String::new()
+    } else if words.starts_with('>') {
+        // The lines of a poem say each for itself where they stand.
+        let mut lines = Vec::new();
+        for line in text.split('\n') {
+            lines.push(line.strip_prefix(side.sign())?);
+        }
+        say_quote(&lines.join("\n"))?
+    } else {
+        say_block(words)?
+    };
+    Some(format!("#align({to})[{said}]"))
+}
+
+/// A paragraph that nothing sets to a side.
+fn say_block(text: &str) -> Option<String> {
+    if text.starts_with('>') {
+        return say_quote(text);
     }
     let hashes = text.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) && text[hashes..].starts_with(' ') {
@@ -207,9 +233,12 @@ fn say(text: &str) -> Option<String> {
         return Some(format!("#footnote-text({})[{words}]", string(label)));
     }
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let mark = if text.starts_with("- ") {
-        2
-    } else if (1..=6).contains(&digits) && text[digits..].starts_with(". ") {
+    if let Some(words) = text.strip_prefix(BULLET)
+        && !words.trim().is_empty()
+    {
+        return Some(format!("- {}", say_line(words)?));
+    }
+    let mark = if (1..=6).contains(&digits) && text[digits..].starts_with(". ") {
         digits + 2
     } else {
         0
@@ -688,6 +717,24 @@ fn hear(typst: &str) -> Option<String> {
     if typst.starts_with("```") {
         return Some(typst.to_string());
     }
+    for (call, side) in [
+        ("#align(center)[", Side::Centre),
+        ("#align(right)[", Side::Right),
+    ] {
+        if let Some(rest) = typst.strip_prefix(call) {
+            let said = hear_block(rest.strip_suffix(']')?)?;
+            let sign = side.sign();
+            return Some(if said.starts_with('>') {
+                format!("{sign}{}", said.replace("\n>", &format!("\n{sign}>")))
+            } else {
+                format!("{sign}{said}")
+            });
+        }
+    }
+    hear_block(typst)
+}
+
+fn hear_block(typst: &str) -> Option<String> {
     if let Some(rest) = typst.strip_prefix("#quote(block: true)[\n") {
         let mut out = Vec::new();
         for line in rest.strip_suffix("\n]")?.split('\n') {
@@ -710,6 +757,9 @@ fn hear(typst: &str) -> Option<String> {
     if (1..=6).contains(&equals) && typst[equals..].starts_with(' ') {
         let words = hear_line(&typst[equals + 1..])?;
         return Some(format!("{} {words}", "#".repeat(equals)));
+    }
+    if let Some(words) = typst.strip_prefix("- ") {
+        return Some(format!("{BULLET}{}", hear_line(words)?));
     }
     hear_line(typst)
 }
