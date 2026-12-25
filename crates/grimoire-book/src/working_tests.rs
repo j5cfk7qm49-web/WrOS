@@ -361,3 +361,22 @@ fn any_file_comes_back_as_it_was() {
         assert_eq!(now.folders[0].scenes.len(), 3, "{raw:?}");
     }
 }
+
+#[test]
+fn sources_may_be_bigger_than_the_other_small_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let most = 4 * 1024 * 1024;
+    let big = |at: &str| (at.to_string(), "too big for the book".to_string());
+    fs::write(root.join("sources.json"), " ".repeat(most)).unwrap();
+    fs::write(root.join("dictionary.txt"), " ".repeat(most / 4 + 1)).unwrap();
+    let now = Reader::default().read(&root).unwrap();
+    let there = now.files.get("sources.json").map(String::len);
+    assert_eq!(there, Some(most));
+    assert_eq!(now.left, [big("dictionary.txt")]);
+    fs::write(root.join("sources.json"), " ".repeat(most + 1)).unwrap();
+    let mut now = Reader::default().read(&root).unwrap();
+    assert!(!now.files.contains_key("sources.json"));
+    now.left.sort();
+    assert_eq!(now.left, [big("dictionary.txt"), big("sources.json")]);
+}
