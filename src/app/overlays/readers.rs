@@ -480,7 +480,11 @@ impl App {
         lines.extend(done.notes.iter().cloned());
         if !jobs.is_empty() {
             for (label, _) in &jobs {
-                let by = if *label == "PDF" { maker } else { "LibreOffice" };
+                let by = if *label == "PDF" {
+                    maker
+                } else {
+                    "LibreOffice"
+                };
                 lines.push(format!("… the {label}{BEING_MADE}{by}"));
             }
             let (tx, rx) = std::sync::mpsc::channel();
@@ -580,9 +584,7 @@ impl App {
             if finished {
                 // One that never answered (its program is gone): say so.
                 for l in lines.iter_mut() {
-                    let waiting = l
-                        .strip_prefix("… ")
-                        .and_then(|l| l.split_once(BEING_MADE));
+                    let waiting = l.strip_prefix("… ").and_then(|l| l.split_once(BEING_MADE));
                     if let Some((what, maker)) = waiting {
                         *l = format!("couldn't make {what}: {maker} stopped");
                     }

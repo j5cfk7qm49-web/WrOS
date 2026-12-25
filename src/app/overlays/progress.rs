@@ -4,10 +4,10 @@
 //! with: no streaks, no days in a row, and a quiet week is just a short bar.
 
 use super::*;
-use grimoire_core::project::ProjectMeta;
 use crate::text::{count, pad, thousands, truncate, width};
 use chrono::{Datelike, NaiveDate};
 use grimoire_core::days;
+use grimoire_core::project::ProjectMeta;
 
 /// How many weeks the page shows.
 const WEEKS: usize = 8;
@@ -36,7 +36,8 @@ fn words(n: i64) -> String {
 /// so it holds still while the words come.
 fn at_day_start(app: &App) -> usize {
     let now = app.daily_progress();
-    now.total.saturating_sub(usize::try_from(now.written).unwrap_or(0))
+    now.total
+        .saturating_sub(usize::try_from(now.written).unwrap_or(0))
 }
 
 /// Each chapter's length, in order, with its part. A chapter is whatever in
@@ -249,10 +250,7 @@ fn week_bars(
             let n = thousands(words.unsigned_abs() as usize);
             let n = if words < 0 { format!("−{n}") } else { n };
             Line::from(vec![
-                Span::styled(
-                    pad(&label, LABEL_W),
-                    Style::default().fg(t.dim),
-                ),
+                Span::styled(pad(&label, LABEL_W), Style::default().fg(t.dim)),
                 Span::styled(bar, Style::default().fg(ink)),
                 Span::styled(format!(" {n}"), Style::default().fg(t.text)),
             ])

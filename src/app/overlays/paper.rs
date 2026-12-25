@@ -240,12 +240,7 @@ pub(super) fn read_review(showing: &mut Option<crate::app::ExportReview>, key: K
 }
 
 /// What the review found, over the whole box.
-pub(super) fn draw_review(
-    f: &mut Frame,
-    area: Rect,
-    review: &crate::app::ExportReview,
-    t: &Theme,
-) {
+pub(super) fn draw_review(f: &mut Frame, area: Rect, review: &crate::app::ExportReview, t: &Theme) {
     let box_area = centred(
         area,
         area.width.saturating_sub(4).clamp(40, 100),

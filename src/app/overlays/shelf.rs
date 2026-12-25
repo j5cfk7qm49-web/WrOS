@@ -9,7 +9,7 @@ use grimoire_core::projects_shelf::{project_id_of, shelf_books, title_of};
 use super::*;
 
 /// What a typed folder would do, said before ↵ is pressed.
-enum Where {
+pub(super) enum Where {
     Nothing,
     /// Free, or an empty folder: a new book goes here.
     Free(PathBuf),
@@ -23,7 +23,7 @@ enum Where {
     Copy(PathBuf),
 }
 
-fn look(home: &Path, typed: &str) -> Where {
+pub(super) fn look(home: &Path, typed: &str) -> Where {
     let Some(p) = books::typed_path(home, typed) else {
         return Where::Nothing;
     };
@@ -41,7 +41,7 @@ fn look(home: &Path, typed: &str) -> Where {
 }
 
 /// Typing into a one-line box, and mending what's typed.
-fn edit(buf: &mut String, caret: &mut Option<usize>, key: Key) {
+pub(super) fn edit(buf: &mut String, caret: &mut Option<usize>, key: Key) {
     line::edit(buf, caret, key, 120, |_| true);
 }
 
@@ -122,25 +122,6 @@ impl App {
             .collect()
     }
 
-    pub(super) fn on_new_book_key(&mut self, key: Key) {
-        let Overlay::NewBook { buf, shape } = &mut self.overlay else {
-            return;
-        };
-        let all = project::Template::ALL;
-        let at = all.iter().position(|t| t == shape).unwrap_or(0);
-        match key {
-            Key::Enter => {
-                let (typed, shape) = (buf.clone(), *shape);
-                self.create_book(&typed, shape);
-            }
-            // Tab steps through the shapes; the name stays as typed.
-            Key::Tab => *shape = all[(at + 1) % all.len()],
-            Key::BackTab => *shape = all[(at + all.len() - 1) % all.len()],
-            Key::Esc => self.overlay = Overlay::None,
-            k => edit(buf, &mut self.caret, k),
-        }
-    }
-
     pub(super) fn on_books_key(&mut self, key: Key) {
         let rows = self.shelf_rows();
         let Overlay::Books { sel } = &mut self.overlay else {
@@ -173,10 +154,7 @@ impl App {
                     self.open_import();
                 }
                 Some(ShelfRow::NewBook) => {
-                    self.overlay = Overlay::NewBook {
-                        buf: String::new(),
-                        shape: project::Template::Novel,
-                    };
+                    self.overlay = Overlay::new_book();
                 }
                 None => {}
             },
@@ -361,10 +339,11 @@ impl App {
         })
     }
 
-    /// Start a whole new book from what was typed, and switch to it.
-    fn create_book(&mut self, typed: &str, shape: project::Template) {
+    /// Start a whole new book from what was typed, its big pieces called
+    /// `word`, and switch to it.
+    pub(super) fn create_book(&mut self, typed: &str, shape: project::Template, word: &str) {
         let root = match look(&self.books_home, typed) {
-            Where::Nothing => return,
+            Where::Nothing => grimoire_core::shelf::unique(&self.books_home, "Untitled"),
             Where::Copy(file) => {
                 self.open_copy(&file);
                 return;
@@ -392,8 +371,12 @@ impl App {
             }
             Where::Free(p) => p,
         };
+        // What the folder had to leave out of the name is still in the title.
+        let title = books::typed_path(&self.books_home, typed)
+            .filter(|p| p.file_name() != root.file_name())
+            .map(|p| file_name(&p));
         if let Err(e) = grimoire_core::projects_shelf::check_project_destination(&root)
-            .and_then(|()| shape.scaffold(&root, None))
+            .and_then(|()| shape.scaffold_split(&root, title.as_deref(), word))
         {
             self.msg = format!(
                 "couldn't start a project at {}: {e:#}",
@@ -622,96 +605,6 @@ fn typed_box(
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub(super) fn draw_new_book(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
-    let Overlay::NewBook { buf, shape } = &app.overlay else {
-        return;
-    };
-    let dim = Style::default().fg(t.dim);
-    let found = look(&app.books_home, buf);
-    // The shapes, one chosen, and what the chosen one starts with; a draft
-    // brings its own shape, so they step aside for one.
-    let mut extra = Vec::new();
-    if !matches!(found, Where::Draft(_) | Where::Book(_) | Where::Copy(_)) {
-        extra.push(Line::from(""));
-        use project::Template::{Blank, Essay, Novel, ShortStory};
-        for (group, shapes) in [
-            ("Fiction", &[Novel, ShortStory][..]),
-            ("Non-fiction", &[Essay][..]),
-            ("", &[Blank][..]),
-        ] {
-            let mut row = vec![Span::styled(format!(" {group:<12} "), dim)];
-            for template in shapes {
-                let on = *template == *shape;
-                row.push(Span::styled(
-                    format!("{} {}   ", if on { "●" } else { "○" }, template.name()),
-                    if on {
-                        Style::default().fg(t.accent)
-                    } else {
-                        dim
-                    },
-                ));
-            }
-            extra.push(Line::from(row));
-        }
-        let mut line = String::new();
-        let mut said = Vec::new();
-        for word in shape.about().split(' ') {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > 58 {
-                said.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        said.push(line);
-        for l in said {
-            extra.push(Line::from(Span::styled(
-                format!(" {l}"),
-                Style::default().fg(t.dim).add_modifier(Modifier::ITALIC),
-            )));
-        }
-    }
-    let under = match found {
-        Where::Nothing => (Line::from(""), " type a name   tab shape   esc cancel"),
-        Where::Free(p) => (
-            Line::from(vec![
-                Span::styled(" it'll live in ", dim),
-                Span::styled(short_path(&p, 46), Style::default().fg(t.accent)),
-            ]),
-            " ↵ start it   tab shape   esc cancel",
-        ),
-        Where::Book(p) => (
-            Line::from(Span::styled(
-                format!(" there's already a project there: {}", books::title(&p)),
-                dim,
-            )),
-            " ↵ open that one   esc cancel",
-        ),
-        Where::Taken(_) => (
-            Line::from(Span::styled(
-                " that folder is already there, and has other things in it",
-                Style::default().fg(t.warn),
-            )),
-            " try another name   esc cancel",
-        ),
-        Where::Draft(p) => draft_line(&p, t),
-        Where::Copy(p) => copy_line(&p, t),
-    };
-    typed_box(
-        f,
-        area,
-        t,
-        (
-            "NEW PROJECT",
-            "What's it called? Or a draft's path, to bring it in.",
-        ),
-        (buf, app.caret),
-        under,
-        extra,
-    );
-}
-
 pub(super) fn draw_copy_path(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let Overlay::CopyPath { buf, .. } = &app.overlay else {
         return;
@@ -752,22 +645,10 @@ fn copy_line<'a>(p: &Path, t: &Theme) -> (Line<'a>, &'static str) {
     )
 }
 
-/// A draft that's there to bring in, by its file name.
-fn draft_line<'a>(p: &Path, t: &Theme) -> (Line<'a>, &'static str) {
-    let name = p
-        .file_name()
+pub(super) fn file_name(p: &Path) -> String {
+    p.file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    (
-        Line::from(vec![
-            Span::styled(" ✓ ", Style::default().fg(t.accent)),
-            Span::styled(
-                name.chars().take(52).collect::<String>(),
-                Style::default().fg(t.text),
-            ),
-        ]),
-        " ↵ bring it in as a new project   esc cancel",
-    )
+        .unwrap_or_default()
 }
 
 pub(super) fn draw_books(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
@@ -939,7 +820,7 @@ mod tests {
         )
         .unwrap();
         let sequel = series.join("Other/Sequel");
-        app.create_book(sequel.to_str().unwrap(), project::Template::Blank);
+        app.create_book(sequel.to_str().unwrap(), project::Template::Blank, "Part");
         assert!(!sequel.exists(), "{}", app.msg);
         assert_eq!(app.project.root, current);
         let alias = dir.path().join("alias");
@@ -947,6 +828,7 @@ mod tests {
         app.create_book(
             alias.join("Child").to_str().unwrap(),
             project::Template::Essay,
+            "Part",
         );
         assert!(!alias.join("Child").exists());
         fs::create_dir_all(sequel.join("manuscript")).unwrap();

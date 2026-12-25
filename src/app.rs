@@ -38,8 +38,8 @@ use grimoire_core::timeline::Entry;
 mod aids;
 pub(crate) mod backup;
 mod box_views;
-pub(crate) mod click;
 pub(crate) mod checks;
+pub(crate) mod click;
 pub(crate) mod continuity;
 mod day_words;
 pub(crate) mod desks;
@@ -743,10 +743,12 @@ pub enum Overlay {
     },
     /// Naming a whole new book. A plain name goes beside the book that's
     /// open; a path (`~/…`, `/…`) goes exactly there. `shape` is what it
-    /// starts as: a novel, a short story or blank.
+    /// starts as, and `part` what its big pieces are called.
     NewBook {
+        sel: usize,
         buf: String,
         shape: project::Template,
+        part: usize,
     },
     /// Words each week, the pace lately, and when the book's goal comes.
     Progress,
@@ -3124,12 +3126,7 @@ impl App {
             Action::BackUpNow => self.choose_in_settings(shell::SettingsRow::BackUpNow),
             // The menu's own key handling brings you back to the group you
             // were in; from anywhere else, the top.
-            Action::NewBook => {
-                self.overlay = Overlay::NewBook {
-                    buf: String::new(),
-                    shape: project::Template::Novel,
-                }
-            }
+            Action::NewBook => self.overlay = Overlay::new_book(),
             Action::OpenBook => {
                 // Opening the shelf always reads Documents afresh.
                 self.shelf_cache.take();

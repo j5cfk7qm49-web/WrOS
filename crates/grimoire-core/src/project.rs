@@ -199,8 +199,26 @@ impl ProjectMeta {
         self.export_profile == "mla-9"
     }
 
+    /// A piece in sections with no chapters: an essay or an article.
     pub fn is_essay(&self) -> bool {
         self.template == "essay"
+    }
+
+    /// What a new chapter is called: a book of poems is made of poems.
+    pub fn chapter_word(&self) -> &'static str {
+        match self.template.as_str() {
+            "poetry" => "Poem",
+            _ => "Chapter",
+        }
+    }
+
+    /// What `n` makes in the manuscript.
+    pub fn scene_noun(&self) -> &'static str {
+        match self.template.as_str() {
+            "essay" | "non-fiction" => "section",
+            "poetry" => "page",
+            _ => "scene",
+        }
     }
 
     /// Read key by key. A value of the wrong kind (a number where words
@@ -1855,14 +1873,22 @@ pub struct ShapeScene {
 pub enum Template {
     Novel,
     ShortStory,
+    Poetry,
+    Memoir,
+    NonFiction,
+    Article,
     Essay,
     Blank,
 }
 
 impl Template {
-    pub const ALL: [Template; 4] = [
+    pub const ALL: [Template; 8] = [
         Template::Novel,
         Template::ShortStory,
+        Template::Poetry,
+        Template::Memoir,
+        Template::NonFiction,
+        Template::Article,
         Template::Essay,
         Template::Blank,
     ];
@@ -1871,31 +1897,71 @@ impl Template {
         match self {
             Template::Novel => "Novel",
             Template::ShortStory => "Short story",
+            Template::Poetry => "Poetry",
+            Template::Memoir => "Memoir",
+            Template::NonFiction => "Non-fiction",
+            Template::Article => "Article",
             Template::Essay => "Essay",
             Template::Blank => "Blank",
         }
     }
 
-    /// What it starts with, in a line.
+    /// What it's for and what it starts with, in two short lines at most.
     pub fn about(self) -> &'static str {
         match self {
-            Template::Novel => {
-                "three parts of nine chapters, three scenes in each, aiming for 80,000 words"
+            Template::Novel => "Three parts of nine chapters, with three scenes in each.",
+            Template::ShortStory => "A beginning, a middle and an end, three scenes in each.",
+            Template::Poetry => "Three parts of ten poems. Each poem starts a page of its own.",
+            Template::Memoir => "Your life, or a piece of it, in three parts of eight chapters.",
+            Template::NonFiction => {
+                "An introduction, three parts of three chapters, and an afterword."
             }
-            Template::ShortStory => {
-                "three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words"
-            }
-            Template::Essay => "Introduction, Body and Conclusion. Aim for 3,000 words.",
-            Template::Blank => "an empty manuscript: build the rest your way",
+            Template::Article => "One piece in three sections: an opening, a body and an ending.",
+            Template::Essay => "A paper for a class, in MLA 9: introduction, body, conclusion.",
+            Template::Blank => "An empty manuscript. Build the rest your way.",
+        }
+    }
+
+    /// What the manuscript starts with. A chapter with no title is no
+    /// folder: its scenes sit straight in the manuscript, the way an essay's
+    /// sections do.
+    pub fn shape(self) -> Shape {
+        match self {
+            Template::Novel => Shape::novel(),
+            Template::ShortStory => Shape::short_story(),
+            Template::Poetry => Shape::poetry(),
+            Template::Memoir => Shape::memoir(),
+            Template::NonFiction => Shape::non_fiction(),
+            Template::Article => Shape::in_sections(&ARTICLE, 1_500),
+            Template::Essay => Shape::in_sections(&ESSAY, 3_000),
+            Template::Blank => Shape::blank(),
         }
     }
 
     pub fn scaffold(self, root: &Path, title: Option<&str>) -> Result<()> {
+        self.scaffold_split(root, title, PART_WORDS[0])
+    }
+
+    /// Start a project of this shape at `root`, its largest divisions called
+    /// `word`.
+    pub fn scaffold_split(self, root: &Path, title: Option<&str>, word: &str) -> Result<()> {
+        let shape = self.shape().calling_parts(word);
         match self {
-            Template::Novel => scaffold_with(root, title, &Shape::novel()),
-            Template::ShortStory => scaffold_with(root, title, &Shape::short_story()),
-            Template::Essay => scaffold_essay(root, title),
-            Template::Blank => scaffold_with(root, title, &Shape::blank()),
+            Template::Novel | Template::ShortStory | Template::Blank => {
+                scaffold_with(root, title, &shape)
+            }
+            Template::Poetry => scaffold_kind(
+                root,
+                title,
+                &shape,
+                "poetry",
+                // A poem is headed by its own name, not by a number.
+                "\n[manuscript]\nchapter_heading = \"title\"\nfirst_paragraph = \"flush\"\n",
+            ),
+            Template::Memoir => scaffold_kind(root, title, &shape, "memoir", ""),
+            Template::NonFiction => scaffold_kind(root, title, &shape, "non-fiction", ""),
+            Template::Article => scaffold_sections(root, title, &shape, false),
+            Template::Essay => scaffold_sections(root, title, &shape, true),
         }
     }
 
@@ -1904,6 +1970,10 @@ impl Template {
         match s.trim_start_matches('-').to_lowercase().as_str() {
             "novel" => Some(Template::Novel),
             "short-story" | "short" | "story" => Some(Template::ShortStory),
+            "poetry" | "poems" => Some(Template::Poetry),
+            "memoir" => Some(Template::Memoir),
+            "non-fiction" | "nonfiction" => Some(Template::NonFiction),
+            "article" => Some(Template::Article),
             "essay" => Some(Template::Essay),
             "blank" | "empty" => Some(Template::Blank),
             _ => None,
@@ -1911,10 +1981,17 @@ impl Template {
     }
 }
 
+const ARTICLE: [&str; 3] = ["Opening", "Body", "Ending"];
+const ESSAY: [&str; 3] = ["Introduction", "Body", "Conclusion"];
+
 fn empty_scenes(n: usize, target: Option<usize>) -> Vec<ShapeScene> {
+    empty_pieces("Scene", n, target)
+}
+
+fn empty_pieces(word: &str, n: usize, target: Option<usize>) -> Vec<ShapeScene> {
     (1..=n)
         .map(|s| ShapeScene {
-            title: crate::manuscript::numbered("Scene", s),
+            title: crate::manuscript::numbered(word, s),
             status: "outline",
             target,
             body: String::new(),
@@ -1938,6 +2015,92 @@ impl Shape {
             }],
             part_label: PART_WORDS[0].into(),
             target_words: 5_000,
+            daily_target: 500,
+        }
+    }
+
+    /// Parts of `chapters` chapters each, called `word` and numbered straight
+    /// through the book, with the same `inside` every one of them.
+    fn in_parts(word: &str, chapters: usize, inside: &[ShapeScene]) -> Vec<ShapePart> {
+        let mut n = 0;
+        (1..=PARTS)
+            .map(|part| ShapePart {
+                title: Some(crate::manuscript::numbered(PART_WORDS[0], part)),
+                chapters: (1..=chapters)
+                    .map(|_| {
+                        n += 1;
+                        ShapeChapter {
+                            title: crate::manuscript::numbered(word, n),
+                            scenes: inside.to_vec(),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// A book of poems: each is a chapter of its own, so each starts a page
+    /// and is headed by its name.
+    pub fn poetry() -> Shape {
+        Shape {
+            parts: Shape::in_parts("Poem", 10, &empty_pieces("Page", 1, None)),
+            part_label: PART_WORDS[0].into(),
+            target_words: 6_000,
+            daily_target: 200,
+        }
+    }
+
+    pub fn memoir() -> Shape {
+        Shape {
+            parts: Shape::in_parts("Chapter", 8, &empty_scenes(3, Some(1_000))),
+            part_label: PART_WORDS[0].into(),
+            target_words: 70_000,
+            daily_target: 1_000,
+        }
+    }
+
+    /// An introduction and an afterword, which aren't numbered, around three
+    /// parts.
+    pub fn non_fiction() -> Shape {
+        let sections = empty_pieces("Section", 3, Some(1_800));
+        let alone = |title: &str| ShapePart {
+            title: None,
+            chapters: vec![ShapeChapter {
+                title: title.into(),
+                scenes: sections.clone(),
+            }],
+        };
+        let mut parts = Shape::in_parts("Chapter", 3, &sections);
+        parts.insert(0, alone("Introduction"));
+        parts.push(alone("Afterword"));
+        Shape {
+            parts,
+            part_label: PART_WORDS[0].into(),
+            target_words: 60_000,
+            daily_target: 1_000,
+        }
+    }
+
+    /// A short piece in named sections, with no chapters around them.
+    fn in_sections(names: &[&str], target_words: usize) -> Shape {
+        Shape {
+            parts: vec![ShapePart {
+                title: None,
+                chapters: vec![ShapeChapter {
+                    title: String::new(),
+                    scenes: names
+                        .iter()
+                        .map(|name| ShapeScene {
+                            title: (*name).into(),
+                            status: "outline",
+                            target: None,
+                            body: String::new(),
+                        })
+                        .collect(),
+                }],
+            }],
+            part_label: PART_WORDS[0].into(),
+            target_words,
             daily_target: 500,
         }
     }
@@ -2005,7 +2168,10 @@ fn scaffold_title(root: &Path, title: Option<&str>) -> String {
         .unwrap_or_else(|| "Untitled".into())
 }
 
-fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
+/// An essay or an article: its sections straight in the manuscript, room for
+/// notes, research and sources, and none of a book's front matter. The two
+/// differ in how they're set: only an essay starts as an `mla` paper.
+fn scaffold_sections(root: &Path, title: Option<&str>, shape: &Shape, mla: bool) -> Result<()> {
     crate::projects_shelf::check_project_destination(root)?;
     let manuscript = Area::Manuscript.path(root);
     let settings = project_files::new_path(root, FileKind::Settings);
@@ -2030,22 +2196,29 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
     write_new(
         &settings,
         &format!(
-            "{title}author = \"\"\ndraft = \"1\"\ntemplate = \"essay\"\nexport_profile = \"mla-9\"\n\
-             target_words = 3000\ndaily_target = 500\n"
+            "{title}author = \"\"\ndraft = \"1\"\ntemplate = \"essay\"\n{}\
+             target_words = {}\ndaily_target = {}\n",
+            if mla { "export_profile = \"mla-9\"\n" } else { "" },
+            shape.target_words,
+            shape.daily_target
         ),
     )?;
     write_new(&sources, "[]\n")?;
     write_new(
         &guide,
-        "# Essay\n\nWrite in the three sections under Manuscript. Rename, reorder or add sections as needed.\n\
-         Keep claims and quotes in Notes or Research. Project sources are saved in sources.json.\n",
+        &format!(
+            "# {}\n\nWrite in the three sections under Manuscript. Rename, reorder or add sections as needed.\n\
+             Keep claims and quotes in Notes or Research. Project sources are saved in sources.json.\n",
+            if mla { "Essay" } else { "Article" }
+        ),
     )?;
     write_new(&root.join(".gitignore"), ".grimoire/\n")?;
     crate::sessions::assign_id(root, false)?;
 
     fs::create_dir(&manuscript).with_context(|| format!("creating {}", manuscript.display()))?;
-    for title in ["Introduction", "Body", "Conclusion"] {
-        create(&manuscript, title, false)?;
+    let chapters = shape.parts.iter().flat_map(|part| &part.chapters);
+    for section in chapters.flat_map(|chapter| &chapter.scenes) {
+        create(&manuscript, &section.title, false)?;
     }
     Ok(())
 }
@@ -2054,6 +2227,18 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
 /// after its folder). An empty shape gets only a manuscript folder; other
 /// shapes get the sections and starter pages.
 pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<()> {
+    scaffold_kind(root, title, shape, "", "")
+}
+
+/// [`scaffold_with`], saying in the settings what `kind` of project it is
+/// (nothing for a story) and ending them with `more`.
+fn scaffold_kind(
+    root: &Path,
+    title: Option<&str>,
+    shape: &Shape,
+    kind: &str,
+    more: &str,
+) -> Result<()> {
     crate::projects_shelf::check_project_destination(root)?;
     if root.join("manuscript").is_dir() {
         anyhow::bail!("{} already contains a manuscript/", root.display());
@@ -2074,10 +2259,15 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
     write_new(
         &project_files::new_path(root, FileKind::Settings),
         &format!(
-            "title = {}\nauthor = \"\"\ndraft = \"1\"\ntarget_words = {}\ndaily_target = {}\n\n\
+            "title = {}\nauthor = \"\"\ndraft = \"1\"\n{}target_words = {}\ndaily_target = {}\n\n\
              # What this project calls its largest division: Part, Act, Book…\n\
-             part_label = {}\n",
+             part_label = {}\n{more}",
             quoted(&title),
+            if kind.is_empty() {
+                String::new()
+            } else {
+                format!("template = {}\n", quoted(kind))
+            },
             shape.target_words,
             shape.daily_target,
             quoted(&shape.part_label)
@@ -4730,6 +4920,84 @@ mod tests {
         ] {
             assert!(!area.path(&d).exists(), "unexpected {area:?}");
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_article_is_an_essay_without_the_paper() {
+        let d = temp_dir("article-scaffold");
+        Template::Article
+            .scaffold(&d, Some("On \"Salt\""))
+            .unwrap();
+        let p = Project::load(&d).unwrap();
+        assert!(p.meta.is_essay() && !p.meta.uses_mla());
+        assert_eq!(p.meta.title, "On \"Salt\"");
+        assert_eq!(p.meta.target_words, 1_500);
+        let sections = p.manuscript().into_iter().map(|i| &p.nodes[i]);
+        let names: Vec<_> = sections.map(|n| n.title.as_str()).collect();
+        assert_eq!(names, ARTICLE);
+        assert!(upgrade(&d).unwrap().is_empty());
+        assert!(!Area::Characters.path(&d).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Every shape makes on disk what it says it does, with settings that
+    /// read back and nothing for the next opening to mend.
+    #[test]
+    fn every_shape_is_made_the_way_its_drawn() {
+        for template in Template::ALL {
+            let d = temp_dir(&format!("shape-{}", template.name()));
+            let root = d.join("Tides");
+            template.scaffold_split(&root, None, "Act").unwrap();
+            assert!(upgrade(&root).unwrap().is_empty(), "{template:?}");
+            let p = Project::load(&root).unwrap();
+            assert!(p.meta_unreadable.is_none(), "{template:?}");
+            let mut drawn = Vec::new();
+            let shape = template.shape().calling_parts("Act");
+            for part in &shape.parts {
+                drawn.extend(part.title.clone());
+                for chapter in &part.chapters {
+                    drawn.extend(Some(chapter.title.clone()).filter(|t| !t.is_empty()));
+                    drawn.extend(chapter.scenes.iter().map(|s| s.title.clone()));
+                }
+            }
+            let made: Vec<_> = p
+                .nodes
+                .iter()
+                .filter(|n| n.in_manuscript)
+                .map(|n| n.title.clone())
+                .collect();
+            assert_eq!(made, drawn, "{template:?}");
+            assert_eq!(p.meta.target_words, shape.target_words, "{template:?}");
+            let named = template.name().to_lowercase().replace(' ', "-");
+            assert_eq!(Template::parse(&format!("--{named}")), Some(template));
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_poem_goes_out_on_its_own_page_under_its_own_name() {
+        let d = temp_dir("poetry-out");
+        Template::Poetry.scaffold(&d, Some("Tides")).unwrap();
+        let p = Project::load(&d).unwrap();
+        let page = |n: usize| {
+            let pages = p.manuscript();
+            p.nodes[pages[n]].path.clone()
+        };
+        let one = page(0).parent().unwrap().to_path_buf();
+        for (n, words) in [(0, "> Salt on the sill\n"), (1, "> A second tide\n")] {
+            let path = page(n);
+            let head = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{head}{words}")).unwrap();
+        }
+        fs::rename(&one, one.with_file_name("01-Low Water")).unwrap();
+        let p = Project::load(&d).unwrap();
+        assert_eq!(p.meta.chapter_word(), "Poem");
+        let book = crate::export::book(&p, None, crate::export::Scope::Whole).unwrap();
+        let out = crate::export::markdown(&book);
+        assert_eq!(book.chapters, 2, "{out}");
+        assert!(out.contains("Low Water") && out.contains("Poem Two"), "{out}");
+        assert!(!out.contains("Chapter"), "{out}");
         fs::remove_dir_all(&d).unwrap();
     }
 

@@ -17,6 +17,10 @@
   description and ISBN have boxes of their own, so you no longer need to edit `project.toml` for
   them. They are in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`. RC36 reads
   what they save.
+- **New project** is one box: a name, the shape it starts in and what its big pieces are called,
+  with the outline you'll get drawn beside them. There are four new shapes: **Poetry**, **Memoir**,
+  **Non-fiction** and **Article**. `←` `→` change the shape now, where `Tab` did before. An empty
+  name starts *Untitled*. RC36 opens projects of the new shapes, but calls a new poem a chapter.
 - **Goals can have a date.** *Goals…* takes a day you'd like to be done by, written the way you'd
   say it (`March 1`, `12 weeks`), and works out the words a day from it. RC36 ignores the date and
   keeps it in the file. *Progress…* shows this week, roughly when you'll be done, and how long each

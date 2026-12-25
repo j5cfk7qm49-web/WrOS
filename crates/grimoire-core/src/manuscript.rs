@@ -61,6 +61,8 @@ pub fn section_of(p: &Project, idx: usize) -> Section {
     match n.title.to_lowercase().split_whitespace().next() {
         Some("chapter") => return Section::Chapter,
         Some("page") | Some("part") => return Section::Part,
+        // A book of poems says "Poem Two" where a novel says "Chapter Two".
+        Some(w) if w == p.meta.chapter_word().to_lowercase() => return Section::Chapter,
         Some(w) if w == p.meta.part_noun() => return Section::Part,
         _ => {}
     }

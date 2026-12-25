@@ -111,12 +111,7 @@ impl App {
         match id {
             1 => self.open_menu(),
             2 => self.overlay = Overlay::Deck(Page::Keyboard { sel: 0 }),
-            3 => {
-                self.overlay = Overlay::NewBook {
-                    buf: String::new(),
-                    shape: project::Template::Novel,
-                };
-            }
+            3 => self.overlay = Overlay::new_book(),
             4 => {
                 self.overlay = Overlay::None;
                 self.focus = self.editor_focus();

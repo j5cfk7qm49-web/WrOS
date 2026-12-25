@@ -730,8 +730,10 @@ fn revision_menu_and_lesson_three_novel_creation_work_at_four_sizes() {
         // Lesson 3 starts NewBook and completes only when a new novel is created in a separate directory.
         desk.app.deck.progress.start(3).unwrap();
         desk.app.overlay = Overlay::NewBook {
+            sel: 0,
             buf: new_name,
             shape: grimoire_core::project::Template::Novel,
+            part: 0,
         };
         desk.key(KeyCode::Enter);
         assert!(desk.app.deck.progress.completed.contains(&3));

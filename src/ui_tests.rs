@@ -24,6 +24,7 @@ mod pdf;
 #[cfg(target_os = "linux")]
 mod pdf_capture;
 #[cfg(target_os = "linux")]
+mod new_book;
 mod pdf_review;
 mod readers;
 mod sessions;
@@ -7488,14 +7489,14 @@ fn a_new_book_from_the_menu_saves_this_one_and_opens_the_new_one() {
     d.key(KeyCode::Tab);
     d.typed("Words from the first book");
     d.menu(&["File", "New project…"]);
-    assert!(d.shows("NEW PROJECT"));
+    assert!(d.shows("START A NEW PROJECT"));
     // Typing is typing here: ? and q are letters.
     d.typed("?q");
     assert!(matches!(d.app.overlay, Overlay::NewBook { .. }));
     d.key(KeyCode::Backspace);
     d.key(KeyCode::Backspace);
     d.typed(&name);
-    assert!(d.shows("it'll live in"), "says where before it makes it");
+    assert!(d.shows("It'll live in"), "says where before it makes it");
     d.key(KeyCode::Enter);
 
     assert_eq!(d.app.project.root, fs::canonicalize(&second).unwrap());
@@ -7646,7 +7647,7 @@ fn a_new_book_never_lands_in_a_folder_with_other_things_in_it() {
     let mut d = Desk::open(first.clone(), 120, 35);
     d.app.run_action(palette::Action::NewBook);
     d.typed(&name);
-    assert!(d.shows("has other things in it"), "{}", d.rows().join("\n"));
+    assert!(d.shows("with other things in it"), "{}", d.rows().join("\n"));
     d.key(KeyCode::Enter);
     assert_eq!(d.app.project.root, first, "still the same book");
     assert!(!taken.join("manuscript").exists());
@@ -7855,7 +7856,7 @@ fn progress_shows_the_weeks_and_the_pace_and_a_click_on_the_count_opens_it() {
 }
 
 #[test]
-fn tab_picks_a_short_story_and_it_starts_with_three_chapters() {
+fn a_short_story_starts_with_three_chapters() {
     let first = book("shape-home", true);
     let name = format!("grimoire-ui-shape-{}", std::process::id());
     let story = first.parent().unwrap().join(&name);
@@ -7863,11 +7864,12 @@ fn tab_picks_a_short_story_and_it_starts_with_three_chapters() {
     let mut d = Desk::open(first.clone(), 120, 35);
     d.app.run_action(palette::Action::NewBook);
     d.draw();
-    assert!(d.shows("● Novel"));
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Short story"), "{}", d.rows().join("\n"));
-    assert!(d.shows("a beginning, a middle and an end"));
+    assert!(d.shows("◂ Novel ▸"));
     d.typed(&name);
+    d.key(KeyCode::Tab);
+    d.key(KeyCode::Right);
+    assert!(d.shows("◂ Short story ▸"), "{}", d.rows().join("\n"));
+    assert!(d.shows("A beginning, a middle and an end"));
     d.key(KeyCode::Enter);
     assert!(d.status().contains("(short story)"), "{}", d.status());
     let p = &d.app.project;
@@ -7895,13 +7897,11 @@ fn a_blank_book_from_the_menu_stays_empty_when_reopened() {
     let _ = fs::remove_dir_all(&blank);
     let mut d = Desk::open(first.clone(), 120, 35);
     d.menu(&["File", "New project…"]);
-    d.key(KeyCode::Tab);
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Essay"));
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Blank"));
-    assert!(d.shows("an empty manuscript"));
     d.typed(&name);
+    d.key(KeyCode::Tab);
+    d.key(KeyCode::Left);
+    assert!(d.shows("◂ Blank ▸"));
+    assert!(d.shows("An empty manuscript."));
     d.key(KeyCode::Enter);
     assert_eq!(d.app.project.meta.title, name);
     assert!(d.status().contains("press n to start a scene"));

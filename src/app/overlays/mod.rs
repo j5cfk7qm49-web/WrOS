@@ -31,9 +31,10 @@ mod looks;
 mod marks;
 mod menu;
 mod naming;
+mod new_book;
+pub(crate) mod new_format;
 mod pages;
 mod paper;
-pub(crate) mod new_format;
 mod player;
 mod progress;
 mod readers;
@@ -51,13 +52,13 @@ pub use bar::BarHit;
 pub(crate) use bar::BarRow;
 pub(crate) use bar::bar_band;
 pub use details::Field as DetailField;
-pub(in crate::app) use readers::HowMuch;
 pub use footnote_reader::Reader as FootnoteReader;
 pub use footnotes::FootnoteRow;
 #[cfg(test)]
 pub(crate) use help::lay_out as help_lay_out;
 #[cfg(test)]
 pub(crate) use menu::about_row;
+pub(in crate::app) use readers::HowMuch;
 pub use sources::SourceDialog;
 pub(super) use sources::catalogue_row;
 #[cfg(all(test, target_os = "linux"))]
@@ -67,8 +68,7 @@ impl App {
     /// Whether the box that's up lies over the whole desk. What the corkboard
     /// asks (a name, a yes) does too, as the board did.
     pub(crate) fn box_over_the_desk(&self) -> bool {
-        self.overlay.over_the_desk()
-            || (self.cork_back.is_some() && self.overlay != Overlay::None)
+        self.overlay.over_the_desk() || (self.cork_back.is_some() && self.overlay != Overlay::None)
     }
 
     /// Whether the box that's up has somewhere for typed words to go. A
@@ -92,9 +92,7 @@ impl App {
             | Overlay::PinCategory { .. }
             | Overlay::ProductivityInput { .. }
             | Overlay::Deck(crate::app::wros::Page::KeyboardTest { .. }) => true,
-            Overlay::Details { fields, sel, .. } => {
-                fields.get(*sel).is_some_and(details::typed_in)
-            }
+            Overlay::Details { fields, sel, .. } => fields.get(*sel).is_some_and(details::typed_in),
             Overlay::Goals { sel, .. } => *sel != progress::START_FROM,
             Overlay::Look { sel, .. } => *sel == pages::KEYWORD,
             Overlay::Paperback { sel, .. } => pages::typed_on_paper(*sel),
@@ -112,6 +110,10 @@ impl App {
     /// break in the middle becomes a space, and so does a tab: words that
     /// were apart stay apart.
     pub(crate) fn paste_overlay(&mut self, text: &str) {
+        // Whichever row is picked, what's pasted is the project's name.
+        if let Overlay::NewBook { sel, .. } = &mut self.overlay {
+            *sel = 0;
+        }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         for c in text.trim_end_matches('\n').chars() {
             let c = if matches!(c, '\n' | '\t') { ' ' } else { c };
@@ -321,6 +323,7 @@ impl Overlay {
                     | Self::Sessions { .. }
                     | Self::SessionDiff { .. }
                     | Self::Export { .. }
+                    | Self::NewBook { .. }
                     | Self::Look { .. }
                     | Self::Paperback { .. }
                     | Self::Ebook { .. }
@@ -341,6 +344,7 @@ impl Overlay {
             | Self::Goals { sel, .. }
             | Self::Details { sel, .. }
             | Self::Export { sel, .. }
+            | Self::NewBook { sel, .. }
             | Self::Look { sel, .. }
             | Self::Paperback { sel, .. }
             | Self::Ebook { sel, .. }
@@ -408,7 +412,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Recover { .. } => recover::draw_recover(f, app, area, t),
         Overlay::History { .. } => versions::draw_history(f, app, area, t),
         Overlay::Bar { .. } => bar::draw_dropdowns(f, app, area, t),
-        Overlay::NewBook { .. } => shelf::draw_new_book(f, app, area, t),
+        Overlay::NewBook { .. } => new_book::draw_new_book(f, app, area, t),
         Overlay::ProjectSources(dialog) => sources::draw(f, dialog, area, t),
         Overlay::PaperDetails { .. } => paper::draw_paper_details(f, app, area, t),
         Overlay::Books { .. } => shelf::draw_books(f, app, area, t),

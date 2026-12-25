@@ -211,7 +211,10 @@ fn the_look_box_saves_to_project_toml_and_goes_back_to_export() {
         toml.contains("format = \"classic\"") && toml.contains("paper = \"a4\""),
         "{toml}"
     );
-    assert!(toml.contains("part_label"), "the rest of project.toml stays");
+    assert!(
+        toml.contains("part_label"),
+        "the rest of project.toml stays"
+    );
     assert!(d.shows("Courier · A4 · double-spaced"));
 }
 

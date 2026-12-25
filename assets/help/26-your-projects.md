@@ -53,20 +53,26 @@ To open one, choose *File › Open another project…*, then *Open a copy…* an
 
 *File › New project…* (or type *new project* in `Ctrl-K`).
 
-Type a name and press `Enter`. Choose a folder outside any other project. `Tab` first picks what it starts as:
+Type a name and press `Enter`. That's all it takes. If you don't have a name yet, leave it empty and it's *Untitled* until you know. `↓` goes to **Shape**, and `←` `→` change what it starts as:
 
 - **Novel**: three parts of nine chapters, three scenes in each, aiming for 80,000 words.
 - **Short story**: three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words.
-- **Essay**: Introduction, Body and Conclusion in a flat manuscript, aiming for 3,000 words. Press `n` in the outline to add a section.
+- **Poetry**: three parts of ten poems, aiming for 6,000 words. Give each poem its name in the outline: when you export, it starts a page of its own under that name. `c` in the outline adds a poem. Start each line with `>` to keep your line breaks.
+- **Memoir**: three parts of eight chapters, three scenes in each, aiming for 70,000 words.
+- **Non-fiction**: an introduction, three parts of three chapters and an afterword, three sections in each, aiming for 60,000 words.
+- **Article**: an opening, a body and an ending with no chapters, aiming for 1,500 words. Press `n` in the outline to add a section.
+- **Essay**: an introduction, a body and a conclusion for a class, set as an MLA 9 paper and aiming for 3,000 words. Press `n` in the outline to add a section.
 - **Blank**: an empty manuscript, to build your own way.
 
-You can add, rename and delete draft items later. WrOS saves the open project before switching. Novel, Short story and Essay include a **Project Format** guide.
+In a window with room for it, the outline you'll start with is drawn beside the rows. **Split into** picks what the big pieces are called: parts, acts or books. It's there for shapes that have them.
+
+You can add, rename and delete all of it later. WrOS saves the open project before switching. Every shape but Blank includes a **Project Format** guide. Choose a folder outside any other project.
 
 A plain name goes in your projects folder. *The Long Night* becomes `~/Documents/The Long Night`. The box shows exactly where before you press `Enter`, and a path (like `~/Writing/The Long Night`) puts it anywhere you like. If a folder in the path doesn't exist yet, WrOS makes it, but `..` can't come after one that doesn't.
 
 If there's already a project by that name, `Enter` opens it instead of making a second one. A folder that already has other things in it is left alone, so try another name.
 
-From a terminal, `grimoire new [folder]` starts a novel. Without a folder, it makes *New Project* in `~/Documents`. Use `--short-story`, `--essay` or `--blank` to choose another shape.
+From a terminal, `grimoire new [folder]` starts a novel. Without a folder, it makes *New Project* in `~/Documents`. Use `--short-story`, `--poetry`, `--memoir`, `--non-fiction`, `--article`, `--essay` or `--blank` to choose another shape.
 
 Got a draft already? See *Bringing in a draft*, just below.
 

@@ -246,7 +246,8 @@ fn main() -> Result<()> {
         println!("  grimoire                    open your current manuscript");
         println!("  grimoire <dir>              open a specific one");
         println!("  grimoire new [dir]         start a new one: a novel, or add");
-        println!("                              --short-story, --essay or --blank");
+        println!("                              --short-story, --poetry, --memoir,");
+        println!("                              --non-fiction, --article, --essay or --blank");
         println!("  grimoire import <draft>     bring in a draft (Word, Markdown or");
         println!("                              text) as a new project beside it");
         println!("  grimoire where [dir]        say where your project is kept");
@@ -371,7 +372,7 @@ fn main() -> Result<()> {
             match project::Template::parse(&a).filter(|_| a.starts_with("--")) {
                 Some(t) => shape = t,
                 None if a.starts_with("--") => anyhow::bail!(
-                    "unknown shape {a}\n\n  grimoire new [--short-story | --essay | --blank] <dir>"
+                    "unknown shape {a}\n\n  grimoire new [--short-story | --poetry | --memoir | --non-fiction | --article | --essay | --blank] <dir>"
                 ),
                 None if dir.is_some() => anyhow::bail!("new takes one project folder"),
                 None => dir = Some(PathBuf::from(a)),

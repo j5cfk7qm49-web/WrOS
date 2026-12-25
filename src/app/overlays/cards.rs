@@ -684,14 +684,7 @@ fn card_lines(app: &App, card: &cork::Card, w: usize, look: Look, t: &Theme) -> 
     out.push(Line::from(vec![
         Span::styled(top, spine),
         Span::styled("─", edge),
-        Span::styled(
-            title,
-            if look.on {
-                kit::chip(t)
-            } else {
-                fg(t.text)
-            },
-        ),
+        Span::styled(title, if look.on { kit::chip(t) } else { fg(t.text) }),
         Span::styled("─".repeat(fill), edge),
         Span::styled(status.clone(), fg(status_ink(&status, t))),
         Span::styled("─┐", edge),
