@@ -1,745 +1,783 @@
 {
   "schema_version": 1,
-  "as_of": "2026-11-16",
-  "release": "0.1.0~rc16 (NixOS 26.05)",
-  "verification_scope": "Retained Debian run totals, durations and audit-environment statements are historical (rc13 and earlier), not NixOS results. Nix CI evaluates outputs, runs the Nix Python suite and builds packages/system; VM checks and ISO qualification run locally.",
-  "historical_debian_notes": [
-    "Historical Debian installation results (rc13 and earlier): Native ISO normal installation passed 1263.38 seconds; separate UEFI/native PAM/process/hash/sleep-denial/logout retry passed 97.76 seconds; original failed probes retained"
-  ],
+  "as_of": "2026-12-25",
+  "release": "RC37 draft (docs/NIXOS_BASE.md states the current release)",
+  "verification_scope": "Tested: the automated tests and VM checks named in the row cover it. Implemented: it is built, and either no named test covers all of it or its tests have no recorded CI run yet. No row claims a check on a real laptop.",
   "features": [
     {
-      "area": "Baseline",
-      "capability": "Markdown projects, YAML frontmatter, parts/chapters/scenes",
-      "status": "Existing",
-      "verification": "Upstream/current Rust tests",
-      "hardware_verified": false,
-      "detail": "Preserved; no manuscript-format rewrite"
-    },
-    {
-      "area": "Baseline",
-      "capability": "Atomic autosave, dated history, recovery",
-      "status": "Existing",
-      "verification": "Upstream/current failure and recovery tests",
-      "hardware_verified": false,
-      "detail": "Session snapshots remain local with a configured remote; no automatic startup/save/quit/restart pushes; local safety is not off-device backup"
-    },
-    {
-      "area": "Baseline",
-      "capability": "External-file conflicts and guarded mobile saves",
-      "status": "Existing",
-      "verification": "Core sync and grimoire-app integration tests",
-      "hardware_verified": false,
-      "detail": "Existing Android prototype; no iPhone client claim"
-    },
-    {
-      "area": "Baseline",
-      "capability": "Corkboard, find/replace, notes/TK, notebook names",
-      "status": "Existing",
-      "verification": "Upstream/current tests",
-      "hardware_verified": false,
-      "detail": "Keep existing conventions and shortcuts"
-    },
-    {
-      "area": "Baseline",
-      "capability": "Locale spelling and personal/notebook vocabulary",
-      "status": "Existing",
-      "verification": "Upstream/current spelling tests",
-      "hardware_verified": false,
-      "detail": "Preserved independently; optional Harper grammar does not replace Spellbook"
-    },
-    {
-      "area": "OS",
-      "capability": "Detailed audit, architecture, base decision and docs",
+      "area": "Writing",
+      "capability": "Projects as ordinary folders, with parts, chapters and scenes",
       "status": "Tested",
-      "verification": "Document/manifest checks",
-      "hardware_verified": false,
-      "detail": "NixOS 26.05 from pinned nixpkgs; standard nixpkgs kernel"
+      "verification": "Tests: grimoire-core/src/project.rs, grimoire-core/src/create.rs",
+      "detail": "From Grimoire. The format is a gap here until RC37 work on it lands. Help 22 and 26",
+      "hardware_verified": false
     },
     {
-      "area": "OS",
-      "capability": "NixOS ISO and installed-system closure",
+      "area": "Writing",
+      "capability": "Saving as you type, dated copies of each scene, and recovered words",
+      "status": "Tested",
+      "verification": "VM: desk-session. Tests: grimoire-core/src/atomic.rs, grimoire-core/src/history.rs, grimoire-core/src/recovery.rs",
+      "detail": "From Grimoire. A killed app keeps its draft. Help 11",
+      "hardware_verified": false
+    },
+    {
+      "area": "Writing",
+      "capability": "A project whose drive or folder goes away while it is open",
       "status": "Implemented",
-      "verification": "Flake outputs; Nix CI evaluates the ISO output and builds the installed system",
-      "hardware_verified": false,
-      "detail": "One pinned package set for live and installed systems; the ISO embeds the installed closure; local boot qualification is separate"
+      "verification": "Tests: grimoire-core/src/recovery/away.rs, src/ui_tests/keeping.rs",
+      "detail": "New in RC37. Words stay on the laptop until the folder is back. Help 11",
+      "hardware_verified": false
     },
     {
-      "area": "OS",
-      "capability": "Boot-to-writing splash + non-root tty1 startup",
-      "status": "In progress",
-      "verification": "Actual VM screen and UID assertion",
-      "hardware_verified": false,
-      "detail": "Explicit VM demo autologin is not production authentication"
-    },
-    {
-      "area": "OS",
-      "capability": "Conventional Linux development mode",
-      "status": "Tested",
-      "verification": "Rust builds/tests + CLI smoke",
-      "hardware_verified": false,
-      "detail": "No appliance policies installed in host"
-    },
-    {
-      "area": "OS",
-      "capability": "Read-only compatibility/disk/account/timezone/layout installation plan (Debian builds, rc13 and earlier)",
-      "status": "Tested",
-      "verification": "Rootless fixture tests",
-      "hardware_verified": false,
-      "detail": "No apply mode; mounted/read-only/small/unknown disks refused"
-    },
-    {
-      "area": "OS",
-      "capability": "Offline encrypted installation and writer account setup",
+      "area": "Writing",
+      "capability": "Formatting shown while typing",
       "status": "Implemented",
-      "verification": "NixOS install-encrypted VM check; installer/session/core unit tests",
-      "hardware_verified": false,
-      "detail": "Offline GPT/ESP/LUKS2/ext4 installation; disk identity and use rechecked; writer and keyboard setup; GRUB written last. Physical acceptance is tracked separately."
+      "verification": "Tests: src/page_ui_tests.rs, grimoire-core/src/editor/shown.rs",
+      "detail": "New in RC37. The signs can be shown instead. Help 03",
+      "hardware_verified": false
     },
     {
-      "area": "OS",
-      "capability": "Authenticated boot + console screen lock / lock before suspend",
-      "status": "In progress",
-      "verification": "Real UEFI/PAM wrong-password rejection, UID-1000 login, sudo and tty1 writing UI",
-      "hardware_verified": false,
-      "detail": "Native authenticated boot and manual protected tty8/PAM lock have separate software/guest qualification; a software pre-sleep readiness check (input reader retired, tty8 lock ready, buffers saved) exists; guarded lock-and-suspend is implemented when available; physical suspend/resume qualification remains separate"
-    },
-    {
-      "area": "OS",
-      "capability": "Authenticated tty2 maintenance and usable recovery boot",
-      "status": "In progress",
-      "verification": "Authenticated tty2 is retained; recovery-menu checks encrypted recovery, PAM authentication and menu actions",
-      "hardware_verified": false,
-      "detail": "Normal installer account uses authenticated sudo; demo accounts remain locked; usable production recovery not certified"
-    },
-    {
-      "area": "OS",
-      "capability": "Signed NixOS updates, system generations, go-back and offline bundles",
+      "area": "Writing",
+      "capability": "Page view: write on the chapter as it will print",
       "status": "Implemented",
-      "verification": "NixOS update-goback VM check; NixOS updater and Settings reply-contract tests",
-      "hardware_verified": false,
-      "detail": "Signed binary-cache bundles apply offline as system generations; go-back selects the previous generation; repair verifies the store and reactivates the boot generation. rc16 includes Settings reply-contract coverage."
+      "verification": "Tests: src/page_view_ui_tests.rs, wros-page/tests/helper.rs",
+      "detail": "New in RC37. Needs the graphical desk; tables and formulas open in the source. Help 03",
+      "hardware_verified": false
     },
     {
-      "area": "OS",
-      "capability": "Secure Boot / legacy BIOS / physical firmware compatibility",
-      "status": "Blocked",
-      "verification": "Installed system: UEFI; live ISO also configures legacy BIOS boot. Secure Boot and physical firmware acceptance remain separate",
-      "hardware_verified": false,
-      "detail": "Requires signed boot-chain work and identified physical hardware"
+      "area": "Writing",
+      "capability": "Pictures in a scene",
+      "status": "Implemented",
+      "verification": "Tests: src/page_view_ui_tests.rs, grimoire-core/src/pictures.rs, grimoire-core/src/export/tests/pictures.rs",
+      "detail": "New in RC37. JPEG and PNG, in every export. Help 03",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Typed Linux + explicitly simulated backend",
+      "area": "Writing",
+      "capability": "A second document beside the first, with its own undo and selection",
       "status": "Tested",
-      "verification": "Rust adapter/validation tests + worker UI test",
-      "hardware_verified": false,
-      "detail": "No arbitrary shell or manuscript paths in OS requests"
+      "verification": "Tests: src/ui_tests.rs, os/tests/test_secondary_pty.py",
+      "detail": "Before rc14. F11 opens it. Help 09",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Cached/off-thread network/battery/brightness/storage/timezone status",
+      "area": "Writing",
+      "capability": "Focus mode",
       "status": "Tested",
-      "verification": "Missing-device/fixture tests + networkless VM",
-      "hardware_verified": false,
-      "detail": "Physical battery/backlight behavior not verified"
+      "verification": "VM: desk-session. Tests: src/ui_tests.rs",
+      "detail": "From Grimoire; since rc30 it shows only the page. Help 04",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Wi-Fi radio and scan command interfaces",
+      "area": "Writing",
+      "capability": "Find and replace in a scene and across the project",
       "status": "Tested",
-      "verification": "Typed command/unit tests",
-      "hardware_verified": false,
-      "detail": "BSSID scan rows deduplicated by (SSID, security) keeping strongest signal and active state up to 256 networks; actual radio/device acceptance unverified; nmtui is emergency maintenance only"
+      "verification": "Tests: src/ui_tests.rs, grimoire-core/src/search.rs",
+      "detail": "From Grimoire. Help 07",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "In-app new-network credentials / secret agent",
-      "status": "In progress",
-      "verification": "Debian Rust adapter and four-size native UI tests passed; secret stdin, masking, cancellation, failures and requested-SSID readback covered",
-      "hardware_verified": false,
-      "detail": "Protected personal WPA/open-network forms, UUID saved-profile reconnect/forget and disconnect implemented; actual NetworkManager/device acceptance and enterprise enrollment remain open"
-    },
-    {
-      "area": "System",
-      "capability": "Brightness request + UI/OS power-saving distinction",
+      "area": "Writing",
+      "capability": "Outline of the project: move, rename, Trash and bring back",
       "status": "Tested",
-      "verification": "Validation and no-device tests",
-      "hardware_verified": false,
-      "detail": "No physical backlight or battery-savings claim"
+      "verification": "Tests: src/ui_tests.rs, grimoire-core/src/moving.rs, grimoire-core/src/rename.rs",
+      "detail": "From Grimoire. Help 02",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Confirmed shutdown/restart after durable saves and conflict review",
+      "area": "Writing",
+      "capability": "Corkboard",
+      "status": "Implemented",
+      "verification": "Tests: src/ui_tests/cork.rs, grimoire-core/src/cork.rs",
+      "detail": "From Grimoire; new design in RC37. Help 10",
+      "hardware_verified": false
+    },
+    {
+      "area": "Writing",
+      "capability": "Notebook, TKs, names and template sheets",
       "status": "Tested",
-      "verification": "17 backend, 11 Settings/controller, retained async System and four-size PTY tests; both Clippys; no real power operation",
-      "hardware_verified": false,
-      "detail": "Suspend uses the separate guarded lock-and-suspend path; dirty buffers, stale trees and conflicts block shutdown/restart; physical power operations not run"
+      "verification": "Tests: src/ui_tests.rs, grimoire-core/src/notes.rs, grimoire-core/src/codex.rs",
+      "detail": "From Grimoire; template sheets since rc32. Help 05 and 08",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Manual clock/NTP changes, sound/volume, updater/restore panels",
+      "area": "Writing",
+      "capability": "Spelling in four kinds of English, with taught words",
       "status": "Tested",
-      "verification": "Python test_clock.py + Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "wros-clock Polkit helper (org.wros.clock): set the clock by hand (network time off) or hand it back to network time; Route::ManualClock/ManualClockConfirm, Route::SoundView (hidden on no-audio builds) and recovery status/repair (wros-update)"
+      "verification": "Tests: src/ui_tests.rs, grimoire-core/src/spell.rs",
+      "detail": "From Grimoire; the list of taught words since rc32. Help 06",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Native searchable timezone selection",
+      "area": "Writing",
+      "capability": "Read aloud, one scene or many, with marks to revise",
       "status": "Tested",
-      "verification": "Debian CI: 963 Rust/configuration, 108 Python/zero skips, both Clippys and 17 gates; 20 focused backend tests, four-size controller/editor PTY and real guest passed 480.58 seconds",
-      "hardware_verified": false,
-      "detail": "Existing timedated/polkit action, Cancel-default confirmation, validated catalog and verified readback; active/local permissions and original editor context tested; no clock/RTC/NTP grant"
+      "verification": "Tests: src/voice.rs, src/argon_writing_ui_tests.rs, grimoire-core/src/speech.rs",
+      "detail": "WrOS brings eSpeak NG. Piper needs its program and a voice. No test listens to the sound. Help 12",
+      "hardware_verified": false
     },
     {
-      "area": "Keyboard",
-      "capability": "QWERTY/Colemak/DH ANSI/ISO console maps",
+      "area": "Writing",
+      "capability": "Welcome page and New project box",
+      "status": "Implemented",
+      "verification": "Tests: src/ui_tests/welcome.rs, src/ui_tests/new_book.rs",
+      "detail": "New in RC37. Help 01 and 26",
+      "hardware_verified": false
+    },
+    {
+      "area": "Writing",
+      "capability": "The second view of a scene as Typst source",
+      "status": "Implemented",
+      "verification": "Tests: src/page_ui_tests.rs, grimoire-core/src/typst_text_tests.rs",
+      "detail": "New in RC37. The same text and the same undo. Help 03",
+      "hardware_verified": false
+    },
+    {
+      "area": "Revision",
+      "capability": "Named versions, comparing drafts and restoring one passage",
       "status": "Tested",
-      "verification": "Four Unicode map builds; VM QWERTY/DH/Colemak key assertions",
-      "hardware_verified": false,
-      "detail": "Full modifiers/ISO physical keyboard remain unverified"
+      "verification": "Tests: grimoire-core/src/milestones.rs, grimoire-core/src/revision.rs, os/tests/test_passage_restore_pty.py",
+      "detail": "Before rc14. Help 12 and 39",
+      "hardware_verified": false
     },
     {
-      "area": "Keyboard",
-      "capability": "15-second preview, token commit and independent rollback",
+      "area": "Revision",
+      "capability": "Revision notes tied to a passage",
       "status": "Tested",
-      "verification": "13 rootless helper tests + real VM systemd timer",
-      "hardware_verified": false,
-      "detail": "Survives client absence; commit generation handles crash boundary"
+      "verification": "Tests: src/review_notes_ui_tests.rs, grimoire-core/src/annotations.rs, os/tests/test_review_notes_pty.py",
+      "detail": "Before rc14. Kept beside the text, never in an export. Help 38",
+      "hardware_verified": false
     },
     {
-      "area": "Keyboard",
-      "capability": "Layout persistence / pre-login reapplication",
-      "status": "In progress",
-      "verification": "Guest config commit and boot-command reapplication",
-      "hardware_verified": false,
-      "detail": "Separate cold reboot/suspend hardware verification outstanding"
-    },
-    {
-      "area": "Keyboard",
-      "capability": "Installer/first-run layout wizard and custom map registration",
+      "area": "Revision",
+      "capability": "Continuity: facts, timeline, and who knows what",
       "status": "Tested",
-      "verification": "Rust CustomMapRegistration unit tests + Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "First-run keyboard layout wizard (Route::KeyboardWizard) and local alias registration (CustomMapRegistration) for verified base layouts; arbitrary keymap compilation remains disabled"
+      "verification": "Tests: src/knowledge_ui_tests.rs, grimoire-core/src/continuity.rs, os/tests/test_knowledge_pty.py",
+      "detail": "Before rc14. Only what the writer enters. Help 39",
+      "hardware_verified": false
     },
     {
-      "area": "Keyboard",
-      "capability": "Safe custom shortcut aliases with legacy compatibility",
+      "area": "Revision",
+      "capability": "Grammar checks and suggestions",
       "status": "Tested",
-      "verification": "TUI capture/persistence + logical/Unicode tests",
-      "hardware_verified": false,
-      "detail": "Nine safe alias actions including Secondary; not all legacy binding removal/reassignment"
+      "verification": "Tests: src/checks_ui_tests.rs, grimoire-core/src/diagnostics/tests.rs, os/tests/test_checks_pty.py",
+      "detail": "Harper 3.2, Nabokov and proselint, all on the laptop. Off until turned on. Help 35",
+      "hardware_verified": false
     },
     {
-      "area": "Keyboard",
-      "capability": "Raw physical-position shortcuts through generic tty",
-      "status": "Blocked",
-      "verification": "No reliable scan-code channel",
-      "hardware_verified": false,
-      "detail": "Use logical characters and function/arrow keys; no double mapping"
-    },
-    {
-      "area": "Home",
-      "capability": "Real existing-data dashboard widgets + hide/reorder/navigation",
+      "area": "Revision",
+      "capability": "Prose and revision dashboard, and voice profiles",
       "status": "Tested",
-      "verification": "80x24, 100x30, 120x40, 160x50 TUI tests",
-      "hardware_verified": false,
-      "detail": "No fabricated metrics or unimplemented challenge widgets"
+      "verification": "Tests: src/prose_ui_tests.rs, grimoire-core/src/prose_metrics.rs, grimoire-core/src/voice_profile.rs, os/tests/test_prose_pty.py",
+      "detail": "Before rc14. It compares, and gives no score for quality. Help 37",
+      "hardware_verified": false
     },
     {
-      "area": "Home",
-      "capability": "Optional startup home / direct primary restore",
+      "area": "Revision",
+      "capability": "Dictionary and thesaurus, offline",
       "status": "Tested",
-      "verification": "State tests + VM startup + recovery precedence",
-      "hardware_verified": false,
-      "detail": "Newer upstream resume takes priority at startup"
+      "verification": "Tests: src/lexicon_ui_tests.rs, grimoire-core/src/lexicon.rs, os/tests/test_lexicon_pty.py",
+      "detail": "WordNet 3.0. Help 36",
+      "hardware_verified": false
     },
     {
-      "area": "Home",
-      "capability": "Journal/pins/scratchpad/handoff/challenge/achievement/revision widgets",
+      "area": "Exporting",
+      "capability": "Word, EPUB, Markdown and paperback files",
       "status": "Tested",
-      "verification": "Original-source UI/PTY + six M5 tool routes + Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "Pins/journal/scratchpad/handoff plus recorded edits/goals/calendar/sprints/collection/challenges and Widget::Revision (continuity facts + open revision notes, Enter opens Prose & revision dashboard)"
+      "verification": "Tests: grimoire-core/src/export.rs, os/tests/test_epub_footnotes.py, os/tests/test_docx_footnotes_render.py",
+      "detail": "EPUBCheck reads the EPUB; LibreOffice lays out the Word file, in tests only. Help 18 and 19",
+      "hardware_verified": false
     },
     {
-      "area": "Workspaces",
-      "capability": "Five named dual-editor workspace slots + custom clones/width/cursors",
-      "status": "Tested",
-      "verification": "Schema-v3 round-trip/v1-v2 migration, dual restart/role-swap and guarded starter/pin-set UI tests",
-      "hardware_verified": false,
-      "detail": "Independent selections/free scroll and role/ratio; explicit empty-original starters and per-workspace card IDs, no implicit prose template"
+      "area": "Exporting",
+      "capability": "PDFs of the manuscript and the paperback",
+      "status": "Implemented",
+      "verification": "Tests: grimoire-core/src/pdf.rs, grimoire-core/src/typeset.rs, tests/cli_pdf.rs",
+      "detail": "New in RC37: Typst, which WrOS brings, makes them. RC36 needs LibreOffice, which WrOS does not include. Help 18 and 19",
+      "hardware_verified": false
     },
     {
-      "area": "Workspaces",
-      "capability": "F10 outline toggle and strict Ctrl-D focus",
+      "area": "Exporting",
+      "capability": "Essays in MLA 9, with a Works Cited list",
       "status": "Tested",
-      "verification": "Hidden-pane geometry/focus and persistence tests",
-      "hardware_verified": false,
-      "detail": "Strict Primary only; hidden Secondary/reference cannot receive input"
+      "verification": "VM: mla-paper. Tests: grimoire-core/src/citations/mla.rs, grimoire-core/src/export/mla.rs, os/tests/test_mla_export.py",
+      "detail": "Word and PDF. Since rc24. Help 18",
+      "hardware_verified": false
     },
     {
-      "area": "Workspaces",
-      "capability": "Full editable secondary document, independent undo/autosave/selection",
+      "area": "Exporting",
+      "capability": "Footnotes: write, find, read beside the text, and print",
       "status": "Tested",
-      "verification": "28 new UI cases + core registry tests + real-binary PTY at four sizes",
-      "hardware_verified": false,
-      "detail": "F11 enabled; existing guarded saves/dual recovery; in-process ownership, not an OS lock"
+      "verification": "Tests: src/footnote_insert_ui_tests.rs, src/footnote_navigator_ui_tests.rs, src/footnote_context_ui_tests.rs, grimoire-core/src/footnotes.rs",
+      "detail": "Before rc14. At the foot of the page in Word and PDF, linked in EPUB. Help 18 and 19",
+      "hardware_verified": false
     },
     {
-      "area": "Workspaces",
-      "capability": "Sticky sidebar, multi-pane ratios and explicit workspace content/pin sets",
+      "area": "Exporting",
+      "capability": "A review of what an export would leave wrong",
       "status": "Tested",
-      "verification": "Core/UI + four-size compiled-app starter/pin-set/external-layout preservation PTY",
-      "hardware_verified": false,
-      "detail": "Five explicit starters, existing-source preservation, guarded layout rollback, reference-only pin sets; no cross-file atomicity/large-load claim"
+      "verification": "Tests: grimoire-core/src/preflight.rs, os/tests/test_export_preflight_pty.py",
+      "detail": "TKs, links, pictures, notes left open. It does not judge the finished pages. Help 18",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "Goals, a day to be done by, and progress by week",
+      "status": "Implemented",
+      "verification": "Tests: src/ui_tests.rs, grimoire-core/src/submission.rs, grimoire-core/src/days.rs",
+      "detail": "From Grimoire; the date is new in RC37. Help 13",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "Words written and cut, time at work, and sprints",
+      "status": "Tested",
+      "verification": "Tests: grimoire-core/src/accounting.rs, grimoire-core/src/measure.rs, grimoire-core/src/productivity.rs, os/tests/test_productivity_pty.py",
+      "detail": "Before rc14. It records what it saw; missing time stays missing. Help 33",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "A 50,000-word month with rest days",
+      "status": "Tested",
+      "verification": "Tests: grimoire-core/src/productivity.rs, src/ui_tests.rs",
+      "detail": "Before rc14. Help 33",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "Daily challenges",
+      "status": "Tested",
+      "verification": "Tests: grimoire-core/src/challenges.rs, src/ui_tests.rs",
+      "detail": "Thirty of WrOS’s own. Help 33",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "Story Spark: plots and exercises",
+      "status": "Tested",
+      "verification": "Tests: grimoire-core/src/spark_tests.rs, src/spark_ui_tests.rs, os/tests/test_spark_corpus.py",
+      "detail": "1,047 plots and 84 exercises, written with AI help for WrOS. Offline. Help 34",
+      "hardware_verified": false
+    },
+    {
+      "area": "Progress",
+      "capability": "Pomodoro",
+      "status": "Tested",
+      "verification": "Tests: src/ui_tests.rs, src/chime.rs",
+      "detail": "From Grimoire. Help 14",
+      "hardware_verified": false
     },
     {
       "area": "Notes",
-      "capability": "Single-source pins/scopes/cards/categories/trash/anchors/scroll",
+      "capability": "Pins",
       "status": "Tested",
-      "verification": "14 core + 31 UI + 1 alias; actual binary PTY/restart at four sizes; read-only CLI",
-      "hardware_verified": false,
-      "detail": "Metadata-only project references, explicit guarded source edits, scoped cards/sidebar/dashboard; unknown/failure preservation; no cross-process lock or large-note performance claim"
+      "verification": "Tests: src/pins_ui_tests.rs, grimoire-core/src/pins.rs, os/tests/test_pins_pty.py",
+      "detail": "Before rc14. A pin points at a note and never copies it. Help 29",
+      "hardware_verified": false
     },
     {
       "area": "Notes",
-      "capability": "Sampled auto/manual journal, multi-note scratchpad and next-open handoff",
+      "capability": "Journal",
       "status": "Tested",
-      "verification": "Journal 34 Rust; M4c 45 Rust; actual four-size compiled-app promotion/handoff process restart + read-only CLI",
-      "hardware_verified": false,
-      "detail": "Original reflections/notes/intention; source-preserving independent scene with Prepared/Ready retry; no generated prose or gross/active-time ledger"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Basic daily/project/scene goals, weekly net pace/forecast",
-      "status": "Existing",
-      "verification": "Upstream/current tests",
-      "hardware_verified": false,
-      "detail": "Net growth, not gross/deleted/active-WPH"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Baseline Pomodoro and word/time sprint",
-      "status": "Existing",
-      "verification": "Upstream/current timer/sprint tests",
-      "hardware_verified": false,
-      "detail": "Existing baseline retained; M5 variants are separate recorded-metric tools"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Gross/net/deleted, idle-aware time, revision/footnote accounting",
-      "status": "Tested",
-      "verification": "Actual-range/source-class core tests + injected clocks; 30 controller cases; compiled four-size edit/paste/replay/restart/retry PTY",
-      "hardware_verified": false,
-      "detail": "Bounded source units, not native/rendered counts; observed inter-edit/keyboard-pair time, NOT exclusive human typing; checkpoint crash tail explicitly unclaimed"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Advanced goals/deadlines + offline 50k November calendar/rest days",
-      "status": "Tested",
-      "verification": "Goal/calendar/forecast core + real four-size UI/PTY and persisted restart",
-      "hardware_verified": false,
-      "detail": "Nine explicit native/measured goal choices; civil windows, rest days, required pace; forecast uses recorded work dates, not missing zeroes"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Optional non-punitive achievements and advanced sprints",
-      "status": "Tested",
-      "verification": "Sprint/break/collection core + real UI/PTY/restart/failure tests",
-      "hardware_verified": false,
-      "detail": "Five variants, pause/resume/retained breaks; source-status and actual learning awards; badge failure is optional, runtime checkpoints are not"
-    },
-    {
-      "area": "Productivity",
-      "capability": "Persisted daily challenges across ten categories",
-      "status": "Tested",
-      "verification": "Deterministic core DST/travel/filter/reroll tests + genuine measured UI/PTY/restart",
-      "hardware_verified": false,
-      "detail": "30 original MIT exercises; frozen date/profile/source/acceptance/reroll history; explicit measured versus subjective evidence; NOT the M6 plot corpus"
-    },
-    {
-      "area": "Story Spark",
-      "capability": "Specific source/license research and exclusion manifest",
-      "status": "Tested",
-      "verification": "Pinned original source/artifact registry + six Python provenance contracts",
-      "hardware_verified": false,
-      "detail": "Historical OCR/modern cleanup and all third-party candidates unbundled; original AI-assisted M6 bundle has explicit review/rights limits"
-    },
-    {
-      "area": "Story Spark",
-      "capability": "1,000+ substantive curated plot options + exercise corpus",
-      "status": "Tested",
-      "verification": "Offline compiler/--check, core exact-ID/hash/provenance tests and six Python corpus contracts",
-      "hardware_verified": false,
-      "detail": "1047 accepted independently worded plots / 84 exercises; 1051 literal drafts, four substantive-overlap holds. AI-assisted authoring/agent editorial review, not independent human/legal or semantic certification"
-    },
-    {
-      "area": "Story Spark",
-      "capability": "Four modes, compatible combinations, roulette/static, history/favorites/actions",
-      "status": "Tested",
-      "verification": "28 Spark core + 28 real UI + adoption tests; four compiled PTY methods/four-size loaded restart",
-      "hardware_verified": false,
-      "detail": "Offline non-AI; exact rerolls, civil-date daily, bounded references, real Markdown/pin/scratch/scene/timed sprint and optional SELF-REPORTED assignment; no M8 structured-task fiction"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Harper grammar + dialogue/project/global policy",
-      "status": "Tested",
-      "verification": "Genuine core/15-controller cases + five compiled PTY methods, four sizes/restart; full run linked in STATUS",
-      "hardware_verified": false,
-      "detail": "Opt-in pinned 2.13 POS/neural runtime; once/project/personal rule scopes, personal location consent, dialogue grammar retained; no automatic replacements or literary-quality score"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Nabokov fiction-aware profiles + native lightweight analysis",
-      "status": "Tested",
-      "verification": "Real pinned host Rust/UI/PTY positives; VM native success and explicit trained-worker CPU-denial contract",
-      "hardware_verified": false,
-      "detail": "Bounded native readability/patterns; opt-in pinned Nabokov/spaCy; x86-64-v2 and 30s CPU/60s wall bounds; advisory only; see M7B.md"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Standalone proselint versioned structured-output integration",
-      "status": "Tested",
-      "verification": "Exact runtime/model/notice audit plus real host/UI/PTY and installed VM CLI",
-      "hardware_verified": false,
-      "detail": "Standalone pinned 0.16.0 source adapter, no Vale; Unicode source validation, kernel network denial and no runtime downloads"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Unified deduped stale-safe diagnostics + revision dashboard",
-      "status": "Tested",
-      "verification": "Core/current-source tests and real four-size UI/PTY, review/ignore/restart/undo contracts",
-      "hardware_verified": false,
-      "detail": "Source/configuration-bound queue, equivalent-rule provenance, review receipts and filters; explicit source navigation/replacement only; M8 annotations remain separate"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Offline WordNet definitions/senses/synonyms/antonyms UI",
-      "status": "Tested",
-      "verification": "12 exact data hashes, real CLI/UI/PTY and installed VM sense/antonym checks",
-      "hardware_verified": false,
-      "detail": "WordNet 3.0 senses, morphology and sense-specific antonyms; read-only/copy interface; data bundled in image"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Author voice profiles with sufficient-material safeguards",
-      "status": "Tested",
-      "verification": "Actual core/UI/PTY prepare/save/restart/compare/delete and lesson-30 contracts",
-      "hardware_verified": false,
-      "detail": "Explicit references; 5000 words/40 segments/150 distinct words; metadata-only profiles, minimum comparison material and informational deviations"
-    },
-    {
-      "area": "Long-form",
-      "capability": "Structured explicit continuity/timeline/knowledge/thread tracker",
-      "status": "Tested",
-      "verification": "Debian software: 1083 Rust/config, 188 Python/zero skips, both Clippys; four-size compiled UI/restart",
-      "hardware_verified": false,
-      "detail": "Fact/event/knowledge durable document IDs, explicit scopes, retained version history and guarded conflict review"
-    },
-    {
-      "area": "Long-form",
-      "capability": "Text-anchored annotations and revision queue",
-      "status": "Tested",
-      "verification": "Debian software: 1037 Rust/config, 173 Python/zero skips, both Clippys; four-size compiled edit/undo/restart",
-      "hardware_verified": false,
-      "detail": "Stable sidecar document IDs, exact original quote/context, comment/status/anchor history, owned move reconciliation and explicit re-anchor; outside manuscript/export; 64 KiB source bound, no history-restore UI"
-    },
-    {
-      "area": "Long-form",
-      "capability": "Named milestones/experimental variants/diff/selective restore",
-      "status": "Tested",
-      "verification": "Independent full Debian suite; bounded core and four-size compiled selected-draft/passage/Cancel/help/Undo/restart",
-      "hardware_verified": false,
-      "detail": "Captured reviewed saved identity/content, guarded one-change restore, recovery variant and dated history; missing/incomplete shared identities refuse; no durable range indices"
-    },
-    {
-      "area": "Long-form",
-      "capability": "Local sentence-level read-aloud/highlighting/controls",
-      "status": "Existing",
-      "verification": "Existing silent-engine tests",
-      "hardware_verified": false,
-      "detail": "NixOS includes eSpeak NG; Piper requires an available executable and voice model"
-    },
-    {
-      "area": "Long-form",
-      "capability": "Multi-scene/chapter read-through and mark-for-revision",
-      "status": "Tested",
-      "verification": "Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "Cross-chapter multi-scene read-through (Action::ReadManuscriptAloud), scene queue navigation (n next / p previous, each scene re-verified against disk) and m mark-for-revision"
-    },
-    {
-      "area": "Publishing",
-      "capability": "Native DOCX/EPUB/Markdown + print formatting",
-      "status": "Existing",
-      "verification": "Existing output/package tests",
-      "hardware_verified": false,
-      "detail": "Preserved"
-    },
-    {
-      "area": "Publishing",
-      "capability": "PDF through optional headless LibreOffice",
-      "status": "Existing",
-      "verification": "Existing conversion plus mandatory real manuscript-note page fixtures in Debian CI",
-      "hardware_verified": false,
-      "detail": "From RC37 WrOS makes its PDFs with the Typst it brings; LibreOffice is only used where there is no Typst, and is not in the image"
-    },
-    {
-      "area": "Publishing",
-      "capability": "Contextual Markdown footnotes + genuine DOCX/PDF bottom-page output",
-      "status": "Tested",
-      "verification": "Full Debian suite; actual LibreOffice/Poppler pagination and four-size compiled TUI export/lesson/Undo/restart",
-      "hardware_verified": false,
-      "detail": "Bounded manuscript paragraphs, repeated/multiparagraph/long notes; original bytes/Undo retained. Paperback sets them as page footnotes; unsupported structures remain guarded; EPUB has separate validation"
-    },
-    {
-      "area": "Publishing",
-      "capability": "Export-selection source review",
-      "status": "Tested",
-      "verification": "Debian scope/model and four-size compiled UI/Undo tests; full software suite",
-      "detail": "Read-only unified preflight checks footnotes, editorial markers, links, images/covers, unclosed %% notes, continuity and revision notes; it does not validate rendered pages",
+      "verification": "Tests: grimoire-core/src/journal.rs, os/tests/test_journal_pty.py",
+      "detail": "Before rc14. Help 30",
       "hardware_verified": false
     },
     {
-      "area": "Publishing",
-      "capability": "Unified pre-export link/asset/footnote/privacy validation",
+      "area": "Notes",
+      "capability": "Scratchpad and handoff note",
       "status": "Tested",
-      "verification": "Rust preflight unit tests + Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "Unified preflight (run_unified_preflight) checks footnotes, TK/TODO/FIXME markers, [[Wiki]] and Markdown links, local/remote image and cover assets, never-closed %% notes (only their own line is hidden), open review notes and continuity contradictions"
+      "verification": "Tests: grimoire-core/src/workflow.rs, os/tests/test_workflow_pty.py",
+      "detail": "Before rc14. Help 31 and 32",
+      "hardware_verified": false
     },
     {
-      "area": "Cloud",
-      "capability": "Native encrypted local/Drive backup, private keys and restore into new folders",
+      "area": "Notes",
+      "capability": "Workspaces: five saved ways to lay out a project",
       "status": "Tested",
-      "verification": "Debian: 1099 Rust/config, 227 Python/zero skips, both Clippys and 21 gates; real interrupted snapshot reuse, four-size app and 512 MiB cancellation",
-      "hardware_verified": false,
-      "detail": "Durable operation-tagged queue and editor save/conflict gate; manual backups receive full restore/hash checks; automatic backups can read back changed files between full restores; readable per-project two-way Drive sync is implemented; live provider restore acceptance remains separate; see NATIVE_BACKUP.md"
+      "verification": "Tests: grimoire-core/src/workspaces.rs, src/ui_tests.rs",
+      "detail": "Before rc14. Help 28",
+      "hardware_verified": false
     },
     {
-      "area": "Cloud",
-      "capability": "Conflict-aware bidirectional sync + safe mobile/Docs evaluation",
+      "area": "Commonplace",
+      "capability": "Outline: pages, nested notes, tags, links and backlinks",
       "status": "Tested",
-      "verification": "Python test_sync.py (rclone alias remote) + Rust paragraph-merge and sync UI tests; in daily use on one laptop since 0.1.0~rc3",
-      "hardware_verified": false,
-      "detail": "Per-project readable Google Drive sync (wros-sync): base-version ledger, paragraph three-way merge with writer choice on clashes, delete guard and compare-and-swap local writes. Dated WrOS-History copies are a fallback when the timeline checkpoint fails. Edit from a phone through Drive; a Google Docs round trip is not claimed"
+      "verification": "Tests: src/app/outline.rs, grimoire-brain/tests/bounded_store.rs, grimoire-brain/tests/graph_outline.rs, grimoire-brain/tests/recovery.rs",
+      "detail": "Since rc25. Help 43",
+      "hardware_verified": false
     },
     {
-      "area": "Cloud",
-      "capability": "Project timeline and scene history",
+      "area": "Commonplace",
+      "capability": "One note in several places",
+      "status": "Tested",
+      "verification": "Tests: src/outline_placement_ui_tests.rs, grimoire-brain/tests/graph_items.rs",
+      "detail": "Since rc36. Help 43",
+      "hardware_verified": false
+    },
+    {
+      "area": "Commonplace",
+      "capability": "Connections, types, fields and saved questions",
+      "status": "Tested",
+      "verification": "Tests: src/outline_connection_ui_tests.rs, src/outline_inspector_ui_tests.rs, grimoire-brain/tests/graph_edges.rs, grimoire-brain/tests/graph_fields.rs, grimoire-brain/tests/graph_query.rs",
+      "detail": "Since rc36. Help 44",
+      "hardware_verified": false
+    },
+    {
+      "area": "Commonplace",
+      "capability": "Changes from two laptops, joined or shown side by side",
+      "status": "In progress",
+      "verification": "Tests: grimoire-brain/tests/convergence.rs",
+      "detail": "The store can join two copies. There is no sync for Commonplace yet; see ROADMAP",
+      "hardware_verified": false
+    },
+    {
+      "area": "Commonplace",
+      "capability": "Markdown copies, Markdown export and whole-library bundle",
+      "status": "Tested",
+      "verification": "Tests: src/outline_markdown_export_ui_tests.rs, src/outline_bundle_ui_tests.rs, grimoire-brain/tests/graph_markdown.rs, grimoire-brain/tests/bounded_bundle.rs",
+      "detail": "Copies since rc25, exports since rc36. Help 43",
+      "hardware_verified": false
+    },
+    {
+      "area": "Commonplace",
+      "capability": "Encrypted backup of Commonplace",
+      "status": "Tested",
+      "verification": "VM: brain-backup. Tests: os/tests/test_native_brain_backup.py",
+      "detail": "Since rc25. Help 20",
+      "hardware_verified": false
+    },
+    {
+      "area": "Commonplace",
+      "capability": "Study cards",
+      "status": "Tested",
+      "verification": "Tests: src/study_ui_tests.rs, grimoire-brain/tests/bounded_study.rs, grimoire-brain/tests/review.rs",
+      "detail": "Since rc26; FSRS-7 since rc36. Help 43",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "EPUB reader, with search, bookmarks, pictures and quotes",
+      "status": "Tested",
+      "verification": "VM: epub-reader. Tests: src/ui_tests/epub_capture.rs, grimoire-core/src/epub/reading.rs, grimoire-core/src/epub/hostile_tests.rs, tests/epub_pictures.rs",
+      "detail": "Since rc36. Books without DRM. Help 40",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "PDF reader, original pages and fitted text",
+      "status": "Tested",
+      "verification": "Tests: src/ui_tests/pdf.rs, tests/pdf_reader.rs, src/pdf_reader/worker.rs",
+      "detail": "Since rc36. No VM check yet. Help 42",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "Highlights and notes from books, kept in Commonplace",
+      "status": "Tested",
+      "verification": "Tests: src/ui_tests/pdf_capture.rs, grimoire-brain/tests/epub_capture.rs, grimoire-brain/tests/pdf_capture.rs",
+      "detail": "Since rc36. Help 40 and 42",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "Library of works and editions",
+      "status": "Tested",
+      "verification": "Tests: grimoire-brain/tests/library.rs, grimoire-core/src/sources/library.rs, src/ui_tests.rs",
+      "detail": "Since rc27. BibLaTeX and CSL-JSON come in. The keys are in help 24",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "Library Drop: a folder whose books are filed",
+      "status": "Tested",
+      "verification": "Tests: src/app/overlays/import/inbox.rs, os/tests/test_library_drop.py",
+      "detail": "Since rc36. On the laptop or on Drive. No VM check yet. Help 42",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "Sources, page numbers and the @ picker",
+      "status": "Tested",
+      "verification": "VM: mla-paper. Tests: grimoire-core/src/sources.rs, grimoire-core/src/citations.rs, src/app/overlays/sources/quote.rs",
+      "detail": "Since rc24. Help 18",
+      "hardware_verified": false
+    },
+    {
+      "area": "Reading",
+      "capability": "Search of Open Library and Crossref",
+      "status": "Tested",
+      "verification": "Tests: src/catalogue/search.rs, src/catalogue/openlibrary.rs, src/catalogue/crossref.rs",
+      "detail": "Since rc29. Sends the search words; can be turned off. The tests use saved replies, never the live services. Help 18",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Graphical desk under sway, with the text console to fall back on",
+      "status": "Tested",
+      "verification": "VM: wayland-session, desk-session. Tests: os/tests/test_session_launcher.py, tests/driven.rs",
+      "detail": "The default since rc34. Help 41",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Up to four views, remembered for each project and screen",
+      "status": "Tested",
+      "verification": "VM: desk-session. Tests: src/desk_views_ui_tests.rs, src/app/layout.rs, src/display/desk.rs",
+      "detail": "Since rc36. Help 41",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Tabs, stacks, four desks and shared bars",
       "status": "Implemented",
-      "verification": "Core timeline, sync helper and scene history tests; NixOS VM check book-timeline",
-      "hardware_verified": false,
-      "detail": "On WrOS, every project keeps small saves, sessions and changes from Drive in local Git history. Synced projects also send Git bundles to WrOS-History/<project>/timeline/ and recover them on Drive Import. The journal, productivity figures and review notes go to Drive in plaintext. Outside WrOS, Writing sessions stays opt-in and local."
+      "verification": "VM: desk-session. Tests: src/app/layout/tabs_tests.rs, src/app/layout/desks_tests.rs, src/desk_bar_ui_tests.rs",
+      "detail": "New in RC37. Help 41",
+      "hardware_verified": false
     },
     {
-      "area": "Cloud",
-      "capability": "Project shelf and Import from Google Drive, a USB stick, a laptop folder or a draft",
+      "area": "Desk",
+      "capability": "Views on two screens",
+      "status": "Implemented",
+      "verification": "VM: desk-two-screens. Tests: src/app/layout/screens_tests.rs",
+      "detail": "New in RC37. Help 41",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Menu bar, Find anything and help, all naming the same actions",
       "status": "Tested",
-      "verification": "Rust UI tests for the shelf and each Import source; Python test_backup.py DriveBooks and test_import_media.py; NixOS VM check import-book (removable USB disk and an rclone alias for Drive)",
-      "hardware_verified": false,
-      "detail": "Every project in ~/Documents on one shelf; Import copies, checks and opens a project, never changing the source; Replace, Merge, Keep both or Cancel for a project already here; a Drive project keeps its sync link, other copies come in unlinked; USB sticks mount read-only through the wros-import-media pkexec helper and unmount when Import closes"
+      "verification": "Tests: src/bar_ui_tests.rs, src/menu_map_ui_tests.rs, src/help.rs, src/palette.rs",
+      "detail": "Tests hold every menu row and key to the help. They do not reach the rows inside Settings. Help 24 and 27",
+      "hardware_verified": false
     },
     {
-      "area": "Cloud",
-      "capability": "Live Google authorization/restore/Docs round-trip acceptance",
+      "area": "Desk",
+      "capability": "Shortcuts of your own",
+      "status": "Tested",
+      "verification": "Tests: wros-sys/src/shortcuts.rs, src/ui_tests.rs",
+      "detail": "22 actions. F10 and F11 are set to begin with. See KEYBOARD_SHORTCUTS",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Themes, with the start, sign-in and lock screens to match",
+      "status": "Tested",
+      "verification": "Tests: src/theme.rs, src/scenery.rs, wros-shell/src/tile_colours.rs",
+      "detail": "From Grimoire; the matching screens since rc34. Help 16",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Settings in six groups",
+      "status": "Tested",
+      "verification": "Tests: src/shell_ui_tests.rs, src/menu_map_ui_tests.rs, os/tests/test_shell_pty.py",
+      "detail": "Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, Music. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "Desk",
+      "capability": "Tutorial of 50 lessons in a practice project",
+      "status": "Tested",
+      "verification": "Tests: grimoire-core/src/tutorial.rs, src/tutorial_ui_tests.rs",
+      "detail": "A lesson ends when the thing is really done. See TUTORIAL. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Music",
+      "capability": "Music files, and playback keys",
+      "status": "Tested",
+      "verification": "VM: media-keys. Tests: src/music/files/library.rs, wros-media-key/src/linux/tests.rs, os/tests/test_media_key.py",
+      "detail": "Help 17",
+      "hardware_verified": false
+    },
+    {
+      "area": "Music",
+      "capability": "YouTube Music",
+      "status": "Implemented",
+      "verification": "Tests: src/music/ytmusic/mod.rs, os/tests/test_wros_ytm.py",
+      "detail": "Searches and plays without a companion app. The tests use stand-ins, never YouTube. Help 17",
+      "hardware_verified": false
+    },
+    {
+      "area": "Music",
+      "capability": "Jellyfin and Plex",
+      "status": "Implemented",
+      "verification": "Tests: src/library.rs, src/shell_ui_tests.rs",
+      "detail": "No test plays from a real server. Help 17",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Night light, day and night temperature",
+      "status": "Tested",
+      "verification": "VM: wayland-session, wayland-lock. Tests: src/standard_colours.rs, src/shell_ui_tests.rs",
+      "detail": "Since rc34. Real screens differ, so the laptop check covers the colour. See WARM_SCREEN. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Automatic brightness from what is on the screen",
+      "status": "Tested",
+      "verification": "VM: wayland-session. Tests: src/shell_ui_tests.rs",
+      "detail": "Since rc35. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Automatic brightness from the webcam",
+      "status": "Implemented",
+      "verification": "Tests: src/shell_ui_tests.rs",
+      "detail": "Tests cover the switch and its question. No test has a camera. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Warm screen on the text console",
+      "status": "Tested",
+      "verification": "Tests: os/tests/test_display_manager.py, wros-sys/src/display.rs, src/shell_ui_tests.rs",
+      "detail": "Goes back by itself after 15 seconds without Keep. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Wi-Fi: find, join, forget",
+      "status": "Implemented",
+      "verification": "Tests: src/wifi.rs, wros-sys/src/linux/tests.rs, tests/driven.rs",
+      "detail": "Home and open networks. No test has a radio. School and work sign-in is open. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Sound, screen brightness, battery and storage pages",
+      "status": "Tested",
+      "verification": "Tests: os/tests/test_sound.py, src/gauges.rs, src/battery.rs, src/shell_ui_tests.rs",
+      "detail": "Tests use stand-ins for the hardware. Help 23",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Clock and time zone",
+      "status": "Tested",
+      "verification": "Tests: os/tests/test_clock.py, wros-sys/src/timezone.rs, src/shell_ui_tests.rs",
+      "detail": "See NATIVE_TIMEZONE. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Keyboard layouts: QWERTY, Colemak and Colemak-DH, everywhere",
+      "status": "Tested",
+      "verification": "VM: keyboard-preview, wayland-greeter, boot-unlock-login. Tests: os/tests/test_keyboard.py",
+      "detail": "The same layout at the disk password, sign-in and the desk. A preview goes back after 15 seconds. See COLEMAK. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Sleep, restart and shut down after everything is saved",
+      "status": "Tested",
+      "verification": "VM: desk-session, wayland-seams. Tests: src/shell_ui_tests.rs, wros-sys/src/linux/tests.rs, wros-greeter/src/power.rs",
+      "detail": "Waits for backup and sync, and can be cancelled. Real sleep is a laptop check. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "What closing the lid does",
+      "status": "Tested",
+      "verification": "VM: desk-session. Tests: src/lid_ui_tests.rs",
+      "detail": "Since rc36 in its present form. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "System",
+      "capability": "Lock and sleep on a nearly empty battery",
+      "status": "Implemented",
+      "verification": "Tests: src/lid_ui_tests.rs",
+      "detail": "No VM check has a battery. The help does not explain the levels yet",
+      "hardware_verified": false
+    },
+    {
+      "area": "Sign-in and lock",
+      "capability": "Sign-in screen",
+      "status": "Tested",
+      "verification": "VM: wayland-greeter. Tests: wros-greeter/src/tests.rs, os/tests/test_greeter_session.py",
+      "detail": "Under sway since rc34. If sway fails, the same sign-in opens on the console. See NATIVE_GREETER",
+      "hardware_verified": false
+    },
+    {
+      "area": "Sign-in and lock",
+      "capability": "Lock on the graphical desk, by hand, when idle and before sleep",
+      "status": "Tested",
+      "verification": "VM: wayland-lock, wayland-lock-outputs. Tests: wros-wayland/src/lock/tests.rs, os/tests/test_session_lock.py",
+      "detail": "Since rc34. A lock screen that crashes keeps the desk covered. See CONSOLE_LOCK. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Sign-in and lock",
+      "capability": "Lock on the text console",
+      "status": "Tested",
+      "verification": "VM: console-lock, console-lock-text, console-lock-vlock. Tests: os/tests/test_console_lock.py",
+      "detail": "See CONSOLE_LOCK",
+      "hardware_verified": false
+    },
+    {
+      "area": "Sign-in and lock",
+      "capability": "Change your password",
+      "status": "Tested",
+      "verification": "Tests: os/tests/test_passwd_helper.py, src/shell_ui_tests.rs",
+      "detail": "The disk password stays as it was. Not in the help yet",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Start screens: disk password, progress and hand-over to sign-in",
+      "status": "Tested",
+      "verification": "VM: boot-unlock-login, boot-seams, unlock-waits. Tests: os/tests/test_boot_unlock.py",
+      "detail": "Plymouth since rc34. A text start is in the boot menu. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Start screens without Plymouth",
+      "status": "Tested",
+      "verification": "VM: start-frames. Tests: wros-boot/src/splash.rs, wros-boot/tests/unlock_pty.rs",
+      "detail": "Used when Plymouth is turned off",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Trying WrOS from a USB stick",
+      "status": "Tested",
+      "verification": "VM: wayland-live, live-session. Tests: os/tests/test_nixos_installer.py",
+      "detail": "See LIVE_SESSION. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Installing offline onto an encrypted disk",
+      "status": "Tested",
+      "verification": "VM: install-encrypted, wayland-live. Tests: os/tests/test_nixos_install_core.py, wros-installer/src/tests.rs, os/tests/test_installer_pty.py",
+      "detail": "A changed or busy disk is refused. See NATIVE_INSTALLER",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Repair from the stick or from the boot menu",
+      "status": "Tested",
+      "verification": "VM: live-rescue, recovery-menu. Tests: os/tests/test_recovery_menu.py",
+      "detail": "See RC_RESCUE. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Firmware for this laptop, and for a new device",
+      "status": "Tested",
+      "verification": "VM: firmware-set, firmware-stick-mountless. Tests: os/tests/test_wros_firmware.py",
+      "detail": "Since rc33. The checks firmware-sets and firmware-lists-current read the packages. Real devices are laptop checks. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Start and install",
+      "capability": "Secure Boot, and starting an installed system in legacy BIOS",
       "status": "Blocked",
-      "verification": "No account enrolled or manuscript transmitted",
-      "hardware_verified": false,
-      "detail": "Requires explicit user credentials and consent at M9"
+      "verification": "None",
+      "detail": "Not supported. The USB stick also starts in legacy BIOS",
+      "hardware_verified": false
     },
     {
-      "area": "Tutorial",
-      "capability": "50-lesson catalog, safe demo, replay/skip/progress, help links",
+      "area": "Updates",
+      "capability": "Signed updates, online or from a stick",
+      "status": "Tested",
+      "verification": "VM: update-goback, thin-update. Tests: os/tests/test_nixos_update.py, wros-sys/src/update_tests.rs, src/shell_ui_tests.rs",
+      "detail": "Only what changed is downloaded, and a broken download goes on where it stopped. See NIXOS_UPDATES. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Updates",
+      "capability": "Go back to the version before",
+      "status": "Tested",
+      "verification": "VM: update-goback, firmware-set. Tests: os/tests/test_nixos_update.py",
+      "detail": "One earlier version is kept. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Updates",
+      "capability": "An update that fails leaves the current version running",
+      "status": "Tested",
+      "verification": "VM: update-apply-fails. Tests: os/tests/test_nixos_update.py",
+      "detail": "Since rc34. Help 28",
+      "hardware_verified": false
+    },
+    {
+      "area": "Backup and sync",
+      "capability": "Encrypted backups to a drive or Google Drive, and restoring",
+      "status": "Tested",
+      "verification": "Tests: os/tests/test_backup.py, src/backup_ui_tests.rs, src/backup_service.rs",
+      "detail": "The tests use a folder in place of Drive. See NATIVE_BACKUP. Help 20",
+      "hardware_verified": false
+    },
+    {
+      "area": "Backup and sync",
+      "capability": "Google Drive sync of a project",
+      "status": "Tested",
+      "verification": "VM: import-book. Tests: os/tests/test_sync.py, grimoire-core/tests/sync_conflicts.rs, src/sync_service.rs",
+      "detail": "As in RC36. This row waits for RC37 work on sync. See SYNC_AND_BACKUP. Help 20",
+      "hardware_verified": false
+    },
+    {
+      "area": "Backup and sync",
+      "capability": "History of a project and writing sessions",
+      "status": "Tested",
+      "verification": "VM: book-timeline. Tests: grimoire-core/src/timeline/bundles.rs, grimoire-core/src/sessions.rs, src/ui_tests/sessions.rs",
+      "detail": "As in RC36, with sessions that bring a scene back in RC37. This row waits for RC37 work on history. Help 11 and 21",
+      "hardware_verified": false
+    },
+    {
+      "area": "Backup and sync",
+      "capability": "Moving a project from the old format",
       "status": "Implemented",
-      "verification": "Catalog and progress/event unit tests",
-      "hardware_verified": false,
-      "detail": "All 50 lessons have completion events; feature-specific availability still applies; saved progress is preserved"
+      "verification": "Tests: src/new_format_ui_tests.rs, grimoire-book/src/convert_tests.rs, grimoire-book/src/store_tests.rs",
+      "detail": "New in RC37 and still being written. The old folder is left as it was",
+      "hardware_verified": false
     },
     {
-      "area": "Qualification",
-      "capability": "Offline whole-VM operation and low-memory initial measurement",
-      "status": "In progress",
-      "verification": "No network devices; guest process RSS in evidence",
-      "hardware_verified": false,
-      "detail": "Does not include Python/spaCy or physical battery benchmark"
-    },
-    {
-      "area": "Qualification",
-      "capability": "Physical laptop keyboard/Wi-Fi/lock/suspend/battery/update qualification",
-      "status": "Blocked",
-      "verification": "No hardware available in this environment",
-      "hardware_verified": false,
-      "detail": "Record model/firmware before claiming Hardware verified"
-    },
-    {
-      "area": "Writing tools",
-      "capability": "Common byte-source diagnostics, bounded worker and supplemental grammar lesson",
+      "area": "Backup and sync",
+      "capability": "Bringing a project in from Drive, a USB stick, a folder or a draft",
       "status": "Tested",
-      "verification": "Unicode/Markdown/UTF-16/native-source tests; controlled faults/queues plus genuine worker/apply/undo and lesson-40 UI/PTY",
-      "hardware_verified": false,
-      "detail": "EditorBody vs MarkdownFile explicit; fresh source/policy/owner/backing guards; original 26 unchanged; native cancellation is nonpreemptive; physical/Python/full-OS gates separate"
+      "verification": "VM: import-book. Tests: os/tests/test_import_media.py, src/ui_tests.rs, grimoire-core/src/import.rs",
+      "detail": "Help 26",
+      "hardware_verified": false
     },
     {
-      "area": "System",
-      "capability": "Offline common-laptop Wi-Fi drivers and firmware",
-      "status": "In progress",
-      "verification": "NixOS selects per-driver firmware in nixos/modules/firmware.nix.",
-      "hardware_verified": false,
-      "detail": "The installed system carries HP Stream firmware for RTL8822BE Wi-Fi, Gemini Lake graphics and SOF audio. The live ISO carries all supported driver packages. Physical radio acceptance is pending."
-    },
-    {
-      "area": "Shell",
-      "capability": "Shared WrOS navigation, presentation, notifications and UI preferences",
+      "area": "Backup and sync",
+      "capability": "A copy of a project in one file",
       "status": "Tested",
-      "verification": "Five shared component tests; historical Debian results: 922 Rust/configuration, 76 Python and 18 software gates",
-      "hardware_verified": false,
-      "detail": "No editor/authentication/privilege dependencies; bounded history and guarded per-user presentation state"
+      "verification": "Tests: grimoire-core/src/book_copy.rs, src/ui_tests.rs",
+      "detail": "Since rc32. Help 26",
+      "hardware_verified": false
     },
     {
-      "area": "Shell",
-      "capability": "Settings groups: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery",
+      "area": "Backup and sync",
+      "capability": "Linking Google Drive from a phone",
       "status": "Implemented",
-      "verification": "Five actual retained-editor UI tests plus real four-size PTY cursor/undo/settings restart tests passed",
-      "hardware_verified": false,
-      "detail": "Groups, breadcrumbs and tutorial routes share one menu map; provider and physical display acceptance are tracked separately."
+      "verification": "Tests: os/tests/test_link.py, src/backup_ui_tests.rs",
+      "detail": "Only release builds carry the sign-in. No test signs in to Google. Help 20",
+      "hardware_verified": false
     },
     {
-      "area": "OS",
-      "capability": "Native WrOS greeter, account switching and coherent locked session",
+      "area": "Everywhere",
+      "capability": "A phone or tablet",
       "status": "In progress",
-      "verification": "Debian CI: 959 Rust/configuration, 99 Python/zero skips, both Clippys and 17 gates; four standalone input-ownership scenarios/configuration; current PAM/reader guest passed 376.22 seconds",
-      "hardware_verified": false,
-      "detail": "Native login/layout/account switching and reader ownership qualified; separate manual-lock guest passes system-service ownership, authenticated unlock and process-death recovery; sleep and physical gates remain issues 27 and 4"
+      "verification": "Tests: grimoire-app/src/lib.rs",
+      "detail": "A prototype for Android from Grimoire. Editing through Drive works today",
+      "hardware_verified": false
     },
     {
-      "area": "Accounts",
-      "capability": "Native optional Google account linking and protected refresh credentials",
+      "area": "Everywhere",
+      "capability": "Laptops with other hardware",
       "status": "In progress",
-      "verification": "Synthetic revocation/offline/reauthorization tests, private-file removal, four-size UI and actual compiled-app queue/disconnect passed; no live provider qualification",
-      "hardware_verified": false,
-      "detail": "Release builds with WROS_GOOGLE_CLIENTS offer phone QR linking; CI/test builds omit it. The second-device rclone authorize flow remains available with private per-user files, connection verification, reauthorization and best-effort local credential removal (not guaranteed secure deletion); no mandatory cloud; real authorization/refresh/revocation acceptance remains issue 28"
-    },
-    {
-      "area": "Storage",
-      "capability": "Native Google Drive browsing, cache status and explicit local materialization",
-      "status": "Tested",
-      "verification": "Python test_backup.py drive browsing/materialization + Rust unit and 4-size UI tests pass in the Debian build chroot (2026-11-03); not hardware verified",
-      "hardware_verified": false,
-      "detail": "Folder-scoped Google Drive browsing (wros-backup drive-list) and explicit local materialization into a new directory (drive-materialize + Route::GoogleDrive); the browser can also start at drive: (the top of the linked Drive)"
-    },
-    {
-      "area": "System",
-      "capability": "Warm screen and blue-light filter with very warm temperature controls",
-      "status": "In progress",
-      "verification": "928 Rust/configuration, 96 Python/zero skips, both Clippys and 18 gates; real VM driver refusal, polkit and native UI passed",
-      "hardware_verified": false,
-      "detail": "1000–6500K, initial 2200K, strength/Off, calibration retention and independent preview rollback implemented; physical and transition qualification open; issue 30"
-    },
-    {
-      "area": "OS",
-      "capability": "Manual protected local-console lock",
-      "status": "Tested",
-      "verification": "Debian CI: 964 Rust/configuration, 120 Python/zero skips, both Clippys and 17 gates; eleven focused gates and real five-cycle guest passed 239.11 seconds",
-      "hardware_verified": false,
-      "detail": "Maintained vlock/PAM and systemd cgroup lifecycle; hidden credentials, fresh reader, original caret and editor/locker/client/worker death recovery tested; physical security and suspend/resume remain unqualified"
-    },
-    {
-      "area": "OS",
-      "capability": "Live WrOS installer TUI over the prebuilt NixOS closure",
-      "status": "Implemented",
-      "verification": "NixOS live-session and install-encrypted VM checks; installer/session/core unit tests",
-      "hardware_verified": false,
-      "detail": "Supervised live-only frontend on tty7; offline GPT/ESP/LUKS2/ext4 installation, writer creation and GRUB last; physical installation acceptance is tracked separately."
-    },
-    {
-      "area": "System",
-      "capability": "Terminal multi-read input and preserved reader ownership",
-      "status": "Tested",
-      "verification": "Debian CI: 972 Rust/configuration, 124 Python/zero skips, both Clippys and 20 gates; full local 21 gates; four-size long-secret/typeahead PTYs, real Debian 13/14 cases and protected-lock guest passed 228.09 seconds",
-      "detail": "Locked Crossterm parser/API retained with exact upstream MIT source, 77-file audit and explicit Linux readiness patch; flags, fresh readers and process-death recovery preserved; no clipboard, suspend or physical claim"
-    },
-    {
-      "area": "OS",
-      "capability": "Grimoire live-session startup and immutable installed authentication",
-      "status": "Implemented",
-      "verification": "NixOS live-session and wayland-live VM checks",
-      "hardware_verified": false,
-      "detail": "The NixOS wros-live-session service creates a temporary live greetd entry; installed greetd remains authenticated. The Wayland session is the live default; public live sessions have no personal lock. Installation coverage is listed separately."
-    },
-    {
-      "area": "Publishing",
-      "capability": "In-editor Markdown footnote reference/definition creation",
-      "status": "Tested",
-      "verification": "PR59 Debian CI + independent local 1022 Rust/config, 171 Python/zero skips, four-size compiled insertion/undo/restart",
-      "detail": "Guarded unique label and same-scene definition; programmatic markup does not earn typing credit; no page-bottom layout",
-      "hardware_verified": false
-    },
-    {
-      "area": "Publishing",
-      "capability": "Source-bound footnote reference/definition navigation",
-      "status": "Tested",
-      "verification": "Four-size UI and compiled reference/definition edit/undo/help tests; full Debian suite",
-      "detail": "Shared shell, original-source editing, stale-source and modal input guards; not a separate mutable footnote store",
-      "hardware_verified": false
-    },
-    {
-      "area": "Publishing",
-      "capability": "Contextual original-source footnote reader",
-      "status": "Tested",
-      "verification": "Debian parser/UI tests and four-size compiled edit/Undo/restart; full software suite",
-      "detail": "Dock below retained writing; complete bounded public definition, scrolling, repeated-reference selection and guarded original-source editing; not page layout",
-      "hardware_verified": false
-    },
-    {
-      "area": "Long-form",
-      "capability": "Author-entered continuity facts, timeline and threads",
-      "status": "Tested",
-      "verification": "Full Debian suite; guarded source/UI regressions and four-size compiled writing workflows",
-      "detail": "Durable fact/event document IDs, explicit scopes, guarded persistence; character knowledge fully integrated",
-      "hardware_verified": false
-    },
-    {
-      "area": "Long-form",
-      "capability": "Durable draft snapshots and whole-scene variant restore",
-      "status": "Tested",
-      "verification": "Full Debian suite; guarded source/UI regressions and four-size compiled writing workflows",
-      "detail": "Existing history diff, recovery and Undo; schema-1 prototypes preserved; selected draft bound to reviewed content, passage restore has separate coverage",
-      "hardware_verified": false
-    },
-    {
-      "area": "Long-form",
-      "capability": "Current-chapter speech queue and anchored revision mark",
-      "status": "Tested",
-      "verification": "Full Debian suite; guarded source/UI regressions and four-size compiled writing workflows",
-      "detail": "Uses voice.rs; no new speech engine; queued paths/digests are ephemeral",
-      "hardware_verified": false
-    },
-    {
-      "hardware_verified": false,
-      "area": "Publishing",
-      "capability": "Native EPUB linked footnotes and return navigation",
-      "status": "Tested",
-      "verification": "Independent full Debian suite; real EPUBCheck and four-size compiled TUI export/help/Undo/restart",
-      "detail": "Shared bounded parser and maintained HTML renderer; local labels, multiple paragraphs, literal code/URL and original bytes retained; paperback remains guarded"
-    },
-    {
-      "area": "OS",
-      "capability": "Corrected offline encrypted-media composition checkpoint",
-      "status": "Tested",
-      "verification": "Source 1bdd9a39 / 431 files: seven matching runtime/archive packages, compressed CD provider, verified 401-archive capsule, automatic diskless live boot 94.99 seconds; Debian CI 973 Rust/config, 169 Python/zero skips, 20 gates",
-      "detail": "This checkpoint does not qualify the current NixOS installer; this checkpoint predates the separate new feature review",
-      "hardware_verified": false
-    },
-    {
-      "area": "System",
-      "capability": "Debian-era read-only system-view checkpoint",
-      "status": "Tested",
-      "verification": "Source 815ecb26 / 439 files: Debian CI 1008 Rust/config, 170 Python/zero skips, both Clippys and 20 gates; actual four-size availability PTY",
-      "detail": "Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see [feature review](archive/FEATURE_REVIEW.md)",
+      "verification": "None",
+      "detail": "The HP Stream is the one laptop WrOS is tried on. See HARDWARE_CHECKLIST",
       "hardware_verified": false
     }
   ]
