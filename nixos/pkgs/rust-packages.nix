@@ -249,9 +249,13 @@ let
       started=$SECONDS
       cargo llvm-cov test --no-report --workspace --locked --no-fail-fast
       echo $(( SECONDS - started )) > seconds.txt
-      skip='(cargo-vendor-dir/|/tests/|/ui_tests/|_tests?\.rs$)'
-      cargo llvm-cov report --ignore-filename-regex "$skip" --json --summary-only --output-path rust.json
-      cargo llvm-cov report --ignore-filename-regex "$skip" --lcov --output-path rust.lcov
+      skip='(cargo-vendor-dir/|/crossterm-upstream/|/tests/|/ui_tests/|_tests?\.rs$)'
+      # Without -p, `report` leaves out every crate but the app's own, and says nothing.
+      cargo llvm-cov report -p '*' --ignore-filename-regex "$skip" --json --summary-only --output-path rust.json
+      cargo llvm-cov report -p '*' --ignore-filename-regex "$skip" --lcov --output-path rust.lcov
+      for crate in crates/*/; do
+        [ "$crate" = crates/crossterm-upstream/ ] || grep -q "^SF:.*/$crate" rust.lcov           || { echo "the coverage report has nothing from $crate" >&2; exit 1; }
+      done
     '';
     result = ''cp rust.json rust.lcov seconds.txt "$out/"'';
   };
