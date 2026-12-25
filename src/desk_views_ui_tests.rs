@@ -142,7 +142,7 @@ fn a_view_with_no_tile_of_its_own_gets_one_while_it_shows() {
     d.app.switch_desk_view(DeskView::Write);
     d.app.bars_apart = true;
     let mut top = ratatui::Terminal::new(TestBackend::new(120, 1)).unwrap();
-    top.draw(|f| ui::draw_top_bar(f, &mut d.app)).unwrap();
+    top.draw(|f| ui::draw_top_bar(f, &d.app)).unwrap();
     let hit = |d: &Desk, view| {
         let hits = d.app.bar_hits.borrow();
         hits.iter()
