@@ -6,10 +6,9 @@ use crate::working::Reader;
 use anyhow::{Context, Result, bail};
 use grimoire_core::{atomic, book_copy, paths, project::Project, projects_shelf, recovery};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 /// The note in the old project's folder.
 const NOTE: &str = ".grimoire/moved-to-new-format.json";
@@ -217,17 +216,27 @@ fn leave_note(moved: &Moved) -> Result<()> {
     atomic::write(&moved.old.join(NOTE), &serde_json::to_vec_pretty(moved)?)
 }
 
-/// Two that are moved at the same moment both get into the list.
-static LISTING: Mutex<()> = Mutex::new(());
+/// Hold the list while it's read, changed and written back: two projects can
+/// be moved at the same moment, in two windows. It takes a moment, so whoever
+/// comes second waits.
+fn hold_list() -> Result<File> {
+    let dir = paths::data_dir();
+    fs::create_dir_all(&dir)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{LIST}.lock")))?;
+    // Without locks on that drive the list is written all the same.
+    let _ = file.lock();
+    Ok(file)
+}
 
 fn remember(moved: &Moved) -> Result<()> {
-    let _one = LISTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _held = hold_list()?;
     let (path, mut all) = list()?;
     all.retain(|m| m.happened() && m.new != moved.new);
     all.push(moved.clone());
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
     atomic::write(&path, &serde_json::to_vec_pretty(&all)?)
 }
 
