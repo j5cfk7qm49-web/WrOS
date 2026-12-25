@@ -498,6 +498,8 @@ impl App {
                 line_width: self.line_width,
                 typewriter: self.typewriter,
                 formatting: self.formatting,
+                headings: self.headings,
+                outline_beside: self.outline_beside,
                 pomodoro_chime: self.pomodoro_chime,
                 spelling: self.spell_lang.key().into(),
                 catalogue_search: self.catalogue_on,

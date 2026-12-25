@@ -18,6 +18,9 @@
   and you type, click, select and undo right on it. *Page beside* (`Ctrl-Alt-P`) puts it next to the
   text, where it follows you. A table or a formula can't be changed there: `Enter` opens it in the
   source. The page needs the desk. The text console has text only.
+- **Two new choices for writing**, in *Settings › Writing › Editor*. *Headings while typing* can be
+  bold as now, in big letters or in the book's font. *Outline while writing* can put the outline away
+  while you write, so the chapter has the screen, with a line above it that says where you are.
 - **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
   same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
   second document…* moved into that group too.

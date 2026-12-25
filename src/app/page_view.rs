@@ -373,7 +373,7 @@ fn here(scene: usize, editor: &Editor) -> At {
 
 impl App {
     pub(crate) fn page_busy(&self) -> bool {
-        self.page_view.busy()
+        self.page_view.busy() || self.big_letters.busy()
     }
 
     pub(crate) fn page_beside(&self) -> bool {
@@ -851,6 +851,13 @@ pub(crate) fn draw(
         app.msg = says;
     }
     let typing = app.page_view.on;
+    // A box drawn on these cells would be under the page. Where the page is
+    // what you type on, the text is there meanwhile.
+    let over = app.overlay != Overlay::None;
+    let apart = app.bars_apart && app.box_over_the_desk();
+    if over && (!apart || matches!(app.overlay, Overlay::Spelling { .. })) {
+        return !typing;
+    }
     let caret = app.page_caret();
     let selection = app.editor.selection().filter(|_| app.page_is_new());
     let scene = app.on_sheet();
@@ -905,7 +912,10 @@ pub(crate) fn draw(
     if let Some(caret) = caret {
         if !typing {
             // Beside the text: a mark in the margin, where the cursor is.
-            let margin = Band { left: 48.0, ..caret };
+            let margin = Band {
+                left: 48.0,
+                ..caret
+            };
             band(margin, 3, CARET);
         } else if focused && app.overlay == Overlay::None {
             band(caret, 2, CARET);
@@ -924,9 +934,8 @@ mod tests {
 
     #[test]
     fn what_was_typed_is_found() {
-        let change = |a: &str, b: &str| {
-            typed(&lines(a), &lines(b)).map(|t| (t.line, t.at, t.out, t.new))
-        };
+        let change =
+            |a: &str, b: &str| typed(&lines(a), &lines(b)).map(|t| (t.line, t.at, t.out, t.new));
         let some = |line, at, out, new: &str| Some((line, at, out, new.to_string()));
         assert_eq!(change("a\nlam", "a\nlamp"), some(1, 3, 0, "p"));
         assert_eq!(change("lamp", "lap"), some(0, 2, 1, ""));

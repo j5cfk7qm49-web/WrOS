@@ -142,6 +142,10 @@ pub enum Action {
     PageBeside,
     /// Formatting shows while typing, or its signs do.
     Formatting,
+    /// How headings look while typing.
+    Headings,
+    /// The outline beside the page, or the chapter alone.
+    OutlineBeside,
     PomodoroChime,
     /// An older book keeps its writing history in `.git` inside it: move it
     /// to this machine's data folder, where no sync client can damage it.
@@ -327,6 +331,8 @@ impl Action {
                 | Action::LineWidth
                 | Action::Typewriter
                 | Action::Formatting
+                | Action::Headings
+                | Action::OutlineBeside
                 | Action::PomodoroChime
         )
     }
@@ -453,6 +459,16 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             },
             "",
             Action::Formatting,
+        ),
+        Entry::new("Change how headings look while typing", "", Action::Headings),
+        Entry::new(
+            if app.outline_beside {
+                "Give the chapter the whole screen"
+            } else {
+                "Keep the outline beside the page"
+            },
+            "",
+            Action::OutlineBeside,
         ),
         Entry::new("Undo", &format!("{m}Z"), Action::Undo),
         Entry::new("Redo", &format!("{m}Y"), Action::Redo),

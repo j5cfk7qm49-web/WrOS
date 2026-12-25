@@ -397,8 +397,11 @@ fn draw_write(
     main: Rect,
     t: &Theme,
     compact: bool,
-    pictures: Option<&mut crate::display::FramePictures>,
+    mut pictures: Option<&mut crate::display::FramePictures>,
 ) {
+    #[cfg(target_os = "linux")]
+    app.big_letters.begin(app.headings);
+    app.path_hits = Default::default();
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
         // nothing left behind for a click to land on.
@@ -406,7 +409,11 @@ fn draw_write(
         app.create_hits.clear();
         app.scene_visible = false;
         main
-    } else if !compact && app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
+    } else if !compact
+        && app.deck.state.current().outline
+        && !app.chapter_alone()
+        && main.width >= MIN_LEFT + MIN_EDIT
+    {
         draw_left(f, app, main, t)
     } else {
         app.rect_tree = Rect::default();
@@ -462,8 +469,12 @@ fn draw_write(
             ])
             .areas::<2>(edit_area)
         };
-        app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, parts[0], t, pictures));
-        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, parts[1], t, None));
+        app.with_editor_view(Pane::Primary, |app| {
+            draw_editor(f, app, parts[0], t, pictures.as_deref_mut())
+        });
+        app.with_editor_view(Pane::Secondary, |app| {
+            draw_editor(f, app, parts[1], t, pictures)
+        });
     } else {
         if app.focus == Focus::Secondary && !apart {
             app.activate_editor(Pane::Primary);
@@ -479,7 +490,9 @@ fn draw_write(
             }
         } else if app.page_beside() && app.side_room {
             let [ed, side] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(edit_area);
-            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t, None));
+            app.with_editor_view(Pane::Primary, |app| {
+                draw_editor(f, app, ed, t, pictures.as_deref_mut())
+            });
             draw_page_beside(f, app, side, t, pictures);
         } else {
             app.with_editor_view(Pane::Primary, |app| {
@@ -1228,9 +1241,10 @@ fn draw_editor(
     app: &mut App,
     area: Rect,
     t: &Theme,
-    pictures: Option<&mut crate::display::FramePictures>,
+    mut pictures: Option<&mut crate::display::FramePictures>,
 ) {
     let focused = app.view_is_focused() && !app.desk_accepts_input();
+    let alone = app.chapter_alone() && app.views.active == Pane::Primary;
     let mut title = app.open_title();
     if app.views.active == Pane::Secondary {
         title = format!("Secondary · {title}");
@@ -1241,6 +1255,9 @@ fn draw_editor(
     let mut block = if app.focus_mode {
         // Focus mode draws the page, not a pane: no frame, no title.
         Block::default().padding(Padding::horizontal(2))
+    } else if alone {
+        // No frame either: the line above it says where you are.
+        Block::default().padding(Padding::new(2, 2, 2, 0))
     } else {
         pane_block(&title, focused, t).padding(Padding::new(2, 2, 0, 0))
     };
@@ -1250,6 +1267,15 @@ fn draw_editor(
     let inner = block.inner(area);
     app.rect_prose = area;
     f.render_widget(block, area);
+    if alone {
+        let line = Rect {
+            x: inner.x,
+            width: inner.width,
+            height: 1.min(area.height),
+            ..area
+        };
+        app.draw_path(f, line, t);
+    }
 
     // Prose is set in a column no wider than the line width, centred.
     let col = prose_column(inner, app.line_width);
@@ -1286,7 +1312,8 @@ fn draw_editor(
     app.look_up_cite_names();
     #[cfg(target_os = "linux")]
     if app.page_view.on
-        && let Some(pictures) = pictures
+        && app.views.active == Pane::Primary
+        && let Some(pictures) = pictures.as_deref_mut()
         && crate::app::page_view::draw(f, app, inner, t, pictures, focused)
     {
         return;
@@ -1320,11 +1347,22 @@ fn draw_editor(
     let echo_bg = blend(t.border, t.moon, 0.35);
     let mut faces: std::collections::HashMap<usize, grimoire_core::clean::Line> =
         std::collections::HashMap::new();
+    // Headings in big letters: their row, and what they say.
+    let mut big: Vec<BigRow> = Vec::new();
+    // One whose lower half is all that shows is drawn too.
+    let first_row = match rows.get(app.editor.scroll) {
+        Some(r) if r.lower => app.editor.scroll.saturating_sub(1),
+        _ => app.editor.scroll,
+    };
     let visible: Vec<Line> = rows
         .iter()
-        .skip(app.editor.scroll)
-        .take(app.edit_height)
-        .map(|&r| {
+        .enumerate()
+        .skip(first_row)
+        .take(app.edit_height + app.editor.scroll - first_row)
+        .map(|(at, &r)| {
+            if r.lower {
+                return Line::default();
+            }
             let plain = Style::default().fg(t.text);
             let chars: Vec<char> = app.editor.lines[r.line]
                 .chars()
@@ -1405,6 +1443,29 @@ fn draw_editor(
             // What a list or a quotation begins with stands in the empty
             // columns before the words.
             let mut spans: Vec<Span> = Vec::new();
+            if rows.get(at + 1).is_some_and(|r| r.lower) {
+                let mut row = BigRow {
+                    at,
+                    line: r.line,
+                    pad: r.pad,
+                    said: Vec::new(),
+                    edges: Vec::new(),
+                };
+                for (i, cell) in face.cells[first..last].iter().enumerate() {
+                    let st = styles.get(cell.to.saturating_sub(1 + r.start));
+                    let said = app.editor.said(r.line, cell);
+                    let said = said.unwrap_or_else(|| cell.c.to_string());
+                    row.said.push((said, st.copied().unwrap_or(plain)));
+                    row.edges.push(face.place(first + i));
+                }
+                row.edges.push(if last == face.cells.len() {
+                    face.end()
+                } else {
+                    face.place(last)
+                });
+                big.push(row);
+                return Line::default();
+            }
             let sign = face.block.shown();
             let has_sign = r.start == 0 || face.block == grimoire_core::clean::Block::Quote;
             let room = r.pad.saturating_sub(crate::text::width(&sign));
@@ -1441,6 +1502,10 @@ fn draw_editor(
     // An empty scene shows where the words go. It is only drawn, never
     // part of the text, and the first keystroke replaces it.
     let empty = app.editor.lines.len() == 1 && app.editor.lines[0].is_empty();
+    let visible: Vec<Line> = visible
+        .into_iter()
+        .skip(app.editor.scroll - first_row)
+        .collect();
     if empty {
         let cue = if focused {
             "Start writing · Esc for the menu"
@@ -1460,12 +1525,107 @@ fn draw_editor(
 
     if focused && matches!(app.overlay, Overlay::None) {
         let (r, c) = app.editor.cursor_vis(&rows);
-        if r >= app.editor.scroll && r < app.editor.scroll + app.edit_height {
+        let in_big = rows.get(r + 1).is_some_and(|r| r.lower);
+        let in_big = in_big && draw_big(f, app, col, &big, t, pictures.as_deref_mut(), Some(r));
+        if !in_big && r >= app.editor.scroll && r < app.editor.scroll + app.edit_height {
             let x = col.x + c.min(app.edit_width.saturating_sub(1)) as u16;
             let y = col.y + (r - app.editor.scroll) as u16;
             f.set_cursor_position((x, y));
         }
+        if in_big || big.is_empty() {
+            return;
+        }
     }
+    draw_big(f, app, col, &big, t, pictures, None);
+}
+
+/// A row of a heading in big letters.
+struct BigRow {
+    /// Its number among the rows, and the line it is of.
+    at: usize,
+    line: usize,
+    pad: usize,
+    said: Vec<(String, Style)>,
+    /// Where in the line the cursor can stand: before each, and at the end.
+    edges: Vec<usize>,
+}
+
+/// Draw the big headings, and the cursor if it is in row `caret`. True: it is,
+/// and it was.
+fn draw_big(
+    f: &mut Frame,
+    app: &mut App,
+    col: Rect,
+    big: &[BigRow],
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+    caret: Option<usize>,
+) -> bool {
+    let over = app.overlay != Overlay::None && !(app.bars_apart && app.box_over_the_desk());
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures.filter(|_| !over) {
+        let mut in_big = false;
+        for row in big {
+            let y = row.at as i32 - app.editor.scroll as i32;
+            let pad = row.pad.min(usize::from(col.width)) as u16;
+            let shown = |y: i32| (0..i32::from(col.height)).contains(&y);
+            let first = y.max(0) as u16;
+            let area = Rect {
+                x: col.x + pad,
+                y: col.y + first,
+                width: col.width - pad,
+                height: (u16::from(shown(y)) + u16::from(shown(y + 1))).min(col.height),
+            };
+            let top = (i32::from(col.y) + y) * 16;
+            let along = app.big_letters.draw(
+                pictures, area, col, top, row.line, &row.said, &row.edges,
+            );
+            if caret == Some(row.at) {
+                let here = row.edges.partition_point(|&e| e < app.editor.cx);
+                let x = along[here.min(along.len() - 1)];
+                let [r, g, b] = match t.accent {
+                    Color::Rgb(r, g, b) => [r, g, b],
+                    _ => [220; 3],
+                };
+                pictures.push(wros_wayland::image::Placement::tint(
+                    i32::from(area.x) * 8 + x,
+                    top,
+                    2,
+                    32,
+                    [r, g, b, 255],
+                    col,
+                ));
+                in_big = true;
+            }
+        }
+        return in_big;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pictures;
+    // No pictures here: the letters stand as far apart as the big ones would.
+    let _ = (t, over);
+    for row in big {
+        let Some(y) = row.at.checked_sub(app.editor.scroll) else {
+            continue;
+        };
+        if y >= usize::from(col.height) {
+            continue;
+        }
+        let mut spans = vec![Span::raw(" ".repeat(row.pad))];
+        for (said, style) in &row.said {
+            for c in said.chars() {
+                let gap = " ".repeat(crate::text::width(&c.to_string()));
+                spans.push(Span::styled(format!("{c}{gap}"), *style));
+            }
+        }
+        let area = Rect {
+            y: col.y + y as u16,
+            height: 1,
+            ..col
+        };
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+    false
 }
 
 /// What a letter on the page looks like before anything is marked on it.

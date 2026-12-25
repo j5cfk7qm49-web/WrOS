@@ -45,8 +45,18 @@ fn a_page_is_drawn_in_parts_that_fit_together() {
     assert!(whole.chunks(4).any(|p| p[0] < 80), "there is ink on it");
     let half = engine.draw(cut(0, 100, 400, 100)).unwrap();
     assert_eq!(half, whole[400 * 100 * 4..]);
-    assert!(engine.draw(cut(1, 0, 400, 200)).is_none(), "beyond its edge");
-    assert!(engine.draw(Cut { page: 9, ..cut(0, 0, 1, 1) }).is_none());
+    assert!(
+        engine.draw(cut(1, 0, 400, 200)).is_none(),
+        "beyond its edge"
+    );
+    assert!(
+        engine
+            .draw(Cut {
+                page: 9,
+                ..cut(0, 0, 1, 1)
+            })
+            .is_none()
+    );
     assert!(engine.draw(cut(0, 0, 0, 5)).is_none());
 }
 

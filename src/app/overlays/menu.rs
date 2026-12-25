@@ -398,6 +398,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Shows italics as italics and headings as headings while you type, or the signs that make them.",
             "writing",
         ),
+        Action::Headings => (
+            "Headings while you type: bold, twice as large, or in the book's font. The text console has bold ones.",
+            "writing",
+        ),
+        Action::OutlineBeside => (
+            "Keeps the outline beside the page while you write, or gives the chapter the screen until you press Tab.",
+            "writing",
+        ),
         Action::ManuscriptLook => (
             "How the exported manuscript looks: the font, paper, spacing and chapter headings.",
             "compile",

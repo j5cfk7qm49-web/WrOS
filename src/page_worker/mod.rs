@@ -53,9 +53,18 @@ pub type Paper = ([u8; 3], [u8; 3]);
 
 pub enum Ask {
     /// One picture of each letter, for what is typed before the page is ready.
-    Letters { font: &'static str, scale: f32 },
-    LayOut { turn: u64, typst: String },
-    Draw { turn: u64, cuts: Vec<Cut> },
+    Letters {
+        font: &'static str,
+        scale: f32,
+    },
+    LayOut {
+        turn: u64,
+        typst: String,
+    },
+    Draw {
+        turn: u64,
+        cuts: Vec<Cut>,
+    },
 }
 
 pub enum Told {
@@ -200,7 +209,9 @@ impl Helper {
 
     fn lay_out(&mut self, typst: &str) -> Result<Laid, Trouble> {
         if typst.len() > MAX_SOURCE {
-            return Err(Trouble::Unreadable("the chapter is too long to show".into()));
+            return Err(Trouble::Unreadable(
+                "the chapter is too long to show".into(),
+            ));
         }
         let most = (2 + MAX_PAGES * 3 + MAX_LETTERS * LETTER_WORDS) * 4;
         let words = [typst.len() as u32, 0, 0, 0, 0];
@@ -216,7 +227,10 @@ impl Helper {
     }
 
     fn draw(&mut self, cut: Cut) -> Result<Option<Vec<u8>>, Trouble> {
-        if [cut.width, cut.height].iter().any(|&s| s == 0 || s > MAX_SIDE) {
+        if [cut.width, cut.height]
+            .iter()
+            .any(|&s| s == 0 || s > MAX_SIDE)
+        {
             return Ok(None);
         }
         let len = cut.width as usize * cut.height as usize * 4;
@@ -425,7 +439,10 @@ impl Printer {
             let Some((said, look)) = chars.get(&letter.piece) else {
                 continue;
             };
-            let Some(c) = said.get(letter.from as usize..).and_then(|s| s.chars().next()) else {
+            let Some(c) = said
+                .get(letter.from as usize..)
+                .and_then(|s| s.chars().next())
+            else {
                 continue;
             };
             let x = (letter.x * scale).round().max(0.0) as usize;
@@ -512,9 +529,8 @@ mod tests {
 
     #[test]
     fn an_answer_that_makes_no_sense_is_refused() {
-        let words = |words: &[u32]| -> Vec<u8> {
-            words.iter().flat_map(|w| w.to_le_bytes()).collect()
-        };
+        let words =
+            |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
         let page = [1, 200f32.to_bits(), 100f32.to_bits(), 3];
         let letter = Letter {
             page: 0,

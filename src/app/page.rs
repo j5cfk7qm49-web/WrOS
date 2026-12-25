@@ -94,6 +94,7 @@ impl App {
     pub(crate) fn page_editor(&self, text: &str) -> Editor {
         let mut editor = productivity::source_editor(text);
         editor.clean = self.formatting;
+        editor.big = self.big_headings();
         editor.names = Arc::clone(&self.cite_names.names);
         editor
     }
@@ -130,13 +131,21 @@ impl App {
         self.dress_editors();
     }
 
+    /// Pictures of letters need the desk.
+    fn big_headings(&self) -> bool {
+        let wanted = self.headings != grimoire_core::settings::Headings::Bold;
+        cfg!(target_os = "linux") && wanted && !self.linux_console
+    }
+
     /// Both editors, after something about how the page shows them changed.
-    fn dress_editors(&mut self) {
+    pub(super) fn dress_editors(&mut self) {
         let (clean, names) = (self.formatting, Arc::clone(&self.cite_names.names));
+        let big = self.big_headings();
         for editor in std::iter::once(&mut self.editor)
             .chain(self.views.other.as_mut().map(|other| &mut other.editor))
         {
             editor.clean = clean;
+            editor.big = big;
             editor.names = Arc::clone(&names);
         }
         self.last_caret = None;
@@ -217,6 +226,12 @@ impl App {
         false
     }
     pub(crate) fn page_beside(&self) -> bool {
+        false
+    }
+    pub(crate) fn next_headings(&mut self) {
+        self.msg = "big headings need WrOS's desk".into();
+    }
+    pub(crate) fn heading_pointer(&mut self, _: u16, _: u16, _: bool) -> bool {
         false
     }
 }

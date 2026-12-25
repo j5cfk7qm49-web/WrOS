@@ -236,3 +236,66 @@ fn a_click_and_a_paste_work_in_the_source() {
     d.app.paste(" and *a half*");
     assert_eq!(d.app.editor.text(), "One.\n\nTwo and **a half**.");
 }
+
+#[test]
+fn the_chapter_can_have_the_screen_to_itself() {
+    let mut d = page("page-alone", "One.
+");
+    assert!(!d.app.rect_tree.is_empty());
+    d.app.run_action(palette::Action::OutlineBeside);
+    d.draw();
+    assert!(d.app.rect_tree.is_empty(), "the outline is away");
+    let title = d.app.project.meta.title.clone();
+    let path = d.place(&format!("{title} ›")).expect("where you are");
+    // Tab brings the outline, and opening a scene sends it away.
+    d.key(KeyCode::Tab);
+    assert_eq!(d.app.focus, Focus::Tree);
+    assert!(!d.app.rect_tree.is_empty());
+    d.key(KeyCode::Enter);
+    assert!(d.app.focus.is_editor() && d.app.rect_tree.is_empty());
+    d.click(path.0, path.1);
+    assert_eq!(d.app.focus, Focus::Tree);
+    let rows = d.app.setting_rows();
+    let says = "Outline while writing · only when you go to it";
+    assert!(rows.iter().any(|r| r.0 == says));
+}
+
+#[test]
+fn big_headings_take_two_rows_and_the_cursor_knows_it() {
+    let mut d = page("page-big", "Before.
+# The Harbour
+After.
+### Small
+");
+    let after = d.place("After.").unwrap();
+    d.app.run_action(palette::Action::Headings);
+    d.draw();
+    assert!(d.shows("T h e   H a r b o u r"), "{}", d.rows().join("
+"));
+    assert!(d.shows("Small"), "a small heading stays small");
+    assert_eq!(d.place("After.").unwrap().1, after.1 + 1);
+    // Down and Up go by lines, not by halves of one.
+    d.app.editor.place(0, 0);
+    d.draw();
+    for line in [1, 2, 1, 0] {
+        let key = if line > d.app.editor.cy {
+            KeyCode::Down
+        } else {
+            KeyCode::Up
+        };
+        d.key(key);
+        assert_eq!(d.app.editor.cy, line);
+    }
+    // A click on either half is on the letter.
+    let at = d.place("H a r").unwrap();
+    for y in [at.1, at.1 + 1] {
+        d.click(at.0 + 2, y);
+        assert_eq!((d.app.editor.cy, d.app.editor.cx), (1, 7));
+    }
+    d.typed("x");
+    assert_eq!(d.app.editor.lines[1], "# The Hxarbour");
+    d.app.run_action(palette::Action::Headings);
+    d.app.run_action(palette::Action::Headings);
+    d.draw();
+    assert!(d.shows("The Hxarbour"));
+}

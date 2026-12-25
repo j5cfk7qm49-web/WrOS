@@ -38,12 +38,15 @@ use grimoire_core::timeline::Entry;
 mod aids;
 pub(crate) mod backup;
 mod box_views;
+mod chapter_alone;
 pub(crate) mod checks;
 pub(crate) mod click;
 pub(crate) mod continuity;
 mod day_words;
 pub(crate) mod desks;
 mod documents;
+#[cfg(target_os = "linux")]
+pub(crate) mod headings;
 pub(crate) mod journal;
 pub(crate) mod layout;
 pub(crate) mod lexicon;
@@ -440,6 +443,15 @@ pub struct App {
     pub(crate) source: Option<overlays::Source>,
     /// Formatting shows while typing. Without it, its signs do.
     pub formatting: bool,
+    /// How headings look then.
+    pub headings: grimoire_core::settings::Headings,
+    #[cfg(target_os = "linux")]
+    pub(crate) big_letters: headings::BigLetters,
+    /// The outline stays beside the page while writing.
+    pub outline_beside: bool,
+    /// The line above a chapter that is alone on the screen: where you are,
+    /// and the next chapter.
+    pub(crate) path_hits: [Rect; 2],
     cite_names: page::CiteNames,
     /// The chapter as it will print.
     #[cfg(target_os = "linux")]
@@ -1326,6 +1338,11 @@ impl App {
             typewriter: setup.settings.typewriter,
             source: None,
             formatting: setup.settings.formatting,
+            headings: setup.settings.headings,
+            #[cfg(target_os = "linux")]
+            big_letters: Default::default(),
+            outline_beside: setup.settings.outline_beside,
+            path_hits: Default::default(),
             cite_names: Default::default(),
             #[cfg(target_os = "linux")]
             page_view: Default::default(),
@@ -3249,6 +3266,8 @@ impl App {
             Action::LineWidth => self.cycle_line_width(),
             Action::Typewriter => self.toggle_typewriter(),
             Action::Formatting => self.toggle_formatting(),
+            Action::Headings => self.next_headings(),
+            Action::OutlineBeside => self.toggle_outline_beside(),
             Action::Source => self.open_source(),
             Action::Page => self.toggle_page(),
             Action::PageBeside => self.toggle_page_beside(),
@@ -6535,6 +6554,9 @@ impl App {
         if !matches!(self.overlay, Overlay::None | Overlay::Spelling { .. }) {
             return;
         }
+        if self.path_click(x, y) {
+            return;
+        }
         if let Some(pane) = self.editor_at(x, y) {
             self.activate_editor(pane);
         }
@@ -6601,7 +6623,7 @@ impl App {
             let r = self.rect_editor;
             let cx = x.clamp(r.x, r.x + r.width.saturating_sub(1));
             let cy = y.clamp(r.y, r.y + r.height.saturating_sub(1));
-            if !self.page_pointer(x, y, false) {
+            if !self.page_pointer(x, y, false) && !self.heading_pointer(x, y, false) {
                 let rows = self.editor.layout(self.edit_width);
                 let vis = self.editor.scroll + (cy - r.y) as usize;
                 self.editor.click(&rows, vis, (cx - r.x) as usize);
@@ -6724,7 +6746,7 @@ impl App {
         if r.width == 0 || r.height == 0 {
             return;
         }
-        if self.page_pointer(x, y, true) {
+        if self.page_pointer(x, y, true) || self.heading_pointer(x, y, true) {
             return;
         }
         // Clamp to the pane so dragging past an edge keeps extending.
@@ -6902,6 +6924,28 @@ impl App {
                     if self.formatting { "shown" } else { "signs" }
                 ),
                 Action::Formatting,
+            ),
+            (
+                format!(
+                    "Headings while typing · {}",
+                    match self.headings {
+                        grimoire_core::settings::Headings::Bold => "bold",
+                        grimoire_core::settings::Headings::Big => "big letters",
+                        grimoire_core::settings::Headings::Book => "the book's font",
+                    }
+                ),
+                Action::Headings,
+            ),
+            (
+                format!(
+                    "Outline while writing · {}",
+                    if self.outline_beside {
+                        "beside the page"
+                    } else {
+                        "only when you go to it"
+                    }
+                ),
+                Action::OutlineBeside,
             ),
             (
                 format!(

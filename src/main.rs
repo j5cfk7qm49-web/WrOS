@@ -48,9 +48,9 @@ mod media_keys;
 mod motion;
 mod music;
 mod music_view;
-mod palette;
 #[cfg(target_os = "linux")]
 mod page_worker;
+mod palette;
 #[cfg(target_os = "linux")]
 mod pdf_reader;
 mod scene;

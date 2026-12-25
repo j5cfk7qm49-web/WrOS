@@ -17,6 +17,10 @@ pub struct Settings {
     pub typewriter: bool,
     /// Italics are italic while you type. Off, the page shows their signs.
     pub formatting: bool,
+    /// How a heading looks while you type.
+    pub headings: Headings,
+    /// The outline stays beside the page. Off, the chapter has the screen.
+    pub outline_beside: bool,
     /// Play a chime at the end of each Pomodoro phase. On unless turned off.
     pub pomodoro_chime: bool,
     /// The voice *Read aloud* uses: a Piper voice's file, `say`, `spd-say`,
@@ -37,6 +41,43 @@ pub const VOICE_SPEEDS: (f32, f32) = (0.5, 2.0);
 /// A comfortable measure for prose: about twelve words a line.
 pub const LINE_WIDTH: usize = 72;
 
+/// How a heading looks in the text while you type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Headings {
+    #[default]
+    Bold,
+    /// The screen's own letters, twice as large.
+    Big,
+    /// The book's letters.
+    Book,
+}
+
+impl Headings {
+    pub fn name(self) -> &'static str {
+        match self {
+            Headings::Bold => "bold",
+            Headings::Big => "big",
+            Headings::Book => "book",
+        }
+    }
+
+    fn named(name: &str) -> Headings {
+        match name {
+            "big" => Headings::Big,
+            "book" => Headings::Book,
+            _ => Headings::Bold,
+        }
+    }
+
+    pub fn next(self) -> Headings {
+        match self {
+            Headings::Bold => Headings::Big,
+            Headings::Big => Headings::Book,
+            Headings::Book => Headings::Bold,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -45,6 +86,8 @@ impl Default for Settings {
             line_width: LINE_WIDTH,
             typewriter: true,
             formatting: true,
+            headings: Headings::Bold,
+            outline_beside: true,
             pomodoro_chime: true,
             voice: String::new(),
             spelling: "en_US".into(),
@@ -84,6 +127,8 @@ impl Settings {
                 }
                 "typewriter" => out.typewriter = v.trim() != "false",
                 "formatting" => out.formatting = v.trim() != "false",
+                "headings" => out.headings = Headings::named(v.trim().trim_matches('"')),
+                "outline_beside" => out.outline_beside = v.trim() != "false",
                 "pomodoro_chime" => out.pomodoro_chime = v.trim() != "false",
                 "voice" => out.voice = v.trim().trim_matches('"').to_string(),
                 "spelling" => out.spelling = v.trim().trim_matches('"').to_string(),
@@ -116,6 +161,10 @@ impl Settings {
              line_width = {}\ntypewriter = {}\npomodoro_chime = {}\n\
              # Formatting shows while you type; false shows its signs.\n\
              formatting = {}\n\
+             # Headings while you type: bold, big or book.\n\
+             headings = \"{}\"\n\
+             # The outline stays beside the page; false gives the chapter the screen.\n\
+             outline_beside = {}\n\
              # The voice for Read aloud; empty picks the most natural one.\n\
              voice = \"{}\"\n\
              # Which English spellcheck knows: en_US, en_GB, en_CA or en_AU.\n\
@@ -129,6 +178,8 @@ impl Settings {
             self.typewriter,
             self.pomodoro_chime,
             self.formatting,
+            self.headings.name(),
+            self.outline_beside,
             self.voice.replace('"', ""),
             self.spelling,
             self.catalogue_search,
@@ -207,6 +258,8 @@ mod tests {
             line_width: 60,
             typewriter: false,
             formatting: false,
+            headings: Headings::Book,
+            outline_beside: false,
             pomodoro_chime: false,
             voice: "/home/me/voices/en_US-lessac-high.onnx".into(),
             spelling: "en_GB".into(),

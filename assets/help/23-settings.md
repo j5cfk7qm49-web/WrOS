@@ -45,6 +45,8 @@ The *Settings* menu opens Settings on one of its six groups, in a box over the p
 - **Turn tree icons on / off**: a small symbol beside each row of the outline.
 - **Line width**: how wide the prose runs: 60, 72, 80 or 100 columns, or the whole pane.
 - **Formatting while typing**: *shown* makes italics italic and headings bold on the page; *signs* shows the stars and signs in the file instead (see *Writing*).
+- **Headings while typing**: *bold*, *big letters* or *the book's font* (see *Writing*).
+- **Outline while writing**: *beside the page*, or *only when you go to it*, which gives the chapter the screen.
 - **Turn typewriter scrolling on / off**: in focus mode, keep the line you're writing mid-screen (see *Focus mode*).
 - **Reading voice…**: the voice for *Read aloud* (see *Revision*). Its speed is set while it reads, with `-` and `+`.
 - **Manuscript look…**: the submission manuscript's format (see *Compile*).

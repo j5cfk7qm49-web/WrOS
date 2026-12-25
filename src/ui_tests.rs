@@ -1637,6 +1637,7 @@ fn expanding_paired_write_completes_focus_practice_and_centres_the_cursor() {
             start: 0,
             end: 6,
             pad: 0,
+            lower: false,
         })
         .collect();
     desk.app.follow_caret(&rows);
@@ -5653,6 +5654,7 @@ fn every_palette_action_is_explained_in_the_help() {
         d.app.icons_on = on;
         d.app.typewriter = on;
         d.app.formatting = on;
+        d.app.outline_beside = on;
         d.app.history_in_book = on;
         for e in palette::entries(&d.app) {
             use palette::Action as A;

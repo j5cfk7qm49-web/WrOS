@@ -46,6 +46,16 @@ A citation, a footnote number and a picture each count as one thing. `Backspace`
 
 The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. Your text is the same either way.
 
+## Headings while you type
+
+A heading is bold while you type. *Settings › Writing › Editor › Headings while typing* can make large headings twice the size, in *big letters* or in *the book's font*. Press it again for the next one. Small headings stay as they are. **Change how headings look while typing** in `Ctrl-K` does the same. The text console always has bold ones.
+
+## The outline, or the chapter alone
+
+The outline stands beside the page. If you'd rather have the chapter alone, set *Settings › Writing › Editor › Outline while writing* to *only when you go to it*. A line above the page then says where you are, and `Tab` brings the outline. Open a scene and it leaves again. Click the line for the outline, or the name at its right end for the next chapter.
+
+In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outline beside the page**. Focus mode (`Ctrl-D`) is quieter still, and puts the bars away too.
+
 ## The page
 
 *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print, and you write on it. Typing, selecting, clicking, `Ctrl-Z` and *Edit › Format* all work as they do in the text, because it's the same text. `Ctrl-P` again goes back. The page looks like your manuscript's PDF, or like an MLA paper if your project is an essay. *Settings › Writing › Manuscript* has the choices.

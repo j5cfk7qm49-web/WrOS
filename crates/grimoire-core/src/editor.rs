@@ -60,6 +60,8 @@ pub struct VisRow {
     pub end: usize,
     /// Empty columns before it: the sign of a list, or the middle of the page.
     pub pad: usize,
+    /// The row under a heading in big letters. It holds nothing of its own.
+    pub lower: bool,
 }
 
 pub struct Editor {
@@ -81,6 +83,8 @@ pub struct Editor {
     anchor: Option<(usize, usize)>,
     /// Keep the marks out of sight (see [`crate::clean`]).
     pub clean: bool,
+    /// Large headings take two rows, and each of their letters twice the room.
+    pub big: bool,
     /// What the sources are called, for the citations.
     pub names: Arc<HashMap<String, String>>,
     /// How the next letter looks, when its place says otherwise.
@@ -152,6 +156,7 @@ impl Editor {
             at_end: false,
             anchor: None,
             clean: false,
+            big: false,
             names: Arc::default(),
             look: None,
             hist: History::default(),
@@ -876,7 +881,7 @@ impl Editor {
                     line,
                     start,
                     end,
-                    pad: 0,
+                    ..VisRow::default()
                 });
                 start = end;
                 if start >= chars.len() {
@@ -889,7 +894,13 @@ impl Editor {
 
     /// Whether the paragraph goes on in the row after row `i`.
     fn wraps_on(&self, rows: &[VisRow], i: usize) -> bool {
-        rows.get(i + 1).is_some_and(|n| n.line == rows[i].line)
+        let next = rows.iter().skip(i + 1).find(|r| !r.lower);
+        next.is_some_and(|n| n.line == rows[i].line)
+    }
+
+    /// The row that holds the words where `i` is.
+    fn upper(rows: &[VisRow], i: usize) -> usize {
+        i - usize::from(i > 0 && rows[i].lower)
     }
 
     /// Which visual row the cursor sits on, and its display column.
@@ -898,12 +909,13 @@ impl Editor {
         let mut i = rows
             .partition_point(|r| (r.line, r.start) <= here)
             .saturating_sub(1);
+        i = Self::upper(rows, i);
         if self.at_end
             && i > 0
             && (rows[i].line, rows[i].start) == here
-            && self.wraps_on(rows, i - 1)
+            && rows[i - 1].line == rows[i].line
         {
-            i -= 1;
+            i = Self::upper(rows, i - 1);
         }
         let r = rows[i];
         if self.clean {
@@ -918,6 +930,7 @@ impl Editor {
     /// the end of a row that wraps, that is after its last word: the place
     /// after the space is the start of the next row.
     fn go_to(&mut self, rows: &[VisRow], i: usize, col: usize) {
+        let i = Self::upper(rows, i);
         if self.clean {
             return self.go_to_clean(rows, i, col);
         }
@@ -1230,7 +1243,10 @@ impl Editor {
     fn vmove(&mut self, rows: &[VisRow], delta: isize) {
         let (r, col) = self.cursor_vis(rows);
         let goal = self.goal.unwrap_or(col);
-        let target = r as isize + delta;
+        let mut target = r as isize + delta;
+        if delta > 0 && rows.get(r + 1).is_some_and(|r| r.lower) {
+            target += 1;
+        }
         if target < 0 || target as usize >= rows.len() {
             return;
         }
@@ -1579,6 +1595,7 @@ mod tests {
             start: 4,
             end: 8,
             pad: 0,
+            lower: false,
         };
         assert_eq!(e.row_selection(mid), Some((4, 8)));
         // The first row is only selected from char 2.
@@ -1587,6 +1604,7 @@ mod tests {
             start: 0,
             end: 4,
             pad: 0,
+            lower: false,
         };
         assert_eq!(e.row_selection(first), Some((2, 4)));
         // A row past the selection end is untouched.
@@ -1595,6 +1613,7 @@ mod tests {
             start: 10,
             end: 12,
             pad: 0,
+            lower: false,
         };
         assert_eq!(e.row_selection(last), None);
     }
@@ -1613,6 +1632,7 @@ mod tests {
                 start: 0,
                 end: 3,
                 pad: 0,
+                lower: false,
             }),
             None
         );
@@ -1622,6 +1642,7 @@ mod tests {
                 start: 0,
                 end: 5,
                 pad: 0,
+                lower: false,
             }),
             None
         );
@@ -1631,6 +1652,7 @@ mod tests {
                 start: 0,
                 end: 3,
                 pad: 0,
+                lower: false,
             }),
             Some((0, 3))
         );

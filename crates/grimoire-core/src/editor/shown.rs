@@ -78,7 +78,9 @@ impl Editor {
         let hang: usize = letters::widths(&sign).iter().sum();
         // On a very narrow page the words matter more than where they begin.
         let hang = if hang * 3 > width { 0 } else { hang };
-        let room = width - hang;
+        let times = self.times(&line);
+        let room = (width - hang) / times;
+        let room = room.max(1);
         let len = self.line_len(y);
         let mut first = 0;
         let mut start = 0;
@@ -106,17 +108,34 @@ impl Editor {
                 start,
                 end,
                 pad: hang
-                    + match line.side {
-                        Side::Left => 0,
-                        Side::Centre => spare / 2,
-                        Side::Right => spare,
-                    },
+                    + times
+                        * match line.side {
+                            Side::Left => 0,
+                            Side::Centre => spare / 2,
+                            Side::Right => spare,
+                        },
+                lower: false,
             });
+            if times > 1 {
+                rows.push(VisRow {
+                    line: y,
+                    start,
+                    end,
+                    pad: 0,
+                    lower: true,
+                });
+            }
             if done {
                 break;
             }
             (first, start) = (last, end);
         }
+    }
+
+    /// How many columns a letter of this line takes for each it has.
+    fn times(&self, line: &Line) -> usize {
+        let large = matches!(line.block, Block::Heading(1 | 2));
+        1 + usize::from(self.big && large)
     }
 
     fn row(&self, r: &VisRow) -> Row {
@@ -136,14 +155,14 @@ impl Editor {
     pub(super) fn column_clean(&self, r: &VisRow) -> usize {
         let row = self.row(r);
         let upto = row.line.slot(self.cx).clamp(row.first, row.last);
-        r.pad + row.wide[row.first..upto].iter().sum::<usize>()
+        r.pad + self.times(&row.line) * row.wide[row.first..upto].iter().sum::<usize>()
     }
 
     pub(super) fn go_to_clean(&mut self, rows: &[VisRow], i: usize, col: usize) {
         let r = rows[i];
         let row = self.row(&r);
         let shown = row.line.letters();
-        let col = col.saturating_sub(r.pad);
+        let col = col.saturating_sub(r.pad) / self.times(&row.line);
         let mut w = 0;
         let mut k = row.first;
         while k < row.last {

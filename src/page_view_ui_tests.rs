@@ -143,9 +143,10 @@ fn up_and_down_go_by_the_rows_of_the_page() {
     let taken = l.d.app.editor.selected_text().unwrap();
     assert!(taken.starts_with("rain had") && taken.len() > 40, "{taken}");
     l.draw();
-    let bands = l.pictures.iter().filter(|p| {
-        matches!(p.kind, PlacementKind::Tint { rgba, .. } if rgba[3] != 255)
-    });
+    let bands = l
+        .pictures
+        .iter()
+        .filter(|p| matches!(p.kind, PlacementKind::Tint { rgba, .. } if rgba[3] != 255));
     assert_eq!(bands.count(), 2);
 }
 
@@ -175,9 +176,14 @@ fn without_a_helper_the_words_stay_on_the_screen() {
     l.d.app.page_view.press_is(press);
     l.d.app.run_action(palette::Action::Page);
     l.draw();
-    assert!(l.d.shows("The rain had stopped"), "the text, until there's a page");
-    tell.send(crate::page_worker::Told::Gone("the page's helper stopped".into()))
-        .unwrap();
+    assert!(
+        l.d.shows("The rain had stopped"),
+        "the text, until there's a page"
+    );
+    tell.send(crate::page_worker::Told::Gone(
+        "the page's helper stopped".into(),
+    ))
+    .unwrap();
     l.draw();
     assert!(l.d.app.msg.contains("your words are safe"));
     assert!(l.d.shows("The rain had stopped"));
@@ -204,6 +210,47 @@ fn the_page_stands_beside_the_text() {
     l.d.app.run_action(palette::Action::PageBeside);
     l.draw();
     assert!(!l.d.shows("Page · follows the cursor"));
+}
+
+#[test]
+fn a_heading_can_be_in_the_books_font() {
+    let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = Leaf::open("page-view-heading", 120, 40);
+    let open = l.d.app.open.unwrap();
+    l.d.app.editor = l.d.app.page_editor("# The Harbour
+
+Low tide.");
+    l.d.app.project.nodes[open].body = l.d.app.editor.text();
+    let wide = |l: &Leaf| -> Vec<(u32, u32)> {
+        let tiles = l.pictures.iter().filter_map(|p| p.bitmap());
+        tiles.map(|b| b.size()).collect()
+    };
+    l.d.app.run_action(palette::Action::Headings);
+    l.draw();
+    assert_eq!(wide(&l), [(11 * 16, 32)], "the screen's letters, doubled");
+    l.d.app.run_action(palette::Action::Headings);
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        l.draw();
+        if !l.d.app.page_busy() {
+            break;
+        }
+        assert!(Instant::now() < until, "no letters");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let [(width, 32)] = wide(&l)[..] else {
+        panic!("{:?}", wide(&l));
+    };
+    assert!((90..11 * 16).contains(&width), "{width}");
+    // The cursor stands before the letter, and a click there finds it.
+    l.d.app.editor.place(0, 6);
+    l.draw();
+    let (x, y, high) = l.caret().unwrap();
+    assert_eq!(high, 32);
+    l.d.app.editor.place(2, 0);
+    l.draw();
+    l.click(x, y + 20);
+    assert_eq!(l.at(), (0, 6));
 }
 
 /// Pictures share one small budget.

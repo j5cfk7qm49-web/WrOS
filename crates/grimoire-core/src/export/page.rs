@@ -704,11 +704,14 @@ mod tests {
         // Every letter of a citation is the whole of it.
         let cite = &c.pieces[0].letters[12];
         assert_eq!((cite.from, cite.to), (10, 16));
-        assert_eq!(all[1..4], [
-            ("All ".to_string(), 7),
-            ("day".to_string(), 7),
-            (".".to_string(), 7)
-        ]);
+        assert_eq!(
+            all[1..4],
+            [
+                ("All ".to_string(), 7),
+                ("day".to_string(), 7),
+                (".".to_string(), 7)
+            ]
+        );
         assert!(c.typst.contains("#footnote[#\"All \""));
         assert!(c.pieces[4].locked && c.pieces[4].line == 2);
         // The empty line the cursor is in, and not the others.

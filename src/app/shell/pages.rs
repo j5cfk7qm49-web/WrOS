@@ -38,6 +38,8 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                     Action::LineWidth,
                     Action::Typewriter,
                     Action::Formatting,
+                    Action::Headings,
+                    Action::OutlineBeside,
                     Action::PomodoroChime,
                 ],
             );
