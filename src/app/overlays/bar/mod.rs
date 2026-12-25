@@ -211,6 +211,7 @@ impl App {
                     "",
                     Action::InsertFootnote,
                 ));
+                rows.push(BarRow::new("Insert picture…", "", Action::InsertPicture));
                 rows
             }
             Title::View => {

@@ -24,6 +24,7 @@ mod footnote_reader;
 mod footnotes;
 mod help;
 pub(crate) mod import;
+mod insert_picture;
 mod kept;
 mod kit;
 mod line;
@@ -89,6 +90,7 @@ impl App {
             | Overlay::Sprint { .. }
             | Overlay::Palette { .. }
             | Overlay::Find { .. }
+            | Overlay::InsertPicture { .. }
             | Overlay::Author { .. }
             | Overlay::Ebook { .. }
             | Overlay::DeleteBook { .. }
@@ -198,6 +200,7 @@ impl App {
             Overlay::Paperback { .. } => self.on_paperback_key(key),
             Overlay::Ebook { .. } => self.on_ebook_key(key),
             Overlay::Author { .. } => self.on_author_key(key),
+            Overlay::InsertPicture { .. } => self.on_insert_picture_key(key),
             Overlay::Spelling { .. } => self.on_spelling_key(key),
             Overlay::Names { .. } => self.on_names_key(key),
             Overlay::Recover { .. } => self.on_recover_key(key),
@@ -334,6 +337,7 @@ impl Overlay {
                     | Self::Paperback { .. }
                     | Self::Ebook { .. }
                     | Self::Author { .. }
+                    | Self::InsertPicture { .. }
                     | Self::PaperDetails { .. }
             )
     }
@@ -356,6 +360,7 @@ impl Overlay {
             | Self::Paperback { sel, .. }
             | Self::Ebook { sel, .. }
             | Self::Author { sel, .. }
+            | Self::InsertPicture { sel, .. }
             | Self::PaperDetails { field: sel, .. }
             | Self::Sessions { sel, .. } => Some(sel),
             _ => None,
@@ -414,6 +419,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Paperback { .. } => pages::draw_paperback(f, app, area, t),
         Overlay::Ebook { .. } => pages::draw_ebook(f, app, area, t),
         Overlay::Author { .. } => pages::draw_author(f, app, area, t),
+        Overlay::InsertPicture { .. } => insert_picture::draw(f, app, area, t),
         Overlay::Spelling { .. } => spelling::draw_spelling(f, app, area, t),
         Overlay::Cork { .. } => cards::draw_cork(f, app, area, t),
         Overlay::Names { .. } => spelling::draw_names(f, app, area, t),

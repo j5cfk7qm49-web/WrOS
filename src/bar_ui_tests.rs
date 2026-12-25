@@ -195,6 +195,7 @@ const RC12_ROWS: &[A] = &[
     A::Footnotes,
     A::FootnoteAtCaret,
     A::InsertFootnote,
+    A::InsertPicture,
     A::CheckNames,
     A::Continuity,
     A::Milestones,

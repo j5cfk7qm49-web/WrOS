@@ -60,8 +60,9 @@ pub struct VisRow {
     pub end: usize,
     /// Empty columns before it: the sign of a list, or the middle of the page.
     pub pad: usize,
-    /// The row under a heading in big letters. It holds nothing of its own.
-    pub lower: bool,
+    /// How far it is under the row with its words: 1 under a heading in big
+    /// letters, 1 and on beside a picture. Such a row holds nothing of its own.
+    pub lower: u16,
 }
 
 pub struct Editor {
@@ -85,6 +86,8 @@ pub struct Editor {
     pub clean: bool,
     /// Large headings take two rows, and each of their letters twice the room.
     pub big: bool,
+    /// The rows under each picture that is shown, by the file a line names.
+    pub pictures: std::sync::Arc<std::collections::HashMap<String, u16>>,
     /// What the sources are called, for the citations.
     pub names: Arc<HashMap<String, String>>,
     /// How the next letter looks, when its place says otherwise.
@@ -133,6 +136,7 @@ impl Clone for Editor {
             instance: Self::next_instance(),
             revision: self.revision,
             big: self.big,
+            pictures: std::sync::Arc::clone(&self.pictures),
         }
     }
 }
@@ -158,6 +162,7 @@ impl Editor {
             anchor: None,
             clean: false,
             big: false,
+            pictures: Default::default(),
             names: Arc::default(),
             look: None,
             hist: History::default(),
@@ -895,13 +900,13 @@ impl Editor {
 
     /// Whether the paragraph goes on in the row after row `i`.
     fn wraps_on(&self, rows: &[VisRow], i: usize) -> bool {
-        let next = rows.iter().skip(i + 1).find(|r| !r.lower);
+        let next = rows.iter().skip(i + 1).find(|r| r.lower == 0);
         next.is_some_and(|n| n.line == rows[i].line)
     }
 
     /// The row that holds the words where `i` is.
     fn upper(rows: &[VisRow], i: usize) -> usize {
-        i - usize::from(i > 0 && rows[i].lower)
+        i - usize::from(rows[i].lower).min(i)
     }
 
     /// Which visual row the cursor sits on, and its display column.
@@ -1245,8 +1250,9 @@ impl Editor {
         let (r, col) = self.cursor_vis(rows);
         let goal = self.goal.unwrap_or(col);
         let mut target = r as isize + delta;
-        if delta > 0 && rows.get(r + 1).is_some_and(|r| r.lower) {
-            target += 1;
+        if delta > 0 {
+            let under = rows.iter().skip(r + 1).take_while(|r| r.lower > 0);
+            target += under.count() as isize;
         }
         if target < 0 || target as usize >= rows.len() {
             return;
@@ -1596,7 +1602,7 @@ mod tests {
             start: 4,
             end: 8,
             pad: 0,
-            lower: false,
+            lower: 0,
         };
         assert_eq!(e.row_selection(mid), Some((4, 8)));
         // The first row is only selected from char 2.
@@ -1605,7 +1611,7 @@ mod tests {
             start: 0,
             end: 4,
             pad: 0,
-            lower: false,
+            lower: 0,
         };
         assert_eq!(e.row_selection(first), Some((2, 4)));
         // A row past the selection end is untouched.
@@ -1614,7 +1620,7 @@ mod tests {
             start: 10,
             end: 12,
             pad: 0,
-            lower: false,
+            lower: 0,
         };
         assert_eq!(e.row_selection(last), None);
     }
@@ -1633,7 +1639,7 @@ mod tests {
                 start: 0,
                 end: 3,
                 pad: 0,
-                lower: false,
+                lower: 0,
             }),
             None
         );
@@ -1643,7 +1649,7 @@ mod tests {
                 start: 0,
                 end: 5,
                 pad: 0,
-                lower: false,
+                lower: 0,
             }),
             None
         );
@@ -1653,7 +1659,7 @@ mod tests {
                 start: 0,
                 end: 3,
                 pad: 0,
-                lower: false,
+                lower: 0,
             }),
             Some((0, 3))
         );

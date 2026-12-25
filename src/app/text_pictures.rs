@@ -1,0 +1,262 @@
+//! Pictures in the text on the desk. The words of one stand in its line, and it
+//! lies over the empty rows under them. `wros-page` reads the files, in a
+//! process of its own.
+
+use super::*;
+use crate::display::FramePictures;
+use crate::page_worker::{self, Ask, Cut, Press, Told};
+use grimoire_core::clean::Side;
+use grimoire_core::export::page::Held;
+use grimoire_core::pictures;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use wros_wayland::image::{Bitmap, Placement};
+
+/// A picture never takes more rows than this, so there's room for the words.
+const MOST_ROWS: u32 = 14;
+/// How often the files are looked at again.
+const LOOK: Duration = Duration::from_secs(1);
+/// Pictures out of sight are kept while all together take no more than this.
+const KEEP: usize = 2 * 1024 * 1024;
+/// A picture with more dots than this shows as its words: a small laptop has no
+/// room for it.
+const MOST_DOTS: u64 = 24_000_000;
+
+/// When a file was changed and how long it is.
+type Stamp = (Option<std::time::SystemTime>, u64);
+
+/// What the files of the pictures say, as long as nobody changes them.
+#[derive(Default)]
+pub(super) struct Album(HashMap<String, (Stamp, Option<Held>)>);
+
+impl Album {
+    /// The picture a scene names, and where it is.
+    pub(super) fn find(&mut self, root: &Path, file: &str) -> Option<(Held, PathBuf)> {
+        let at = pictures::place(root, file)?;
+        let about = std::fs::metadata(&at).ok()?;
+        let stamp = (about.modified().ok(), about.len());
+        let known = self.0.get(file).filter(|k| k.0 == stamp);
+        let held = match known {
+            Some((_, held)) => held.clone(),
+            None => {
+                let facts = pictures::read(&at).ok().map(|p| p.facts);
+                let held = facts.filter(|f| f.dots() <= MOST_DOTS).map(|facts| {
+                    let name = format!("{:016x}.{}", hash_of((file, stamp)), facts.kind.ext());
+                    Held { name, facts }
+                });
+                self.0.insert(file.to_string(), (stamp, held.clone()));
+                held
+            }
+        };
+        Some((held?, at))
+    }
+}
+
+/// A picture at the size it has on the screen.
+type Sized = (String, u32, u32);
+
+#[derive(Default)]
+pub(crate) struct TextPictures {
+    album: Album,
+    looked: Option<Instant>,
+    /// What the files that lines name were, the last time they were looked at.
+    found: HashMap<String, Option<(Held, PathBuf)>>,
+    /// The helper, while there is something for it to do.
+    press: Option<Press>,
+    helper: Option<bool>,
+    turn: u64,
+    asked: Option<Sized>,
+    failed: HashSet<String>,
+    drawn: Vec<(Sized, Arc<Bitmap>)>,
+    used: Vec<Sized>,
+}
+
+fn on_screen(held: &Held, columns: usize) -> (u32, u32) {
+    let width = (columns as u32 * 8).max(8);
+    let high = f64::from(MOST_ROWS * 16);
+    let (w, h) = (f64::from(held.facts.width), f64::from(held.facts.height));
+    let scale = (f64::from(width) / w).min(high / h).min(1.0);
+    let whole = |side: f64| ((side * scale).round() as u32).max(1);
+    (whole(w), whole(h))
+}
+
+impl TextPictures {
+    pub(crate) fn busy(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// A new frame begins.
+    pub(crate) fn begin(&mut self) {
+        self.hear();
+        let used = std::mem::take(&mut self.used);
+        let mut room = KEEP;
+        self.drawn.retain(|(what, bitmap)| {
+            let (width, height) = bitmap.size();
+            let takes = (width * height * 4) as usize;
+            let fits = room >= takes;
+            room = room.saturating_sub(takes);
+            fits || used.contains(what)
+        });
+        if self.asked.is_none() {
+            // It takes memory, and the next one starts soon enough.
+            self.press = None;
+        }
+    }
+
+    fn hear(&mut self) {
+        let Some(press) = &self.press else {
+            return;
+        };
+        for told in press.told.try_iter().collect::<Vec<_>>() {
+            let Some((name, width, height)) = self.asked.clone() else {
+                continue;
+            };
+            match told {
+                Told::Laid(turn, _) if turn == self.turn => {
+                    let cut = Cut {
+                        page: 0,
+                        scale: 1.0,
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    };
+                    let cuts = vec![cut];
+                    if let Some(press) = &self.press {
+                        press.ask(Ask::Draw { turn, cuts });
+                    }
+                }
+                Told::Drawn(turn, drawn) if turn == self.turn => {
+                    self.asked = None;
+                    let bitmap = drawn.first().and_then(|(cut, rgba)| {
+                        let mut bitmap = Bitmap::allocate(cut.width, cut.height)?;
+                        bitmap.pixels_mut().copy_from_slice(rgba);
+                        Some(Arc::new(bitmap))
+                    });
+                    match bitmap {
+                        Some(bitmap) => self.drawn.insert(0, ((name, width, height), bitmap)),
+                        None => _ = self.failed.insert(name),
+                    }
+                }
+                Told::Unreadable(..) | Told::Gone(_) => {
+                    self.asked = None;
+                    self.failed.insert(name);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The picture a line names, if it can be shown.
+    fn find(&mut self, root: &Path, file: &str) -> Option<(Held, PathBuf)> {
+        let found = match self.found.get(file) {
+            Some(found) => found.clone(),
+            None => {
+                let found = self.album.find(root, file);
+                self.found.insert(file.to_string(), found.clone());
+                found
+            }
+        };
+        found.filter(|(held, _)| !self.failed.contains(&held.name))
+    }
+
+    fn ask_for(&mut self, what: Sized, at: PathBuf) {
+        if self.asked.is_some() {
+            return;
+        }
+        if self.press.is_none() {
+            // White paper and black ink: the picture's own colours.
+            self.press = Press::start(([255; 3], [0; 3])).ok();
+        }
+        let Some(press) = &self.press else {
+            self.failed.insert(what.0);
+            return;
+        };
+        self.turn += 1;
+        let (name, w, h) = &what;
+        press.ask(Ask::LayOut {
+            turn: self.turn,
+            typst: format!(
+                "#set page(width: {w}pt, height: {h}pt, margin: 0pt)\n\
+                 #image(\"/{name}\", width: {w}pt, height: {h}pt)\n"
+            ),
+            pictures: vec![(name.clone(), at)],
+        });
+        self.asked = Some(what);
+    }
+}
+
+impl App {
+    /// Make room under the lines that are pictures. The page is laid out next.
+    pub(crate) fn fit_pictures(&mut self, can_show: bool) {
+        let all = &mut self.text_pictures;
+        let mut rows = HashMap::new();
+        if can_show && self.formatting && !self.linux_console {
+            if all.looked.is_none_or(|at| at.elapsed() >= LOOK) {
+                all.looked = Some(Instant::now());
+                all.found.clear();
+            }
+            let files = (self.editor.lines.iter())
+                .filter(|l| l.contains("!["))
+                .filter_map(|l| pictures::alone(Side::of(l).1))
+                .map(|found| found.file);
+            for file in files {
+                if rows.contains_key(file) {
+                    continue;
+                }
+                let helper = *all.helper.get_or_insert_with(page_worker::available);
+                if let Some((held, _)) = all.find(&self.project.root, file).filter(|_| helper) {
+                    let (_, high) = on_screen(&held, self.edit_width);
+                    rows.insert(file.to_string(), high.div_ceil(16) as u16);
+                }
+            }
+        }
+        if rows != *self.editor.pictures {
+            self.editor.pictures = Arc::new(rows);
+            // The cursor may have been pushed out of sight.
+            self.last_caret = None;
+        }
+    }
+
+    /// The picture of `line`, whose first row is number `row` of the text.
+    pub(crate) fn draw_picture(
+        &mut self,
+        out: &mut FramePictures,
+        col: Rect,
+        row: usize,
+        line: usize,
+    ) {
+        // A box drawn on the same cells would be under it.
+        if self.overlay != Overlay::None && !(self.bars_apart && self.box_over_the_desk()) {
+            return;
+        }
+        let face = self.editor.face(line);
+        let Some(file) = self.editor.picture_at(line, &face).map(str::to_string) else {
+            return;
+        };
+        let all = &mut self.text_pictures;
+        let Some((held, at)) = all.find(&self.project.root, &file) else {
+            return;
+        };
+        let (width, height) = on_screen(&held, self.edit_width);
+        let what = (held.name, width, height);
+        let Some(bitmap) =
+            (all.drawn.iter()).find_map(|(w, b)| (*w == what).then(|| Arc::clone(b)))
+        else {
+            all.ask_for(what, at);
+            return;
+        };
+        let spare = (i32::from(col.width) * 8 - width as i32).max(0);
+        let top = i32::from(col.y) + row as i32 - self.editor.scroll as i32;
+        let left = i32::from(col.x) * 8 + spare / 2;
+        out.push(Placement::tile(left, top * 16, col, bitmap));
+        if !all.used.contains(&what) {
+            all.used.push(what);
+        }
+    }
+}
+
+pub(super) fn hash_of(what: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}

@@ -401,6 +401,8 @@ fn draw_write(
 ) {
     #[cfg(target_os = "linux")]
     app.big_letters.begin(app.headings);
+    #[cfg(target_os = "linux")]
+    app.text_pictures.begin();
     app.path_hits = Default::default();
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
@@ -1320,6 +1322,8 @@ fn draw_editor(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = pictures;
+    #[cfg(target_os = "linux")]
+    app.fit_pictures(pictures.is_some());
     let rows = app.editor.layout(app.edit_width);
     app.follow_caret(&rows);
 
@@ -1349,9 +1353,11 @@ fn draw_editor(
         std::collections::HashMap::new();
     // Headings in big letters: their row, and what they say.
     let mut big: Vec<BigRow> = Vec::new();
-    // One whose lower half is all that shows is drawn too.
+    // The pictures in the text: the first row of each, and its line.
+    let mut framed: Vec<(usize, usize)> = Vec::new();
+    // One whose lower part is all that shows is drawn too.
     let first_row = match rows.get(app.editor.scroll) {
-        Some(r) if r.lower => app.editor.scroll.saturating_sub(1),
+        Some(r) => (app.editor.scroll).saturating_sub(usize::from(r.lower)),
         _ => app.editor.scroll,
     };
     let visible: Vec<Line> = rows
@@ -1360,7 +1366,10 @@ fn draw_editor(
         .skip(first_row)
         .take(app.edit_height + app.editor.scroll - first_row)
         .map(|(at, &r)| {
-            if r.lower {
+            if r.lower > 0 {
+                if r.lower == 1 {
+                    framed.push((at, r.line));
+                }
                 return Line::default();
             }
             let plain = Style::default().fg(t.text);
@@ -1443,7 +1452,8 @@ fn draw_editor(
             // What a list or a quotation begins with stands in the empty
             // columns before the words.
             let mut spans: Vec<Span> = Vec::new();
-            if rows.get(at + 1).is_some_and(|r| r.lower) {
+            let under = rows.get(at + 1).is_some_and(|r| r.lower > 0);
+            if under && matches!(face.block, grimoire_core::clean::Block::Heading(_)) {
                 let mut row = BigRow {
                     at,
                     line: r.line,
@@ -1523,9 +1533,18 @@ fn draw_editor(
         f.render_widget(Paragraph::new(visible), col);
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures.as_deref_mut() {
+        for (row, line) in framed {
+            app.draw_picture(pictures, col, row, line);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(framed);
+
     if focused && matches!(app.overlay, Overlay::None) {
         let (r, c) = app.editor.cursor_vis(&rows);
-        let in_big = rows.get(r + 1).is_some_and(|r| r.lower);
+        let in_big = big.iter().any(|b| b.at == r);
         let in_big = in_big && draw_big(f, app, col, &big, t, pictures.as_deref_mut(), Some(r));
         if !in_big && r >= app.editor.scroll && r < app.editor.scroll + app.edit_height {
             let x = col.x + c.min(app.edit_width.saturating_sub(1)) as u16;

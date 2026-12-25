@@ -40,6 +40,12 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 - **In the middle** and **On the right** set where the lines stand.
 - **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
 
+## Pictures
+
+*Edit › Insert picture…* puts one after the paragraph the cursor is in. Type where the JPEG or PNG is, or drop the picture on the window, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
+
+If the file goes missing, the words stay and an export tells you which picture it needs.
+
 A citation, a footnote number and a picture each count as one thing. `Backspace` after one selects it, and a second `Backspace` removes it.
 
 ## Seeing the signs

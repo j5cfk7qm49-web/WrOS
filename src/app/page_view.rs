@@ -4,17 +4,16 @@
 //! `wros-page` lays the chapter out. Until its new page is here, what was typed
 //! is drawn into the old one with the page's own letters.
 
+use super::text_pictures::{Album, hash_of};
 use super::*;
 use crate::display::FramePictures;
 use crate::page_worker::places::{At, Band, Places};
 use crate::page_worker::{Ask, Cut, Laid, Letters, PageSize, Paper, Press, Told};
-use grimoire_core::export::page::{self as leaf, Chapter, Held};
-use grimoire_core::pictures;
+use grimoire_core::export::page::{self as leaf, Chapter};
 use ratatui::Frame;
 use ratatui::style::Style;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use wros_wayland::image::{Bitmap, Placement};
 
 /// A cell of the screen, in pixels.
@@ -31,40 +30,9 @@ const CARET: [u8; 4] = [40, 120, 70, 255];
 const SELECTED: [u8; 4] = [90, 190, 130, 90];
 const LOCKED: &str = "this can't be changed on the page · Enter opens it in Source";
 
-/// A picture with more dots than this, or a chapter with more, shows as words:
-/// a small laptop has no room for them.
-const PICTURE_DOTS: u64 = 24_000_000;
+/// The pictures of a chapter may have this many dots together. What is over it
+/// shows as words: a small laptop has no room for more.
 const CHAPTER_DOTS: u64 = 40_000_000;
-
-/// When a file was changed and how long it is.
-type Stamp = (Option<std::time::SystemTime>, u64);
-
-/// What the files of the pictures say, as long as nobody changes them.
-#[derive(Default)]
-struct Album(HashMap<String, (Stamp, Option<Held>)>);
-
-impl Album {
-    /// The picture a scene names, and where it is.
-    fn find(&mut self, root: &Path, file: &str) -> Option<(Held, PathBuf)> {
-        let at = pictures::place(root, file)?;
-        let about = std::fs::metadata(&at).ok()?;
-        let stamp = (about.modified().ok(), about.len());
-        let known = self.0.get(file).filter(|k| k.0 == stamp);
-        let held = match known {
-            Some((_, held)) => held.clone(),
-            None => {
-                let facts = pictures::read(&at).ok().map(|p| p.facts);
-                let held = facts.filter(|f| f.dots() <= PICTURE_DOTS).map(|facts| {
-                    let name = format!("{:016x}.{}", hash_of((file, stamp)), facts.kind.ext());
-                    Held { name, facts }
-                });
-                self.0.insert(file.to_string(), (stamp, held.clone()));
-                held
-            }
-        };
-        Some((held?, at))
-    }
-}
 
 /// A strip of a page.
 struct Part {
@@ -236,12 +204,6 @@ impl Sheets {
     }
 }
 
-fn hash_of(what: impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    what.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn picture(cut: Cut, rgba: &[u8]) -> Option<Arc<Bitmap>> {
     let mut bitmap = Bitmap::allocate(cut.width, cut.height)?;
     bitmap.pixels_mut().copy_from_slice(rgba);
@@ -411,7 +373,7 @@ fn here(scene: usize, editor: &Editor) -> At {
 
 impl App {
     pub(crate) fn page_busy(&self) -> bool {
-        self.page_view.busy() || self.big_letters.busy()
+        self.page_view.busy() || self.big_letters.busy() || self.text_pictures.busy()
     }
 
     pub(crate) fn page_beside(&self) -> bool {

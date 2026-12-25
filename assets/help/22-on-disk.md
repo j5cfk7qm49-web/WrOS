@@ -15,6 +15,7 @@ Keep projects side by side. WrOS also lists older projects nested within its usu
 | `notes/`, `research/` | more of the notebook |
 | `front-matter/`, `back-matter/` | pages before and after the story, by edition |
 | `template-sheets/` | Character and Setting sketches to copy (`f` on one in the outline) |
+| `pictures/` | the pictures you put in scenes |
 | `dictionary.txt` | words spellcheck accepts in this project |
 | `cover.jpg` | the EPUB's cover, if you add one |
 | `exports/` | what Export writes |

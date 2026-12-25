@@ -280,6 +280,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Every note and TK (your mark for \"fill this in later\") in the project, in one list.",
             "notes",
         ),
+        Action::InsertPicture => (
+            "Put a picture after this paragraph, with words under it. It prints in every export.",
+            "writing",
+        ),
         Action::InsertFootnote => (
             "Create a unique Markdown footnote reference at the cursor and begin its definition. Undo restores the scene.",
             "notes",

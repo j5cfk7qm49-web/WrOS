@@ -5,6 +5,7 @@
 use crate::annotations::AnnotationStore;
 use crate::continuity::ContinuityStore;
 use crate::footnotes::analyze_footnotes;
+use crate::pictures;
 use crate::review_notes::ReviewNotes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -470,6 +471,17 @@ fn inspect_markdown_links_and_assets(
                         line,
                         format!("Missing or outside-project image asset '{dest}' on line {line}."),
                     ));
+                } else if let Some(root) = project_root
+                    && let Some(shown) = content.lines().nth(line - 1).and_then(pictures::alone)
+                    && let Err(why) = pictures::open(root, shown.file)
+                {
+                    // An export stops at one, so it's said here first.
+                    out.push((
+                        PreflightSeverity::Error,
+                        "Assets",
+                        line,
+                        format!("The picture on line {line} can't be printed: {why:#}."),
+                    ));
                 }
             }
             _ => {}
@@ -796,6 +808,26 @@ fenced %% code
                 .iter()
                 .any(|i| i.category == "Revisions" && i.message.contains("1 unresolved"))
         );
+        // One that is there but is no picture stops an export too.
+        let line = "![The coast](assets/map.png)";
+        let scenes = vec![(1, "manuscript/01-Scene.md".into(), line.into())];
+        let context = PreflightContext {
+            continuity: None,
+            annotations: None,
+            review_notes: None,
+            known_targets: Some(&targets),
+            project_root: Some(&root),
+        };
+        let wrong = |report: &PreflightReport| {
+            let said = report.issues.iter().filter(|i| i.category == "Assets");
+            said.map(|i| i.message.clone()).collect::<Vec<_>>()
+        };
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report)[0].contains("isn't a JPEG or a PNG"));
+        let good = crate::pictures::samples::png(3, 2);
+        std::fs::write(root.join("assets/map.png"), good).unwrap();
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report).is_empty(), "{:?}", wrong(&report));
         let _ = std::fs::remove_dir_all(&root);
     }
 

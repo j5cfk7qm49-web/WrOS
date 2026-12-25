@@ -67,6 +67,8 @@ pub(crate) mod shell;
 pub(crate) mod spark;
 mod strip;
 pub(crate) mod study;
+#[cfg(target_os = "linux")]
+pub(crate) mod text_pictures;
 mod timeline;
 pub(crate) mod workflow;
 pub(crate) mod wros;
@@ -447,6 +449,8 @@ pub struct App {
     pub headings: grimoire_core::settings::Headings,
     #[cfg(target_os = "linux")]
     pub(crate) big_letters: headings::BigLetters,
+    #[cfg(target_os = "linux")]
+    pub(crate) text_pictures: text_pictures::TextPictures,
     /// The outline stays beside the page while writing.
     pub outline_beside: bool,
     /// The line above a chapter that is alone on the screen: where you are,
@@ -1035,6 +1039,11 @@ pub enum Overlay {
         address: usize,
         back: Option<Box<Overlay>>,
     },
+    /// A picture for the scene: where the file is, and the words under it.
+    InsertPicture {
+        sel: usize,
+        fields: Vec<String>,
+    },
     /// Where this project is kept, and what can be done about it: how many
     /// files it is and how much room they take, counted once on opening.
     Kept {
@@ -1341,6 +1350,8 @@ impl App {
             headings: setup.settings.headings,
             #[cfg(target_os = "linux")]
             big_letters: Default::default(),
+            #[cfg(target_os = "linux")]
+            text_pictures: Default::default(),
             outline_beside: setup.settings.outline_beside,
             path_hits: Default::default(),
             cite_names: Default::default(),
@@ -3062,6 +3073,7 @@ impl App {
             | Action::Page
             | Action::PageBeside
             | Action::InsertFootnote
+            | Action::InsertPicture
             | Action::FindInScene
             | Action::FootnoteAtCaret
             | Action::PinCurrent
@@ -3293,6 +3305,7 @@ impl App {
             Action::Footnotes => self.open_footnotes(),
             Action::FootnoteAtCaret => self.open_footnote_at_caret(),
             Action::InsertFootnote => self.insert_new_footnote(),
+            Action::InsertPicture => self.ask_for_picture(),
             Action::ProjectSources => self.open_project_sources(),
             Action::ProjectSourcesTimeline => self.open_sources_timeline(),
             Action::ProjectSourcesConflict => self.open_sources_conflict(),

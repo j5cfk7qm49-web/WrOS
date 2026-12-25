@@ -258,9 +258,22 @@ Low tide.",
 /// Pictures share one small budget.
 static PAGE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+const RED: &[u8] = include_bytes!("../tests/fixtures/red-30x20.png");
+
+/// How many red dots the pictures on the screen have.
+fn red(l: &Leaf) -> usize {
+    let tiles = l.pictures.iter().filter_map(|p| p.bitmap());
+    tiles
+        .flat_map(|b| {
+            let (width, height) = b.size();
+            (0..width * height).filter_map(move |i| b.pixel(i % width, i / width))
+        })
+        .filter(|p| p[0] > 120 && p[1] < 80 && p[2] < 80)
+        .count()
+}
+
 #[test]
 fn a_picture_is_on_the_page_and_one_that_is_gone_is_said_in_words() {
-    const RED: &[u8] = include_bytes!("../tests/fixtures/red-30x20.png");
     let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut l = Leaf::open("page-view-picture", 120, 40);
     let folder = l.d.app.project.root.join("pictures");
@@ -277,16 +290,6 @@ fn a_picture_is_on_the_page_and_one_that_is_gone_is_said_in_words() {
     }
     l.d.app.run_action(palette::Action::Page);
     l.settle();
-    let red = |l: &Leaf| {
-        let tiles = l.pictures.iter().filter_map(|p| p.bitmap());
-        tiles
-            .flat_map(|b| {
-                let (width, height) = b.size();
-                (0..width * height).filter_map(move |i| b.pixel(i % width, i / width))
-            })
-            .filter(|p| p[0] > 120 && p[1] < 80 && p[2] < 80)
-            .count()
-    };
     assert!(red(&l) > 100, "{}", l.d.app.msg);
     // The file goes: the page says so with the next key, and is still a page.
     fs::remove_file(folder.join("red.png")).unwrap();
@@ -294,4 +297,62 @@ fn a_picture_is_on_the_page_and_one_that_is_gone_is_said_in_words() {
     l.d.key(KeyCode::Char('x'));
     l.settle();
     assert_eq!(red(&l), 0);
+}
+
+#[test]
+fn a_picture_goes_in_from_the_menu_and_shows_in_the_text() {
+    let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = Leaf::open("text-view-picture", 120, 40);
+    let from = l.d.app.project.root.with_extension("photo.png");
+    fs::write(&from, RED).unwrap();
+    l.d.app.run_action(palette::Action::InsertPicture);
+    l.draw();
+    assert!(l.d.shows("INSERT PICTURE"), "{}", l.d.app.msg);
+    l.d.typed("/nowhere/at/all.png");
+    l.draw();
+    assert!(l.d.shows("There's no picture there."));
+    l.d.key(KeyCode::Enter);
+    l.d.key(KeyCode::Enter);
+    assert!(
+        l.d.app.msg.starts_with("no picture put in"),
+        "{}",
+        l.d.app.msg
+    );
+    assert_eq!(l.d.app.editor.text().trim_end(), BODY.trim_end());
+
+    l.d.key(KeyCode::Up);
+    let long = "/nowhere/at/all.png".len();
+    (0..long).for_each(|_| l.d.key(KeyCode::Backspace));
+    l.d.app.paste(&from.display().to_string());
+    l.draw();
+    assert!(l.d.shows("There it is."));
+    l.d.key(KeyCode::Enter);
+    // The signs that would end the words can't be typed.
+    l.d.typed("The [mill]");
+    l.d.key(KeyCode::Enter);
+    assert_eq!(l.d.app.overlay, Overlay::None, "{}", l.d.app.msg);
+    let said = l.d.app.editor.lines[2].clone();
+    assert!(said.starts_with("![The mill](pictures/"), "{said}");
+    assert!(said.ends_with(".png)"));
+
+    let until = Instant::now() + Duration::from_secs(90);
+    while red(&l) == 0 {
+        assert!(Instant::now() < until, "no picture: {}", l.d.app.msg);
+        std::thread::sleep(Duration::from_millis(5));
+        l.draw();
+    }
+    // Its own size: 30 dots by 20, in two rows under its words.
+    assert_eq!(red(&l), 600);
+    assert!(l.d.shows("The mill"));
+    let rows = l.d.app.editor.layout(l.d.app.edit_width);
+    assert_eq!(rows.iter().filter(|r| r.lower > 0).count(), 2);
+    // With the signs showing, the line is only its text.
+    l.d.app.run_action(palette::Action::Formatting);
+    l.draw();
+    assert_eq!(red(&l), 0);
+    l.d.app.run_action(palette::Action::Formatting);
+    l.d.ctrl('z');
+    l.draw();
+    assert_eq!(red(&l), 0);
+    assert_eq!(l.d.app.editor.text().trim_end(), BODY.trim_end());
 }

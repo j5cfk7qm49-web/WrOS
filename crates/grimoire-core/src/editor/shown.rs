@@ -48,6 +48,44 @@ impl Editor {
         }
     }
 
+    /// Put `new` in as a paragraph of its own after the one the cursor is in, or
+    /// in the empty line it's in. The cursor goes to its end, and it's one step to
+    /// undo. False inside a note to yourself, where it would be out of sight.
+    pub fn insert_paragraph(&mut self, new: &str) -> bool {
+        let mut at = 0;
+        loop {
+            // A fence is one block, wherever in it the cursor is.
+            let end = clean::fence_end(&self.lines, at).unwrap_or(at);
+            if end >= self.cy {
+                at = end;
+                break;
+            }
+            at = end + 1;
+        }
+        let empty = at == self.cy && self.lines[at].trim().is_empty();
+        let notes: usize = self.lines[..=at]
+            .iter()
+            .map(|l| l.matches("%%").count())
+            .sum();
+        if notes % 2 == 1 {
+            return false;
+        }
+        let mut lines = self.lines[..at + usize::from(!empty)].to_vec();
+        if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        let y = lines.len();
+        lines.push(new.to_string());
+        let after = &self.lines[at + 1..];
+        if after.first().is_some_and(|l| !l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.extend_from_slice(after);
+        self.set_text(&lines.join("\n"));
+        self.place(y, new.chars().count());
+        true
+    }
+
     /// What is shown for a thing in line `y` that isn't a letter.
     pub fn said(&self, y: usize, cell: &clean::Cell) -> Option<String> {
         if !cell.kind.whole() {
@@ -114,7 +152,7 @@ impl Editor {
                             Side::Centre => spare / 2,
                             Side::Right => spare,
                         },
-                lower: false,
+                lower: 0,
             });
             if times > 1 {
                 rows.push(VisRow {
@@ -122,14 +160,36 @@ impl Editor {
                     start,
                     end,
                     pad: 0,
-                    lower: true,
+                    lower: 1,
                 });
             }
             if done {
+                for lower in 1..=self.picture_rows(y, &line) {
+                    rows.push(VisRow {
+                        line: y,
+                        start,
+                        end,
+                        pad: 0,
+                        lower,
+                    });
+                }
                 break;
             }
             (first, start) = (last, end);
         }
+    }
+
+    /// The file of the picture that has line `y` to itself, if it is shown.
+    pub fn picture_at(&self, y: usize, line: &Line) -> Option<&str> {
+        let alone = matches!(&line.cells[..], [cell] if cell.kind == clean::Kind::Picture);
+        let text = self.lines.get(y).filter(|_| alone)?;
+        let found = crate::pictures::alone(Side::of(text).1)?;
+        Some(found.file).filter(|file| self.pictures.contains_key(*file))
+    }
+
+    fn picture_rows(&self, y: usize, line: &Line) -> u16 {
+        let file = self.picture_at(y, line);
+        file.map_or(0, |file| self.pictures[file])
     }
 
     /// How many columns a letter of this line takes for each it has.
@@ -693,6 +753,55 @@ mod tests {
         let mut e = page("As said [@rao, p. 42] once");
         e.names = std::sync::Arc::new([("rao".to_string(), "Rao".to_string())].into());
         assert_eq!(screen(&e, 40), ["As said (Rao 42) once"]);
+    }
+
+    #[test]
+    fn a_picture_goes_in_as_a_paragraph_and_has_rows_of_its_own() {
+        const MAP: &str = "![Map](pictures/map.png)";
+        for (before, at, after) in [
+            ("One.\n\nTwo.", 0, format!("One.\n\n{MAP}\n\nTwo.")),
+            ("One.\nTwo.", 0, format!("One.\n\n{MAP}\n\nTwo.")),
+            ("One.\n\n\nTwo.", 1, format!("One.\n\n{MAP}\n\nTwo.")),
+            ("One.", 0, format!("One.\n\n{MAP}")),
+            ("", 0, MAP.to_string()),
+            (
+                "```typst\n#x\n```\nTwo.",
+                1,
+                format!("```typst\n#x\n```\n\n{MAP}\n\nTwo."),
+            ),
+        ] {
+            let mut e = page(before);
+            e.place(at, 0);
+            assert!(e.insert_paragraph(MAP));
+            assert_eq!(e.text(), after);
+            assert_eq!(e.lines[e.cy], MAP);
+            e.undo();
+            assert_eq!(e.text(), before);
+        }
+        let mut e = page("%% ask\nMara %%\nTwo.");
+        assert!(!e.insert_paragraph(MAP), "nobody would see it");
+        assert_eq!(e.text(), "%% ask\nMara %%\nTwo.");
+
+        let mut e = page(&format!("One.\n{MAP}\nTwo."));
+        assert_eq!(
+            e.layout(30).len(),
+            3,
+            "a file that isn't shown takes no room"
+        );
+        e.pictures = std::sync::Arc::new([("pictures/map.png".to_string(), 3)].into());
+        let rows = e.layout(30);
+        let under: Vec<u16> = rows.iter().map(|r| r.lower).collect();
+        assert_eq!(under, [0, 0, 1, 2, 3, 0]);
+        // Down and Up go past them, and a click on one is a click on its line.
+        e.place(1, 0);
+        e.down(&rows);
+        assert_eq!(e.cy, 2);
+        e.up(&rows);
+        assert_eq!(e.cy, 1);
+        e.go_to(&rows, 4, 0);
+        assert_eq!(e.cy, 1);
+        e.clean = false;
+        assert_eq!(e.layout(30).len(), 3, "the signs show, and the picture not");
     }
 
     #[test]
