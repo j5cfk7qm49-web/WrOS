@@ -30,7 +30,7 @@ takes no room. A citation, a footnote number or a picture is one cell however lo
 - **Marks you type still work.** `*word*` turns italic when the second star is typed. A star with no partner stays a star.
 - `Backspace` after a citation, footnote or picture selects it first, and removes it the second time.
 
-*Settings › Writing › Page › Formatting while typing: shown / signs.* With *signs* the page is as in RC36. Weighed against showing the
+*Settings › Writing › Editor › Formatting while typing: shown / signs.* With *signs* the page is as in RC36. Weighed against showing the
 signs on the line you're on: the paragraph would wrap again each time the cursor enters it, and the page view can't do it anyway.
 
 **Differs from the mock-ups:** a scene is still a page of its own. The mock-up's rule with the next scene under it is a proposal; the
@@ -43,13 +43,21 @@ page view does show the whole chapter.
 | a new line in the paragraph | `\` at the end of the line | `\` |
 | a heading | `# `, `## `, `### ` | `=`, `==`, `===` |
 | a quotation, a poem, a letter | `> ` | `#quote(block: true)[…]` |
-| a list | `- `, `1. ` | `-`, `1.` |
+| a list | `• `, `1. ` | `-`, `1.` |
+| a line somebody says | `- ` | `\-` |
 | the middle, the right | `{.center} `, `{.right} ` | `#align(center)[…]` |
 
 All of them reach Word, EPUB, the paperback, Markdown and the MLA paper. *Edit › Format ›* and `Ctrl-K` have them all.
 `Ctrl-Alt-1` to `3` make a heading and `Ctrl-Alt-0` plain text (*proposal*).
 
-RC36 opens such a scene and prints the signs of the last row and the `\`.
+A line that begins with a hyphen is dialogue in many languages, so it isn't a list. A number of four digits isn't one either:
+`1984. That was the year` stays a paragraph. A single `\` at the end of a paragraph means nothing and isn't shown or printed.
+
+An essay in MLA used to join lines with no empty line between them. Now each line is a paragraph there too, as on the page and in every
+other export.
+
+RC36 opens such a scene and prints the signs of the last row, the dot of a list and the `\` as they stand. Lists and sides aren't read
+from Word files yet: a list comes in as its words.
 
 ## The page
 
@@ -75,7 +83,7 @@ built: the same things are in *Edit › Format ›*.
 
 ## Headings while typing
 
-*Settings › Writing › Page › Headings: bold / big letters / book font.* Bold is the default and is ordinary text. The other two take two
+*Settings › Writing › Editor › Headings: bold / big letters / book font.* Bold is the default and is ordinary text. The other two take two
 rows, drawn as a picture: the screen font doubled, or a book font from `wros-page`. On the console they are bold.
 
 ## PDFs
@@ -85,7 +93,7 @@ and measures. LibreOffice isn't used any more in WrOS. Outside WrOS, where there
 
 ## Writing in Brain
 
-*Settings › Writing › Page › Writing in Brain: outline beside / page alone.* Default: beside.
+*Settings › Writing › Editor › Writing in Brain: outline beside / page alone.* Default: beside.
 
 ## Order
 
