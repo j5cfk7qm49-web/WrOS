@@ -6808,6 +6808,11 @@ impl App {
                 self.box_view_pointer(|app| app.on_scroll(x, y, down));
                 return;
             }
+            if self.desk_view == outline::DeskView::Outline
+                && self.commonplace.inspector_wheel(x, y, down)
+            {
+                return;
+            }
             if self.desk_view == outline::DeskView::Write {
                 self.commonplace.select_side(true);
             }

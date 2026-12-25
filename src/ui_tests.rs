@@ -14305,6 +14305,8 @@ mod study_ui_tests;
 
 #[path = "outline_connection_ui_tests.rs"]
 mod outline_connection_ui_tests;
+#[path = "outline_inspector_ui_tests.rs"]
+mod outline_inspector_ui_tests;
 
 #[path = "outline_placement_r112_ui_tests.rs"]
 mod outline_placement_r112_ui_tests;

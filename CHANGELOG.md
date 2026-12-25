@@ -28,6 +28,10 @@
 - **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
   same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
   second document…* moved into that group too.
+- **A note's details stand beside the outline.** In Outline, `i` opens them at the right: fields and
+  tags, links, backlinks and the other places the note sits. The list doesn't move, and the details
+  follow you from note to note. Press the number before a link to open it, or click it. On a small
+  window they take the list's place, as before.
 - **The corkboard is new.** It has the whole screen, room for three lines about what happens on each
   card, and a bar for the scene's word target. The names of who tells each scene are along the top:
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project

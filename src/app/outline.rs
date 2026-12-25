@@ -37,6 +37,7 @@ pub(super) mod commands;
 mod connections;
 mod export_bundle;
 mod export_markdown;
+mod inspector;
 mod placements;
 mod query_editor;
 mod schema;
@@ -144,6 +145,8 @@ pub struct CommonplaceDesk {
 
 struct Outline {
     date: NaiveDate,
+    /// Of the list, or of what lies over it.
+    width: u16,
     location: Location,
     ancestors: Vec<Location>,
     rows: Vec<OutlineRow>,
@@ -155,6 +158,8 @@ struct Outline {
     draft: Option<Draft>,
     card_draft: Option<cards::CardDraftBox>,
     prompt: Option<Prompt>,
+    /// The details beside the list.
+    inspector: inspector::Inspector,
     details: Option<Vec<String>>,
     /// The note the details show, and which page of its routes.
     details_node: Option<NodeId>,
@@ -1096,6 +1101,9 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn click(&mut self, x: u16, y: u16) {
+        if self.inspector_click(x, y) {
+            return;
+        }
         let Some(outline) = &mut self.outline else {
             return;
         };
@@ -1158,6 +1166,7 @@ impl Outline {
         let (rows, placements, has_more) = page(store, &location)?;
         Ok(Self {
             date,
+            width: 0,
             location,
             ancestors: Vec::new(),
             rows,
@@ -1167,6 +1176,7 @@ impl Outline {
             draft: None,
             card_draft: None,
             prompt: None,
+            inspector: Default::default(),
             details: None,
             details_node: None,
             details_page: 0,
@@ -1218,6 +1228,7 @@ impl Outline {
         self.placements = placements;
         self.has_more = has_more;
         self.refresh_backlinks(store);
+        self.inspector.look_again();
         self.details = None;
         self.clear_details_page();
         Ok(())
@@ -1285,6 +1296,19 @@ fn page(store: &mut PagedBrain, location: &Location) -> anyhow::Result<Page> {
     rows.truncate(usize::from(PAGE_SIZE));
     placements.truncate(usize::from(PAGE_SIZE));
     Ok((rows, placements, has_more))
+}
+
+/// A note's title as the list shows it, without its source.
+fn shown_title(body: &str) -> String {
+    match parse_note_body(body) {
+        ParsedNote::Plain(_) => match super::read::epub_capture::outline_line(body) {
+            Some((words, _)) => note_title(&words).to_owned(),
+            None => note_title(body).to_owned(),
+        },
+        ParsedNote::Valid { visible_text, .. } | ParsedNote::Invalid { visible_text, .. } => {
+            note_title(&visible_text).to_owned()
+        }
+    }
 }
 
 fn note_title(body: &str) -> &str {
@@ -1937,6 +1961,12 @@ impl App {
         if self.on_brain_markdown_export_key(key) {
             return;
         }
+        if let Some(outline) = &mut self.commonplace.outline {
+            let typing = outline.draft.is_some() || outline.prompt.is_some();
+            if !typing || key.code == KeyCode::Enter {
+                outline.inspector.look_again();
+            }
+        }
         if key.modifiers == KeyModifiers::CONTROL && !confirming {
             match key.code {
                 KeyCode::Char('v') => {
@@ -2070,6 +2100,7 @@ impl App {
             self.open_outline_edition_picker(target);
             return;
         }
+        let width = self.commonplace.outline.as_ref().map_or(0, |o| o.width);
         let draft = self
             .commonplace
             .outline
@@ -2110,7 +2141,7 @@ impl App {
                 KeyCode::Home => editor.place(editor.cy, 0),
                 KeyCode::End => editor.place(editor.cy, editor.lines[editor.cy].chars().count()),
                 KeyCode::Up | KeyCode::Down => {
-                    let rows = editor.layout(usize::from(self.screen.0.saturating_sub(2)).max(1));
+                    let rows = editor.layout(usize::from(width.saturating_sub(2)).max(1));
                     if key.code == KeyCode::Up {
                         editor.up(&rows);
                     } else {
@@ -2124,6 +2155,8 @@ impl App {
             && outline.placing.take().is_some()
         {
             self.msg = "Placing cancelled. Nothing changed.".into();
+        } else if self.on_inspector_key(key.code) {
+            // It was for the details beside the list.
         } else if key.code == KeyCode::Esc {
             if self
                 .commonplace
@@ -2177,6 +2210,22 @@ impl App {
                 self.msg = format!("Could not open Outline notes · {error}");
             } else if let Some(notice) = self.commonplace.notice.take() {
                 self.msg = notice;
+            }
+        }
+    }
+
+    /// A key for the details beside the list.
+    fn on_inspector_key(&mut self, code: KeyCode) -> bool {
+        let done = self.commonplace.inspector_key(code);
+        match done {
+            Ok(true) => {
+                self.msg = self.commonplace.notice.take().unwrap_or_default();
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.msg = format!("Could not open it · {error}");
+                true
             }
         }
     }
@@ -2491,6 +2540,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
     let Some(outline) = outline else {
         return;
     };
+    let (area, pane) = outline.inspector.split(area, side);
+    if let Some(pane) = pane {
+        outline.draw_inspector(f, app.commonplace.store.as_mut(), pane, theme);
+    }
+    outline.width = area.width;
     let [title, body, keys] = Layout::vertical([
         Constraint::Length(u16::from(side)),
         Constraint::Min(0),
@@ -2708,7 +2762,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
                     dim,
                 ),
                 Line::styled(
-                    " / Search   S Save search   R Run   I Details   # Tag   @ Link   Del Remove",
+                    if outline.inspector.shown() {
+                        " I Close details   1-9 Open   PgUp PgDn Details   # Tag   @ Link   F Field"
+                    } else {
+                        " / Search   S Save search   R Run   I Details   # Tag   @ Link   Del Remove"
+                    },
                     dim,
                 ),
             ]

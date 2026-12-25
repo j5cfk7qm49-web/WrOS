@@ -1,0 +1,147 @@
+//! The details beside the Outline's list on a wide window, and in place of it on
+//! a narrow one.
+
+use super::*;
+use grimoire_brain::model::NodeId;
+
+struct Outlined {
+    d: Desk,
+    _data: tempfile::TempDir,
+}
+
+fn outlined(tag: &str, w: u16, h: u16, notes: &[&str]) -> Outlined {
+    let data = tempfile::tempdir().unwrap();
+    let mut d = Desk::open(book(&format!("inspector-{tag}"), true), w, h);
+    d.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    d.press(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::SUPER));
+    for note in notes {
+        d.key(KeyCode::Char('n'));
+        d.typed(note);
+        d.key(KeyCode::Enter);
+    }
+    Outlined { d, _data: data }
+}
+
+fn note(d: &mut Desk, title: &str) -> NodeId {
+    let today = NodeId::Today(chrono::Local::now().date_naive());
+    let store = d.app.outline_store_for_test().expect("the Outline's store");
+    store
+        .outline_children(Some(today), 0, 64)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.row.body.lines().next() == Some(title))
+        .unwrap_or_else(|| panic!("no {title} today"))
+        .row
+        .id
+}
+
+fn select(d: &mut Desk, title: &str) {
+    for _ in 0..12 {
+        d.key(KeyCode::Up);
+    }
+    for _ in 0..12 {
+        if d.rows().iter().any(|row| {
+            row.contains(&format!("› • {title}")) || row.contains(&format!("› ▸ {title}"))
+        }) {
+            return;
+        }
+        d.key(KeyCode::Down);
+    }
+    panic!("{title} isn't in the list:\n{}", d.rows().join("\n"));
+}
+
+/// What stands in the pane, row by row.
+fn pane(d: &Desk) -> Vec<String> {
+    let rows = d.rows();
+    let top = rows.iter().position(|r| r.contains('┌')).expect("a pane");
+    let left = rows[top].chars().position(|c| c == '┌').unwrap();
+    let inside = rows[top..].iter().map(|r| r.chars().skip(left).collect());
+    inside.collect()
+}
+
+fn said(d: &Desk, words: &str) -> bool {
+    pane(d).iter().any(|row| row.contains(words))
+}
+
+#[test]
+fn the_details_stand_beside_the_list_and_follow_the_chosen_note() {
+    let mut o = outlined("beside", 150, 45, &["Alpha", "Beta", "Gamma"]);
+    let d = &mut o.d;
+    let (alpha, beta) = (note(d, "Alpha"), note(d, "Beta"));
+    let store = d.app.outline_store_for_test().unwrap();
+    store.add_link(alpha, beta).unwrap();
+    select(d, "Beta");
+    let before: Vec<Option<(u16, u16)>> = ["Alpha", "Beta", "Gamma"].map(|n| d.place(n)).into();
+
+    d.key(KeyCode::Char('i'));
+    assert!(said(d, "Beta"), "{}", d.rows().join("\n"));
+    assert!(said(d, "BACKLINKS  1") && said(d, "Alpha"));
+    assert!(!said(d, "LINKS  0"), "nothing is said about nothing");
+    let after: Vec<Option<(u16, u16)>> = ["Alpha", "Beta", "Gamma"].map(|n| d.place(n)).into();
+    assert_eq!(before, after, "the list stays where it is");
+    assert!(d.shows("I Close details"));
+
+    // It goes along with the list, and a number opens what it stands before.
+    d.key(KeyCode::Up);
+    assert!(said(d, "LINKS  1") && !said(d, "BACKLINKS"));
+    let row = pane(d).into_iter().find(|r| r.contains("link")).unwrap();
+    assert!(row.trim_start_matches(['│', ' ']).starts_with('1'), "{row}");
+    d.key(KeyCode::Char('1'));
+    assert!(d.info().contains("› Beta"), "{}", d.info());
+    d.key(KeyCode::Left);
+
+    // The rest of the keys do what they did: Tab still sets a note in.
+    select(d, "Gamma");
+    d.key(KeyCode::Tab);
+    assert!(!d.rows().iter().any(|r| r.contains("› • Gamma")));
+
+    d.key(KeyCode::Char('i'));
+    assert!(!d.rows().iter().any(|r| r.contains('┌')));
+    d.key(KeyCode::Char('i'));
+    d.key(KeyCode::Esc);
+    assert!(!d.rows().iter().any(|r| r.contains('┌')));
+    assert_eq!(d.app.overlay, Overlay::None, "the first Esc only closes it");
+}
+
+#[test]
+fn a_tag_added_to_the_note_shows_at_once_and_a_click_opens_a_link() {
+    let mut o = outlined("click", 150, 45, &["Alpha", "Beta"]);
+    let d = &mut o.d;
+    let (alpha, beta) = (note(d, "Alpha"), note(d, "Beta"));
+    let store = d.app.outline_store_for_test().unwrap();
+    store.add_link(alpha, beta).unwrap();
+    select(d, "Alpha");
+    d.key(KeyCode::Char('i'));
+    d.key(KeyCode::Char('#'));
+    d.typed("harbour");
+    // The list gives way to the box, and the details stay.
+    assert!(said(d, "LINKS  1"));
+    d.key(KeyCode::Enter);
+    d.draw();
+    assert!(
+        said(d, "TAGS") && said(d, "#harbour"),
+        "{}",
+        pane(d).join("\n")
+    );
+
+    let rows = d.rows();
+    let y = rows.iter().position(|r| r.contains("link ")).unwrap();
+    let at = rows[y].find("link ").unwrap();
+    let x = rows[y][..at].chars().count() + 14;
+    d.click(x as u16, y as u16);
+    assert!(d.info().contains("› Beta"), "{}", d.info());
+}
+
+#[test]
+fn a_narrow_window_has_the_details_in_place_of_the_list() {
+    let mut o = outlined("narrow", 100, 30, &["Alpha"]);
+    let d = &mut o.d;
+    select(d, "Alpha");
+    d.key(KeyCode::Char('i'));
+    assert!(d.shows("Locations · 1 place"), "{}", d.rows().join("\n"));
+    assert!(!d.rows().iter().any(|r| r.contains('┌')));
+    d.key(KeyCode::Esc);
+    assert!(d.shows("› • Alpha"));
+}
