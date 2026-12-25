@@ -265,8 +265,7 @@ impl WaylandEvents {
 
     /// Is a pointer move the next event to be read?
     fn pointer_move_next(&self) -> bool {
-        !self.input_held()
-            && matches!(self.queued.front(), Some(WindowEvent::PointerMove { .. }))
+        !self.input_held() && matches!(self.queued.front(), Some(WindowEvent::PointerMove { .. }))
     }
 
     fn confirm_unlock(
