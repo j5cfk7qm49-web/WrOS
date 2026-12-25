@@ -24,12 +24,13 @@ pub struct Sentence {
 
 /// Words that end in a full stop without ending the sentence.
 const ABBREVIATIONS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e", "no",
+    "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e",
 ];
 
 /// The scene's sentences, in order. Notes (`%% … %%`) and Markdown's marks
-/// aren't said, and a sentence with nothing left to say is skipped.
-pub fn sentences(lines: &[String]) -> Vec<Sentence> {
+/// aren't said, a `[[link]]` is said as its words (`name` knows what a link
+/// to a file is called), and a sentence with nothing left to say is skipped.
+pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentence> {
     let mut out = Vec::new();
     let marks = grimoire_core::notes::line_spans(lines);
     for (line, (text, marks)) in lines.iter().zip(marks).enumerate() {
@@ -40,56 +41,34 @@ pub fn sentences(lines: &[String]) -> Vec<Sentence> {
                 chars[start..end].fill(' ');
             }
         }
-        let mut start = 0;
-        let mut i = 0;
+        let (mut start, mut i) = (0, 0);
         while i < chars.len() {
-            let c = chars[i];
-            let mut end = None;
-            if matches!(c, '.' | '!' | '?' | '…') {
-                let mut j = i + 1;
-                while j < chars.len() && matches!(chars[j], '.' | '!' | '?' | '…') {
-                    j += 1;
-                }
-                while j < chars.len()
-                    && matches!(chars[j], '"' | '\'' | '”' | '’' | ')' | ']' | '*' | '_')
-                {
-                    j += 1;
-                }
-                if j == chars.len() || chars[j].is_whitespace() {
-                    let word: String = chars[start..i]
-                        .iter()
-                        .rev()
-                        .take_while(|c| !c.is_whitespace())
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>()
-                        .trim_start_matches(['"', '“', '(', '\''])
-                        .to_lowercase();
-                    if !(c == '.' && ABBREVIATIONS.contains(&word.as_str())) {
-                        end = Some(j);
-                    }
-                }
-                i = j.max(i + 1);
+            // No sentence ends in a link.
+            if let Some(end) = link_end(&chars, i) {
+                i = end;
+            } else if let Some(end) = sentence_end(&chars, start, i) {
+                push(&mut out, line, &chars, start, end, &name);
+                start = end;
+                i = end;
             } else {
                 i += 1;
             }
-            if let Some(e) = end.or((i >= chars.len()).then_some(chars.len())) {
-                push(&mut out, line, &chars, start, e);
-                start = e;
-                while start < chars.len() && chars[start].is_whitespace() {
-                    start += 1;
-                }
-                i = i.max(start);
-            }
         }
+        push(&mut out, line, &chars, start, chars.len(), &name);
     }
     out
 }
 
-fn push(out: &mut Vec<Sentence>, line: usize, chars: &[char], start: usize, end: usize) {
+fn push(
+    out: &mut Vec<Sentence>,
+    line: usize,
+    chars: &[char],
+    start: usize,
+    end: usize,
+    name: impl Fn(&str) -> String,
+) {
     let raw: String = chars[start..end].iter().collect();
-    let said = raw.replace(['*', '_', '#'], "");
+    let said = grimoire_core::prose::without_links(&raw, name).replace(['*', '_', '#'], "");
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     if said.chars().any(char::is_alphanumeric) {
         let lead = raw.chars().take_while(|c| c.is_whitespace()).count();
@@ -100,6 +79,62 @@ fn push(out: &mut Vec<Sentence>, line: usize, chars: &[char], start: usize, end:
             text: said,
         });
     }
+}
+
+/// Where the `[[link]]` that begins at `i` ends.
+fn link_end(chars: &[char], i: usize) -> Option<usize> {
+    let inside = chars[i..].strip_prefix(&['[', '['])?;
+    let len = inside.windows(2).position(|w| w == [']', ']'])?;
+    Some(i + 2 + len + 2)
+}
+
+/// Where the sentence from `start` ends, when the sign at `i` ends it: after
+/// all its signs, and the quotes and brackets that close with it.
+fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
+    let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '।' | '؟' | '۔');
+    // Pages in Chinese and Japanese have no spaces to wait for.
+    let wide = |c: &char| matches!(c, '。' | '！' | '？' | '．' | '｡');
+    let closing = |c: &char| {
+        matches!(
+            c,
+            '"' | '\'' | '”' | '’' | '“' | '‘' | '»' | '«' | '›' | '‹' | ')' | ']' | '*' | '_'
+        ) || matches!(c, '」' | '』' | '）' | '》' | '〉' | '】')
+    };
+    let c = chars[i];
+    if !sign(&c) && !wide(&c) {
+        return None;
+    }
+    let run = |from: usize, of: &dyn Fn(&char) -> bool| {
+        from + chars[from..].iter().take_while(|c| of(c)).count()
+    };
+    let signs = run(i, &|c| sign(c) || wide(c));
+    let end = run(signs, &closing);
+    if end < chars.len() && !chars[end].is_whitespace() && !chars[i..signs].iter().any(wide) {
+        return None;
+    }
+    // French has a space before the mark that closes: « Oui. »
+    let gap = run(end, &|c| c.is_whitespace());
+    if gap > end && matches!(chars.get(gap), Some('»' | '›')) {
+        return Some(gap + 1);
+    }
+    if c != '.' {
+        return Some(end);
+    }
+    let from = chars[start..i]
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .map_or(start, |at| start + at + 1);
+    let word: String = chars[from..i].iter().collect();
+    let word = word.trim_start_matches(['"', '“', '„', '«', '(', '\'', '‘', '*', '_']);
+    let small = word.to_lowercase();
+    // `No. 7` is a number, and `No. Never.` is an answer.
+    let number = small == "no" && chars.get(gap).is_some_and(char::is_ascii_digit);
+    // The initials of J. R. Finch, but not the end of `It was I.`
+    let initials = word != "I"
+        && word
+            .split('.')
+            .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));
+    (!number && !initials && !ABBREVIATIONS.contains(&small.as_str())).then_some(end)
 }
 
 /// A voice to read with.
@@ -670,7 +705,13 @@ fn piper(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make room for the voice ({e})"))?;
+    // The scene, read aloud, is in it for a while: only this person can look.
+    #[allow(unused_mut, reason = "changed on Unix only")]
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&dir)
+        .map_err(|e| format!("couldn't make room for the voice ({e})"))?;
     let mut child = match Command::new(program)
         .arg("-m")
         .arg(model)
@@ -799,7 +840,11 @@ mod tests {
 
     fn said(lines: &[&str]) -> Vec<String> {
         let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
-        sentences(&lines).into_iter().map(|s| s.text).collect()
+        let name = |file: &str| file.replace("characters/01-old-tom", "Old Tom");
+        sentences(&lines, name)
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
     }
 
     #[test]
@@ -823,7 +868,7 @@ mod tests {
     #[test]
     fn a_sentence_knows_where_it_is_on_the_page() {
         let lines = vec!["One. Two three.".to_string()];
-        let s = sentences(&lines);
+        let s = sentences(&lines, str::to_string);
         assert_eq!((s[1].line, s[1].start, s[1].end), (0, 5, 15));
         assert_eq!(&lines[0][5..15], "Two three.");
     }
@@ -845,12 +890,50 @@ mod tests {
             "%% Café opened.",
         ]
         .map(str::to_string);
-        let spoken = sentences(&lines);
+        let spoken = sentences(&lines, str::to_string);
         assert_eq!(
             spoken.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
             ["She waited.", "Then she left.", "Before.", "Café opened."]
         );
         assert_eq!((spoken[3].line, spoken[3].start, spoken[3].end), (3, 3, 15));
+    }
+
+    #[test]
+    fn a_link_is_read_as_its_words() {
+        assert_eq!(
+            said(&[
+                "Then [[Mara]] saw [[characters/02-finch|Vess]]. [[St. Anne. The wall|It]] fell.",
+                "He met [[characters/01-old-tom]] there."
+            ]),
+            ["Then Mara saw Vess.", "It fell.", "He met Old Tom there."]
+        );
+    }
+
+    #[test]
+    fn a_page_without_spaces_is_not_one_sentence() {
+        assert_eq!(
+            said(&["雨が止んだ。「早いね。」と声がした。本当に？"]),
+            ["雨が止んだ。", "「早いね。」", "と声がした。", "本当に？"]
+        );
+        assert_eq!(said(&["वह गया। वह आया।"]), ["वह गया।", "वह आया।"]);
+        assert_eq!(said(&["„Ja.“ Sie ging."]), ["„Ja.“", "Sie ging."]);
+        assert_eq!(
+            said(&["« Oui. » Elle sortit."]),
+            ["« Oui. »", "Elle sortit."]
+        );
+    }
+
+    #[test]
+    fn a_full_stop_is_not_always_an_end() {
+        assert_eq!(
+            said(&["Was it J. R. Finch, of No. 7? \"No. It was I.\" E.L. Marsh left."]),
+            [
+                "Was it J. R. Finch, of No. 7?",
+                "\"No.",
+                "It was I.\"",
+                "E.L. Marsh left."
+            ]
+        );
     }
 
     #[test]

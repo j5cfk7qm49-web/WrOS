@@ -21,7 +21,7 @@ Hearing your prose catches what the eye skips: the missing word, the sentence th
 - `-` and `+` slow down or speed up by a tenth, from 0.5× to 2.0×. The bottom line shows the current speed, and WrOS remembers it for next time.
 - With Read chapter aloud or Read manuscript aloud, `n` and `p` move between queued scenes.
 
-Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around italics.
+Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around italics. A `[[link]]` is read as its words.
 
 ### The voice
 
