@@ -237,6 +237,10 @@ pub fn place(root: &Path, file: &str) -> Option<PathBuf> {
 pub fn read(at: &Path) -> Result<Picture> {
     use std::io::Read;
     let name = at.file_name().unwrap_or_default().to_string_lossy();
+    // Opening a pipe would wait for whoever writes in it.
+    if std::fs::metadata(at).is_ok_and(|m| !m.is_file()) {
+        bail!("{name} isn't a file");
+    }
     let file = std::fs::File::open(at).with_context(|| format!("couldn't read {name}"))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
@@ -467,6 +471,8 @@ mod tests {
         let why = bring(&root, &not).unwrap_err().to_string();
         assert!(why.contains("isn't a JPEG or a PNG"), "{why}");
         assert!(bring(&root, &elsewhere.join("gone.png")).is_err());
+        let why = bring(&root, &elsewhere).unwrap_err().to_string();
+        assert!(why.ends_with("isn't a file"), "{why}");
     }
 
     #[test]
