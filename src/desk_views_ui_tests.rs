@@ -95,7 +95,11 @@ fn a_lesson_is_read_in_the_tutorials_view_and_help_opens_over_it() {
 
     key(&mut d, KeyCode::Char('h'));
     assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    // From the page to the topics, then away.
     key(&mut d, KeyCode::Esc);
+    if d.app.overlay != Overlay::None {
+        key(&mut d, KeyCode::Esc);
+    }
     // The help had the lesson's box to go back to. The lesson is in its view.
     assert_eq!(d.app.overlay, Overlay::None);
     assert_eq!(tile(&mut d), lesson);

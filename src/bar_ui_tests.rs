@@ -1719,8 +1719,13 @@ fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
                 && matches!(focused, DeskView::Read | DeskView::Outline)
             {
                 1
+            } else if count == 4 {
+                0
             } else {
-                (4 - count) * 2
+                // Any view beside it, and the four main ones below.
+                let open = base_layout.as_ref().map_or(vec![focused], Layout::views);
+                let main = DeskView::MAIN.iter().filter(|v| !open.contains(v)).count();
+                DeskView::ALL.len() - open.len() + main
             };
             assert_eq!(
                 open_rows.len(),

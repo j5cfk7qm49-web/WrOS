@@ -212,12 +212,7 @@ impl State {
         if self.saved.as_ref().is_some_and(there) {
             return;
         }
-        if let Some(before) = self.desks_before.take()
-            && before.valid(layout)
-        {
-            self.desks = before;
-            return;
-        }
+        let before = self.desks_before.take();
         let desk = self.desks.others.iter().find(|(_, other)| there(other));
         if let Some(desk) = desk.map(|(&n, _)| n) {
             self.desks.others.remove(&desk);
@@ -225,6 +220,9 @@ impl State {
             if let Some(left) = self.saved.take() {
                 self.desks.others.insert(from, left);
             }
+        } else if let Some(before) = before.filter(|before| before.valid(layout)) {
+            self.desks = before;
+            return;
         }
         // No view is on two desks, whatever happened.
         let views = layout.all_views();
