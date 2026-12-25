@@ -289,7 +289,10 @@ fn the_search_for_a_source_lies_over_the_desk() {
     assert!(matches!(d.app.overlay, Overlay::ProjectSources(_)));
     let page = view(&mut d.app, 60);
     let found = over(&d.app).expect("a box of its own");
-    assert!(found.at.width > 60, "wider than the view it was asked for in");
+    assert!(
+        found.at.width > 60,
+        "wider than the view it was asked for in"
+    );
     d.app.overlay = Overlay::None;
     assert_eq!(view(&mut d.app, 60), page, "the view stays as it was");
 }

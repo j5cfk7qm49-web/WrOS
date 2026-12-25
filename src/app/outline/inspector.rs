@@ -445,7 +445,7 @@ impl CommonplaceDesk {
     }
 
     /// The wheel over the pane. False: the pointer was somewhere else.
-    pub(super) fn inspector_wheel(&mut self, x: u16, y: u16, down: bool) -> bool {
+    pub(in crate::app) fn inspector_wheel(&mut self, x: u16, y: u16, down: bool) -> bool {
         let Some(outline) = &mut self.outline else {
             return false;
         };
