@@ -520,7 +520,7 @@ impl App {
     }
 
     /// Does the page show exactly what the scene says?
-    fn page_is_new(&self) -> bool {
+    pub(crate) fn page_is_new(&self) -> bool {
         let shown = self.page_view.shown.as_ref();
         self.page_is_ours() && shown.is_some_and(|s| s.lines == self.editor.lines)
     }

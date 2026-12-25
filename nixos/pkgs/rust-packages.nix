@@ -81,7 +81,10 @@ let
   grimoire = mkWrosRustPkg {
     pname = "grimoire";
     buildFeatures = [ "audio" ];
-    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader" ];
+    cargoBuildFlags = [
+      "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader"
+      "-p" "wros-page" "--bin" "wros-page"
+    ];
     postPatch = ''
       # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
       substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet

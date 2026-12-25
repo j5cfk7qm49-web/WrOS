@@ -14364,6 +14364,9 @@ mod menu_map_ui_tests;
 mod new_format_ui_tests;
 #[path = "page_ui_tests.rs"]
 mod page_ui_tests;
+#[cfg(target_os = "linux")]
+#[path = "page_view_ui_tests.rs"]
+mod page_view_ui_tests;
 #[path = "pins_ui_tests.rs"]
 mod pins_ui_tests;
 #[path = "session_ui_tests.rs"]
