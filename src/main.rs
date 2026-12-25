@@ -1424,14 +1424,13 @@ fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     leave
 }
 fn desk_layout_shortcut(app: &App, key: KeyEvent) -> Option<app::pair::Command> {
-    if app.pair.mode == app::pair::Mode::Solo
-        || app.pair_modal()
-        || !app
+    let views = app.pair.mode != app::pair::Mode::Solo
+        && app
             .pair
             .saved
             .as_ref()
-            .is_some_and(app::pair::Layout::is_multi)
-    {
+            .is_some_and(app::pair::Layout::is_multi);
+    if app.pair_modal() || !(views || app.pair.alone_with_tabs(app.desk_view)) {
         return None;
     }
     let command = app::pair::Command::from_key(key)?;

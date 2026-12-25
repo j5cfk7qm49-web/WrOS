@@ -221,3 +221,56 @@ fn waiting_moves_over_the_desks_menu_are_drawn_once() {
         }
     ));
 }
+
+/// Write and read in one tile: the keys go from tabs to a stack and back.
+#[test]
+fn views_in_one_tile_have_their_names_at_the_top() {
+    let mut d = Desk::open(book("rc37-strip", true), WIDE, TALL);
+    d.app.pair.available = true;
+    d.app.bars_apart = true;
+    d.app
+        .pair_command(crate::app::layout::Command::OpenBeside(DeskView::Outline));
+    let next = KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    d.press(next);
+    let drawn = view(&mut d.app, WIDE);
+    let first: String = drawn.chars().take(usize::from(WIDE)).collect();
+    assert!(first.starts_with(" Write  Outline "), "{first}");
+    assert_eq!(d.app.strip_hits.len(), 2);
+
+    // A click on a name shows that view, and the keys go to it.
+    let (at, _) = d.app.strip_hits[1];
+    d.app.on_click(at.x + 1, at.y);
+    assert_eq!(d.app.desk_view, DeskView::Outline);
+    view(&mut d.app, WIDE);
+    assert_eq!(d.app.strip_hits.len(), 2);
+
+    // One name on each line.
+    d.press(next);
+    view(&mut d.app, WIDE);
+    let rows: Vec<u16> = d.app.strip_hits.iter().map(|(at, _)| at.y).collect();
+    assert_eq!(rows, [0, 1]);
+
+    // And side by side again, with no names.
+    d.press(next);
+    view(&mut d.app, WIDE);
+    assert!(d.app.strip_hits.is_empty());
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().views().len(), 2);
+}
+
+#[test]
+fn focus_mode_hides_the_names_of_the_tabs() {
+    let mut d = Desk::open(book("rc37-strip-focus", true), WIDE, TALL);
+    d.app.pair.available = true;
+    d.app
+        .pair_command(crate::app::layout::Command::OpenBeside(DeskView::Outline));
+    d.app.pair_command(crate::app::layout::Command::NextShow);
+    d.app.switch_desk_view(DeskView::Write);
+    view(&mut d.app, WIDE);
+    assert_eq!(d.app.strip_hits.len(), 2);
+    d.app.toggle_focus_mode();
+    view(&mut d.app, WIDE);
+    assert!(d.app.strip_hits.is_empty());
+}
