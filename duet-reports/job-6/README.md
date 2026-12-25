@@ -23,3 +23,7 @@ libpam0g-dev libsystemd-dev libwayland-dev libwayland-bin wordnet-base.
 | base | claude/rc37-grimoire-0.10.1 | c6f05ae | yes | clean | 3755 / 14 / 14 | baseline: the same 14 machine failures as every branch (pdf_review x3, prose_ui_tests x10, unlock_pty timing) |
 
 Second pass (branches that moved after the first pass): storage-design 9f89ef5 -> 44ee4ba and leftovers 01bb3a9 -> 27ba2c6. Results follow below as they finish.
+| 2b | claude/rc37-storage-design | 44ee4ba | yes | clippy fails: 2 errors | 3784 / 15 / 14 | typst_text.rs:873, judge.rs:136, test_isolation; judge_sim.rs fixed; fix on duet/fix-rc37-storage-design-v2 |
+| 8b | claude/rc37-leftovers | 27ba2c6 | yes | clean | 3763 / 14 / 14 | none found |
+
+Pass finished. No branch had moved again at the end.
