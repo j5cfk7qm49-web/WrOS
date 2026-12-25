@@ -218,3 +218,29 @@ fn sources_added_on_both_are_all_there() {
     let t = asks(&a, &b);
     assert_eq!(t.ask, BTreeSet::from(["sources.json".to_string()]));
 }
+
+#[test]
+fn a_draft_of_both_has_the_sources_of_both() {
+    let (mut a, mut b) = two();
+    let set = |w: &mut Working, all: &[(&str, &str)]| {
+        let mut list = grimoire_core::sources::Sources::default();
+        for (id, title) in all {
+            let one = serde_json::json!({ "id": id, "type": "book", "title": title });
+            list.add(one.as_object().unwrap().clone()).unwrap();
+        }
+        let list = list.to_json().unwrap();
+        w.files.insert("sources.json".into(), list);
+    };
+    edit(&mut a, |w| {
+        set(w, &[("tide", "Low Tides"), ("lamp", "Lamps")]);
+    });
+    edit(&mut b, |w| {
+        set(w, &[("tide", "Spring Tides"), ("moor", "Moors")]);
+    });
+    let t = asks(&a, &b);
+    assert!(a.answer_with(&t, Pick::Both).unwrap());
+    let now = a.state().files["sources.json"].clone();
+    for title in ["Low Tides", "Lamps", "Moors"] {
+        assert!(now.contains(title), "{title}: {now}");
+    }
+}

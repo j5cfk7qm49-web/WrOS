@@ -2490,6 +2490,19 @@ fn new_and_deleted_scenes_are_taken_into_the_book_after_the_usual_wait() {
 }
 
 #[test]
+fn a_scene_changed_by_another_program_is_taken_into_the_book_after_the_usual_wait() {
+    let (mut desk, _) = with_book_file("outside-into-book");
+    let scene = first_scene(&desk.root);
+    std::fs::write(&scene, "Written by another program.\n").unwrap();
+    desk.app.look_at_the_disk();
+    desk.app
+        .tick_book_file(Instant::now() + Duration::from_secs(60));
+    drop(desk.app.book_file.take());
+    let words = book_let_go(&desk.root).book.working().words().join(" ");
+    assert!(words.contains("Written by another program."), "{words}");
+}
+
+#[test]
 fn shutdown_waits_for_the_shelved_projects_follow_up() {
     use wros_sys::{PowerAction, Request};
 

@@ -112,6 +112,9 @@ fn what_isnt_settled_is_named() {
     )
     .unwrap();
     fs::write(old.join("notes/Old.md"), b"caf\xe9").unwrap();
+    // WrOS keeps its plain copies under this name.
+    fs::create_dir(old.join("typst")).unwrap();
+    fs::write(old.join("typst/paper.typ"), "My own.").unwrap();
     fs::create_dir_all(old.join(".grimoire/recovery/manuscript/01-Part/01-Harbour")).unwrap();
     fs::write(
         old.join(".grimoire/recovery/manuscript/01-Part/01-Harbour/01-Wren.md"),
@@ -125,6 +128,7 @@ fn what_isnt_settled_is_named() {
         "from Drive",
         "notes/Old.md",
         ".grimoire-moving-0",
+        "typst",
     ] {
         assert!(all.iter().any(|a| a.contains(what)), "{what}: {all:?}");
     }

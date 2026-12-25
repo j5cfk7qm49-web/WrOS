@@ -464,6 +464,41 @@ class Sync(unittest.TestCase):
         self.assertEqual(len(history), 1, history)
         self.assertEqual((self.drive / 'WrOS-History' / history[0]).read_text(), 'My paper.')
 
+    def test_the_drive_marker_says_that_a_project_has_a_book_file(self):
+        marker = self.remote / '.wros-sync.json'
+        says = lambda: json.loads(marker.read_text()).get('book_file')
+        self.service.enable(str(self.book))
+        self.assertIsNone(says())
+        self.sync()
+        # The copies it makes are on the laptop only, so an import has nothing else to go by.
+        self.write_files(self.book, {'typst/wros.typ': 'Helpers.'})
+        self.sync()
+        self.assertIs(says(), True)
+        # Another laptop has imported it and hasn't made its copies yet.
+        shutil.rmtree(self.book / 'typst')
+        self.sync()
+        self.assertIs(says(), True)
+        self.service.enable(str(self.book))
+        self.assertIs(says(), True)
+        project_id = json.loads((self.book / '.grimoire/sync.json').read_text())['project_id']
+        self.assertEqual(json.loads(marker.read_text())['project_id'], project_id)
+        # It's written when it changes, not every time.
+        with mock.patch.object(self.service, 'rclone', wraps=self.service.rclone) as rclone:
+            self.sync()
+        self.assertFalse(any(call.args[0] == 'rcat' for call in rclone.call_args_list))
+
+    def test_an_export_that_sync_replaces_is_kept(self):
+        path = 'exports/Draft.md'
+        self.write_files(self.book, {path: 'As I left it.'})
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / path).write_text('From the phone.')
+        self.assertEqual(self.sync(timeline=True)['downloaded'], 1)
+        # The timeline leaves exports out, so the earlier version has to go to History.
+        history = history_files(self.drive)
+        self.assertEqual(len(history), 1, history)
+        self.assertEqual((self.drive / 'WrOS-History' / history[0]).read_text(), 'As I left it.')
+
     def test_upload_updates_the_live_file_without_a_history_copy(self):
         self.service.enable(str(self.book))
         self.sync()
