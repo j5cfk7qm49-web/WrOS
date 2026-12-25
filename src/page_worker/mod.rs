@@ -117,9 +117,11 @@ impl Drop for Helper {
 /// Where the helper is: beside the app.
 fn program() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    // Beside the app, and nowhere else. Cargo puts its tests deeper.
+    let depth = if cfg!(test) { 8 } else { 1 };
     exe.ancestors()
         .skip(1)
-        .take(3)
+        .take(depth)
         .map(|dir| dir.join("wros-page"))
         .find(|p| p.is_file())
 }
