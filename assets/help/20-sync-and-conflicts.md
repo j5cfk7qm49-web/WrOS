@@ -50,6 +50,12 @@ remain unavailable.
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
+Drive gets your scenes, notes and the project's other files. The book file and the plain
+copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
+`typst/` is on Drive already, sync leaves it as it is, and you can delete it there. A
+project you import from Drive comes without its book file. You can write in it as usual,
+and move it to the new format again. A `typst` folder you made yourself still syncs, as long
+as WrOS keeps no copies in it. So does one inside another folder, like `research/typst`.
 Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
 that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
 If there isn't enough, sync tells you which file has to wait and sends the rest.

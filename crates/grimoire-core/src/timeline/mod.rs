@@ -19,6 +19,9 @@ pub const EXCLUDED: &[&str] = &[
     ".grimoire/recovery/**",
     ".grimoire/retained-history/**",
     ".grimoire/sync.json",
+    // The book file and its plain copies hold the scenes' words again, and change at every save.
+    ".grimoire/book/**",
+    "typst/**",
     "exports/**",
     "**/.wros-*/**",
     "**/* (from *",
@@ -114,19 +117,22 @@ pub fn record(root: &Path, entry: &Entry) -> Result<Option<String>> {
         bail!("the timeline isn't enabled for {}", root.display());
     };
     stage(root, &repo)?;
-    let diff = git(
-        root,
-        [
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--word-diff=porcelain",
-            "-M",
-        ],
-    )
-    .stdout()?;
+    let diff = [
+        "diff",
+        "--cached",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--word-diff=porcelain",
+        "-M",
+        "--",
+    ]
+    .into_iter()
+    .map(String::from)
+    // What `stage` dropped from an older timeline isn't the writer's doing. It goes with their
+    // next change, without counting.
+    .chain(included());
+    let diff = git(root, diff).stdout()?;
     if diff.is_empty() {
         return Ok(None);
     }
@@ -383,6 +389,15 @@ fn add_session_labels(root: &Path, head: &str, versions: &mut [SceneVersion]) ->
 /// has a 30-second deadline and the app records one book from one worker at a time.
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Pathspecs for the whole book except the excluded set.
+fn included() -> impl Iterator<Item = String> {
+    std::iter::once(".".into()).chain(
+        EXCLUDED
+            .iter()
+            .map(|pattern| format!(":(exclude,glob){pattern}")),
+    )
+}
+
 fn stage(root: &Path, repo: &Path) -> Result<()> {
     let index = repo.join("index");
     clear_stale_lock(&repo.join("index.lock"));
@@ -393,14 +408,10 @@ fn stage(root: &Path, repo: &Path) -> Result<()> {
         .chain(EXCLUDED.iter().map(|pattern| format!(":(glob){pattern}")));
     git(root, remove).index(Some(&index)).stdout()?;
 
-    let add = ["add", "--all", "--force", "--", "."]
+    let add = ["add", "--all", "--force", "--"]
         .into_iter()
         .map(String::from)
-        .chain(
-            EXCLUDED
-                .iter()
-                .map(|pattern| format!(":(exclude,glob){pattern}")),
-        );
+        .chain(included());
     git(root, add).index(Some(&index)).stdout()?;
     Ok(())
 }

@@ -16,7 +16,8 @@ Drive state:
   compare-and-swap Grimoire applies to Dropbox and Syncthing folders), so words
   typed meanwhile are never overwritten.
 
-Hidden files and folders (.grimoire, .git) and parked copies never sync.
+Hidden files and folders (.grimoire, .git), parked copies and the plain Typst copies WrOS makes
+in typst/ never sync.
 """
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
@@ -47,6 +48,9 @@ HISTORY = 'WrOS-History'
 MARKER = '.wros-sync.json'
 # WrOS leaves this in an old project that moved to the new format (grimoire-book's convert.rs).
 MOVED = '.grimoire/moved-to-new-format.json'
+# The plain Typst copies WrOS makes of a project in the new format (grimoire-book's store.rs). With
+# this file in it, the project's typst folder is WrOS's. Without it, the writer made the folder.
+COPIES, COPIES_SIGN = 'typst', 'typst/wros.typ'
 ASIDE = '.wros-sync-'
 FREE_AFTER = 256 * 1024**2  # what a sync leaves free for the writer's own saves
 LISTING_FRESH = 30  # seconds a folder's listing answers for duplicate names
@@ -251,7 +255,17 @@ def is_text(relative, size):
     return size <= TEXT_LIMIT and (relative == 'sources.json' or relative.lower().endswith(TEXT_SUFFIXES))
 
 
-def scan_local(root):
+def is_copy(relative):
+    """Is this in the folder where WrOS puts its plain copies? One further down is the writer's."""
+    return relative.startswith(COPIES + '/')
+
+
+def visible(root, here, folders, copies):
+    """The folders to look into: no hidden ones, and not the one with the copies WrOS makes."""
+    return sorted(f for f in folders if not f.startswith('.') and not (copies and here == root and f == COPIES))
+
+
+def scan_local(root, copies=False):
     """{relative path: md5} of the book's synced files. Symlinks and special files are refused."""
     files, total = {}, 0
     def failed(error):
@@ -259,7 +273,7 @@ def scan_local(root):
 
     for directory, folders, names in os.walk(root, onerror=failed):
         here = Path(directory)
-        folders[:] = sorted(f for f in folders if not f.startswith('.'))
+        folders[:] = visible(root, here, folders, copies)
         for name in sorted(names):
             path = here / name
             relative = path.relative_to(root).as_posix()
@@ -678,11 +692,20 @@ class Service:
             if owner not in (None, project_id):
                 return summary | {'status': 'refused',
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
-            local = scan_local(root)
+            copies = (root / COPIES_SIGN).is_file()
+            local = scan_local(root, copies)
             remote = self.scan_remote(folder)
-            self.rescue_aside(root, folder, local, remote, base, summary['changed'])
+            # Each laptop makes its own copies, so they stay out of this, and what an earlier sync
+            # took along is left where it is. The sign can be gone from here, or only be here.
+            copies = copies or any(COPIES_SIGN in side for side in (local, remote, base))
+            if copies:
+                local, remote, base = ({path: md5 for path, md5 in side.items() if not is_copy(path)}
+                                       for side in (local, remote, base))
+                pending = [e for e in pending if not is_copy(e['path'])]
+                summary['pending'] = [e for e in pending if mergeable(root, e, base)]
+            self.rescue_aside(root, folder, local, remote, base, summary['changed'], copies)
             if summary['changed']:
-                local = scan_local(root)
+                local = scan_local(root, copies)
             # Power can go between saving a kept Drive version and noting it in the base. Without
             # the note, the writer's next edit would look like a second conflict and never upload.
             for path, (_, kept) in protected.items():
@@ -800,8 +823,9 @@ class Service:
                     continue
                 landed, self.replaced = len(self.landed), False
                 try:
+                    # The timeline leaves out every folder with this name, the writer's too.
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
-                                      remote.get(path), stamp, timeline)
+                                      remote.get(path), stamp, timeline and not is_copy(path))
                 except BaseException as exc:
                     if self.replaced or len(self.landed) > landed:
                         summary['changed'].append(path)
@@ -1064,7 +1088,7 @@ class Service:
             if seen[2] in known and not in_use(temp) and held(temp) == seen:
                 temp.unlink()
 
-    def rescue_aside(self, root, folder, local, remote, base, rescued):
+    def rescue_aside(self, root, folder, local, remote, base, rescued, copies):
         """Give back what an interrupted run left under a hidden name. What the same file holds here
         or on Drive is kept there. What it held when they last agreed is the version that run was
         replacing, but only if the replacement is in place. Both sides are looked at again, as they
@@ -1078,7 +1102,7 @@ class Service:
             if remote.get(path) == md5:
                 settled.setdefault(md5, []).append(path)
         for directory, folders, names in os.walk(root):
-            folders[:] = [f for f in folders if not f.startswith('.')]
+            folders[:] = visible(root, Path(directory), folders, copies)
             for name in names:
                 if not re.match(re.escape(ASIDE) + '[0-9a-f]{16}(-|$|[.][0-9a-z]{8}[.]partial$)', name):
                     continue
