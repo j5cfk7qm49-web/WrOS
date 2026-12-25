@@ -33,21 +33,7 @@ impl Sheet<'_> {
     /// Draw the frame in the middle of the screen, and give back the room
     /// for the body: a column of air is already left at either side.
     pub fn open(&self, f: &mut Frame, app: &App, area: Rect, t: &Theme) -> Rect {
-        self.open_at(f, app, area, None, t)
-    }
-
-    /// The same as a bar along the bottom of a page, as wide as it is: for
-    /// what must leave the words in sight.
-    pub fn open_low(&self, f: &mut Frame, app: &App, area: Rect, page: Rect, t: &Theme) -> Rect {
-        self.open_at(f, app, area, Some(page), t)
-    }
-
-    fn open_at(&self, f: &mut Frame, app: &App, area: Rect, low: Option<Rect>, t: &Theme) -> Rect {
-        let w = match low {
-            Some(page) => page.width.saturating_add(EDGES),
-            None => self.width,
-        }
-        .min(area.width);
+        let w = self.width.min(area.width);
         let room = w.saturating_sub(EDGES) as usize;
         let says = wrap_words(self.says, room);
         let in_help = matches!(app.overlay, Overlay::Help { .. });
@@ -61,18 +47,9 @@ impl Sheet<'_> {
             _ => 0,
         };
         // With room to spare, the body gets a row of air above and below.
-        let air = u16::from(low.is_none() && least + says_h + 4 <= area.height);
+        let air = u16::from(least + says_h + 4 <= area.height);
         let h = (least + says_h + 2 * air).min(area.height);
-        let frame = match low {
-            Some(page) => Rect::new(
-                page.x.saturating_sub(EDGES / 2),
-                page.bottom().saturating_sub(h).max(area.y),
-                w,
-                h,
-            )
-            .intersection(area),
-            None => centred(area, w, h),
-        };
+        let frame = centred(area, w, h);
         f.render_widget(Clear, frame);
         f.render_widget(pane_block(self.title, true, t), frame);
         way_out(f, app, frame, self.title, t);
@@ -385,28 +362,6 @@ impl Field<'_> {
     }
 }
 
-/// The field on top of a list that typing narrows, with a row of air under
-/// it. Gives back the room for the list.
-pub(super) fn search(
-    f: &mut Frame,
-    app: &App,
-    body: Rect,
-    query: &str,
-    ghost: &str,
-    t: &Theme,
-) -> Rect {
-    Field {
-        buf: query,
-        caret: app.caret,
-        ghost,
-        active: true,
-        ..Default::default()
-    }
-    .draw(f, line_of(body, 0), t);
-    let y = (body.y + 2).min(body.bottom());
-    Rect::new(body.x, y, body.width, body.bottom() - y)
-}
-
 /// Row `n` of a box's body, or nothing when the box is too short for it.
 pub(super) fn line_of(body: Rect, n: u16) -> Rect {
     Rect::new(body.x, body.y + n, body.width, 1).intersection(body)
@@ -430,50 +385,6 @@ pub(super) fn below(body: Rect, n: u16) -> Rect {
         height: body.height - n,
         ..body
     }
-}
-
-/// A row with the key that does it at its right end, in the colour of keys.
-pub(super) fn keyed_row<'a>(on: bool, name: &str, key: &str, room: usize, t: &Theme) -> Line<'a> {
-    let mut line = row(on, name, key, room, t);
-    if !key.is_empty()
-        && let Some(last) = line.spans.last_mut()
-    {
-        last.style = key_style(t);
-    }
-    line
-}
-
-/// One of a few ways to go on: what it's called, the letter that does it at
-/// once (if there is one), and a sentence about what happens then.
-pub(super) struct Choice<'a> {
-    pub name: &'a str,
-    pub key: Option<char>,
-    pub about: &'a str,
-}
-
-/// The rows [`choices`] takes: one for each way, an empty one, and the
-/// longest of the sentences, so a box keeps its size as the pick moves.
-pub(super) fn choices_rows(all: &[Choice], room: u16) -> u16 {
-    let about = all
-        .iter()
-        .map(|c| wrap_words(c.about, room as usize).len())
-        .max();
-    (all.len() + 1 + about.unwrap_or(0)) as u16
-}
-
-/// A few ways to go on: a row for each, its letter at the right end, and
-/// under them what the picked one does.
-pub(super) fn choices(f: &mut Frame, app: &App, body: Rect, sel: usize, all: &[Choice], t: &Theme) {
-    let room = body.width as usize;
-    for (i, c) in all.iter().enumerate() {
-        let key = c.key.map(String::from).unwrap_or_default();
-        let at = line_of(body, i as u16);
-        f.render_widget(keyed_row(i == sel, c.name, &key, room, t), at);
-        app.lands(at, Hit::Row(i));
-    }
-    let about = all.get(sel).map_or("", |c| c.about);
-    let under = below(body, all.len() as u16 + 1);
-    nothing(f, under, about, t);
 }
 
 /// An upright line at column `x`, as tall as `body` and on down to the line
@@ -771,52 +682,6 @@ impl Value<'_> {
         }
     }
 }
-
-/// A box that asks for one line: a name, a title, a folder. What it comes to
-/// is said under the field as it's typed.
-#[derive(Default)]
-pub(super) struct Ask<'a> {
-    pub title: &'a str,
-    pub says: &'a str,
-    pub buf: &'a str,
-    pub ghost: &'a str,
-    pub picked: bool,
-    pub below: Vec<Line<'a>>,
-    pub foot: &'a str,
-}
-
-impl Ask<'_> {
-    pub fn draw(self, f: &mut Frame, app: &App, area: Rect, t: &Theme) {
-        let under = match self.below.len() as u16 {
-            0 => 0,
-            n => n + 1,
-        };
-        let body = Sheet {
-            title: self.title,
-            says: self.says,
-            foot: self.foot,
-            width: ASK_W,
-            rows: 2 + under,
-        }
-        .open(f, app, area, t);
-        Field {
-            buf: self.buf,
-            caret: app.caret,
-            ghost: self.ghost,
-            active: true,
-            picked: self.picked,
-            ..Default::default()
-        }
-        .draw(f, body.intersection(Rect { height: 1, ..body }), t);
-        for (i, l) in self.below.into_iter().enumerate() {
-            let at = Rect::new(body.x, body.y + 2 + i as u16, body.width, 1);
-            f.render_widget(l, at.intersection(body));
-        }
-    }
-}
-
-/// How wide a box is that asks for one line.
-pub(super) const ASK_W: u16 = 64;
 
 /// `words` with the first letter a capital, for a box's sentence.
 pub(super) fn sentence(words: &str) -> String {
