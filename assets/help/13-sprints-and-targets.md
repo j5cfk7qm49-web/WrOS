@@ -2,35 +2,41 @@
 
 ## Word targets
 
-*Project › This project › Goals…* sets how many words the project is aiming for and how many a day. Type the numbers, or start from a preset:
+*Project › This project › Goals…* holds what you're aiming for, in four rows. Go from one to the next with `↑↓`, `Tab` or a click, and type:
 
-- **A month of drafting**: 50,000 words, about 1,667 a day for thirty days.
-- **A short story**: 5,000 words, 500 a day.
-- **A novel**: 80,000 words, 1,000 a day.
+- **The whole project**: how many words the finished draft should have. 80,000 to begin with.
+- **Done by**: a day you'd like to be finished, if there is one. Write it the way you'd say it: `March 1`, `1 March 2027`, `2027-03-01`, `12 weeks`, `in 3 months`. The line below says which day that is and how many words a day it takes from here. Empty is fine, and most projects are happier without one.
+- **Each day**: how many words make a good day. With a date it's worked out for you, and you can still write your own.
+- **Start from**: numbers to begin with, one `←→` or click away. *A novel* is 80,000 words, 1,000 a day. *A short story* is 5,000 words, 500 a day. *A month of drafting* is 50,000 words in thirty days, today the first of them, so 1,667 a day.
 
-They're kept in the project's `project.toml`, so you can change them there too:
+`Enter` keeps them, `Esc` leaves them as they were.
 
-- **The project**: `target_words` in `project.toml` (80,000 to begin with). The status bar shows the same project count against this target as the Progress page. Both follow the footnote switch in *Tools › Progress › Edits…*.
-- **Each day**: `daily_target` in `project.toml`. *today* in the status bar is what the project has grown by since midnight. Press `f` in *Tools › Progress › Edits…* to include or leave out footnotes. The count goes below zero after a day of cutting, and turns to the accent colour once you reach the day's target.
-- **A scene**: `target:` in its frontmatter. The page's title then shows the scene's progress, like `Scene One · 812 / 1,500`, and the corkboard shows it on the card.
+The bottom bar shows where you are: the project's words against its goal, and *today*, which is what the project has grown by since midnight. It goes below zero after a day of cutting, and turns to the accent colour once you reach the day's number.
 
-Notes and TKs never count.
-The outline and scene counts always include footnotes.
+A single scene can have a target of its own, in *Scene details…* (`i` in the outline). The page's title then shows how far along the scene is, like `Scene One · 812 / 1,500`, and so does its card on the corkboard.
+
+The goals are kept in the project's `project.toml` (`target_words`, `finish_by`, `daily_target`), and a scene's in its own file (`target`).
+
+Notes and TKs never count. The outline and scene counts always include footnotes. In the project's count and today's, press `f` in *Tools › Progress › Edits…* to include or leave them out.
 
 ## Progress
 
 *Tools › Progress › Progress…* (or a click on the word count at the bottom left, or `Ctrl-K` › *Progress*) shows how the project is coming along:
 
-- The project's words against its goal, as a bar.
-- **Each week**: what you wrote in each of the last eight weeks, as bars.
-- **Your pace**: about how many words a week you've written lately, and roughly when you'll reach your goal at that pace.
-- **Today**: what you've written so far, against what you aim for in a day.
+- **The project** against its goal, as a bar.
+- **Today** and **this week**: what you've written, against what you aim for in a day.
+- **Lately**: about how many words a week you write, once there are enough to say.
+- **The goal**: roughly when you'll reach it at that pace. With a date of your own, how many words a day get you there by then.
+- **Each week**: the last eight weeks, as bars.
+- **Each chapter**: how long every chapter is, side by side, with the one you're writing in the accent colour. A quick way to see which one runs long. In a small window it makes room for the rest.
 
-These counts follow the footnote switch. Switch it any time to see today's
+`g` changes the goals.
+
+Except for the chapters, these counts follow the footnote switch. Switch it any time to see today's
 words, the recent weeks and your pace with or without footnotes. Days recorded
 before WrOS started keeping both counts show their original numbers. If you
 upgrade during a writing day, the project total and today's words keep the
-original count until the next day, both in the status bar and on this page.
+original count until the next day, both in the bottom bar and on this page.
 
 It's there to encourage, never to nag. There are no streaks and no days in a row, and a quiet week is just a short bar. WrOS starts keeping the record the first time you write with this version, one line a day in the project's hidden `.grimoire` folder, so the weeks fill in as you go.
 

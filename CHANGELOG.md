@@ -7,6 +7,10 @@
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
   on one board. `i` opens a scene's details. Cards take clicks, and `Ctrl-Z` takes back what you
   wrote on one or did to it.
+- **Goals can have a date.** *Goals…* takes a day you'd like to be done by, written the way you'd
+  say it (`March 1`, `12 weeks`), and works out the words a day from it. RC36 ignores the date and
+  keeps it in the file. *Progress…* shows this week, roughly when you'll be done, and how long each
+  chapter is beside the others.
 - `Ctrl-Z` takes back a change made in *Scene details*, too.
 - **WrOS now builds on Grimoire 0.10.1.** Its look, menu and keys stay as they were. These are the
   fixes you may notice.

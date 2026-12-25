@@ -1679,6 +1679,12 @@ impl Desk {
         self.press(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
+    fn resize(&mut self, w: u16, h: u16) {
+        self.term.backend_mut().resize(w, h);
+        self.app.screen = (w, h);
+        self.draw();
+    }
+
     fn click(&mut self, x: u16, y: u16) {
         self.app.on_click(x, y);
         if let Some(key) = self.app.clicked.take() {
@@ -1764,6 +1770,12 @@ impl Desk {
 
     fn status(&self) -> String {
         self.rows().last().cloned().unwrap_or_default()
+    }
+
+    /// The whole screen as running text, for words that lie over several rows.
+    fn said(&self) -> String {
+        let rows = self.rows().join(" ");
+        rows.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn info(&self) -> String {
@@ -8087,40 +8099,50 @@ fn the_reading_voice_is_picked_in_settings() {
 }
 
 #[test]
-fn goals_take_a_month_of_drafting_preset_and_save_to_project_toml() {
+fn goals_start_from_a_month_of_drafting_and_save_to_project_toml() {
+    let today = chrono::Local::now().date_naive();
     let root = book("goals", true);
     let mut d = Desk::open(root.clone(), 120, 35);
     d.menu(&["Project", "This project", "Goals…"]);
     assert!(d.shows("GOALS"));
-    assert!(d.shows("The project"));
-    assert!(d.shows("A month of drafting"));
+    assert!(d.shows("a month of drafting"));
     assert!(!d.shows("NaNo"));
-    d.keys(&[KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
-    assert!(d.shows("50000"), "{}", d.rows().join("\n"));
+    // Up from the first row is the last: what to start from.
+    d.keys(&[KeyCode::Up, KeyCode::Left]);
+    assert!(d.shows("50,000"), "{}", d.rows().join("\n"));
+    assert!(d.shows("1,667"), "{}", d.rows().join("\n"));
     d.key(KeyCode::Enter);
     assert_eq!(d.app.overlay, Overlay::None);
-    assert!(d.status().contains("goals saved"), "{}", d.status());
-    assert_eq!(d.app.project.meta.target_words, 50_000);
-    assert_eq!(d.app.project.meta.daily_target, 1_667);
+    assert!(d.app.msg.contains("goals saved"), "{}", d.app.msg);
+    let last = today + chrono::Duration::days(29);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.target_words, meta.daily_target), (50_000, 1_667));
+    assert_eq!(meta.finish_by, Some(last), "thirty days, today the first");
     let toml = fs::read_to_string(root.join("project.toml")).unwrap();
     assert!(toml.contains("target_words = 50000"), "{toml}");
     assert!(toml.contains("daily_target = 1667"), "{toml}");
+    assert!(toml.contains(&format!("finish_by = \"{last}\"")), "{toml}");
     assert!(
         toml.contains("part_label"),
         "everything else is kept: {toml}"
     );
-    // And typed by hand.
+
+    // Typed by hand: the first digit takes the place of what was there, and
+    // the commas look after themselves.
     d.app.run_action(palette::Action::Goals);
     d.draw();
+    d.typed("52000");
+    assert!(d.shows("52,000"), "{}", d.rows().join("\n"));
     d.keys(&[
-        KeyCode::Backspace,
-        KeyCode::Backspace,
-        KeyCode::Backspace,
+        KeyCode::Left,
+        KeyCode::Left,
+        KeyCode::Left,
         KeyCode::Backspace,
     ]);
-    d.typed("2000");
+    d.typed("5");
     d.key(KeyCode::Enter);
-    assert_eq!(d.app.project.meta.target_words, 52_000);
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+
     // Esc leaves them as they were, empty box or not.
     d.app.run_action(palette::Action::Goals);
     for _ in 0..6 {
@@ -8128,7 +8150,154 @@ fn goals_take_a_month_of_drafting_preset_and_save_to_project_toml() {
     }
     d.key(KeyCode::Esc);
     assert_eq!(d.app.overlay, Overlay::None);
-    assert_eq!(d.app.project.meta.target_words, 52_000);
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+
+    // And no number at all is said, not saved.
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.typed("0");
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("a goal needs a number above zero"));
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+}
+
+#[test]
+fn a_date_to_be_done_by_says_what_that_makes_a_day() {
+    let today = chrono::Local::now().date_naive();
+    let root = book("goal-date", true);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let left = d.app.project.meta.target_words - d.app.daily_progress().total;
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    // The mouse picks the row, the keys fill it in.
+    d.click_on("no date");
+    d.typed("10 day");
+    assert!(d.said().contains("isn't a date yet") || d.said().contains("words a day"));
+    d.typed("s");
+    let a_day = left.div_ceil(11);
+    let share = crate::text::thousands(a_day);
+    assert!(
+        d.said().contains(&format!("that's {share} words a day")),
+        "{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Enter);
+    let meta = &d.app.project.meta;
+    let date = today + chrono::Duration::days(10);
+    assert_eq!((meta.daily_target, meta.finish_by), (a_day, Some(date)));
+
+    // The page says the same thing, and the box shows the date again.
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(
+        d.said()
+            .contains(&format!("{share} words a day gets you there by")),
+        "{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Char('g'));
+    assert!(d.shows(&date.format("%B %-d").to_string()));
+
+    // Words that aren't a date stay in the box, and nothing is saved.
+    d.click_on("Done by");
+    for _ in 0..20 {
+        d.key(KeyCode::Backspace);
+    }
+    d.typed("when it's done");
+    d.key(KeyCode::Enter);
+    assert!(matches!(d.app.overlay, Overlay::Goals { .. }));
+    assert!(d.app.msg.contains("isn't a date yet"), "{}", d.app.msg);
+    assert_eq!(d.app.project.meta.finish_by, Some(date));
+
+    // Emptied, the date goes and the numbers stay.
+    for _ in 0..20 {
+        d.key(KeyCode::Backspace);
+    }
+    d.key(KeyCode::Enter);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.daily_target, meta.finish_by), (a_day, None));
+}
+
+#[test]
+fn the_goals_to_start_from_are_one_click_away() {
+    let mut d = Desk::open(book("goals-mouse", true), 80, 24);
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.click_on("a short story");
+    assert!(d.shows("5,000"), "{}", d.rows().join("\n"));
+    d.click_on("keep them");
+    assert_eq!(d.app.overlay, Overlay::None);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.target_words, meta.daily_target), (5_000, 500));
+    // The date takes a click too, and typing goes there.
+    let mut d = Desk::open(book("goals-date", true), 120, 35);
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.click_on("no date");
+    d.typed("31 January");
+    assert!(d.shows("31 January█"), "{}", d.rows().join("\n"));
+}
+
+#[test]
+fn progress_fits_a_small_window_and_leaves_out_the_least_first() {
+    let root = book("progress-small", true);
+    let today = chrono::Local::now().date_naive();
+    for back in 1..12 {
+        grimoire_core::days::record(
+            &root,
+            grimoire_core::days::Day {
+                date: today - chrono::Duration::days(back * 7),
+                total: 5000,
+                written: 100 * back,
+                without_footnotes: None,
+            },
+        )
+        .unwrap();
+    }
+    let mut d = Desk::open(root, 80, 24);
+    // Nothing written yet: no empty charts, just what there is to say.
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(!d.shows("Each chapter"), "{}", d.rows().join("\n"));
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Tab);
+    d.typed("The first of the words.");
+
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    let (part, small) = (
+        format!("{} One", d.app.project.meta.part_label),
+        d.rows().join("\n"),
+    );
+    for said in ["Today", "Lately", "The goal", "Each week", "this week"] {
+        assert!(small.contains(said), "{said}: {small}");
+    }
+    assert!(!small.contains("Each chapter"), "{small}");
+    assert!(small.contains("Esc close"), "{small}");
+    let oldest = |d: &Desk| {
+        let rows = d.rows();
+        let at = rows.iter().position(|r| r.contains("Each week")).unwrap();
+        let last = rows.iter().position(|r| r.contains("this week ")).unwrap();
+        last - at
+    };
+    d.resize(120, 45);
+    assert_eq!(oldest(&d), 8, "{}", d.rows().join("\n"));
+    let said = d.said();
+    assert!(said.contains("Each chapter"), "{said}");
+    assert!(said.contains("the longest: Chapter One, 5 words"), "{said}");
+    assert!(said.contains(&part), "{part}: {said}");
+    // As the window shrinks, the chapters go before a week does, and the way
+    // out never goes.
+    for h in (20..45).rev() {
+        d.resize(120, h);
+        let whole = d.rows().join("\n");
+        assert!(whole.contains("Esc close"), "{h}: {whole}");
+        assert!(whole.contains("of 80,000 words"), "{h}: {whole}");
+        if whole.contains("Each chapter") {
+            assert_eq!(oldest(&d), 8, "{h}: {whole}");
+        }
+    }
+    assert!(!d.shows("Each chapter"));
 }
 
 #[test]

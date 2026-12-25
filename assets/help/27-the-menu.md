@@ -83,7 +83,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **This project ›** opens these rows:
   - **Where this project is kept…** shows the folder, sync and backup status, and lets you open the folder or move the project into `~/Documents`.
   - **Save a copy (one file)** saves a ZIP with the project name and date in `~/Documents/Copies`.
-  - **Goals…** sets the word targets for the project and for each day.
+  - **Goals…** sets the word targets for the project and for each day, and a day to be done by if you have one.
 
 ## Tools
 

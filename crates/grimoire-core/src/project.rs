@@ -43,6 +43,8 @@ pub struct ProjectMeta {
     pub mla: MlaDetails,
     pub target_words: usize,
     pub daily_target: usize,
+    /// The day the writer would like to be done by, if there is one.
+    pub finish_by: Option<chrono::NaiveDate>,
     /// What this book calls its largest division: "Part", or "Act", or "Book".
     /// Names new ones, and the app says it back to you everywhere.
     pub part_label: String,
@@ -63,6 +65,12 @@ impl<'de> Deserialize<'de> for ProjectMeta {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         Value::deserialize(d).map(|v| ProjectMeta::from_value(&v))
     }
+}
+
+/// A date in the settings, quoted or not. Anything else is no date.
+fn day(v: &Value, key: &str) -> Option<chrono::NaiveDate> {
+    let words = novel_toml::words(v, key)?;
+    chrono::NaiveDate::parse_from_str(words.get(..10)?, "%Y-%m-%d").ok()
 }
 
 /// `[ebook]` in novel.toml. Every field is optional; an EPUB is valid
@@ -165,6 +173,7 @@ impl Default for ProjectMeta {
             mla: MlaDetails::default(),
             target_words: 80_000,
             daily_target: 1_000,
+            finish_by: None,
             part_label: "Part".into(),
             sections: Vec::new(),
             contact: Contact::default(),
@@ -216,6 +225,7 @@ impl ProjectMeta {
             mla: MlaDetails::from_value(table("mla")),
             target_words: count("target_words", usual.target_words),
             daily_target: count("daily_target", usual.daily_target),
+            finish_by: day(v, "finish_by"),
             part_label: words("part_label", usual.part_label),
             sections: novel_toml::items(v, "sections", ','),
             contact: Contact::from_value(table("contact")),
@@ -6753,4 +6763,29 @@ fn cr264_4976658579_display_title_rejoins_number_hyphens() {
         ),
         "Custom Title"
     );
+
+    #[test]
+    fn a_date_to_be_done_by_is_read_quoted_or_bare_and_a_strange_one_is_no_date() {
+        let by = |line: &str| {
+            toml::from_str::<ProjectMeta>(&format!("title = \"Salt\"\n{line}\n"))
+                .unwrap_or_else(|e| panic!("{line}: {e}"))
+                .finish_by
+                .map(|d| d.to_string())
+        };
+        assert_eq!(
+            by("finish_by = \"2027-03-01\"").as_deref(),
+            Some("2027-03-01")
+        );
+        assert_eq!(by("finish_by = 2027-03-01").as_deref(), Some("2027-03-01"));
+        for strange in [
+            "",
+            "finish_by = \"\"",
+            "finish_by = \"soon\"",
+            "finish_by = \"früh im März\"",
+            "finish_by = 3",
+            "finish_by = [1]",
+        ] {
+            assert_eq!(by(strange), None, "{strange}");
+        }
+    }
 }

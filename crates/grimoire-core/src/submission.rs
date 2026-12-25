@@ -666,13 +666,30 @@ pub fn save_mla(
     }
 }
 
-/// Write the project's goal and a day's into its settings, leaving everything else in them as
-/// it was.
-pub fn save_goals(root: &Path, book: usize, day: usize) -> Result<()> {
+/// Write the project's goal, a day's and the day to be done by into its settings, leaving
+/// everything else in them as it was.
+pub fn save_goals(
+    root: &Path,
+    book: usize,
+    day: usize,
+    by: Option<chrono::NaiveDate>,
+) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
     let text = put_key(&old, "target_words", &book.to_string())?;
     let text = put_key(&text, "daily_target", &day.to_string())?;
-    verify_only_keys_changed(&old, &text, &name, &["target_words", "daily_target"])?;
+    // No date is no line, unless there was one: that one is emptied.
+    let had_date = toml::from_str::<toml::Table>(&old).is_ok_and(|t| t.contains_key("finish_by"));
+    let text = match by {
+        Some(date) => put_key(&text, "finish_by", &quoted(&date.to_string()))?,
+        None if had_date => put_key(&text, "finish_by", "\"\"")?,
+        None => text,
+    };
+    verify_only_keys_changed(
+        &old,
+        &text,
+        &name,
+        &["target_words", "daily_target", "finish_by"],
+    )?;
     crate::atomic::write_text(&path, &text)
 }
 
@@ -694,6 +711,27 @@ pub fn save_outline_tag(root: &Path, tag: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goal_date_is_written_emptied_and_never_added_for_nothing() {
+        let d = std::env::temp_dir().join(format!("grimoire-goal-date-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("novel.toml");
+        std::fs::write(&file, "title = 'X' # mine\n\n[ebook]\nisbn = '1'\n").unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        save_goals(&d, 5_000, 500, None).unwrap();
+        assert!(!read().contains("finish_by"), "{}", read());
+        let day = chrono::NaiveDate::from_ymd_opt(2027, 3, 1);
+        save_goals(&d, 5_000, 500, day).unwrap();
+        let now = read();
+        assert!(now.contains("finish_by = \"2027-03-01\""), "{now}");
+        assert!(now.find("finish_by") < now.find("[ebook]"), "{now}");
+        assert!(now.contains("title = 'X' # mine"), "{now}");
+        save_goals(&d, 6_000, 500, None).unwrap();
+        assert!(!read().contains("2027-03-01"), "{}", read());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn value(s: &str) -> toml::Value {
         toml::from_str::<toml::Table>(s)

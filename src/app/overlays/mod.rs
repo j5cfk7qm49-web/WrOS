@@ -97,7 +97,7 @@ impl App {
                         | details::Field::Aliases
                 )
             }),
-            Overlay::Goals { sel, .. } => *sel < 2,
+            Overlay::Goals { sel, .. } => *sel != progress::START_FROM,
             Overlay::Custom { field, .. } => *field < crate::theme::ROLES.len(),
             Overlay::FindBook { confirm, .. } => !confirm,
             Overlay::Help { reading, .. } => !reading,
@@ -311,13 +311,15 @@ impl Overlay {
                     | Self::Palette { .. }
                     | Self::Player { .. }
                     | Self::Cork { .. }
+                    | Self::Progress
+                    | Self::Goals { .. }
             )
     }
 
     /// The row that's picked in the box that's up, for a click on another.
     pub(super) fn row_mut(&mut self) -> Option<&mut usize> {
         match self {
-            Self::Cork { sel, .. } => Some(sel),
+            Self::Cork { sel, .. } | Self::Goals { sel, .. } => Some(sel),
             _ => None,
         }
     }
