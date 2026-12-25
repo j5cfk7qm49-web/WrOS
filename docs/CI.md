@@ -1,15 +1,24 @@
 # WrOS continuous integration
 
-WrOS's software workflow is [Nix CI](../.github/workflows/nix-ci.yml).
-It evaluates every package and check, runs the Rust workspace tests in both audio configurations, the driven app tests (in a terminal, and in the Wayland writing window under headless sway), the full Python app suite and the repository gates
-(`tools/nix-gates.sh`), and builds the WrOS packages and installed system from the
-pinned flake. Each test run is a flake check (`rust-suite`, `rust-suite-no-audio`,
-`rust-driven-suite`, `app-suite`, `python-suite`), so `nix build` runs the same thing
-locally. [tools/nix-python-suite.py](../tools/nix-python-suite.py) lists the
-Debian-only Python tests NixOS does not run, each with its reason. The ISO runs in
-local qualification. The Debian workflow (`ci.yml`, M7b in Debian 13) was
-retired in rc17, once Nix CI ran the same Rust and Python tests with the same counts; its
-runs up to rc17 remain in the repository's Actions history.
+Four workflows run in [GitHub Actions](../.github/workflows): software checks, VM tests,
+coverage and publishing. [TESTING](TESTING.md) says what each test proves.
+
+## Software checks
+
+[Nix CI](../.github/workflows/nix-ci.yml) runs on every pull request and every push to
+`development`. It evaluates every package and check, builds the WrOS packages and the
+installed system, and runs:
+
+- the Rust tests with and without audio (`rust-suite`, `rust-suite-no-audio`)
+- the app driven in a terminal and in its window (`rust-driven-suite`)
+- the Python tests (`python-suite`, `app-suite`)
+- two firmware checks (`firmware-lists-current`, `firmware-sets`)
+- the repository gates (`tools/nix-gates.sh`)
+
+All but the gates are checks in `flake.nix`, so `nix build` runs the same thing on your computer.
+[tools/nix-python-suite.py](../tools/nix-python-suite.py) names the Debian-only Python
+tests that it leaves out, each with its reason. A skipped test fails the run. The ISO is
+built during [qualification](NIXOS_QUALIFICATION.md), not here.
 
 ## VM tests
 
@@ -48,30 +57,15 @@ python3 tools/coverage-summary.py cov-rust/rust.json cov-python/python.json --be
 Only the counts are compared, so a file that lost one line and gained another looks
 unchanged. The driven app tests and the VM tests aren't counted.
 
-The NixOS installer uses `nixos/scripts/wros-install-session`, `wros-installer-backend`
-and `wros-install-core`. The [NixOS qualification guide](NIXOS_QUALIFICATION.md)
-covers the current installer checks. The Debian installer component build
-and its results are recorded in the [installer backend archive](archive/INSTALLER_BACKEND.md).
+## Publishing
 
-The retained terminal-library gate checks all original upstream file hashes,
-the explicit local patch and offline recovery of the originals. Actual
-multi-read input, Unicode, unchanged descriptor flags and confirmation
-typeahead are covered separately by the reader/installer PTY regressions.
+[Release updates](../.github/workflows/release-updates.yml) publishes a signed update.
+It runs when a release is tagged or by hand, never for a merge, and looks once a week at
+whether the published update is about to expire. See [NIXOS_UPDATES](NIXOS_UPDATES.md) and
+[RELEASE_CHECKLIST](RELEASE_CHECKLIST.md).
 
-The [matching kernel/initrd recipe](archive/LIVE_INSTALLER_IMAGE.md) describes
-the historical Debian ISO and its installer backend checks.
+## Earlier workflows
 
-Windows and macOS jobs are removed. The imported Grimoire application release,
-package and installer workflows are retained as attributed source references in
-[upstream-workflows](upstream-workflows/README.md), outside GitHub's executable
-workflow directory. Their application installers are not WrOS installers.
-
-Past macOS/Windows results remain historical evidence for their tested commits.
-They are not WrOS acceptance requirements. Debian software CI also does not
-replace the separate disposable guest tests for boot, PAM, keyboard recovery and
-installation, or the later authorized physical hardware qualification. Signed
-NixOS update bundles, channel publication and authenticated recovery are
-implemented. Run the candidate's local qualification and record hardware results
-separately. Do not infer ISO-signing or Secure Boot qualification from
-update-bundle signatures. No upstream application publisher substitutes for WrOS
-release qualification.
+WrOS has no Windows, macOS or Debian workflow. Grimoire's own release workflows are kept
+in [upstream-workflows](upstream-workflows/README.md), where GitHub doesn't run them. The
+[old CI page](archive/CI_HISTORY.md) has the rest.

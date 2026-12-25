@@ -54,9 +54,9 @@ nix path-info -rS ./result | sort -nk2 | tail -25
 Compare it with the previous release, and look at the largest paths if it grew. The
 [rc14 size study](archive/NIXOS_BASE_RC14.md) shows what was taken out and why.
 
-## Step 5: Run the Rust, Python, and ten KVM NixOS VM suites
+## Step 5: Run the software checks and every VM test
 
-On NixOS-WSL with `/dev/kvm` accessible:
+On NixOS-WSL with `/dev/kvm` accessible, run the software checks:
 
 ```sh
 nix build .#checks.x86_64-linux.rust-suite
@@ -64,18 +64,18 @@ nix build .#checks.x86_64-linux.rust-suite-no-audio
 nix build .#checks.x86_64-linux.rust-driven-suite
 nix build .#checks.x86_64-linux.python-suite
 nix build .#checks.x86_64-linux.app-suite
-nix build .#checks.x86_64-linux.install-encrypted
-nix build .#checks.x86_64-linux.boot-unlock-login
-nix build .#checks.x86_64-linux.keyboard-preview
-nix build .#checks.x86_64-linux.console-lock
-nix build .#checks.x86_64-linux.update-goback
-nix build .#checks.x86_64-linux.recovery-menu
-nix build .#checks.x86_64-linux.live-session
-nix build .#checks.x86_64-linux.wayland-live
-nix build .#checks.x86_64-linux.unlock-waits
-nix build -L .#checks.x86_64-linux.import-book
+```
+
+Then run every VM test. [TESTING](TESTING.md#vm-tests) says what each one proves. Build
+one by name while you look into a failure, and all of them before a release:
+
+```sh
+nix build -L .#checks.x86_64-linux.install-encrypted
 nix flake check
 ```
+
+GitHub can run them side by side instead:
+`gh workflow run nix-vm.yml --ref <branch> -f checks=all`.
 
 ## Step 6: Build the offline live ISO and binary-cache update bundle
 
