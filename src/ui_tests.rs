@@ -8620,6 +8620,29 @@ fn details_set_status_pov_target_and_leave_a_scene_out_of_exports() {
 }
 
 #[test]
+fn the_details_of_a_scene_are_filled_in_with_the_mouse() {
+    let root = book("details-mouse", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root, 100, 30);
+    d.app.run_action(palette::Action::Details);
+    d.draw();
+    // A word that's in view is chosen by clicking it, both ways.
+    d.click_on("done");
+    d.click_on("revised");
+    // A click anywhere on another row picks it, and typing goes there.
+    d.click_on("Point of view");
+    d.typed("Wren");
+    d.click_on("left out");
+    d.click_on("Enter save");
+    assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
+    d.app.commit_saves();
+    let text = fs::read_to_string(&scene).unwrap();
+    for want in ["status: revised", "pov: Wren", "compile: false"] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+}
+
+#[test]
 fn spelling_can_be_british_canadian_or_australian() {
     let mut d = Desk::open(book("lang", true), 120, 40);
     d.app.load_speller_now();

@@ -88,15 +88,9 @@ impl App {
             | Overlay::PinCategory { .. }
             | Overlay::ProductivityInput { .. }
             | Overlay::Deck(crate::app::wros::Page::KeyboardTest { .. }) => true,
-            Overlay::Details { fields, sel, .. } => fields.get(*sel).is_some_and(|field| {
-                matches!(
-                    field,
-                    details::Field::Pov
-                        | details::Field::Synopsis
-                        | details::Field::Target
-                        | details::Field::Aliases
-                )
-            }),
+            Overlay::Details { fields, sel, .. } => {
+                fields.get(*sel).is_some_and(details::typed_in)
+            }
             Overlay::Goals { sel, .. } => *sel != progress::START_FROM,
             Overlay::Custom { field, .. } => *field < crate::theme::ROLES.len(),
             Overlay::FindBook { confirm, .. } => !confirm,
@@ -313,13 +307,25 @@ impl Overlay {
                     | Self::Cork { .. }
                     | Self::Progress
                     | Self::Goals { .. }
+                    | Self::Details { .. }
+                    | Self::SessionsOff
+                    | Self::Sessions { .. }
+                    | Self::SessionDiff { .. }
             )
     }
 
     /// The row that's picked in the box that's up, for a click on another.
     pub(super) fn row_mut(&mut self) -> Option<&mut usize> {
         match self {
-            Self::Cork { sel, .. } | Self::Goals { sel, .. } => Some(sel),
+            // The scenes of one session lie over the list of sessions.
+            Self::Sessions {
+                changes: Some((_, _, sel)),
+                ..
+            } => Some(sel),
+            Self::Cork { sel, .. }
+            | Self::Goals { sel, .. }
+            | Self::Details { sel, .. }
+            | Self::Sessions { sel, .. } => Some(sel),
             _ => None,
         }
     }

@@ -78,7 +78,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Restore from the Trash** (`u`): with something in the Trash selected.
 - **Move up** (`K`) and **Move down** (`J`): you can also drag rows with the mouse.
 - Switch to Write to move, rename, restore or delete a selected project item.
-- **Scene details…**: status, POV, synopsis, word target, and whether it goes in exports. See *The outline*.
+- **Scene details…**: how far along the scene is, its point of view, what happens in it, its word goal, and whether it goes in when you export. See *The outline*.
 - **Scene history…** (`H`): the scene's versions from the timeline and saved copies. See *History & recovery*.
 - **This project ›** opens these rows:
   - **Where this project is kept…** shows the folder, sync and backup status, and lets you open the folder or move the project into `~/Documents`.

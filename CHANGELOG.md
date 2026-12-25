@@ -7,6 +7,8 @@
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
   on one board. `i` opens a scene's details. Cards take clicks, and `Ctrl-Z` takes back what you
   wrote on one or did to it.
+- **Scene details** says what each row is for, and works with the mouse. A title page or a dedication
+  has its own: whether it goes into the finished book.
 - **Writing sessions bring a scene back.** Open a session, then a scene in it: `Enter` brings it back
   as it was then, `b` as it was before. WrOS finds the scene if you've renamed or moved it since,
   and puts it back if it's gone. The words you have now go into its history first.
