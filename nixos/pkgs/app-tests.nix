@@ -26,7 +26,7 @@ let
     cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "-p" "wros-installer" "--bin" "wros-installer" ];
     doCheck = false;
     nativeBuildInputs = [ pkgs.pkg-config ];
-    buildInputs = [ pkgs.alsa-lib pkgs.openssl pkgs.libdrm pkgs.systemd pkgs.libxkbcommon pkgs.wayland ];
+    buildInputs = [ pkgs.alsa-lib pkgs.openssl pkgs.systemd pkgs.libxkbcommon pkgs.wayland ];
   } // paths.rustPathEnv // {
     WROS_TYPST = lib.getExe pkgs.typst;
     WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
