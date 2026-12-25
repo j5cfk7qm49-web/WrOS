@@ -133,7 +133,6 @@ pkgs.stdenv.mkDerivation {
 
     substituteInPlace "$out/libexec/wros-session" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
-      --replace-fail "/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1" "${pkgs.wayland}/lib/libwayland-egl.so.1" \
       --replace-fail "/usr/bin/logger" "${pkgs.util-linux}/bin/logger" \
       --replace-fail "/usr/bin/pkexec" "${wrapperDir}/pkexec" \
       --replace-fail "/usr/libexec/wros-update-healthy" "$out/libexec/wros-update-healthy" \

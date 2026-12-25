@@ -30,8 +30,6 @@ mod battery;
 mod books;
 mod catalogue;
 mod chime;
-#[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
-mod compositor_warmth;
 #[cfg(target_os = "linux")]
 mod console_lock;
 mod display;
@@ -72,6 +70,8 @@ mod wros_cli_bundle;
 #[cfg(test)]
 mod shots;
 mod splash;
+#[cfg(target_os = "linux")]
+mod standard_colours;
 #[cfg(test)]
 mod ui_tests;
 
@@ -131,9 +131,7 @@ fn main() -> Result<()> {
     if first.as_deref() == Some("--wros-renderers") && args.next().is_none() {
         println!(
             "{}",
-            serde_json::json!({"console":true,
-            "drm":cfg!(all(target_os = "linux", feature = "gui-drm")),
-            "wgpu":cfg!(all(target_os = "linux", feature = "gui-wgpu"))})
+            serde_json::json!({"console": true, "wayland": cfg!(target_os = "linux")})
         );
         return Ok(());
     }
@@ -142,16 +140,7 @@ fn main() -> Result<()> {
         let parent = args.next().and_then(|value| value.parse::<u32>().ok());
         if let Some(parent) = parent {
             // Before any project, configuration, rescue or App initialization.
-            let mode = args.next();
-            #[cfg(feature = "gui-drm")]
-            if mode.as_deref() == Some("native")
-                && let Some(config) = args.next()
-                && args.next().is_none()
-                && wros_input::native_worker_main(parent, &config).is_ok()
-            {
-                return Ok(());
-            }
-            if mode.is_none() && wros_input::worker_main(parent).is_ok() {
+            if args.next().is_none() && wros_input::worker_main(parent).is_ok() {
                 return Ok(());
             }
         }
@@ -161,18 +150,11 @@ fn main() -> Result<()> {
     if matches!(first.as_deref(), Some("writingdeck" | "wros")) {
         return wros_cli::command(args);
     }
-    #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
-    if first.as_deref() == Some(compositor_warmth::ARGUMENT) {
-        if args.next().is_some() {
-            anyhow::bail!("invalid colour worker arguments");
-        }
-        return compositor_warmth::worker_main();
-    }
-    #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
+    #[cfg(target_os = "linux")]
     if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
         // Said in the journal either way, so a sign-in screen that still shows a colour table
         // left in the hardware can be told apart from one where this never ran.
-        return match compositor_warmth::reset_gamma() {
+        return match standard_colours::reset() {
             Ok(outputs) => {
                 eprintln!("wros-reset-gamma: standard colours sent to {outputs} output(s)");
                 Ok(())
@@ -446,11 +428,7 @@ fn main() -> Result<()> {
     terminal.clear().context("clearing the writing console")?;
     app.linux_console &= !display::graphical(&terminal);
     app.console_bar_cue = app.linux_console && display::console_has_bar_cue();
-    app.tile_glyphs = display::writing_bar_glyphs(&terminal);
-    if session::native() && !display::graphical(&terminal) {
-        app.deck.graphical_session = false;
-        app.msg = "Graphical display unavailable. WrOS opened in plain text.".into();
-    }
+    app.tile_glyphs = display::graphical(&terminal);
 
     // Cmd/Super only reaches a TUI when the terminal speaks the Kitty keyboard
     // protocol. Ghostty, Kitty, WezTerm and foot do; Apple Terminal does not.
@@ -473,10 +451,10 @@ fn main() -> Result<()> {
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
     )
     .is_ok();
-    app.alt_menus = display::graphical(&terminal) || session::composited();
+    app.alt_menus = display::graphical(&terminal);
     // The ⌘ labels are for a Mac; on WrOS Super has a job of its own.
     app.super_keys =
-        cfg!(target_os = "macos") && (display::windowed(&terminal) || cmd_is_reachable());
+        cfg!(target_os = "macos") && (display::graphical(&terminal) || cmd_is_reachable());
 
     shutdown::install();
     let mut sync_after_close = false;
@@ -890,7 +868,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
     let mut last_frame = Instant::now();
     let mut first_screen = true;
     let mut motion = motion::Motion::default();
-    let graphical = display::graphical(terminal) || session::composited();
+    let graphical = display::graphical(terminal);
     let mut splash = splash::Splash::new(graphical, app.deck.state.low_power);
     let mut early_input = None;
     #[cfg(target_os = "linux")]
@@ -914,7 +892,6 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
     if let Some(driver) = driver.as_mut() {
         #[cfg(target_os = "linux")]
         let source = match &events {
-            Some(input) if input.is_native() => "evdev",
             Some(_) => "terminal",
             None => "window",
         };
@@ -987,8 +964,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         #[cfg(target_os = "linux")]
         if std::mem::take(&mut app.deck.lock_requested) {
             let suspend = std::mem::take(&mut app.deck.suspend_requested);
-            let animate = !app.deck.state.low_power
-                && (display::graphical(terminal) || session::composited());
+            let animate = !app.deck.state.low_power && display::graphical(terminal);
             #[cfg(feature = "test-driver")]
             if let Some(driver) = driver.as_mut() {
                 driver.publish_lock_handoff();

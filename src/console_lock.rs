@@ -14,8 +14,6 @@ use ratatui::crossterm::{
 };
 use std::{
     fs,
-    io::Write,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
     process::Command,
     sync::{
@@ -42,7 +40,7 @@ pub fn available() -> bool {
             && Path::new(WAYLAND_LOCKER).is_file();
     }
     crate::installed_session()
-        && display_available()
+        && console()
         && unsafe { libc::geteuid() } != 0
         && !Path::new("/etc/wros/VM-DEMO-ONLY").exists()
         && !Path::new(wros_sys::paths::LIVE_SESSION_JSON).exists()
@@ -57,7 +55,7 @@ pub fn available() -> bool {
 }
 
 pub fn suspend_available() -> bool {
-    (crate::session::wayland() || display_available())
+    (crate::session::wayland() || console())
         && available()
         && Path::new(wros_sys::paths::SUSPEND_LOCK_DROPIN).is_file()
         && fs::read_to_string("/sys/power/state")
@@ -147,15 +145,6 @@ mod tests {
             child.wait().unwrap();
         }
     }
-
-    #[test]
-    fn a_compositor_needs_the_active_owned_console_for_lock_handoff() {
-        assert!(super::lock_display(false, true, "tty1", true));
-        assert!(!super::lock_display(false, true, "tty2", true));
-        assert!(!super::lock_display(false, true, "tty1", false));
-        assert!(!super::lock_display(false, false, "tty1", true));
-        assert!(super::lock_display(true, false, "tty1", true));
-    }
 }
 
 /// The lid and the battery, read every two seconds by a thread of their own.
@@ -202,28 +191,6 @@ fn console() -> bool {
                 && info.assume_init().st_rdev == libc::makedev(4, 1)
         }
     })
-}
-
-fn console_file() -> std::io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open("/dev/tty1")
-}
-
-fn lock_display(console: bool, composited: bool, active: &str, accessible: bool) -> bool {
-    console || (composited && active.trim() == "tty1" && accessible)
-}
-
-fn display_available() -> bool {
-    let composed = crate::session::composited();
-    lock_display(
-        console(),
-        composed,
-        &fs::read_to_string("/sys/class/tty/tty0/active").unwrap_or_default(),
-        composed && console_file().is_ok(),
-    )
 }
 
 /// Write a lock diagnostic line to both stderr and syslog (journald), since
@@ -422,17 +389,11 @@ pub fn handoff(
     if crate::session::wayland() {
         return wayland_lock_handoff(terminal, suspend, locked);
     }
-    if input.is_none() && !crate::display::windowed(terminal) {
-        bail!("Writing input could not be retired");
-    }
-    let mut console_file = crate::session::composited()
-        .then(console_file)
-        .transpose()
-        .context("opening the authenticated session console")?;
-    let proof = input
+    let input = input
         .as_mut()
-        .map(wros_input::Input::pause)
-        .transpose()
+        .context("Writing input could not be retired")?;
+    let proof = input
+        .pause()
         .context("retiring writing input before lock")?;
     if let Some(theme) = transition_theme {
         crate::motion::before_lock(terminal, theme);
@@ -458,13 +419,6 @@ pub fn handoff(
         )?;
         let mut locker = Command::new(wros_sys::paths::PKEXEC);
         locker.args(["--disable-internal-agent", wros_sys::paths::WROS_LOCK]);
-        if let Some(console) = console_file.as_mut() {
-            console.write_all(b"\x1b[0m\x1b[2J\x1b[3J\x1b[H\x1b[?25l")?;
-            locker
-                .stdin(console.try_clone()?)
-                .stdout(console.try_clone()?)
-                .stderr(console.try_clone()?);
-        }
         if suspend {
             locker.arg("--suspend");
         }
@@ -489,13 +443,8 @@ pub fn handoff(
     result?; // Failure drops the proof without resuming; caller saves/exits.
     // The maintained locker has exited after authentication. Discard residual
     // typeahead before any terminal initialization/query or fresh reader.
-    if input.is_some() && unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
+    if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
         bail!("Console input could not be cleared after unlock");
-    }
-    if let Some(console) = console_file
-        && unsafe { libc::tcflush(console.as_raw_fd(), libc::TCIFLUSH) } != 0
-    {
-        bail!("Session console input could not be cleared after unlock");
     }
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
     let _ = execute!(
@@ -508,11 +457,7 @@ pub fn handoff(
         std::io::stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    if let (Some(input), Some(proof)) = (input, proof) {
-        input
-            .resume(proof)
-            .context("starting fresh writing input after unlock")?;
-    }
-    crate::display::reclaim(terminal).context("restoring graphical console ownership")?;
-    Ok(())
+    input
+        .resume(proof)
+        .context("starting fresh writing input after unlock")
 }

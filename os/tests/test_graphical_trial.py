@@ -34,21 +34,13 @@ class Trial(unittest.TestCase):
         self.assertEqual(measured['median_ms'], 25.0)
         self.assertEqual(measured['frame_pixels'], [16, 48])
 
-    def test_only_the_headless_compositor_fixture_can_skip_the_native_colour_handoff(self):
-        for headless, backend in ((True, 'wgpu'), (False, 'wgpu'), (False, 'drm')):
-            with self.subTest(headless=headless, backend=backend), tempfile.TemporaryDirectory() as temp:
-                env = trial.environment(Path(temp), headless, backend)
-                if headless and backend == 'wgpu':
-                    self.assertEqual(env.get('WROS_COMPOSITOR_WARMTH'), 'ready')
-                else:
-                    self.assertNotIn('WROS_COMPOSITOR_WARMTH', env)
-
     def test_the_trial_never_inherits_the_writers_home_or_credentials(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            env = trial.environment(path, True, 'wgpu')
+            env = trial.environment(path, True)
             self.assertEqual(env['HOME'], str(path / 'home'))
             self.assertEqual(env['XDG_STATE_HOME'], str(path / 'home/.local/state'))
+            self.assertEqual(env['WROS_SESSION'], 'wayland')
             self.assertEqual(env['WLR_BACKENDS'], 'headless')
             self.assertNotIn('SSH_AUTH_SOCK', env)
             self.assertNotIn('WROS_TEST_DRIVER_SOCKET', env)
@@ -59,10 +51,9 @@ class Trial(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             config = directory / 'sway.conf'
-            self.assertEqual(trial.command('wgpu', binary, book, directory),
+            self.assertEqual(trial.command(binary, book, directory),
                              ['sway', '--unsupported-gpu', '--config', str(config)])
             self.assertIn("exec '/trial app/grimoire' '/trial book'", config.read_text())
-            self.assertEqual(trial.command('drm', binary, book, directory), [str(binary), str(book)])
 
     def test_memory_excludes_another_writing_sessions_process_group(self):
         with tempfile.TemporaryDirectory() as temp:

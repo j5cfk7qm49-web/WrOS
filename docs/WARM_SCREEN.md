@@ -1,6 +1,6 @@
 # Warm screen / blue-light filter
 
-In the console or native DRM diagnostic, open **Settings › System › Display › Warm screen**. Check display support,
+In the text console, open **Settings › System › Display › Warm screen**. Check display support,
 turn the filter on, choose **1000–6500 K** and **0–100% strength**, then select
 **Preview**. Lower temperatures look warmer; the initial choice is **2200 K**.
 Choose **Keep** within the remaining preview time, or **Cancel / Esc** to restore
@@ -11,7 +11,7 @@ when the driver supports them. The filter is initially off and needs no network.
 These are approximate manual warmth controls, not a measured display white point
 or a medical claim. The transform uses relative Planck spectral ratios at three
 representative wavelengths, normalized to 6500 K, with green/blue floors for
-legibility. On the native display and console it scales captured calibration
+legibility. On the console it scales captured calibration
 instead of replacing it with a linear ramp. Adjustments start from that calibration.
 6500 K, zero strength and Off preserve its exact sample values.
 
@@ -31,9 +31,9 @@ Automatic brightness starts off. It uses the screen contents to adjust a
 supported laptop backlight when enabled. Manual changes pause it until you
 resume it or sign in again. Camera access has its own opt-in.
 
-The launcher restores native gamma before sway starts and allows the native
-owner to resume after sway exits. The separate **Warm screen** control is
-available in the console and native DRM diagnostic.
+The launcher restores the console's colours before sway starts and lets the
+console apply its own again after sway exits. The separate **Warm screen**
+control is available in the console.
 
 ## Native service and security boundary
 

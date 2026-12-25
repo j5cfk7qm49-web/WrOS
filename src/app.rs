@@ -7838,10 +7838,6 @@ fn thousands_plain(n: usize) -> String {
 fn read_clipboard() -> Option<String> {
     use std::process::{Command, Stdio};
 
-    if crate::session::native() {
-        return None;
-    }
-
     const TOOLS: &[(&str, &[&str])] = &[
         ("pbpaste", &[]),                              // macOS
         ("wl-paste", &["--no-newline"]),               // Wayland
@@ -7883,10 +7879,6 @@ fn read_clipboard() -> Option<String> {
 fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-
-    if crate::session::native() {
-        return true;
-    }
 
     const TOOLS: &[(&str, &[&str])] = &[
         ("pbcopy", &[]),                         // macOS

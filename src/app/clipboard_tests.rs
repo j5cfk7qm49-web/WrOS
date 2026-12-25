@@ -5,7 +5,7 @@ use std::process::Command;
 
 // Each child gets its own PATH, so these tests never touch a desktop clipboard
 // or change the environment of another test running on this thread pool.
-fn isolated(name: &str, tools: bool, session: &str, success: bool) -> bool {
+fn isolated(name: &str, tools: bool, success: bool) -> bool {
     if std::env::var_os("GRIMOIRE_CLIPBOARD_TEST").is_some() {
         return true;
     }
@@ -47,7 +47,6 @@ fn isolated(name: &str, tools: bool, session: &str, success: bool) -> bool {
         ])
         .env_clear()
         .env("PATH", dir.path())
-        .env("WROS_SESSION", session)
         .env("GRIMOIRE_CLIPBOARD_TEST", "1")
         .env("GRIMOIRE_CLIPBOARD_FILE", &clipboard)
         .output()
@@ -120,24 +119,9 @@ fn cut_copy_and_paste_work_without_clipboard_tools() {
     if isolated(
         "cut_copy_and_paste_work_without_clipboard_tools",
         false,
-        "",
         true,
     ) {
         internal_round_trip();
-    }
-}
-
-#[test]
-fn native_session_uses_internal_clipboard_even_with_tools_on_path() {
-    if isolated(
-        "native_session_uses_internal_clipboard_even_with_tools_on_path",
-        true,
-        "drm",
-        true,
-    ) {
-        internal_round_trip();
-        let path = std::env::var_os("GRIMOIRE_CLIPBOARD_FILE").unwrap();
-        assert_eq!(fs::read_to_string(path).unwrap(), "old desktop text");
     }
 }
 
@@ -146,7 +130,6 @@ fn desktop_tools_still_copy_cut_and_take_priority_for_paste() {
     if !isolated(
         "desktop_tools_still_copy_cut_and_take_priority_for_paste",
         true,
-        "",
         true,
     ) {
         return;
@@ -168,12 +151,7 @@ fn desktop_tools_still_copy_cut_and_take_priority_for_paste() {
 
 #[test]
 fn a_failing_desktop_tool_still_prevents_cutting() {
-    if !isolated(
-        "a_failing_desktop_tool_still_prevents_cutting",
-        true,
-        "",
-        false,
-    ) {
+    if !isolated("a_failing_desktop_tool_still_prevents_cutting", true, false) {
         return;
     }
     let (_dir, mut app) = app();

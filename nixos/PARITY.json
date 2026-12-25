@@ -1603,7 +1603,7 @@
     "path:/etc/wros/display.json": {
       "disposition": "kept",
       "where": [
-        "src/compositor_warmth/runtime.rs"
+        "nixos/modules/session.nix"
       ]
     },
     "path:/opt/writingdeck/python/bin/python3": {
@@ -2672,22 +2672,10 @@
         "os/tests/fixture_storage.py"
       ]
     },
-    "test:os/tests/gamma-frozen-parent.py": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/gamma-frozen-parent.py"
-      ]
-    },
     "test:os/tests/graphical_driver.py": {
       "disposition": "kept",
       "where": [
         "os/tests/graphical_driver.py"
-      ]
-    },
-    "test:os/tests/graphical_session_vm.py": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/graphical_session_vm.py"
       ]
     },
     "test:os/tests/greeter_power_vm.py": {

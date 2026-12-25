@@ -1,4 +1,4 @@
-use crossterm::event::{self, Event, KeyCode, MouseEvent};
+use crossterm::event::{self, Event, KeyCode};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
@@ -19,76 +19,25 @@ pub const WORKER_ARGUMENT: &str = "--wros-input-reader";
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const QUEUE: usize = 32;
 const DEADLINE: Duration = Duration::from_secs(2);
-/// How long the native reader may take to say it is ready. Before that it compiles the XKB
-/// keymap, reads the Compose table, opens the seat and lists devices through libinput. Off a
-/// compressed live image on a USB stick (or a test VM's shared store) that takes well over
-/// [`DEADLINE`], and missing it ended the whole graphical session: the live medium's default
-/// came up black (#129). A reader that fails still says so at once and falls back to terminal
-/// input; this only bounds a slow start.
-#[cfg(feature = "native")]
-pub const NATIVE_STARTUP: Duration = Duration::from_secs(20);
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
 fn failure(message: &'static str) -> io::Error {
     io::Error::other(message)
 }
 
-pub struct InputEvent {
-    pub event: Event,
-    /// Pixel coordinates in the native reader's text raster.
-    pub pointer: Option<(u16, u16)>,
-}
-
-impl From<Event> for InputEvent {
-    fn from(event: Event) -> Self {
-        Self {
-            event,
-            pointer: None,
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 enum Wire {
-    Ready {
-        version: u16,
-        pid: u32,
-        uid: u32,
-        #[serde(default)]
-        native: bool,
-    },
+    Ready { version: u16, pid: u32, uid: u32 },
     Event(Event),
-    NativeMouse(MouseEvent, (u16, u16)),
     EventRejected,
 }
 
 // Pending events are discarded at ownership boundaries. Never Debug/log them.
 struct Message(Option<Wire>);
 impl Message {
-    fn into_event(
-        mut self,
-        #[cfg(feature = "native")] config: Option<crate::NativeConfig>,
-    ) -> io::Result<InputEvent> {
+    fn into_event(mut self) -> io::Result<Event> {
         match self.0.take() {
-            #[cfg(feature = "native")]
-            Some(Wire::NativeMouse(mouse, pointer)) => {
-                let config = config.ok_or_else(|| failure("Unexpected native mouse event"))?;
-                if pointer.0 >= config.pixels.0
-                    || pointer.1 >= config.pixels.1
-                    || config.cell_at(pointer) != (mouse.column, mouse.row)
-                {
-                    return Err(failure("Invalid native mouse position"));
-                }
-                Ok(InputEvent {
-                    event: Event::Mouse(mouse),
-                    pointer: Some(pointer),
-                })
-            }
-            #[cfg(feature = "native")]
-            Some(Wire::Event(Event::Mouse(_))) if config.is_some() => {
-                Err(failure("Missing native mouse position"))
-            }
-            Some(Wire::Event(event)) => Ok(event.into()),
+            Some(Wire::Event(event)) => Ok(event),
             Some(Wire::EventRejected) => Err(failure(
                 "Input event exceeds 2 MiB transport limit; prior edits are being saved",
             )),
@@ -174,7 +123,14 @@ fn write_frame(output: &mut impl Write, message: &Message) -> io::Result<()> {
 /// The caller sets terminal modes. This process only reads and transports input.
 pub fn worker_main(expected_parent: u32) -> io::Result<()> {
     worker_context(expected_parent)?;
-    terminal_worker()
+    let mut output = io::stdout().lock();
+    ready(&mut output)?;
+    loop {
+        // crossterm's complete AND partial parser state belongs exclusively to
+        // this disposable address space. No terminal/event calls on other threads.
+        let event = event::read().map_err(|_| failure("Terminal input failed"))?;
+        send_event(&mut output, event)?;
+    }
 }
 
 fn worker_context(expected_parent: u32) -> io::Result<()> {
@@ -200,43 +156,19 @@ fn worker_context(expected_parent: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "native")]
-pub fn native_worker_main(expected_parent: u32, config: &str) -> io::Result<()> {
-    worker_context(expected_parent)?;
-    if config.len() > 512 {
-        return Err(failure("Invalid native input configuration"));
-    }
-    let config: crate::NativeConfig =
-        serde_json::from_str(config).map_err(|_| failure("Invalid native input configuration"))?;
-    config.validate()?;
-    // A PTY, absent keyboard or unavailable seat retains terminal input. Any
-    // acquired devices/controller are dropped before announcing this fallback.
-    let reader = match crate::native::Reader::new(config) {
-        Ok(reader) => reader,
-        Err(_) => return terminal_worker(),
-    };
-    let mut output = io::stdout().lock();
-    ready(&mut output, true)?;
-    reader.run(|event| send_event(&mut output, event))
-}
-
-fn ready(output: &mut impl Write, native: bool) -> io::Result<()> {
+fn ready(output: &mut impl Write) -> io::Result<()> {
     write_frame(
         output,
         &Message(Some(Wire::Ready {
             version: 1,
             pid: std::process::id(),
             uid: unsafe { libc::geteuid() },
-            native,
         })),
     )
 }
 
-fn send_event(output: &mut impl Write, input: InputEvent) -> io::Result<()> {
-    let message = Message(Some(match (input.event, input.pointer) {
-        (Event::Mouse(mouse), Some(pointer)) => Wire::NativeMouse(mouse, pointer),
-        (event, _) => Wire::Event(event),
-    }));
+fn send_event(output: &mut impl Write, event: Event) -> io::Result<()> {
+    let message = Message(Some(Wire::Event(event)));
     let bytes = match encode(&message) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -247,45 +179,26 @@ fn send_event(output: &mut impl Write, input: InputEvent) -> io::Result<()> {
     write_bytes(output, &bytes)
 }
 
-fn terminal_worker() -> io::Result<()> {
-    let mut output = io::stdout().lock();
-    ready(&mut output, false)?;
-    loop {
-        // crossterm's complete AND partial parser state belongs exclusively to
-        // this disposable address space. No terminal/event calls on other threads.
-        let event = event::read().map_err(|_| failure("Terminal input failed"))?;
-        send_event(&mut output, event.into())?;
-    }
-}
-
 struct Running {
     child: Child,
     messages: Option<mpsc::Receiver<io::Result<Message>>>,
     reader: Option<JoinHandle<()>>,
-    graceful: bool,
 }
 impl Running {
     fn retire(&mut self) -> io::Result<()> {
-        // Native retirement must release logind's controller synchronously.
-        // Signal BEFORE disconnecting the pipe so a blocked writer can exit
-        // through its cleanup path. A killed reader cannot produce a proof.
         if self
             .child
             .try_wait()
             .map_err(|_| failure("Input reader wait failed"))?
             .is_none()
         {
-            if self.graceful {
-                unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
-            } else {
-                let _ = self.child.kill();
-            }
+            let _ = self.child.kill();
         }
         self.messages.take();
         let started = Instant::now();
         let retired = loop {
             match self.child.try_wait() {
-                Ok(Some(status)) => break !self.graceful || status.success(),
+                Ok(Some(_)) => break true,
                 Ok(None) if started.elapsed() < DEADLINE => thread::sleep(Duration::from_millis(5)),
                 _ => {
                     let _ = self.child.kill();
@@ -343,9 +256,6 @@ pub struct Input {
     owner: u64,
     epoch: u64,
     state: State,
-    #[cfg(feature = "native")]
-    config: Option<crate::NativeConfig>,
-    native: bool,
     _controller_thread: PhantomData<Rc<()>>,
 }
 impl Input {
@@ -356,50 +266,19 @@ impl Input {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             epoch: 0,
             state: State::Failed,
-            #[cfg(feature = "native")]
-            config: None,
-            native: false,
             _controller_thread: PhantomData,
         };
         input.spawn()?;
         Ok(input)
-    }
-    #[cfg(feature = "native")]
-    pub fn start_native(executable: &Path, config: crate::NativeConfig) -> io::Result<Self> {
-        config.validate()?;
-        let mut input = Self {
-            executable: executable.into(),
-            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
-            epoch: 0,
-            state: State::Failed,
-            config: Some(config),
-            native: false,
-            _controller_thread: PhantomData,
-        };
-        input.spawn()?;
-        Ok(input)
-    }
-    pub fn is_native(&self) -> bool {
-        self.native
     }
     fn spawn(&mut self) -> io::Result<()> {
         let mut command = Command::new(&self.executable);
         command.args([WORKER_ARGUMENT, &std::process::id().to_string()]);
-        #[cfg(feature = "native")]
-        if let Some(config) = self.config {
-            command.args([
-                "native",
-                &serde_json::to_string(&config)
-                    .map_err(|_| failure("Invalid native input configuration"))?,
-            ]);
-        }
         let mut child = command
             .env_clear()
             .env("PATH", crate::paths::SAFE_PATH)
             .env("LANG", "C.UTF-8")
             .env("TERM", "xterm-256color")
-            .env("LIBSEAT_BACKEND", "logind")
-            .env("XDG_SESSION_TYPE", "tty")
             .current_dir("/")
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
@@ -420,31 +299,21 @@ impl Input {
                 }
             }
         });
-        let mut running = Running {
+        let running = Running {
             child,
             messages: Some(receiver),
             reader: Some(reader),
-            graceful: cfg!(feature = "native"),
         };
-        #[cfg(feature = "native")]
-        let startup = if self.config.is_some() {
-            NATIVE_STARTUP
-        } else {
-            DEADLINE
-        };
-        #[cfg(not(feature = "native"))]
-        let startup = DEADLINE;
         let ready = running
             .messages
             .as_ref()
             .ok_or_else(|| failure("Input reader has no startup channel"))?
-            .recv_timeout(startup)
+            .recv_timeout(DEADLINE)
             .map_err(|_| failure("Input reader startup unacknowledged"))??;
         let Some(Wire::Ready {
             version: 1,
             pid,
             uid,
-            native,
         }) = ready.0
         else {
             return Err(failure("Invalid input reader startup"));
@@ -452,8 +321,6 @@ impl Input {
         if pid != running.child.id() || uid != unsafe { libc::geteuid() } {
             return Err(failure("Invalid input reader startup"));
         }
-        self.native = native;
-        running.graceful = native;
         self.state = State::Active(running);
         Ok(())
     }
@@ -461,14 +328,6 @@ impl Input {
         &self,
         timeout: Duration,
     ) -> Result<io::Result<Event>, mpsc::RecvTimeoutError> {
-        self.recv_with_pointer(timeout)
-            .map(|event| event.map(|input| input.event))
-    }
-
-    pub fn recv_with_pointer(
-        &self,
-        timeout: Duration,
-    ) -> Result<io::Result<InputEvent>, mpsc::RecvTimeoutError> {
         let State::Active(running) = &self.state else {
             return Err(mpsc::RecvTimeoutError::Disconnected);
         };
@@ -477,12 +336,7 @@ impl Input {
             .as_ref()
             .ok_or(mpsc::RecvTimeoutError::Disconnected)?;
         let message = messages.recv_timeout(timeout)?;
-        Ok(message.and_then(|message| {
-            message.into_event(
-                #[cfg(feature = "native")]
-                self.config.filter(|_| self.native),
-            )
-        }))
+        Ok(message.and_then(Message::into_event))
     }
     /// No credential reader may start until this returns its proof successfully.
     /// On error the object remains failed, with no automatic recovery/restart.
@@ -555,78 +409,6 @@ mod tests {
             assert_eq!(actual, event);
         }
     }
-    #[cfg(feature = "native")]
-    #[test]
-    fn native_mouse_pixels_round_trip_alongside_the_unchanged_cell_event() {
-        use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
-        let config = crate::NativeConfig {
-            pixels: (1360, 768),
-            cells: (170, 48),
-        };
-        for kind in [
-            MouseEventKind::Moved,
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Drag(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
-            MouseEventKind::ScrollUp,
-        ] {
-            let mouse = MouseEvent {
-                kind,
-                column: 10,
-                row: 2,
-                modifiers: KeyModifiers::SHIFT,
-            };
-            let mut bytes = Vec::new();
-            send_event(
-                &mut bytes,
-                InputEvent {
-                    event: Event::Mouse(mouse),
-                    pointer: Some((83, 35)),
-                },
-            )
-            .unwrap();
-            let received = read_frame(&mut bytes.as_slice())
-                .unwrap()
-                .into_event(Some(config))
-                .unwrap();
-            assert_eq!(received.pointer, Some((83, 35)));
-            assert_eq!(received.event, Event::Mouse(mouse));
-        }
-    }
-
-    #[cfg(feature = "native")]
-    #[test]
-    fn the_native_reader_rejects_out_of_range_and_mismatched_positions() {
-        use crossterm::event::{KeyModifiers, MouseEventKind};
-        let config = crate::NativeConfig {
-            pixels: (1360, 768),
-            cells: (170, 48),
-        };
-        let mouse = MouseEvent {
-            kind: MouseEventKind::Moved,
-            column: 169,
-            row: 47,
-            modifiers: KeyModifiers::NONE,
-        };
-        for position in [(1360, 767), (1359, 768), (0, 0)] {
-            let mut bytes = Vec::new();
-            write_frame(
-                &mut bytes,
-                &Message(Some(Wire::NativeMouse(mouse, position))),
-            )
-            .unwrap();
-            let message = read_frame(&mut bytes.as_slice()).unwrap();
-            assert_eq!(
-                message.into_event(Some(config)).err().unwrap().to_string(),
-                "Invalid native mouse position"
-            );
-        }
-        let message = Message(Some(Wire::NativeMouse(mouse, (1359, 767))));
-        assert!(message.into_event(None).is_err());
-        let message = Message(Some(Wire::Event(Event::Mouse(mouse))));
-        assert!(message.into_event(Some(config)).is_err());
-    }
-
     #[test]
     fn a_super_tap_survives_the_wire() {
         let event = Event::Key(crossterm::event::KeyEvent::new(
@@ -660,9 +442,6 @@ mod tests {
             owner: 1,
             epoch: 3,
             state: State::Paused(3),
-            #[cfg(feature = "native")]
-            config: None,
-            native: false,
             _controller_thread: PhantomData,
         };
         let proof = Paused { owner: 1, epoch: 3 };
@@ -670,28 +449,6 @@ mod tests {
         assert!(matches!(input.state, State::Paused(3)));
         assert!(input.resume(Paused { owner: 2, epoch: 3 }).is_err());
         assert!(input.resume(Paused { owner: 1, epoch: 2 }).is_err());
-        assert!(input.pause().is_err());
-        assert!(matches!(input.state, State::Failed));
-    }
-
-    #[test]
-    fn a_crashed_native_reader_cannot_acknowledge_device_retirement() {
-        let child = Command::new(crate::paths::BIN_FALSE).spawn().unwrap();
-        let mut input = Input {
-            executable: PathBuf::from(crate::paths::BIN_FALSE),
-            owner: 1,
-            epoch: 0,
-            state: State::Active(Running {
-                child,
-                messages: None,
-                reader: None,
-                graceful: true,
-            }),
-            #[cfg(feature = "native")]
-            config: None,
-            native: true,
-            _controller_thread: PhantomData,
-        };
         assert!(input.pause().is_err());
         assert!(matches!(input.state, State::Failed));
     }

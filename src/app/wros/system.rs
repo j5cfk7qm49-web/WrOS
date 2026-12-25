@@ -45,10 +45,6 @@ impl Worker {
                 wros_sys::linux::Linux::default(),
             )));
         }
-        #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
-        if crate::session::composited() {
-            return Self::spawn(crate::compositor_warmth::backend());
-        }
         Self::spawn(Box::new(wros_sys::linux::Linux::default()))
     }
     fn spawn(mut backend: Box<dyn Backend>) -> Self {

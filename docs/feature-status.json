@@ -666,9 +666,9 @@
       "area": "OS",
       "capability": "Grimoire live-session startup and immutable installed authentication",
       "status": "Implemented",
-      "verification": "NixOS live-session and live-graphical VM checks",
+      "verification": "NixOS live-session and wayland-live VM checks",
       "hardware_verified": false,
-      "detail": "The NixOS wros-live-session service creates a temporary live greetd entry; installed greetd remains authenticated. Native DRM is the live default; public live sessions have no personal lock. Installation coverage is listed separately."
+      "detail": "The NixOS wros-live-session service creates a temporary live greetd entry; installed greetd remains authenticated. The Wayland session is the live default; public live sessions have no personal lock. Installation coverage is listed separately."
     },
     {
       "area": "Publishing",

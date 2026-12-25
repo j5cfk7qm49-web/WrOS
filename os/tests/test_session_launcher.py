@@ -40,7 +40,7 @@ class Machine:
         path.write_text(json.dumps(value) if not isinstance(value, str) else value)
 
     def exists(self, path):
-        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.WAYLAND_EGL):
+        if path in (session.SWAY, session.SWAY_WRITING_CONFIG):
             return self.installed
         return Path(path).exists()
 
@@ -75,28 +75,6 @@ class Machine:
 
 
 class Launcher(unittest.TestCase):
-    def test_wgpu_without_wayland_egl_opens_the_native_session_and_says_why(self):
-        # rc12 shipped without libwayland-egl1: the window panicked before its first screen.
-        m = self.machine()
-        m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
-        m.exists = lambda path: path == session.SWAY or (path != session.WAYLAND_EGL and Path(path).exists())
-        self.assertEqual(m.start(), 'exec')
-        path, _, env = m.execs[-1]
-        self.assertEqual(path, session.GRIMOIRE)
-        self.assertEqual(env['WROS_SESSION'], 'drm')
-        self.assertIn('window', env['WROS_SESSION_NOTICE'])
-        self.assertEqual(m.runs, [])
-
-    def test_failure_counts_belong_to_the_selected_compositor_backend(self):
-        m = self.machine(draws=False)
-        m.start()
-        m.start()
-        self.assertEqual(m.failures(), 2)
-        m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
-        m.draws = True
-        self.assertEqual(m.start(), 0)
-        self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wgpu')
-
     def machine(self, **kwargs):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -114,7 +92,7 @@ class Launcher(unittest.TestCase):
                 self.assertIsNone(m.notice())
 
     def test_fresh_and_upgraded_writers_start_wayland(self):
-        for backend in (None, 'drm', 'foot'):
+        for backend in (None, 'drm', 'drm-native', 'wgpu', 'foot'):
             for live in (False, True):
                 with self.subTest(backend=backend, live=live):
                     m = self.machine(choice=None)
@@ -144,20 +122,29 @@ class Launcher(unittest.TestCase):
                 self.assertEqual(m.runs[-1][0][0], session.SWAY)
                 self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
 
-    def test_explicit_backends_keep_their_renderer(self):
-        for backend, expected in (('console', 'console'), ('drm-native', 'drm'),
-                                  ('wgpu', 'wgpu')):
-            with self.subTest(backend=backend):
-                m = self.machine(choice=None)
-                original_exists = m.exists
-                m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or original_exists(path)
-                m.write(m.home / '.config/wros/session.json',
-                        {'version': 1, 'backend': backend})
-                self.assertEqual(m.start(), 'exec' if backend in ('console', 'drm-native') else 0)
-                env = m.execs[-1][2] if m.execs else m.runs[-1][1]
-                self.assertEqual(env['WROS_SESSION'], expected)
-                if m.runs:
-                    self.assertEqual(m.runs[-1][0][0], session.SWAY)
+    def test_a_renderer_saved_by_an_older_version_still_opens(self):
+        for backend in ('drm', 'drm-native', 'wgpu', 'foot', 'something-else'):
+            for installed, expected in ((True, 'wayland'), (False, 'console')):
+                with self.subTest(backend=backend, installed=installed):
+                    m = self.machine(choice=None, installed=installed)
+                    m.write(m.home / '.config/wros/session.json', {'version': 1, 'backend': backend})
+                    self.assertEqual(m.start(), 0 if installed else 'exec')
+                    env = m.runs[-1][1] if installed else m.execs[-1][2]
+                    self.assertEqual(env['WROS_SESSION'], expected)
+                    self.assertNotIn('WROS_SESSION_NOTICE', env)
+
+    def test_the_saved_console_choice_is_kept(self):
+        m = self.machine(choice=None)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'backend': 'console'})
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(m.runs, [])
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
+
+    def test_failures_counted_for_a_renderer_that_is_gone_do_not_count(self):
+        m = self.machine()
+        m.write(m.home / '.local/state/wros/session.json', {'version': 1, 'backend': 'wgpu', 'failures': 2})
+        self.assertEqual(m.start(), 0)
+        self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
 
     def test_the_graphical_session_runs_sway(self):
         m = self.machine()
@@ -271,7 +258,6 @@ class Launcher(unittest.TestCase):
             self.assertEqual(argv, [session.SWAY, '--unsupported-gpu', '--config', session.SWAY_WRITING_CONFIG])
             self.assertEqual(kwargs['env']['WROS_SESSION'], 'wayland')
             self.assertEqual(kwargs['env']['WROS_NIGHT_LIGHT_HANDOFF'], 'ready')
-            self.assertNotIn('WROS_COMPOSITOR_WARMTH', kwargs['env'])
             Path(kwargs['env']['WROS_READY_FILE']).touch()
             return subprocess.CompletedProcess(argv, 0)
         m.run = run
@@ -281,22 +267,20 @@ class Launcher(unittest.TestCase):
         self.assertNotIn('finish-compositor', [argv[-1] for argv, _ in seen])
         self.assertEqual(m.failures(), 0)
 
-    def test_console_and_drm_native_sessions_apply_the_console_warmth_before_starting(self):
+    def test_the_console_applies_its_warmth_before_starting(self):
         import subprocess
-        for backend, session_kind in (('console', 'console'), ('drm-native', 'drm')):
-            with self.subTest(backend=backend):
-                m = self.machine(choice=None)
-                m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': backend})
-                m.exists = lambda path: path == session.DISPLAY or Path(path).exists()
-                handoffs = []
-                def run(argv, **kwargs):
-                    handoffs.append(argv[-1])
-                    self.assertEqual(m.execs, [])  # before the app starts
-                    return subprocess.CompletedProcess(argv, 0)
-                m.run = run
-                m.start()
-                self.assertEqual(handoffs, ['finish-compositor'])
-                self.assertEqual(m.execs[-1][2]['WROS_SESSION'], session_kind)
+        m = self.machine(choice=None)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'console'})
+        m.exists = lambda path: path == session.DISPLAY or Path(path).exists()
+        handoffs = []
+        def run(argv, **kwargs):
+            handoffs.append(argv[-1])
+            self.assertEqual(m.execs, [])  # before the app starts
+            return subprocess.CompletedProcess(argv, 0)
+        m.run = run
+        m.start()
+        self.assertEqual(handoffs, ['finish-compositor'])
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
 
     def test_failed_wayland_session_applies_the_console_warmth_once_for_the_console(self):
         import subprocess
@@ -320,13 +304,6 @@ class Launcher(unittest.TestCase):
         self.assertEqual(m.start(), 'exec')
         self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
         self.assertEqual(m.failures(), 1)
-
-    def test_drm_native_diagnostic_selects_drm_even_when_sway_exists(self):
-        m = self.machine(choice=None)
-        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'drm-native'})
-        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or Path(path).exists()
-        self.assertEqual(m.start(), 'exec')
-        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
 
     def _wayland_machine(self, *, draws=False):
         m = self.machine(choice=None, draws=draws)

@@ -40,7 +40,7 @@ pkgs.testers.runNixOSTest {
 
     # 3. Log in as writer on tty1 via wros-greeter and open the writing editor
     # The console session draws the editor as text on tty1, which is what the screen
-    # checks below read (the default session draws on DRM, which tty text cannot see).
+    # checks below read (the default session draws under sway, which tty text cannot see).
     log_in(installed, "writer", "writer-secret-password", colemak=False, console=True)
     installed.wait_until_tty_matches("1", "File  Edit  View")
 
@@ -63,6 +63,7 @@ pkgs.testers.runNixOSTest {
     installed.send_key("ret")
     time.sleep(1)
     choose(installed, r"^Lock writing session$")
+    app = installed.succeed("pgrep -u writer -x grimoire -o").strip()
     installed.send_key("ret")
 
     # 5. The text locker owns tty8, runs as the writer, disables SysRq and refuses VT switches.
@@ -97,7 +98,7 @@ pkgs.testers.runNixOSTest {
     installed.send_chars("writer-secret-password\n")
     installed.wait_until_succeeds("[ $(fgconsole) = 1 ]")
     installed.wait_until_fails("pgrep -f '^[^ ]*wros-lock-screen --user'")
-    installed.succeed("pgrep -u writer grimoire")
+    assert installed.succeed("pgrep -u writer -x grimoire -o").strip() == app, "the app restarted"
 
     # 8. Confirm keys typed while locked never reached tty1 or any manuscript file
     tty1_text = installed.get_tty_text("1")
@@ -117,72 +118,5 @@ pkgs.testers.runNixOSTest {
     installed.wait_until_succeeds("pgrep -x wros-greeter", timeout=60)
     installed.fail("pgrep -f '^[^ ]*wros-lock-screen --user'")
 
-
-    # 10. The explicit native DRM diagnostic gives up the display for the text locker
-    #     and restores its picture when the writer unlocks.
-    def lit(name):
-        dump = os.path.join(installed.out_dir, f"{name}.ppm")
-        installed.send_monitor_command(f"screendump {dump}")
-        parts = open(dump, "rb").read().split(maxsplit=4)
-        w, h, rgb = int(parts[1]), int(parts[2]), parts[4]
-        share = sum(1 for i in range(0, len(rgb), 21) if max(rgb[i:i + 3]) > 24) / (w * h / 7)
-        print(f"{name}: {share:.4f} lit")
-        return share, rgb
-    installed.succeed(
-        "printf '%s' '{\"version\":1,\"session\":\"graphical\",\"backend\":\"drm-native\"}' "
-        "> /home/writer/.config/wros/session.json"
-    )
-    log_in(installed, "writer", "writer-secret-password", colemak=False)
-    app = installed.succeed("pgrep -u writer -x grimoire -o").strip()
-    assert "WROS_SESSION=drm" in installed.succeed(f"tr '\\0' '\\n' < /proc/{app}/environ")
-    def sketch(name):
-        # A coarse picture of the screen in the log (DRM drawing has no tty text to read).
-        dump = os.path.join(installed.out_dir, f"{name}.ppm")
-        installed.send_monitor_command(f"screendump {dump}")
-        parts = open(dump, "rb").read().split(maxsplit=4)
-        w, h, rgb = int(parts[1]), int(parts[2]), parts[4]
-        rows = []
-        for y in range(0, h, h // 40):
-            row = ""
-            for x in range(0, w, w // 120):
-                i = 3 * (y * w + x)
-                row += "#" if max(rgb[i:i + 3]) > 60 else ("+" if max(rgb[i:i + 3]) > 24 else " ")
-            rows.append(row.rstrip())
-        print(f"--- {name}")
-        for row in rows:
-            print(row)
-    time.sleep(5)
-    sketch("desk-at-login")
-    # The session opens on the desk (rc23 has no dashboard), where Ctrl-K is the command
-    # palette. Esc would open the menu bar instead, so none is pressed.
-    installed.send_key("ctrl-k")
-    time.sleep(1)
-    installed.send_chars("lock")
-    time.sleep(1)
-    sketch("palette-lock")
-    installed.send_key("ret")
-    try:
-        installed.wait_until_succeeds("[ $(fgconsole) = 8 ]", timeout=30)
-    except Exception:
-        sketch("not-locked")
-        print(installed.succeed("journalctl -b --no-pager -t wros-lock -t pkexec | tail -20"))
-        raise
-    installed.wait_until_succeeds("pgrep -f '^[^ ]*wros-lock-screen --user'")
-    installed.wait_until_tty_matches("8", "press Enter to unlock")
-    _, lock_rgb = lit("drm-diagnostic-text-lock")
-    locker = installed.succeed("pgrep -f '^[^ ]*wros-lock-screen --user'").strip()
-    installed.send_chars("wrong-lock-password\n")
-    installed.wait_until_tty_matches("8", "didn.t work")
-    installed.succeed("[ $(fgconsole) = 8 ]")
-    assert installed.succeed("pgrep -f '^[^ ]*wros-lock-screen --user'").strip() == locker
-    installed.send_chars("writer-secret-password\n")
-    installed.wait_until_succeeds("[ $(fgconsole) = 1 ]")
-    installed.wait_until_fails("pgrep -f '^[^ ]*wros-lock-screen --user'")
-    time.sleep(5)
-    assert installed.succeed("pgrep -u writer -x grimoire -o").strip() == app, "the app restarted"
-    mode = installed.succeed("${pkgs.kbd}/bin/kbdinfo -C /dev/tty1 getmode")
-    assert "graphics" in mode, f"the app did not get the display back: {mode}"
-    back_lit, back_rgb = lit("desk-after-unlock")
-    assert back_lit > 0.005 and back_rgb != lock_rgb, f"the desk is not back ({back_lit:.4f})"
   '';
 }

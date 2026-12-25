@@ -4,12 +4,9 @@
     clippy::cast_possible_wrap
 )]
 
-mod cursor;
-
 use super::TextSize;
 use crate::Pixels;
 use crate::geometry::to_u16;
-use cursor::{KmsCursor, Pointer};
 use drm::{
     Device as _,
     buffer::{Buffer, DrmFourcc},
@@ -81,7 +78,6 @@ pub(super) struct Display {
     release: Arc<AtomicBool>,
     acquire: Arc<AtomicBool>,
     signals: Vec<signal_hook::SigId>,
-    pointer: Pointer<DumbBuffer>,
 }
 
 fn ioctl(tty: &File, request: libc::c_ulong, arg: libc::c_int) -> io::Result<()> {
@@ -113,7 +109,8 @@ fn acquire_master(
     }
 }
 
-fn raster_for_mode(size: TextSize, width: u16, height: u16) -> Pixels {
+fn raster_for_mode(width: u16, height: u16) -> Pixels {
+    let size = TextSize::Startup;
     let probe = size.raster(1, 1);
     let cols = usize::from(width) / probe.get_pixmap_width();
     let rows = usize::from(height) / probe.get_pixmap_height();
@@ -140,12 +137,12 @@ fn active_console(tty: &File) -> io::Result<()> {
 }
 
 impl Display {
-    pub fn open(tty: &File, size: TextSize) -> io::Result<Self> {
+    pub fn open(tty: &File) -> io::Result<Self> {
         // Never take over a PTY or another user's background VT.
         active_console(tty)?;
         let mut last = io::Error::other("no connected display");
         for index in 0..16 {
-            match Self::on_card(tty, index, size) {
+            match Self::on_card(tty, index) {
                 Ok(display) => return Ok(display),
                 Err(error) => last = error,
             }
@@ -153,8 +150,8 @@ impl Display {
         Err(last)
     }
 
-    /// Opens the card as DRM master. A program without CAP_SYS_ADMIN (the login screen, the
-    /// writing app) becomes master only by opening the card while nobody else holds master, and
+    /// Opens the card as DRM master. A program without CAP_SYS_ADMIN (the login
+    /// screen) becomes master only by opening the card while nobody else holds master, and
     /// can't take it later on that file: so while the previous start screen holds it for a
     /// moment, the card is opened again until it can (#165).
     fn open_as_master(tty: &File, index: u32) -> io::Result<Card> {
@@ -182,7 +179,7 @@ impl Display {
         }
     }
 
-    fn on_card(tty: &File, index: u32, size: TextSize) -> io::Result<Self> {
+    fn on_card(tty: &File, index: u32) -> io::Result<Self> {
         let card = Self::open_as_master(tty, index)?;
         let resources = card.resource_handles()?;
         let connector = resources
@@ -241,7 +238,7 @@ impl Display {
         }
         // Construct the rasterizer before changing the physical display. A bad font
         // must never leave the disk prompt in graphics mode.
-        let pixels = raster_for_mode(size, width, height);
+        let pixels = raster_for_mode(width, height);
         let buffer =
             card.create_dumb_buffer((width.into(), height.into()), DrmFourcc::Xrgb8888, 32)?;
         let framebuffer = match card.add_framebuffer(&buffer, 24, 32) {
@@ -271,7 +268,6 @@ impl Display {
             release: Arc::new(AtomicBool::new(false)),
             acquire: Arc::new(AtomicBool::new(false)),
             signals: vec![],
-            pointer: Pointer::default(),
         };
         display.signals.push(signal_hook::flag::register(
             libc::SIGUSR1,
@@ -283,16 +279,6 @@ impl Display {
         )?);
         display.take_vt()?;
         Ok(display)
-    }
-
-    /// Takes the VT's switch signals again (logind's input controller changes the VT mode when
-    /// it starts) and puts this screen's buffer back, if it is already showing.
-    pub fn reclaim(&mut self) -> io::Result<()> {
-        self.take_vt()?;
-        if self.shown {
-            self.scanout()?;
-        }
-        Ok(())
     }
 
     fn take_vt(&mut self) -> io::Result<()> {
@@ -343,7 +329,6 @@ impl Display {
                 Some(display.mode),
             )?;
             ioctl(&display.tty, KDSETMODE, 1)?;
-            display.restore_pointer();
             Ok(())
         })
     }
@@ -367,9 +352,6 @@ impl Display {
                 superseded = true;
                 return Ok(());
             }
-            display
-                .pointer
-                .hide(&KmsCursor(&display.card, display.crtc.handle()));
             display
                 .card
                 .set_crtc(
@@ -420,7 +402,6 @@ impl Display {
         if self.released {
             return Ok(());
         }
-        self.update_pointer();
         let pitch = self.buffer.pitch() as usize;
         let height = usize::from(self.mode.size().1);
         let mut mapping = self.card.map_dumb_buffer(&mut self.buffer)?;
@@ -431,12 +412,6 @@ impl Display {
             mapping.as_mut(),
             pitch,
             height,
-        );
-        self.pointer.draw_sprite(
-            mapping.as_mut(),
-            pitch,
-            height,
-            usize::from(self.mode.size().0),
         );
         drop(mapping);
         if self.shown {
@@ -510,7 +485,6 @@ impl Display {
                 Some(display.mode),
             )?;
             ioctl(&display.tty, KDSETMODE, 1)?;
-            display.restore_pointer();
             retook = true;
             Ok(false)
         });
@@ -523,50 +497,6 @@ impl Display {
     /// A VT switch is waiting for this screen's answer, given by the next [`Self::present`].
     pub fn vt_switch_pending(&self) -> bool {
         self.release.load(Ordering::Relaxed) || self.acquire.load(Ordering::Relaxed)
-    }
-
-    pub fn pointer(&mut self, cell: ratatui::layout::Position, pixels: Option<(u16, u16)>) {
-        self.pointer.position = Some(pixels.unwrap_or_else(|| {
-            use ratatui::backend::Backend;
-            let cells = self.pixels.size().unwrap();
-            // The native reader's terminal fallback supplies only cells.
-            (
-                cell.x.saturating_mul(to_u16(
-                    self.pixels.get_pixmap_width() / usize::from(cells.width),
-                )),
-                cell.y.saturating_mul(to_u16(
-                    self.pixels.get_pixmap_height() / usize::from(cells.height),
-                )),
-            )
-        }));
-        self.update_pointer();
-    }
-
-    pub fn pointer_focus(&mut self, focused: bool) {
-        self.pointer.focused = focused;
-        self.update_pointer();
-    }
-
-    fn update_pointer(&mut self) {
-        if self.shown
-            && !self.released
-            && !self.release.load(Ordering::Relaxed)
-            && self.pointer.needs_sync()
-        {
-            // Never hold master between events, and don't stall input if the colour
-            // helper has it. The next event or paint retries the latest position.
-            let _ = self.with_master(Duration::ZERO, |display| {
-                display
-                    .pointer
-                    .sync(&KmsCursor(&display.card, display.crtc.handle()), false);
-                Ok(())
-            });
-        }
-    }
-
-    fn restore_pointer(&mut self) {
-        self.pointer
-            .sync(&KmsCursor(&self.card, self.crtc.handle()), true);
     }
 }
 
@@ -588,9 +518,6 @@ impl Drop for Display {
         }
         for signal in self.signals.drain(..) {
             signal_hook::low_level::unregister(signal);
-        }
-        if let Some(buffer) = self.pointer.buffer.take() {
-            let _ = self.card.destroy_dumb_buffer(buffer);
         }
         let _ = self.card.destroy_framebuffer(self.framebuffer);
         let _ = self.card.destroy_dumb_buffer(self.buffer);
@@ -642,13 +569,11 @@ mod tests {
     }
 
     #[test]
-    fn the_writing_grid_is_170_by_48_at_1366_by_768() {
-        // Unifont's 8x16 cell, as on the console: startup and writing alike.
-        for size in [TextSize::Writing, TextSize::Startup] {
-            let mut pixels = raster_for_mode(size, 1366, 768);
-            let window = pixels.window_size().unwrap();
-            assert_eq!(window.columns_rows, Size::new(170, 48));
-            assert_eq!(window.pixels, Size::new(1360, 768));
-        }
+    fn the_grid_is_170_by_48_at_1366_by_768() {
+        // Unifont's 8x16 cell, as on the console.
+        let mut pixels = raster_for_mode(1366, 768);
+        let window = pixels.window_size().unwrap();
+        assert_eq!(window.columns_rows, Size::new(170, 48));
+        assert_eq!(window.pixels, Size::new(1360, 768));
     }
 }

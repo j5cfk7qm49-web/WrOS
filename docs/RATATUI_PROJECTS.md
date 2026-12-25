@@ -131,7 +131,8 @@ Python), and terminals Debian does not ship (WezTerm, Ghostty, Rio, kmscon).
 
 **tachyonfx**, **tui-widgets**, **ratatui-splash-screen** and **taria-ratatui**
 go into rc10 with the graphical session. The drawing backends above get the
-trial against foot.
+trial against foot. RC37 removed the two that were kept for diagnostics (straight to the
+screen, and ratatui-wgpu): WrOS draws its own Wayland window under sway.
 
 The shared **tui-big-text** clock is implemented for login and lock. Login shows
 local time beside the shared logo, leaving the full form visible at 80 by 25.

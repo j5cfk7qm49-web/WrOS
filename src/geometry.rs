@@ -12,11 +12,6 @@ pub(crate) fn to_u16_i(n: i32) -> u16 {
     u16::try_from(n.max(0)).unwrap_or(u16::MAX)
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "gui-wgpu")))]
-pub(crate) fn to_u16_f(x: f32) -> u16 {
-    to_u16_f64(f64::from(x))
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -47,11 +42,11 @@ mod tests {
     }
 
     #[test]
-    fn f32_to_u16_truncates_and_saturates() {
-        assert_eq!(to_u16_f(0.0), 0);
-        assert_eq!(to_u16_f(42.9), 42);
-        assert_eq!(to_u16_f(65_536.0), u16::MAX);
-        assert_eq!(to_u16_f(-1.0), 0);
-        assert_eq!(to_u16_f(f32::NAN), 0);
+    fn f64_to_u16_truncates_and_saturates() {
+        assert_eq!(to_u16_f64(0.0), 0);
+        assert_eq!(to_u16_f64(42.9), 42);
+        assert_eq!(to_u16_f64(65_536.0), u16::MAX);
+        assert_eq!(to_u16_f64(-1.0), 0);
+        assert_eq!(to_u16_f64(f64::NAN), 0);
     }
 }

@@ -14,7 +14,7 @@ Preserve upstream Markdown/YAML, atomic saves, conflict checks, history, resume 
 ```text
 UEFI / GRUB -> NixOS kernel + systemd initrd -> LUKS unlock -> systemd
   -> systemd-vconsole-setup -> wros-keyboard -> greetd / wros-greeter / PAM
-  -> non-root wros-session -> grimoire (native DRM by default)
+  -> non-root wros-session -> grimoire (under sway by default, or on the text console)
        |
        + Ratatui + App (existing editor/autosave/history/conflicts)
        + Deck (home, dual-editor workspaces, tutorial, cached settings)

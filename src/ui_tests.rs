@@ -2443,7 +2443,7 @@ fn console_keycaps_keep_the_words_and_reverse_only_the_lit_one() {
 }
 
 #[test]
-#[cfg(all(target_os = "linux", feature = "gui-drm"))]
+#[cfg(target_os = "linux")]
 fn native_clock_uses_the_bar_palette_and_sky_inks() {
     use crate::app::wros::bar_clock::Face;
     use ratatui::style::Color;

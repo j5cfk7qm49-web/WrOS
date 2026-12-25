@@ -11,13 +11,14 @@ Wayland keyboard, compose and pointer events. Sway loads the keyboard layout
 selected in WrOS and has no desktop shortcuts or launcher.
 
 Writing uses Wayland when there is no session file and when an earlier version
-saved `"backend":"drm"`. **Settings › System › Display › Graphical session**
+saved another renderer (`drm`, `drm-native`, `wgpu` or `foot`). If sway is
+missing it opens the console. **Settings › System › Display › Graphical session**
 changes the next login. **Console session** at sign-in applies for one login.
-See [Graphical renderer trial](GRAPHICAL_TRIAL.md) for diagnostic backends.
+See [Graphical session measurements](GRAPHICAL_TRIAL.md) for measuring a build.
 
 ## Font (rc13)
 
-The native session draws in GNU Unifont's own 8×16 bitmaps instead of
+The graphical session draws in GNU Unifont's own 8×16 bitmaps instead of
 rasterising WrOS Mono (DejaVu Sans Mono) through cosmic-text. Pixels are the
 font's pixels, so text matches the console's Fixed 8×16, which Debian builds
 from Unifont. A 1366×768 panel holds 170×48 cells (it held 136×42). The startup,
@@ -32,25 +33,6 @@ their height and are squeezed. Details and sources:
 `assets/fonts/UNIFONT-SOURCE.md`. Previews: `docs/evidence/rc13-font/`
 (1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
 Unifont's own and the earlier squeezed drawing).
-
-## Native DRM diagnostic
-
-The native renderer uses DRM/KMS and a separate libinput/XKB reader on tty1.
-It restores the VT to text and retires the input reader before handing off
-to the text locker. After unlock it opens a fresh reader and redraws the page.
-
-Native devices are delegated through logind on the existing local tty1/seat0
-session. The writer receives no input-group membership. Before lock, the child
-closes every device and synchronously releases its seat controller; a killed or
-failed native child cannot acknowledge safe retirement. On a VT switch it closes
-devices and clears compose, modifier, drag and repeat state before resuming with
-fresh device descriptors. The renderer reasserts its VT signals after each seat
-acquisition and relinquishes them when handing back the console.
-
-For an ordinary VT switch, the renderer acknowledges release, restores the
-console and releases DRM master. It redraws on acquisition. Between modesets it
-does not hold DRM master, so the existing narrow warm-screen helper can set
-gamma.
 
 ## Lock, sleep and screen colour
 
@@ -101,8 +83,10 @@ sign-in.
 Changing the boot palette updates boot files without rebuilding the main
 initrd. See [Start screen and rollback](NIXOS_UPDATES.md#7-start-screen-and-rollback-rc34-and-later).
 
-The NixOS package includes `gui-drm`, `gui-wgpu` and `audio`.
-`grimoire --wros-renderers` reports compiled renderer features as JSON.
+RC37 removed the native DRM/KMS writing screen and the OpenGL window. WrOS
+writes under sway, or on the text console when sway can't start. The start,
+sign-in and text lock screens still draw through DRM/KMS on their own.
+`grimoire --wros-renderers` reports the screens a build has as JSON.
 
 ## Debian qualification history (rc10–rc13)
 

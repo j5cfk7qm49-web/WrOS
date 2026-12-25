@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Measure isolated graphical sessions. Never opens the writer's book or settings.
+"""Measure an isolated graphical session. Never opens the writer's book or settings.
 
 Headless sway measures software rendering, not the laptop's graphics chip. The
 optional key test measures a virtual key to a changed screenshot, including the
-capture overhead. Native DRM needs an active tty1 and separate hardware latency
-measurement. No passwords, privileged helpers or persistent display choices.
+capture overhead. No passwords, privileged helpers or persistent display choices.
 """
 import argparse
-import fcntl
 import hashlib
 import io
 import json
@@ -17,7 +15,6 @@ import select
 import shlex
 import signal
 import statistics
-import struct
 import subprocess
 import tempfile
 import time
@@ -30,7 +27,7 @@ COLEMAK = {char: COLEMAK[position] for position, char in
            zip('qwertyuiopasdfghjkl;zxcvbnm', 'qwfpgjluy;arstdhneiozxcvbkm')}
 
 
-def environment(directory, headless, backend):
+def environment(directory, headless):
     home = directory / 'home'
     runtime = directory / 'run'
     home.mkdir(mode=0o700)
@@ -38,16 +35,12 @@ def environment(directory, headless, backend):
     env = {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'),
            'XDG_DATA_HOME': str(home / '.local/share'), 'XDG_STATE_HOME': str(home / '.local/state'),
            'XDG_RUNTIME_DIR': str(runtime), 'PATH': os.defpath + ':/run/current-system/sw/bin',
-           'LANG': 'C.UTF-8', 'WROS_SESSION': backend, 'WROS_READY_FILE': str(directory / 'ready'),
+           'LANG': 'C.UTF-8', 'WROS_SESSION': 'wayland', 'WROS_READY_FILE': str(directory / 'ready'),
            'XKB_DEFAULT_LAYOUT': 'us', 'XKB_DEFAULT_VARIANT': 'colemak',
            'XKB_DEFAULT_OPTIONS': 'compose:ralt'}
     if headless:
         env.update(WLR_BACKENDS='headless', WLR_RENDERER='pixman',
                    WLR_LIBINPUT_NO_DEVICES='1', LIBGL_ALWAYS_SOFTWARE='1')
-        if backend == 'wgpu':
-            # This private fixture has no native colour owner to hand off. A real
-            # tty1 trial still refuses warmth unless the session launcher prepared it.
-            env['WROS_COMPOSITOR_WARMTH'] = 'ready'
     else:
         # libseat uses the existing authenticated session, never a new root session.
         for name in ('XDG_SESSION_ID', 'XDG_SEAT', 'XDG_VTNR', 'DBUS_SESSION_BUS_ADDRESS'):
@@ -56,9 +49,7 @@ def environment(directory, headless, backend):
     return env
 
 
-def command(backend, binary, book, directory):
-    if backend == 'drm':
-        return [str(binary), str(book)]
+def command(binary, book, directory):
     client = [str(binary), str(book)]
     config = directory / 'sway.conf'
     config.write_text('xwayland disable\ninput type:keyboard xkb_layout us\n'
@@ -107,7 +98,7 @@ def process_memory(pid, proc=Path('/proc')):
             'processes': processes}
 
 
-def stop(child, private_group=True):
+def stop(child):
     # start_new_session below makes the child's pid its private process-group id.
     # A child may start another session. Retain pidfds before stopping sway so
     # its editor cannot outlive the disposable home or signal a reused PID.
@@ -118,19 +109,13 @@ def stop(child, private_group=True):
         except ProcessLookupError:
             pass
     try:
-        if private_group:
-            os.killpg(child.pid, signal.SIGTERM)
-        else:
-            child.terminate()
+        os.killpg(child.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     try:
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        if private_group:
-            os.killpg(child.pid, signal.SIGKILL)
-        else:
-            child.kill()
+        os.killpg(child.pid, signal.SIGKILL)
         child.wait(timeout=5)
     finally:
         for reader in readers:
@@ -232,18 +217,15 @@ def key_latency(directory, env, samples):
             child.wait()
 
 
-def measure(backend, binary, directory, args):
-    env = environment(directory, args.headless, backend)
+def measure(binary, directory, args):
+    env = environment(directory, args.headless)
     book = directory / 'book'
     subprocess.run([str(binary), 'wros', 'tutorial-demo', str(book)], env=env,
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
     with (directory / 'renderer.log').open('w') as log:
         started = time.monotonic()
-        # Native output needs the authenticated controlling tty. It shares the
-        # caller's foreground group; stop() signals only its captured process tree.
-        child = subprocess.Popen(command(backend, binary, book, directory), env=env, start_new_session=backend != 'drm',
-                                 stdin=None if backend == 'drm' else subprocess.DEVNULL,
-                                 stdout=log, stderr=log)
+        child = subprocess.Popen(command(binary, book, directory), env=env, start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         try:
             ready = directory / 'ready'
             while not ready.exists():
@@ -251,25 +233,20 @@ def measure(backend, binary, directory, args):
                     raise RuntimeError('no first-frame marker: ' + (directory / 'renderer.log').read_text()[-2000:])
                 time.sleep(.005)
             startup = (time.monotonic() - started) * 1000
-            if backend == 'drm' and struct.unpack('i', fcntl.ioctl(0, 0x4B3B, bytes(4)))[0] != 1:
-                raise RuntimeError('DRM fell back to text; this is not a native graphical measurement')
             time.sleep(args.settle)
             result = {'first_draw_ms': round(startup, 3), 'memory': process_memory(child.pid)}
-            if args.latency and backend != 'drm':
+            if args.latency:
                 result['key_to_screenshot'] = key_latency(directory, env, args.latency)
             else:
                 result['key_to_screenshot'] = None
             return result
         finally:
-            stop(child, private_group=backend != 'drm')
+            stop(child)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
-    for backend in ('wgpu', 'drm'):
-        parser.add_argument('--' + backend + '-binary', type=Path)
-    parser.add_argument('--backend', action='append', choices=['wgpu', 'drm'], required=True)
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--settle', type=float, default=1)
@@ -281,8 +258,6 @@ def main():
         parser.error('run as the writer, never root')
     if not 1 <= args.runs <= 20 or not 0 <= args.latency <= 100 or not 0 <= args.settle <= 60:
         parser.error('use 1..20 runs, 0..100 key samples, and 0..60 seconds to settle')
-    if args.headless and 'drm' in args.backend:
-        parser.error('native DRM needs tty1; headless sway cannot measure it')
     if not args.headless and (not os.isatty(0) or os.ttyname(0) != '/dev/tty1'):
         parser.error('screen trials need an authenticated tty1; use --headless in the chroot')
     args.output = args.output.resolve()
@@ -291,25 +266,21 @@ def main():
               'kernel': os.uname().release,
               'trial_script_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'package_bytes': args.package.stat().st_size if args.package else None,
-              'native_latency': 'requires a hardware measurement; Wayland capture does not cover direct DRM',
-              'backends': {}, 'passed': False}
+              'passed': False}
     try:
-        for backend in args.backend:
-            binary = (getattr(args, backend + '_binary') or args.binary).resolve()
-            features = json.loads(subprocess.check_output([str(binary), '--wros-renderers'], text=True))
-            if not features.get(backend):
-                raise RuntimeError(f'{backend} was not compiled in {binary}')
-            record = {'binary_bytes': binary.stat().st_size,
-                      'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-                      'compiled_renderers': features, 'runs': []}
-            result['backends'][backend] = record
-            for number in range(args.runs):
-                with tempfile.TemporaryDirectory(prefix='wros-trial-') as temp:
-                    run = measure(backend, binary, Path(temp), args)
-                record['runs'].append(run)
-                print(f'{backend} {number + 1}: first draw {run["first_draw_ms"]} ms, '
-                      f'RSS {run["memory"]["rss_kib"]} KiB', flush=True)
-            record['median_first_draw_ms'] = statistics.median(r['first_draw_ms'] for r in record['runs'])
+        binary = args.binary.resolve()
+        renderers = json.loads(subprocess.check_output([str(binary), '--wros-renderers'], text=True))
+        if not renderers.get('wayland'):
+            raise RuntimeError(f'the Wayland window was not compiled in {binary}')
+        result.update(binary_bytes=binary.stat().st_size,
+                      binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), runs=[])
+        for number in range(args.runs):
+            with tempfile.TemporaryDirectory(prefix='wros-trial-') as temp:
+                run = measure(binary, Path(temp), args)
+            result['runs'].append(run)
+            print(f'{number + 1}: first draw {run["first_draw_ms"]} ms, '
+                  f'RSS {run["memory"]["rss_kib"]} KiB', flush=True)
+        result['median_first_draw_ms'] = statistics.median(r['first_draw_ms'] for r in result['runs'])
         result['passed'] = True
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         result['error'] = str(error)

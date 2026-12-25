@@ -167,14 +167,10 @@ fn rows(app: &App, kind: Widget, t: &Theme) -> Vec<Row> {
             vec![
                 Row::info(charge),
                 slider("Brightness", gauges.light, Choice::Brightness, console, t),
-                if app.warm_screen_available() {
-                    Row::action(
-                        format!("Night light{more}"),
-                        Choice::Settings(Route::WarmScreen),
-                    )
-                } else {
-                    Row::info("Night light unavailable")
-                },
+                Row::action(
+                    format!("Night light{more}"),
+                    Choice::Settings(Route::WarmScreen),
+                ),
                 Row::action(
                     format!("Battery settings{more}"),
                     Choice::Settings(Route::Panel(Panel::Power)),

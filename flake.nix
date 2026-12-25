@@ -364,7 +364,6 @@
         install-encrypted = vmTest ./nixos/tests/install-encrypted.nix;
         live-session = vmTest ./nixos/tests/live-session.nix;
         live-rescue = vmTest ./nixos/tests/live-rescue.nix;
-        live-graphical = vmTest ./nixos/tests/live-graphical.nix;
         unlock-waits = vmTest ./nixos/tests/unlock-waits.nix;
         import-book = vmTest ./nixos/tests/import-book.nix;
         epub-reader = vmTest ./nixos/tests/epub-reader.nix;
@@ -407,13 +406,9 @@
           pkgs.openssl
           pkgs.libdrm
           pkgs.linux-pam
-          pkgs.libinput
           pkgs.systemd
-          pkgs.seatd
           pkgs.libxkbcommon
           pkgs.wayland
-          pkgs.mesa
-          pkgs.libGL
           pkgs.sway-unwrapped
         ];
         # For the Wayland window test (tests/driven.rs), as in rust-driven-suite.

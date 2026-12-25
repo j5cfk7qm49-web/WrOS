@@ -48,6 +48,10 @@
 
   If you go back to rc36, it doesn't know about words kept while a project was away. They wait on
   the laptop until you're on this version again.
+- **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
+  write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical
+  desk and the plain console stay as they were. If your settings still name one of the old screens,
+  WrOS opens the desk, or the console if the desk can't start.
 
 - **The screen no longer turns blue at sign-in and after an unlock** (#196, #201). Clearing the
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until

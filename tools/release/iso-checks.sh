@@ -16,7 +16,7 @@ MODES=uefi-usb bash "$here/iso-boot-check.sh" "$HOME/rufus/stick16.img" "$out/ru
 MODES=uefi bash "$here/iso-boot-check.sh" "$iso" "$out/cd" 2>&1 | tail -2 || { echo "FAIL: the CD boot check"; bad=1; }
 # Each boot must have run (a serial log), shown no boot failure and reached the live system's sign-in
 # prompt. That doesn't show the writing session: the pictures do, for a person, and so do the
-# live-session and live-graphical checks.
+# live-session and wayland-live checks.
 trouble="emergency|Failed to mount|failure reading|load the kernel|Kernel panic"
 for f in "$out/rufus/serial-uefi-usb.log" "$out/cd/serial-uefi.log"; do
   if [ ! -s "$f" ]; then echo "FAIL $f: the boot did not run"; bad=1
