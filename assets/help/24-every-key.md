@@ -168,7 +168,7 @@ keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops
 open the separate EPUB review, where e edits a field and Enter confirms the
 import (s does not). See *Read a PDF* and *Read an EPUB*.
 
-On the graphical desk with two to four views open, Ctrl-Alt-Left,
+On the graphical desk with two or more views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
 in that direction,
 and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.
@@ -176,8 +176,9 @@ Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.
 It stops when the tile that is shrinking runs out of room. Other dividers
 stay in place. Ctrl-Alt-S swaps the focused view with the next in layout
 order, wrapping to the first
-view. Ctrl-Alt-E equalises all splits. If you gave either key to
-another action in Keyboard shortcuts, use the View menu to arrange views.
+view. Ctrl-Alt-E equalises all splits. Ctrl-Alt-T shows the views of a
+split as tabs, then as a stack, then side by side again. If you gave one of
+these keys to another action in Keyboard shortcuts, use the View menu to arrange views.
 If the screens change while WrOS applies a layout edit, try the edit again
 once the connected screens' arrangement opens.
 Ctrl-D gives the active view the screen and brings your views back on the

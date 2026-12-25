@@ -16,6 +16,8 @@ use wros_graphics::unifont::{TILE_POWER, TILE_POWER_LIT, TILES, TILES_LIT};
 
 pub(super) struct ViewTiles<'a> {
     current: DeskView,
+    /// Which others are on the screen beside it.
+    open: Vec<DeskView>,
     selected: Option<DeskView>,
     study_due: bool,
     power_lit: bool,
@@ -33,6 +35,7 @@ impl<'a> ViewTiles<'a> {
     ) -> Self {
         Self {
             current: app.desk_view,
+            open: app.pair.shown(app.desk_view),
             selected,
             study_due: app.commonplace.study.all_due > 0,
             power_lit: lit == Some(Title::Power),
@@ -83,20 +86,27 @@ impl StatefulWidget for ViewTiles<'_> {
             let width = 2;
             let current = view == self.current;
             let due = view == DeskView::Study && self.study_due;
-            let (fill, ink) =
-                colours
-                    .as_ref()
-                    .map_or((t.accent, if due { t.warn } else { t.dim }), |colours| {
-                        let fill = colour(colours.controls[n]);
-                        (
-                            fill,
-                            if view == DeskView::Study && !due {
-                                t.dim
-                            } else {
-                                fill
-                            },
-                        )
-                    });
+            let open = self.open.contains(&view);
+            // With several on the screen, the others are quiet.
+            let quiet = if self.open.len() > 1 {
+                !open
+            } else {
+                view == DeskView::Study
+            };
+            let (fill, ink) = colours.as_ref().map_or_else(
+                || {
+                    let ink = match (due, open) {
+                        (true, _) => t.warn,
+                        (_, true) => t.text,
+                        _ => t.dim,
+                    };
+                    (t.accent, ink)
+                },
+                |colours| {
+                    let fill = colour(colours.controls[n]);
+                    (fill, if quiet && !due { t.dim } else { fill })
+                },
+            );
             let selected = self.selected == Some(view);
             if self.glyphs {
                 let (pair, style) = if current {

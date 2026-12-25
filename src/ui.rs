@@ -73,7 +73,7 @@ pub fn draw_desk_tile(
 ) {
     use crate::app::pair::Orientation;
     let mut area = f.area();
-    let modal = app.pair_modal();
+    let modal = app.box_in_view();
     let notice = desk_tile_notice(area.width, area.height, grip, compact && !fullscreen, modal);
     if let Some(grip) = grip {
         let (divider, mark) = match grip {
@@ -125,6 +125,136 @@ pub fn draw_desk_tile(
     draw_surface(f, app, None, pictures, area, compact, fullscreen);
 }
 
+/// Cloned once per frame so sub-renderers can read the theme while `app`
+/// stays mutably borrowed for scroll and rect bookkeeping.
+fn frame_theme(app: &App) -> Theme {
+    if app.linux_console {
+        let mut t = app.theme.for_console();
+        // The console keeps only the top bit of each channel for a background, so
+        // every theme's dark selection shade turns black there: use its own blue.
+        t.sel = ratatui::style::Color::Blue;
+        return t;
+    }
+    app.theme.clone()
+}
+
+/// The last touches on a finished frame: the theme's own ground under
+/// everything, and words that read on every highlight in `content`.
+fn finish(buf: &mut ratatui::buffer::Buffer, t: &Theme, area: Rect, content: Rect) {
+    if let Some(canvas) = t.bg {
+        let fill = area.intersection(buf.area);
+        for y in fill.top()..fill.bottom() {
+            for x in fill.left()..fill.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == ratatui::style::Color::Reset {
+                    cell.set_bg(canvas);
+                }
+                if cell.fg == ratatui::style::Color::Reset {
+                    cell.set_fg(t.text);
+                }
+            }
+        }
+    }
+    keep_highlights_legible(buf, t, content);
+    if t.is_rainbow() {
+        paint_rainbow(buf, t.accent, rainbow_phase());
+    }
+}
+
+/// The top line on a surface of its own, across the whole screen.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_top_bar(f: &mut Frame, app: &App) {
+    let t = frame_theme(app);
+    let area = f.area();
+    app.bar_hits.borrow_mut().clear();
+    f.render_stateful_widget(
+        TopBar::from_app(app, &t, true),
+        Rect { height: 1, ..area },
+        &mut *app.bar_hits.borrow_mut(),
+    );
+    finish(f.buffer_mut(), &t, area, Rect::default());
+}
+
+/// The two lines at the bottom on a surface of their own. `first` is the row of
+/// the screen it starts at: what a click lands on is kept in rows of the screen.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_bottom_bars(f: &mut Frame, app: &mut App, first: u16) {
+    let t = frame_theme(app);
+    let area = f.area();
+    let [info, progress] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    let now = Instant::now();
+    app.widget_hits.clear();
+    app.progress_hit = Rect::default();
+    f.render_stateful_widget(InfoBar::from_app(app, &t, now), info, &mut app.widget_hits);
+    f.render_stateful_widget(
+        ProgressBar::from_app(app, &t, now),
+        progress,
+        &mut ProgressState {
+            hit: &mut app.progress_hit,
+            marquee: &mut app.marquee,
+        },
+    );
+    for (hit, _) in &mut app.widget_hits {
+        hit.y += first;
+    }
+    app.progress_hit.y += first;
+    finish(f.buffer_mut(), &t, area, area);
+}
+
+/// What an overlay's cells hold until something is drawn on them.
+#[cfg(any(target_os = "linux", test))]
+const UNTOUCHED: &str = "\u{1}";
+
+/// The open menu or box, drawn as it is on a whole screen, and the part of the
+/// screen it takes up. Cells of it that hold nothing are `None`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct Over {
+    pub at: Rect,
+    pub cells: Vec<Option<ratatui::buffer::Cell>>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_over(f: &mut Frame, app: &App) -> Option<Over> {
+    let t = frame_theme(app);
+    let area = f.area();
+    for cell in &mut f.buffer_mut().content {
+        cell.set_symbol(UNTOUCHED);
+    }
+    let info = Rect {
+        y: area.bottom().saturating_sub(2),
+        height: 1.min(area.height),
+        ..area
+    };
+    let mut room = area;
+    if matches!(app.overlay, Overlay::Bar { .. }) {
+        room.height = info.y;
+    }
+    crate::app::overlays::draw(f, app, room, info, &t);
+    let buf = f.buffer_mut();
+    let drawn = |buf: &ratatui::buffer::Buffer, x, y| buf[(x, y)].symbol() != UNTOUCHED;
+    let (mut left, mut top, mut right, mut bottom) = (area.right(), area.bottom(), 0, 0);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if drawn(buf, x, y) {
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+            }
+        }
+    }
+    if right <= left {
+        return None;
+    }
+    let at = Rect::new(left, top, right - left, bottom - top);
+    finish(buf, &t, at, at);
+    let buf = &*buf;
+    let cells = (at.top()..at.bottom())
+        .flat_map(|y| (at.left()..at.right()).map(move |x| (x, y)))
+        .map(|(x, y)| drawn(buf, x, y).then(|| buf[(x, y)].clone()))
+        .collect();
+    Some(Over { at, cells })
+}
+
 fn draw_surface(
     f: &mut Frame,
     app: &mut App,
@@ -134,47 +264,45 @@ fn draw_surface(
     compact: bool,
     fullscreen: bool,
 ) -> bool {
-    // Cloned once per frame so sub-renderers can read the theme while `app`
-    // stays mutably borrowed for scroll and rect bookkeeping.
-    let mut t = if app.linux_console {
-        app.theme.for_console()
-    } else {
-        app.theme.clone()
-    };
-    if app.linux_console {
-        // The console keeps only the top bit of each channel for a background, so
-        // every theme's dark selection shade turns black there: use its own blue.
-        t.sel = ratatui::style::Color::Blue;
-    }
+    let t = frame_theme(app);
     app.screen = (area.width, area.height);
     app.check_focus_mode();
     app.clear_view_rects();
     app.pins.board_hits.borrow_mut().clear();
     app.pins.board_preview.set(Rect::default());
 
-    // In focus mode the menu can still appear over the first line of prose.
-    app.bar_hits.borrow_mut().clear();
     let nonwriting_view = app.desk_view != DeskView::Write;
     let focused = fullscreen || app.focus_mode && !nonwriting_view;
+    // The desk draws the bars, and what a click on them does belongs to it.
+    let bars = !app.bars_apart;
+    if bars {
+        app.bar_hits.borrow_mut().clear();
+        app.widget_hits.clear();
+        app.progress_hit = Rect::default();
+    }
     let warning = if focused {
         focus_warning(app, &t)
     } else {
         None
     };
     let [bar, main, info, progress] = Layout::vertical([
-        Constraint::Length(u16::from(!focused)),
+        Constraint::Length(u16::from(!focused && bars)),
         Constraint::Min(0),
-        Constraint::Length(u16::from(!focused || warning.is_some())),
-        Constraint::Length(u16::from(!focused)),
+        Constraint::Length(u16::from(!focused && bars || warning.is_some())),
+        Constraint::Length(u16::from(!focused && bars)),
     ])
     .areas(area);
     app.rect_scene = Rect::default();
     app.view_hits.clear();
-    app.widget_hits.clear();
-    app.progress_hit = Rect::default();
     app.music_row_hits.clear();
     app.commonplace.side_area = Rect::default();
 
+    let main = if focused {
+        app.strip_hits.clear();
+        main
+    } else {
+        app.draw_strip(f, main, &t)
+    };
     if nonwriting_view {
         app.rect_tree = Rect::default();
         app.create_hits.clear();
@@ -196,7 +324,7 @@ fn draw_surface(
         if let Some(warning) = warning {
             f.render_widget(warning, info);
         }
-    } else {
+    } else if bars {
         f.render_stateful_widget(InfoBar::from_app(app, &t, now), info, &mut app.widget_hits);
         f.render_stateful_widget(
             ProgressBar::from_app(app, &t, now),
@@ -207,7 +335,9 @@ fn draw_surface(
             },
         );
     }
+    // In focus mode the menu can still appear over the first line of prose.
     let top = if focused
+        && bars
         && matches!(
             app.overlay,
             Overlay::Bar { .. }
@@ -230,7 +360,7 @@ fn draw_surface(
 
     if matches!(app.overlay, Overlay::None) {
         app.caret = None;
-    } else {
+    } else if bars || !app.overlay.over_the_desk() {
         let mut overlay_area = area;
         if matches!(app.overlay, Overlay::Bar { .. }) {
             overlay_area.height = info.y.saturating_sub(overlay_area.y);
@@ -248,31 +378,13 @@ fn draw_surface(
             now,
         )
     });
-    if let Some(canvas) = t.bg {
-        let buf = f.buffer_mut();
-        let fill = area.intersection(buf.area);
-        for y in fill.top()..fill.bottom() {
-            for x in fill.left()..fill.right() {
-                let cell = &mut buf[(x, y)];
-                if cell.bg == ratatui::style::Color::Reset {
-                    cell.set_bg(canvas);
-                }
-                if cell.fg == ratatui::style::Color::Reset {
-                    cell.set_fg(t.text);
-                }
-            }
-        }
-    }
     // The top bar uses the selection colour as a ground for its tiles.
     let content = Rect {
         y: area.y.saturating_add(top.height),
         height: area.height.saturating_sub(top.height),
         ..area
     };
-    keep_highlights_legible(f.buffer_mut(), &t, content);
-    if t.is_rainbow() {
-        paint_rainbow(f.buffer_mut(), t.accent, rainbow_phase());
-    }
+    finish(f.buffer_mut(), &t, area, content);
     animating
 }
 

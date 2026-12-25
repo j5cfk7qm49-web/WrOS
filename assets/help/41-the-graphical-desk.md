@@ -1,6 +1,6 @@
 # The graphical desk
 
-On the graphical desk, you can keep up to four views open at once — **Write**,
+On the graphical desk, you can see up to four views at once — **Write**,
 **read**, **Outline**, and **Study** — side by side or stacked, with at most
 one split nested inside another (for example Write on the left, read above
 Outline on the right).
@@ -8,7 +8,7 @@ Outline on the right).
 Open **View › Open a view** (or **Find anything**) and choose **Open Write
 beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**,
 or the matching **Open … below** action. The current view keeps keyboard focus.
-Each view can appear once; asking to open a view that is already visible focuses
+Each view can appear once; asking to open a view that is already open goes to
 it instead. **View › Arrange views** holds **Focus next view**, **Swap with next
 view**, **Equalise views**, **Split left-right**, **Split top-bottom**, **Set
 split to 50:50** / **60:40** / **70:30** (when the focused split can take a
@@ -16,9 +16,27 @@ preset), and **Close this view** (the last remaining view cannot be closed). The
 four focus directions and four divider moves stay on their keys and in **Find
 anything** (`Ctrl-K`).
 
-An open box keeps the keyboard even if you click another view. Close the box
+The menu bar runs along the top of the screen and the status bars along the
+bottom, whatever is open between them. On the bar, the tile of the view with
+the keyboard is filled and the tiles of the others you can see are bright.
+Menus open over everything. A click anywhere else closes a menu.
+
+A box keeps the keyboard even if you click another view. Close the box
 with Esc and carry on in the same view. If a new view cannot open, your
 current arrangement stays where it is.
+
+## Tabs and stacks
+
+When there isn't room for everything side by side, let views share one place.
+Press **Ctrl-Alt-T**, or choose **View › Arrange views › Show as tabs**. The
+views in that split now show one at a time, with their names along the top.
+Press it again for **Show as a stack**, with one name on each line, and once
+more for **Show side by side**, which puts them back as they were.
+
+Click a name to see that view, or use Ctrl-Alt-Tab or Super+1 to Super+4.
+Views behind a tab keep their place. **Close this view** closes only the one
+you're looking at. If the views no longer fit side by side, WrOS says so and
+keeps them as tabs.
 
 ## Move around and arrange views
 

@@ -419,6 +419,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
                     WindowId(u64::from(name)),
                     self.state.next_pool,
                     physical,
+                    wl_shm::Format::Xrgb8888,
                     &qh,
                 )?;
                 if let Some(old) = surface.pool.replace(replacement) {

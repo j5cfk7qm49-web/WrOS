@@ -93,6 +93,23 @@ pub fn blit_pixels_xrgb8888(pixels: &Pixels, dst_size: PixelSize, dst: &mut [u8]
     true
 }
 
+/// Make these cells fully see-through in an `ARGB8888` frame, whose colours are premultiplied.
+pub fn clear_cells(cells: &[CellPos], size: PixelSize, dst: &mut [u8]) {
+    let Some(stride) = stride_bytes(size.width).filter(|stride| *stride != 0) else {
+        return;
+    };
+    for cell in cells {
+        let from = usize::from(cell.column) * CELL_WIDTH * BYTES_PER_PIXEL;
+        let to = (from + CELL_WIDTH * BYTES_PER_PIXEL).min(stride);
+        let top = usize::from(cell.row) * CELL_HEIGHT;
+        for row in dst.chunks_exact_mut(stride).skip(top).take(CELL_HEIGHT) {
+            if let Some(pixels) = row.get_mut(from..to) {
+                pixels.fill(0);
+            }
+        }
+    }
+}
+
 /// Repeat each Unifont pixel by the output's integer scale, preserving hard glyph edges.
 #[cfg(target_os = "linux")]
 pub(crate) fn blit_pixels_scaled(

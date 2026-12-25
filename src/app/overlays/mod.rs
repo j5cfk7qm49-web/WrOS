@@ -46,6 +46,7 @@ mod widgets;
 pub use bar::BarHit;
 #[cfg(test)]
 pub(crate) use bar::BarRow;
+pub(crate) use bar::bar_band;
 pub use details::Field as DetailField;
 pub use footnote_reader::Reader as FootnoteReader;
 pub use footnotes::FootnoteRow;
@@ -285,6 +286,26 @@ pub(crate) fn list_nav(key: Key, sel: &mut usize, len: usize, nav: Nav) -> bool 
         *sel = (*sel as isize + step).clamp(0, len as isize - 1) as usize;
     }
     true
+}
+
+impl Overlay {
+    /// Does it belong to the whole desk? Then it opens over all of it, and not
+    /// inside the view with the keyboard, which may be narrow.
+    pub(crate) fn over_the_desk(&self) -> bool {
+        matches!(
+            self,
+            Self::Bar { open: true, .. }
+                | Self::Widget { .. }
+                | Self::Palette { .. }
+                | Self::Player { .. }
+        )
+    }
+
+    /// One that a click anywhere else closes.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_menu(&self) -> bool {
+        matches!(self, Self::Bar { .. } | Self::Widget { .. })
+    }
 }
 
 /// Draw whichever overlay is up, over the desk.

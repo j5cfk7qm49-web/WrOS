@@ -1383,7 +1383,7 @@ impl App {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|layout| layout.contains(view))
+                .is_some_and(|layout| layout.holds(view))
         {
             if self.pair.mode == super::pair::Mode::Solo
                 && let Err(error) = self.prepare_paired_view(view)
@@ -1484,7 +1484,10 @@ impl App {
         use super::pair::Command;
         let changes_views = match command {
             Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
-            Command::Close => self.pair.mode != super::pair::Mode::Solo,
+            Command::Close => {
+                self.pair.mode != super::pair::Mode::Solo
+                    || self.pair.alone_with_tabs(self.desk_view)
+            }
             _ => false,
         };
         if self.pair.check_screens_before_edit && changes_views {
@@ -1513,7 +1516,7 @@ impl App {
                 self.msg = "Screens changed. Try closing the view again.".into();
                 return;
             }
-            if self.pair.mode == super::pair::Mode::Solo {
+            if self.pair.mode == super::pair::Mode::Solo && !self.pair.alone_with_tabs(view) {
                 return;
             }
             let Some(layout) = self
@@ -1602,6 +1605,7 @@ impl App {
             }
             _ => {}
         }
+        let alone_with_tabs = self.pair.alone_with_tabs(self.desk_view);
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
             return;
@@ -1611,7 +1615,7 @@ impl App {
             if let Some(layout) = &self.pair.saved {
                 self.activate_paired_view(layout.focus);
             }
-        } else if command == Command::Close
+        } else if (command == Command::Close || alone_with_tabs)
             && let Some(layout) = &self.pair.saved
             && layout.leaf_count() == 1
         {
@@ -1620,6 +1624,7 @@ impl App {
         #[cfg(target_os = "linux")]
         if read_was_visible
             && !self.desk_view_visible(DeskView::Read)
+            && !self.pair.behind(DeskView::Read)
             && let Some(notice) = self.suspend_read_epub()
         {
             self.msg = notice;
@@ -1645,6 +1650,12 @@ impl App {
                 DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
                 DeskView::Write => false,
             }
+    }
+
+    /// Is a box open inside the view, and not over the whole desk?
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn box_in_view(&self) -> bool {
+        self.pair_modal() && !(self.bars_apart && self.overlay.over_the_desk())
     }
 
     pub(crate) fn commonplace_store_if_present(

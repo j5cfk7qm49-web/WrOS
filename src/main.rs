@@ -1388,7 +1388,9 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
             MouseEventKind::ScrollUp => app.on_scroll(m.column, m.row, false),
             // Moving across the bar's titles switches menus; over a row, lights it.
             MouseEventKind::Moved => {
-                app.bar_hover(m.column, m.row);
+                if !app.bars_apart {
+                    app.bar_hover(m.column, m.row);
+                }
                 app.settings_hover(m.column, m.row);
             }
             _ => {}

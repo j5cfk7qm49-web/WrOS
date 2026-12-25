@@ -56,11 +56,16 @@ pub struct Tiles {
     pub focus: usize,
     pub total: Rect,
     pub outputs: Vec<(String, u32, u32)>,
+    /// The output the views are on.
+    pub on: String,
 }
 
 pub enum Arrange {
     Layout(Layout, Option<usize>),
-    Solo,
+    /// One view, over the whole screen or between the bars.
+    Solo {
+        fullscreen: bool,
+    },
 }
 
 /// Names the check that failed (its line in this file), so the journal says why.
@@ -183,6 +188,18 @@ fn collect_outputs(node: &Node, out: &mut Vec<(String, u32, u32)>) {
     for child in &node.nodes {
         collect_outputs(child, out);
     }
+}
+
+/// The name of the output that holds this window.
+fn output_of(node: &Node, id: u64) -> Option<&str> {
+    fn holds(node: &Node, id: u64) -> bool {
+        let mut inside = node.nodes.iter().chain(&node.floating_nodes);
+        node.id == id || inside.any(|child| holds(child, id))
+    }
+    if node.kind == "output" {
+        return node.name.as_deref().filter(|_| holds(node, id));
+    }
+    node.nodes.iter().find_map(|child| output_of(child, id))
 }
 
 fn collect_leaf_ids(node: &Node, out: &mut Vec<u64>) {
@@ -930,6 +947,7 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         slots,
         focus: expected_focus,
         total: root.rect,
+        on: output_of(&checked, ids[0]).unwrap_or_default().to_owned(),
         outputs,
     })
 }
@@ -940,26 +958,9 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
         socket: connect(socket)?,
         deadline,
     };
-    let Arrange::Layout(layout, wide) = request else {
-        let tree = conn.tree()?;
-        let primary = one(&tree, PRIMARY)?;
-        conn.command(&target(primary.id, "fullscreen enable"))?;
-        let checked = conn.tree()?;
-        let primary = one(&checked, PRIMARY)?;
-        if primary.fullscreen_mode == 0 {
-            return Err(failure());
-        }
-        let mut outputs = Vec::new();
-        collect_outputs(&checked, &mut outputs);
-        if outputs.is_empty() {
-            return Err(failure());
-        }
-        return Ok(Some(Tiles {
-            slots: vec![primary.rect],
-            focus: 0,
-            total: primary.rect,
-            outputs,
-        }));
+    let (layout, wide) = match request {
+        Arrange::Layout(layout, wide) => (layout, wide),
+        Arrange::Solo { fullscreen } => return solo(&mut conn, fullscreen).map(Some),
     };
     match arrange_once(&mut conn, &layout, wide) {
         Ok(tiles) => Ok(Some(tiles)),
@@ -968,6 +969,32 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
             arrange_once(&mut conn, &layout, wide).map(Some)
         }
     }
+}
+
+fn solo(conn: &mut Connection, fullscreen: bool) -> io::Result<Tiles> {
+    let tree = conn.tree()?;
+    let primary = one(&tree, PRIMARY)?;
+    let state = if fullscreen { "enable" } else { "disable" };
+    conn.command(&target(primary.id, &format!("fullscreen {state}")))?;
+    let checked = conn.tree()?;
+    let primary = one(&checked, PRIMARY)?;
+    if (primary.fullscreen_mode != 0) != fullscreen {
+        return Err(failure());
+    }
+    let mut outputs = Vec::new();
+    collect_outputs(&checked, &mut outputs);
+    if outputs.is_empty() {
+        return Err(failure());
+    }
+    Ok(Tiles {
+        slots: vec![primary.rect],
+        focus: 0,
+        total: primary.rect,
+        on: output_of(&checked, primary.id)
+            .unwrap_or_default()
+            .to_owned(),
+        outputs,
+    })
 }
 
 #[cfg(test)]
@@ -2080,7 +2107,10 @@ pub(super) mod tests {
 
     #[test]
     fn desk_round4_solo_confirms_the_connected_outputs() {
-        let (result, _, _) = run_arrange(FakeTree::with_count(640, 800, 1), Arrange::Solo);
+        let (result, _, _) = run_arrange(
+            FakeTree::with_count(640, 800, 1),
+            Arrange::Solo { fullscreen: true },
+        );
         assert_eq!(
             result.unwrap().unwrap().outputs,
             [("eDP-1".into(), 640, 800)]
@@ -2443,7 +2473,7 @@ pub(super) mod tests {
         assert_eq!(tiles.focus, 1);
         assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
 
-        let (result, commands, _) = run_arrange(tree, Arrange::Solo);
+        let (result, commands, _) = run_arrange(tree, Arrange::Solo { fullscreen: true });
         assert_eq!(result.unwrap().unwrap().slots.len(), 1);
         assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
     }

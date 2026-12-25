@@ -60,6 +60,11 @@
 
   If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
   know the book file or the plain copies. What you write there is taken in when you're back on RC37.
+- **The graphical desk has one set of bars.** The menu bar and the status bars run across the whole
+  screen, however many views are open, and the tiles show which views you can see. A menu or a small
+  panel opens over everything, so a narrow view no longer cuts it off.
+- **Views can share a place, as tabs or as a stack.** Press Ctrl-Alt-T to change the views of a split
+  to tabs, to a stack and back. If you go back to RC36, it shows only the view that was in front.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical

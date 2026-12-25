@@ -2,6 +2,8 @@
 
 mod backend;
 #[cfg(target_os = "linux")]
+mod bars;
+#[cfg(target_os = "linux")]
 pub mod desk;
 #[cfg(target_os = "linux")]
 mod sway;

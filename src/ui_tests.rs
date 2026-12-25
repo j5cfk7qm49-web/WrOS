@@ -14212,6 +14212,10 @@ mod backup_ui_tests;
 
 #[path = "bar_ui_tests.rs"]
 mod bar_ui_tests;
+
+#[cfg(target_os = "linux")]
+#[path = "desk_bar_ui_tests.rs"]
+mod desk_bar_ui_tests;
 #[path = "lid_ui_tests.rs"]
 mod lid_ui_tests;
 #[path = "menu_map_ui_tests.rs"]

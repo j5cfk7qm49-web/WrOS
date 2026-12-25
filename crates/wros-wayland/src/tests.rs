@@ -590,3 +590,23 @@ fn a_cleared_window_is_black_where_nothing_is_drawn() {
         slot.raster.draw([(0, 0, &lit)].into_iter()).unwrap();
     }
 }
+
+#[test]
+fn only_the_empty_cells_of_an_overlay_can_be_seen_through() {
+    let size = PixelSize {
+        width: 24,
+        height: 32,
+    };
+    let mut frame = vec![0xff; buffer_bytes(size).unwrap()];
+    let holes = [
+        CellPos { column: 1, row: 1 },
+        // Outside the surface: nothing to clear, and nothing goes wrong.
+        CellPos { column: 9, row: 9 },
+    ];
+    crate::shm::clear_cells(&holes, size, &mut frame);
+    for (i, pixel) in frame.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % 24, i / 24);
+        let hole = (8..16).contains(&x) && y >= 16;
+        assert_eq!(*pixel == [0; 4], hole, "{x},{y}");
+    }
+}

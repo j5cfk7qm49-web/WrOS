@@ -129,6 +129,7 @@ impl ShmPool {
         window_id: WindowId,
         pool_id: u64,
         size: PixelSize,
+        format: wl_shm::Format,
         qh: &QueueHandle<State>,
     ) -> io::Result<Self>
     where
@@ -172,7 +173,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 0),
         );
@@ -181,7 +182,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 1),
         );
@@ -897,7 +898,18 @@ impl WaylandPresenter {
         if needs_pool {
             self.state.next_pool_id = self.state.next_pool_id.saturating_add(1);
             let pool_id = self.state.next_pool_id;
-            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, &qh)?;
+            // Everything else is solid, which spares the compositor blending it.
+            let see_through = self
+                .state
+                .table
+                .window(id)
+                .is_some_and(|slot| slot.config.app_id == crate::layer::NAMESPACE_OVERLAY);
+            let format = if see_through {
+                wl_shm::Format::Argb8888
+            } else {
+                wl_shm::Format::Xrgb8888
+            };
+            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, format, &qh)?;
             if let Some(live) = self.state.live.get_mut(&id)
                 && let Some(old) = live.pool.replace(new_pool)
             {
@@ -941,6 +953,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM blit failed"));
         }
         crate::image::composite(&slot.images, pixels_size, dst);
+        crate::shm::clear_cells(&slot.holes, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 

@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 
 use super::outline::DeskView;
 
+mod tabs;
+pub use tabs::{Show, Tabs};
+
 /// Maximum leaves in a single desk layout.
 pub const MAX_LEAVES: usize = 4;
 /// Maximum container nesting depth (root container + at most one child container).
@@ -53,6 +56,9 @@ pub enum DisplayMode {
 pub enum Node {
     Leaf {
         view: DeskView,
+        /// The views that share this tile, if there are others behind this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tabs: Option<Box<Tabs>>,
     },
     Container {
         orientation: Orientation,
@@ -74,7 +80,7 @@ pub(crate) struct ViewRect {
 
 impl Node {
     pub fn leaf(view: DeskView) -> Self {
-        Self::Leaf { view }
+        Self::Leaf { view, tabs: None }
     }
 
     pub fn container(orientation: Orientation, children: Vec<Node>) -> Self {
@@ -128,7 +134,7 @@ impl Node {
 
     fn collect_views(&self, out: &mut Vec<DeskView>) {
         match self {
-            Self::Leaf { view } => out.push(*view),
+            Self::Leaf { view, .. } => out.push(*view),
             Self::Container { children, .. } => {
                 for child in children {
                     child.collect_views(out);
@@ -139,15 +145,26 @@ impl Node {
 
     pub fn contains(&self, target: DeskView) -> bool {
         match self {
-            Self::Leaf { view } => *view == target,
+            Self::Leaf { view, .. } => *view == target,
             Self::Container { children, .. } => children.iter().any(|c| c.contains(target)),
         }
     }
 
-    fn valid_depth(&self, depth: usize, seen: &mut Vec<DeskView>) -> bool {
+    /// `folded` is the split a tile remembers. It isn't on the screen, so only the
+    /// number of views there are limits it.
+    fn valid_depth(&self, depth: usize, folded: bool, seen: &mut Vec<DeskView>) -> bool {
+        let (most, deepest) = if folded {
+            (DeskView::ALL.len(), DeskView::ALL.len())
+        } else {
+            (MAX_LEAVES, MAX_CONTAINER_DEPTH)
+        };
         match self {
-            Self::Leaf { view } => {
-                if seen.contains(view) || seen.len() >= MAX_LEAVES {
+            Self::Leaf {
+                view,
+                tabs: Some(tabs),
+            } => tabs.valid(*view, seen),
+            Self::Leaf { view, .. } => {
+                if seen.contains(view) {
                     return false;
                 }
                 seen.push(*view);
@@ -156,10 +173,10 @@ impl Node {
             Self::Container {
                 shares, children, ..
             } => {
-                if depth >= MAX_CONTAINER_DEPTH {
+                if depth >= deepest {
                     return false;
                 }
-                if !(2..=MAX_LEAVES).contains(&children.len()) || shares.len() != children.len() {
+                if !(2..=most).contains(&children.len()) || shares.len() != children.len() {
                     return false;
                 }
                 if shares.iter().any(|&s| s == 0 || s >= 1000) {
@@ -171,7 +188,7 @@ impl Node {
                 }
                 children
                     .iter()
-                    .all(|child| child.valid_depth(depth + 1, seen))
+                    .all(|child| child.valid_depth(depth + 1, folded, seen))
             }
         }
     }
@@ -184,7 +201,7 @@ impl Node {
 
     fn collect_rects(&self, bounds: ViewRect, out: &mut Vec<(DeskView, ViewRect)>) {
         match self {
-            Self::Leaf { view } => out.push((*view, bounds)),
+            Self::Leaf { view, .. } => out.push((*view, bounds)),
             Self::Container {
                 orientation,
                 shares,
@@ -236,18 +253,38 @@ impl Node {
         }
     }
 
+    /// Whole tiles change places, with the views behind them.
     fn swap_views(&mut self, a: DeskView, b: DeskView) {
+        let mut tiles = Vec::with_capacity(MAX_LEAVES);
+        self.collect_tiles(&mut tiles);
+        let showing = |view: DeskView| {
+            let shows = |tile: &&Self| matches!(tile, Self::Leaf { view: v, .. } if *v == view);
+            tiles.iter().find(shows).cloned()
+        };
+        if let (Some(at_a), Some(at_b)) = (showing(a), showing(b)) {
+            self.put_tiles(a, &at_b, b, &at_a);
+        }
+    }
+
+    fn collect_tiles(&self, out: &mut Vec<Self>) {
         match self {
-            Self::Leaf { view } => {
-                if *view == a {
-                    *view = b;
-                } else if *view == b {
-                    *view = a;
-                }
-            }
+            Self::Leaf { .. } => out.push(self.clone()),
             Self::Container { children, .. } => {
                 for child in children {
-                    child.swap_views(a, b);
+                    child.collect_tiles(out);
+                }
+            }
+        }
+    }
+
+    fn put_tiles(&mut self, a: DeskView, for_a: &Self, b: DeskView, for_b: &Self) {
+        match self {
+            Self::Leaf { view, .. } if *view == a => *self = for_a.clone(),
+            Self::Leaf { view, .. } if *view == b => *self = for_b.clone(),
+            Self::Leaf { .. } => {}
+            Self::Container { children, .. } => {
+                for child in children {
+                    child.put_tiles(a, for_a, b, for_b);
                 }
             }
         }
@@ -255,9 +292,12 @@ impl Node {
 
     fn replace_view(&mut self, target: DeskView, replacement: DeskView) -> bool {
         match self {
-            Self::Leaf { view } => {
+            Self::Leaf { view, tabs } => {
                 if *view == target {
                     *view = replacement;
+                    if let Some(tabs) = tabs {
+                        tabs.replace(target, replacement);
+                    }
                     true
                 } else {
                     false
@@ -285,7 +325,7 @@ impl Node {
                 }
                 if children
                     .iter()
-                    .any(|c| matches!(c, Self::Leaf { view } if *view == target))
+                    .any(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     *orientation = new_orientation;
                     return true;
@@ -425,14 +465,15 @@ impl Node {
         depth: usize,
     ) -> Result<bool, &'static str> {
         match self {
-            Self::Leaf { view } => {
+            Self::Leaf { view, .. } => {
                 if *view != target {
                     return Ok(false);
                 }
                 if depth >= MAX_CONTAINER_DEPTH {
                     return Err(LIMIT_NESTING);
                 }
-                *self = Self::container(axis, vec![Self::leaf(target), Self::leaf(new_view)]);
+                let here = std::mem::replace(self, Self::leaf(new_view));
+                *self = Self::container(axis, vec![here, Self::leaf(new_view)]);
                 Ok(true)
             }
             Self::Container {
@@ -445,7 +486,7 @@ impl Node {
                 if *orientation == axis
                     && let Some(idx) = children
                         .iter()
-                        .position(|c| matches!(c, Self::Leaf { view } if *view == target))
+                        .position(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     if children.len() >= MAX_LEAVES {
                         return Err(LIMIT_VIEWS);
@@ -467,6 +508,9 @@ impl Node {
     /// Remove `target` from the tree, collapsing any 1-child container into its sole child.
     /// Returns the view that should receive focus next (a sibling if available).
     fn remove_view(&mut self, target: DeskView) -> Option<DeskView> {
+        if let Some(next) = self.close_tab(target) {
+            return Some(next);
+        }
         match self {
             Self::Leaf { .. } => None,
             Self::Container {
@@ -474,7 +518,7 @@ impl Node {
             } => {
                 if let Some(idx) = children
                     .iter()
-                    .position(|c| matches!(c, Self::Leaf { view } if *view == target))
+                    .position(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     children.remove(idx);
                     shares.remove(idx);
@@ -571,9 +615,9 @@ impl Layout {
 
     pub fn valid(&self) -> bool {
         let mut seen = Vec::with_capacity(MAX_LEAVES);
-        self.root.valid_depth(0, &mut seen)
-            && !seen.is_empty()
-            && seen.contains(&self.focus)
+        self.root.valid_depth(0, false, &mut seen)
+            && self.leaf_count() <= MAX_LEAVES
+            && self.contains(self.focus)
             && self
                 .book
                 .as_ref()
@@ -765,6 +809,10 @@ pub enum Command {
     Move(Direction),
     /// Toggle focus mode (fullscreen the focused view).
     Focus,
+    /// Show the focused split as tabs, as a stack, or side by side.
+    Show(Show),
+    /// The next of those three.
+    NextShow,
 }
 
 impl Command {
@@ -808,6 +856,9 @@ impl Command {
             Self::Move(Direction::Up) => ("Move divider up", "Ctrl+Alt+Shift+Up"),
             Self::Move(Direction::Down) => ("Move divider down", "Ctrl+Alt+Shift+Down"),
             Self::Focus => ("Toggle focus mode", "Ctrl+D"),
+            Self::Show(Show::Tabs) => ("Show as tabs", "Ctrl+Alt+T"),
+            Self::Show(Show::Stack) => ("Show as a stack", "Ctrl+Alt+T"),
+            Self::Show(Show::Split) | Self::NextShow => ("Show side by side", "Ctrl+Alt+T"),
         }
     }
 
@@ -819,6 +870,7 @@ impl Command {
                 KeyCode::Tab => Self::Other,
                 KeyCode::Char('s' | 'S') => Self::Swap,
                 KeyCode::Char('e' | 'E') => Self::Equalise,
+                KeyCode::Char('t' | 'T') => Self::NextShow,
                 KeyCode::Left => Self::FocusDirection(Direction::Left),
                 KeyCode::Right => Self::FocusDirection(Direction::Right),
                 KeyCode::Up => Self::FocusDirection(Direction::Up),
@@ -927,6 +979,14 @@ impl State {
         self.project_is(root) && self.active_setup() == setup
     }
 
+    /// The views on the screen, the one with the keyboard among them.
+    pub(crate) fn shown(&self, current: DeskView) -> Vec<DeskView> {
+        match &self.saved {
+            Some(layout) if self.mode == Mode::Pair && layout.contains(current) => layout.views(),
+            _ => vec![current],
+        }
+    }
+
     pub fn use_project(&mut self, root: &Path, setup: String) -> bool {
         if self.project_setup_is(root, &setup) {
             return false;
@@ -1010,7 +1070,7 @@ impl State {
         }
         self.cancel_openings_on_view_change(current, view);
         if let Some(layout) = &mut self.saved
-            && layout.contains(view)
+            && layout.holds(view)
         {
             if self.mode == Mode::Solo && layout.is_multi() {
                 self.mode = Mode::Pair;
@@ -1018,7 +1078,7 @@ impl State {
             if !self.pending && current == view && layout.focus == view {
                 return false;
             }
-            layout.focus = view;
+            layout.go_to(view);
             self.pending = true;
             return true;
         }
@@ -1040,7 +1100,7 @@ impl State {
             .saved
             .as_ref()
             .filter(|layout| layout.contains(current))
-            .map(Layout::views)
+            .map(Layout::all_views)
             .unwrap_or_else(|| vec![current]);
         let mut rows = Vec::new();
         for &view in &DeskView::ALL {
@@ -1060,7 +1120,10 @@ impl State {
 
     /// Commands for the View › Arrange views submenu (shown when two or more views are open).
     /// Leaves out split presets when the focused split cannot take them.
-    pub fn arrange_choices(&self) -> Vec<Command> {
+    pub fn arrange_choices(&self, current: DeskView) -> Vec<Command> {
+        if self.available && self.alone_with_tabs(current) {
+            return self.choices_alone();
+        }
         if !self.available || self.mode == Mode::Solo {
             return Vec::new();
         }
@@ -1084,6 +1147,15 @@ impl State {
                 Command::Preset(700),
             ]);
         }
+        rows.extend(self.show_choice());
+        rows.push(Command::Close);
+        rows
+    }
+
+    /// With one tile on the screen and views behind the one in front.
+    fn choices_alone(&self) -> Vec<Command> {
+        let mut rows = vec![Command::Other];
+        rows.extend(self.show_choice());
         rows.push(Command::Close);
         rows
     }
@@ -1095,6 +1167,9 @@ impl State {
             return Vec::new();
         }
         let mut rows = self.open_choices(current);
+        if self.alone_with_tabs(current) {
+            rows.extend(self.choices_alone());
+        }
         if self.mode != Mode::Solo
             && let Some(layout) = &self.saved
             && layout.is_multi()
@@ -1128,6 +1203,7 @@ impl State {
                     rows.push(Command::Move(direction));
                 }
             }
+            rows.extend(self.show_choice());
             rows.push(Command::Focus);
         }
         rows
@@ -1141,7 +1217,8 @@ impl State {
                 Some(UNAVAILABLE)
             };
         }
-        if command == Command::Close && self.mode == Mode::Solo {
+        let alone_with_tabs = self.alone_with_tabs(current);
+        if command == Command::Close && self.mode == Mode::Solo && !alone_with_tabs {
             return Some(CANNOT_CLOSE_LAST);
         }
         match command {
@@ -1158,8 +1235,7 @@ impl State {
                 if let Some(layout) = &mut self.saved
                     && layout.is_multi()
                 {
-                    if layout.contains(other) {
-                        layout.focus = other;
+                    if layout.go_to(other) {
                         self.pending = true;
                         return None;
                     }
@@ -1180,7 +1256,7 @@ impl State {
                     && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
                     && let Some(slot) = children
                         .iter()
-                        .position(|c| matches!(c, Node::Leaf { view } if *view == current))
+                        .position(|c| matches!(c, Node::Leaf { view, .. } if *view == current))
                 {
                     children[1 - slot] = Node::leaf(other);
                     layout.focus = current;
@@ -1200,7 +1276,7 @@ impl State {
                 None
             };
         };
-        if !layout.is_multi() {
+        if !layout.is_multi() && !alone_with_tabs {
             return if command == Command::Close {
                 Some(CANNOT_CLOSE_LAST)
             } else {
@@ -1209,6 +1285,7 @@ impl State {
         }
 
         let mut changed = true;
+        let mut refused = None;
         let rects = self
             .confirmed_rects
             .as_ref()
@@ -1216,9 +1293,9 @@ impl State {
             .map(|(_, rects)| rects.as_slice());
         match command {
             Command::Other => {
-                let views = layout.views();
-                let next = (layout.focus_slot() + 1) % views.len();
-                layout.focus = views[next];
+                let views = layout.all_views();
+                let at = views.iter().position(|&view| view == layout.focus);
+                layout.go_to(views[at.map_or(0, |at| (at + 1) % views.len())]);
             }
             Command::FocusDirection(dir) => {
                 if let Some(next) = layout.neighbor(dir, rects) {
@@ -1249,7 +1326,7 @@ impl State {
                 let target = layout.focus;
                 if let Some(next_focus) = layout.root.remove_view(target) {
                     layout.focus = next_focus;
-                    if !layout.contains(DeskView::Read) {
+                    if !layout.holds(DeskView::Read) {
                         layout.book = None;
                     }
                     if !layout.is_multi() {
@@ -1297,6 +1374,20 @@ impl State {
                     Mode::Focus
                 };
             }
+            Command::Show(_) | Command::NextShow => {
+                let show = match command {
+                    Command::Show(show) => show,
+                    _ => layout.showing().next(),
+                };
+                let result = layout.show(show).or_else(|limit| {
+                    refused = Some(limit);
+                    layout.show(show.next())
+                });
+                changed = result.unwrap_or(false);
+                if changed && !layout.is_multi() {
+                    self.mode = Mode::Solo;
+                }
+            }
             Command::OpenBeside(_)
             | Command::OpenBelow(_)
             | Command::ReplaceWith(_)
@@ -1304,13 +1395,13 @@ impl State {
         }
 
         if !changed {
-            return None;
+            return refused;
         }
         if self.mode == Mode::Solo && self.saved.as_ref().is_some_and(Layout::is_multi) {
             self.mode = Mode::Pair;
         }
         self.pending = true;
-        None
+        refused
     }
 
     fn open_adjacent(
@@ -1350,12 +1441,11 @@ impl State {
             return Ok(None);
         }
         if let Some(layout) = &self.saved
-            && layout.is_multi()
+            && layout.arranged()
             && layout.contains(current)
         {
             let mut layout = layout.clone();
-            if layout.contains(other) {
-                layout.focus = other;
+            if layout.go_to(other) {
                 return Ok(Some(layout));
             }
             if layout.leaf_count() >= MAX_LEAVES {

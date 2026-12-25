@@ -86,6 +86,16 @@ impl WaylandState {
         self.clear_region(ClearType::All)
     }
 
+    /// Cells of an overlay where what is under it shows.
+    pub(super) fn set_holes(&mut self, holes: Vec<wros_wayland::CellPos>) {
+        if let Some(slot) = self.presenter.borrow_mut().window_mut(self.id)
+            && slot.holes != holes
+        {
+            slot.holes = holes;
+            self.frame_changed = true;
+        }
+    }
+
     fn size(&self) -> io::Result<Size> {
         self.presenter
             .borrow()

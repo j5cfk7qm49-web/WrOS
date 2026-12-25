@@ -224,7 +224,7 @@ impl App {
                         Action::Side(Side::OpenView),
                     ));
                 }
-                if !self.pair.arrange_choices().is_empty() {
+                if !self.pair.arrange_choices(self.desk_view).is_empty() {
                     rows.push(BarRow::new(
                         Side::ArrangeViews.label(),
                         "›",
@@ -486,7 +486,7 @@ impl App {
                 .collect(),
             Side::ArrangeViews => self
                 .pair
-                .arrange_choices()
+                .arrange_choices(self.desk_view)
                 .into_iter()
                 .map(|command| {
                     let (name, keys) = command.text();
@@ -691,6 +691,16 @@ impl App {
     pub fn close_bar(&mut self) {
         if matches!(self.overlay, Overlay::Bar { .. }) {
             self.overlay = Overlay::None;
+        }
+    }
+
+    /// Close the open menu or status panel, as a click away from it does.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_menu(&mut self) {
+        match self.overlay {
+            Overlay::Bar { .. } => self.close_bar(),
+            Overlay::Widget { .. } => self.overlay = Overlay::None,
+            _ => {}
         }
     }
 

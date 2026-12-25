@@ -56,6 +56,7 @@ pub(crate) mod read;
 pub(crate) mod review_notes;
 pub(crate) mod shell;
 pub(crate) mod spark;
+mod strip;
 pub(crate) mod study;
 mod timeline;
 pub(crate) mod workflow;
@@ -401,6 +402,11 @@ pub struct App {
     pub rect_beside: Rect,
     /// Focus mode: only the prose and any urgent warnings.
     pub focus_mode: bool,
+    /// The desk draws the bars, the menus and the boxes over it on surfaces of
+    /// their own, so a view draws none.
+    pub bars_apart: bool,
+    /// Where the names of the views that share a tile were drawn last.
+    pub(crate) strip_hits: Vec<(Rect, outline::DeskView)>,
     /// The widest a line of prose runs (0: the whole pane), and whether focus
     /// mode keeps the line being written mid-screen. From settings.toml.
     pub line_width: usize,
@@ -1292,6 +1298,8 @@ impl App {
             beside: None,
             rect_beside: Rect::default(),
             focus_mode: false,
+            bars_apart: false,
+            strip_hits: Vec::new(),
             line_width: setup.settings.line_width,
             typewriter: setup.settings.typewriter,
             pomodoro_chime: setup.settings.pomodoro_chime,
@@ -6764,22 +6772,44 @@ impl App {
         &self.widget_hits
     }
 
-    /// A left click focuses the pane under the pointer and acts on it.
-    pub fn on_click(&mut self, x: u16, y: u16) {
-        if self.widget_click(x, y) {
+    fn progress_click(&mut self, x: u16, y: u16) -> bool {
+        let on = self.overlay == Overlay::None && hit(self.progress_hit, x, y);
+        if on {
+            self.run_action(Action::Progress);
+        }
+        on
+    }
+
+    /// A click on the bars the desk draws, or on the menu or box over it, by
+    /// where it is on the screen.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn desk_click(&mut self, x: u16, y: u16) {
+        if self.widget_click(x, y) || self.bar_click(x, y) || self.progress_click(x, y) {
             return;
         }
+        if self.overlay != Overlay::None {
+            self.on_click(x, y);
+        }
+    }
+
+    /// A left click focuses the pane under the pointer and acts on it.
+    pub fn on_click(&mut self, x: u16, y: u16) {
         // The menu bar first: its titles, an open menu's rows, or a click away
         // that closes the menu.
-        if self.bar_click(x, y) || self.settings_click(x, y) {
+        if !self.bars_apart && (self.widget_click(x, y) || self.bar_click(x, y)) {
+            return;
+        }
+        if self.settings_click(x, y) {
             return;
         }
         #[cfg(target_os = "linux")]
         if self.drop_inbox_click(x, y) {
             return;
         }
-        if self.overlay == Overlay::None && hit(self.progress_hit, x, y) {
-            self.run_action(Action::Progress);
+        if !self.bars_apart && self.progress_click(x, y) {
+            return;
+        }
+        if self.overlay == Overlay::None && self.strip_click(x, y) {
             return;
         }
         if self.desk_view == outline::DeskView::Outline && self.overlay == Overlay::None {

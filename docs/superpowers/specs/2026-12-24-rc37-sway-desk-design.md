@@ -35,10 +35,10 @@ What that gives us:
 | Memory for a hidden view | 16 to 31 MB, unless given back | none |
 | New things that can go wrong in sway | workspaces, tabs, scratchpad, floating rules | none |
 | Look of the tabs | sway's title bars, with sway's font | WrOS's own |
-| Showing a hidden view | at once | a window is made and drawn first, well under a second |
+| Showing a hidden view | at once | a tab: at once, in the same window. A desk: its windows are made and drawn first, well under a second |
 | Going back to a saved arrangement | sway must be asked what it has | the tree says it |
 
-The cost is the short wait when a hidden view comes back. A view keeps its place, cursor and scroll while hidden, because
+The cost is the short wait when another desk comes to the front. A view keeps its place, cursor and scroll while hidden, because
 those belong to the app and not to the window.
 
 ## Differences from the RC36 design
@@ -74,9 +74,13 @@ makes it a view. The tiles stay W r O S. The bar shows one more tile while a vie
 
 ### 3. Tabs and stacks
 
-`Node::Container` has a display (split, tabs, stack) already. It gains which child shows. `Node::shown()` gives the tree of
-visible tiles: a tabbed container becomes its shown child. Everything that talks to sway uses that tree. The strip is one row
-for tabs, and one row for each view in a stack. A click on a name shows that view.
+A tile can stand for a whole split. It keeps that split, shows one of its views, and draws the names of all of them on its
+first rows: one row for tabs, one row for each view in a stack. The rest of the desk, and sway, only ever see a tile with one
+view, so changing tabs needs no new window and nothing in the code that talks to sway changes. Going back to a split puts the
+views where they were, shares and all. If they no longer fit, the tile stays as it is and WrOS says why.
+
+One tile alone, with tabs, fills the screen between the bars. In the saved record the split is an extra field that RC36 skips:
+it reads the tile as the view that was in front.
 
 ### 4. Desks
 
@@ -119,5 +123,5 @@ window. Ctrl-Alt-P shows and hides Music.
 ## Open questions for the owner
 
 1. Is it fine that a view is open once in all, not once for each desk? *(My pick: yes.)*
-2. Is the short wait when a hidden tab or desk comes back fine on the HP Stream? *(My pick: yes. It saves up to 31 MB for each
+2. Is the short wait when another desk comes to the front fine on the HP Stream? *(My pick: yes. It saves up to 31 MB for each
    hidden view.)*

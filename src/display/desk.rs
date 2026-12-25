@@ -14,6 +14,7 @@ use crate::app::outline::DeskView;
 use crate::app::{App, Overlay};
 
 use super::backend::{Backend, WaylandState};
+use super::bars::Bars;
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
@@ -38,6 +39,14 @@ pub struct Desk {
     recovery: Option<(Layout, Mode)>,
     recovery_focus: Option<DeskView>,
     deferred_closes: Vec<DeferredClose>,
+    bars: Bars,
+    /// The output the views are on.
+    on: String,
+    /// Was the last request for a view over the whole screen, bars and all?
+    asked_full: Option<bool>,
+    /// Sway has done one that leaves room for the bars.
+    between_bars: bool,
+    screens_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,13 +275,20 @@ impl Desk {
             "arranging {} views ({mode:?}, preview {preview})",
             layout.as_ref().map_or(1, Layout::leaf_count)
         ));
-        let request = layout
-            .clone()
-            .filter(Layout::is_multi)
-            .map_or(Arrange::Solo, |layout| {
-                let fullscreen = (mode == Mode::Focus).then(|| layout.focus_slot());
-                Arrange::Layout(layout, fullscreen)
-            });
+        let multi = layout.clone().filter(Layout::is_multi);
+        let fullscreen = if multi.is_some() {
+            mode == Mode::Focus
+        } else {
+            self.wants_whole_screen(app)
+        };
+        let request = match multi {
+            Some(layout) => {
+                let wide = fullscreen.then(|| layout.focus_slot());
+                Arrange::Layout(layout, wide)
+            }
+            None => Arrange::Solo { fullscreen },
+        };
+        self.asked_full = Some(fullscreen);
         let (send, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("desk-sway".into())
@@ -289,6 +305,32 @@ impl Desk {
             result,
         });
         Ok(())
+    }
+
+    /// Does the view with the keyboard cover the bars, in focus mode?
+    fn covers_bars(app: &App) -> bool {
+        match app.pair.mode {
+            Mode::Focus => true,
+            Mode::Solo => app.focus_mode && app.desk_view == DeskView::Write,
+            Mode::Pair => false,
+        }
+    }
+
+    fn wants_whole_screen(&self, app: &App) -> bool {
+        !self.bars.ready() || Self::covers_bars(app)
+    }
+
+    /// Keep the bars on every screen, and say whether the views do without.
+    fn sync_bars(&mut self, primary: &WaylandState, app: &mut App) {
+        let changed = !primary
+            .presenter
+            .borrow_mut()
+            .take_output_changes()
+            .is_empty();
+        self.screens_changed |= changed;
+        self.bars
+            .sync(&primary.presenter, app.pair.active_setup(), &self.on);
+        app.bars_apart = self.bars.ready() && self.between_bars && !Self::covers_bars(app);
     }
 
     fn fail_to_solo(&mut self, app: &mut App) {
@@ -362,6 +404,7 @@ impl Desk {
         let Some(primary) = wayland(terminal).filter(|_| self.socket.is_some()) else {
             return;
         };
+        self.sync_bars(primary, app);
         let Some(layout) = self.tick_state(app) else {
             return;
         };
@@ -443,6 +486,11 @@ impl Desk {
                 crate::console_lock::log_desk_event(&format!("arranging the desk failed: {err}"));
             }
             let flight = self.flight.take()?;
+            // True whichever project or screens the request was for.
+            self.between_bars = result.is_ok() && self.asked_full == Some(false);
+            if let Ok(Some(tiles)) = &result {
+                self.on.clone_from(&tiles.on);
+            }
             let expected_companions = flight
                 .layout
                 .as_ref()
@@ -456,6 +504,14 @@ impl Desk {
                 match result {
                     Err(_) => {
                         app.pair.clear_confirmed_rects();
+                        if flight.mode == Mode::Solo && self.asked_full == Some(false) {
+                            // The view can't make room for the bars, so it draws its own.
+                            // The next request puts it over the whole screen again.
+                            self.bars.fail();
+                            if flight.solo_rollback.is_none() {
+                                return None;
+                            }
+                        }
                         let stale_preview = flight.preview
                             && self.drag.as_ref().is_none_or(|drag| {
                                 app.pair.mode != Mode::Pair
@@ -578,6 +634,13 @@ impl Desk {
             }
         }
 
+        if std::mem::take(&mut self.screens_changed)
+            && self.pending_setup.is_none()
+            && self.discovery.is_none()
+            && !self.start_discovery(app, DiscoveryPurpose::Project)
+        {
+            app.msg = "Could not check the connected screens.".into();
+        }
         if self.pending_setup.is_none()
             && !app.pair.edits_waiting_for_screens.is_empty()
             && !self.poll_discovery(app)
@@ -627,7 +690,12 @@ impl Desk {
                     && survivor.is_some()
                     && book_check_due
                     && self.confirmed_solo.is_none();
-            if !self.companions.is_empty() || self.confirmed.is_some() || needs_verification {
+            let room_changed = self.asked_full.unwrap_or(true) != self.wants_whole_screen(app);
+            if !self.companions.is_empty()
+                || self.confirmed.is_some()
+                || needs_verification
+                || room_changed
+            {
                 self.close_all();
                 if self.submit(app, survivor, false, rollback.clone()).is_err() {
                     if let Some((layout, mode)) = rollback {
@@ -983,6 +1051,7 @@ impl Desk {
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
+        self.bars.draw(app, !Self::covers_bars(app));
         if self.companions.is_empty() {
             return None;
         }
@@ -1109,7 +1178,18 @@ impl Desk {
             };
             return Some(event);
         };
+        if let Some(passed_on) = self.bars.input(app, &event) {
+            return passed_on;
+        }
         let slot = self.slot_for_window(primary, event.window())?;
+        if app.bars_apart
+            && app.overlay.is_menu()
+            && matches!(event, WindowEvent::PointerButton { pressed: true, .. })
+        {
+            // A click away from a menu closes it, and does nothing else.
+            app.close_menu();
+            return None;
+        }
         let is_primary = slot == 0;
         if matches!(event, WindowEvent::CloseRequested { .. }) && !is_primary {
             self.close_slot(app, slot, event.window());
@@ -1167,7 +1247,7 @@ impl Desk {
             return None;
         }
         let modal = app.pair_modal();
-        if modal
+        if app.box_in_view()
             && crate::ui::narrow_desk_tile(app.screen.0, app.screen.1)
             && let Some(input @ (Event::Key(_) | Event::Mouse(_) | Event::Paste(_))) =
                 wros_wayland::to_crossterm_event(&event)
@@ -1366,7 +1446,7 @@ impl Desk {
 }
 
 pub(crate) fn restore_saved_layout(app: &mut App, layout: &Layout) {
-    for view in layout.views() {
+    for view in layout.all_views() {
         if let Err(error) = app.prepare_paired_view(view) {
             app.pair.failed();
             app.msg = format!("{} {error}", layout::UNAVAILABLE);
@@ -1376,7 +1456,7 @@ pub(crate) fn restore_saved_layout(app: &mut App, layout: &Layout) {
     let book = layout
         .book
         .as_deref()
-        .filter(|_| layout.contains(DeskView::Read));
+        .filter(|_| layout.holds(DeskView::Read));
     app.restore_paired_epub(book);
     if !layout.is_multi() {
         app.activate_paired_view(layout.focus);
@@ -1452,6 +1532,7 @@ fn notice_input(app: &App, modal: bool, event: Event) -> Option<Event> {
             _ => None,
         };
         expand
+            || app.bars_apart && key.code == KeyCode::Esc
             || alias.is_none() && layout::Command::from_key(key).is_some()
             || key.modifiers == KeyModifiers::SUPER && matches!(key.code, KeyCode::Char('1'..='4'))
     };
@@ -1595,6 +1676,7 @@ mod tests {
             focus: 0,
             total: sway::Rect::default(),
             outputs: vec![("HDMI-1".into(), 1920, 1080)],
+            on: "HDMI-1".into(),
         })))
         .unwrap();
         let mut desk = Desk {
@@ -1881,6 +1963,7 @@ mod tests {
                 focus: 0,
                 total: sway::Rect::default(),
                 outputs: vec![("HDMI-1".into(), 1920, 1080)],
+                on: "HDMI-1".into(),
             })))
             .unwrap();
         }
@@ -1936,7 +2019,7 @@ mod tests {
         let sock = base.path().join("sway-tiled.sock");
         let commands = Arc::new(Mutex::new(Vec::new()));
         let server = spawn_sway_stuck_in_tiled_mode(&sock, commands.clone());
-        let result = sway::arrange(&sock, Arrange::Solo);
+        let result = sway::arrange(&sock, Arrange::Solo { fullscreen: true });
         server.join().unwrap();
         assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
         assert!(
