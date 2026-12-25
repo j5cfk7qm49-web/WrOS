@@ -9,8 +9,8 @@
 # Filling a folder deletes what was there, so it must be new, empty, or one these scripts filled. A
 # file beside it (FOLDER.wros-copy) says which folder that was, by inode and time made: a file inside
 # would change what Nix builds. A copy with git history in it is someone's work by now (qualify.sh's
-# `git init` leaves none). A folder of results (a release, boot pictures) says so, because a copy of
-# the source must never take its place: KIND is "results" for those, and nothing for a copy.
+# `git init` leaves none). KIND says what is in it, because nothing else may take a release's place:
+# "results" for a release, "boot pictures" for those, and nothing for a copy of the source.
 # To the nanosecond (%w, not %W): Linux can give a new folder the inode of one just deleted. -L: the
 # folder itself, not a link to it, which could lead to another one later.
 folder_id() {

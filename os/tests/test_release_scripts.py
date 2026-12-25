@@ -212,16 +212,19 @@ class ReleaseScripts(Scripts):
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             (copy / name).write_text('old', encoding='utf-8')
         self.mark(copy)
-        self.shim('rm', 'exit 1')
-        self.shim('nix-shell', 'exit 1')
+        self.shim('nix-shell', 'echo nix-shell >> "$NOTED"; exit 1')
         self.shim('git', 'tar -c -C "$TREES/new" .')
         self.tree('new')
-        for what, rev in (('emptying the folder', 'HEAD'), ('rsync', '')):
+        for what, rev, ran in (('emptying the folder', 'HEAD', []), ('rsync', '', ['nix-shell'])):
             with self.subTest(what):
+                self.shim('rm', 'exit 1')
+                if ran:  # emptying it works, so that it gets as far as the copy
+                    (self.root / 'shims/rm').unlink()
                 done = self.bash('-c', script, 'bash', copy.as_posix(), WROS_REV=rev, WROS_GIT='git',
                                  TREES=self.root.as_posix())
                 self.assertNotEqual(done.returncode, 0)
                 self.assertNotIn('source:', done.stdout)
+                self.assertEqual(self.ran(), ran)
 
     def test_check_refuses_a_command_it_does_not_know(self):
         for args in (['gate'], []):
@@ -1065,6 +1068,18 @@ esac''')
         self.assertNotEqual(run(), 0)
         self.assertEqual(self.ran(), [])
         self.assertTrue((self.root / 'out/draft.txt').is_file())
+        # A finished release is a folder these scripts filled, too.
+        sync = f'. "{(self.scripts / "sync-src.sh").as_posix()}"; '
+        note = self.bash('-c', sync + 'note_folder "$1" results', 'bash', (self.root / 'out').as_posix())
+        self.assertEqual((note.returncode, note.stderr), (0, ''))
+        self.assertNotEqual(run(), 0)
+        self.assertEqual(self.ran(), [])
+        self.assertTrue((self.root / 'out/draft.txt').is_file())
+        # And no release takes the place of the pictures.
+        shutil.rmtree(self.root / 'out')
+        self.assertEqual(run(), 0)
+        release = self.bash('-c', sync + 'folder_ok "$1" results', 'bash', (self.root / 'out').as_posix())
+        self.assertNotEqual(release.returncode, 0)
 
 
 if __name__ == '__main__':
