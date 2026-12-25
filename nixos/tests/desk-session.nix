@@ -129,8 +129,25 @@ pkgs.testers.runNixOSTest {
         tree = sway_tree()
         windows = [n for n in nodes_in(tree) if n.get("app_id") in ALL_VIEWS]
         assert len(windows) == 1 and windows[0]["app_id"] == PRIMARY, tree
-        assert windows[0]["fullscreen_mode"] and windows[0]["focused"], windows
+        assert windows[0]["focused"] and not windows[0]["fullscreen_mode"], windows
+        between_bars(windows[0], tree)
         return windows[0]
+
+    def between_bars(window, tree):
+        # One row of 16 pixels above and two below, for the bars.
+        output = next(n for n in nodes_in(tree) if n.get("type") == "output" and n["name"] != "__i3")
+        at, screen = window["rect"], output["rect"]
+        assert (at["y"], at["height"]) == (screen["y"] + 16, screen["height"] - 48), (at, screen)
+
+    def full_screen(app_id):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            tree = sway_tree()
+            full = [n["app_id"] for n in nodes_in(tree) if n.get("app_id") in ALL_VIEWS and n["fullscreen_mode"]]
+            if full == [app_id]:
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"{app_id} does not cover the screen: {tree}")
 
     def wait_solo():
         deadline = time.monotonic() + 25
@@ -470,6 +487,47 @@ pkgs.testers.runNixOSTest {
         wait_solo()
         # Re-open Write beside Outline for the sleep subtest
         find_action("Open Outline beside")
+        wait_pair("splith", 0.50, 0)
+
+    with subtest("Tabs, focus mode, desks and boxes over the desk"):
+        # Tabs: one window, the names of both views at its top. Again twice: side by side.
+        desk.send_key("ctrl-alt-t")
+        wait_solo()
+        wait_ocr(r"Write +Outline")
+        desk.send_key("ctrl-alt-t")
+        desk.send_key("ctrl-alt-t")
+        wait_pair("splith", 0.50, 0)
+        # Focus mode covers the bars, and gives them back.
+        desk.send_key("ctrl-d")
+        full_screen(PRIMARY)
+        desk.send_key("ctrl-d")
+        wait_pair("splith", 0.50, 0)
+        # A box of the desk is wider than half the screen and changes no window.
+        desk.send_key("ctrl-k")
+        wait_ocr(r"type to search")
+        wait_pair("splith", 0.50, 0)
+        desk.send_key("esc")
+        # Outline goes to the second desk, and Write stays on the first.
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splith", 0.50, 1)
+        desk.send_key("meta_l-ctrl-shift-2")
+        wait_solo()
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        old_sway, old_app = writer_pids()
+        sway_exit()
+        signed_out(old_sway, old_app)
+        sign_in()
+        wait_solo()
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        desk.send_key("meta_l-ctrl-1")
+        wait_solo()
+        wait_ocr(r"Compositor draft")
+        # And back beside Write for the sleep below.
+        desk.send_key("meta_l-ctrl-2")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        desk.send_key("meta_l-ctrl-shift-1")
+        wait_pair("splith", 0.50, 1)
+        desk.send_key("ctrl-alt-tab")
         wait_pair("splith", 0.50, 0)
 
     with subtest("Power Sleep covers both views before suspend and restores the focused tile after resume"):

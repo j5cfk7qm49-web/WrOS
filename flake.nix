@@ -368,6 +368,7 @@
         import-book = vmTest ./nixos/tests/import-book.nix;
         epub-reader = vmTest ./nixos/tests/epub-reader.nix;
         desk-session = vmTest ./nixos/tests/desk-session.nix;
+        desk-two-screens = vmTest ./nixos/tests/desk-two-screens.nix;
         book-timeline = vmTest ./nixos/tests/book-timeline.nix;
         brain-backup = vmTest ./nixos/tests/brain-backup.nix;
         mla-paper = vmTest ./nixos/tests/mla-paper.nix;

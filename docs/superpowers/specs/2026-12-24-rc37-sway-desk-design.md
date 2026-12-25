@@ -122,7 +122,7 @@ window. (The RC36 design also had Ctrl-Alt-P for Music. The owner hasn't approve
 - The tree, the desks, the screens and the saved record: plain tests, no compositor.
 - Sway: the pretend sway in `src/display/sway.rs`, extended with a second output.
 - `desk-session` (VM): the bars, a menu that isn't cut off, Esc, Ctrl-D, tabs, desks, a box over the desk.
-- `desk-two-screens` (VM, new): two outputs, moving a view, unplugging and plugging in, words typed before and after.
+- `desk-two-screens` (VM, new): two outputs, moving a view, unplugging and plugging in (sway disables and enables the output), words typed before and after.
 
 ## Open questions for the owner
 
