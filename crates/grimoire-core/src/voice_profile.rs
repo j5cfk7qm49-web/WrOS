@@ -3,7 +3,7 @@
 //! a frozen snapshot, never a second copy or a live rewrite of the manuscript.
 use crate::{
     diagnostics::{Snapshot, SourceRole, SourceUnit},
-    prose::{self, Metrics, Options, Status},
+    prose_metrics::{self, Metrics, Options, Status},
     statefile::{Store, Validate},
 };
 use anyhow::{Result, ensure};
@@ -191,7 +191,7 @@ pub fn prepare(
             source.stamp.role == SourceRole::Manuscript,
             "exclude research, notes and third-party references from author baseline"
         );
-        let report = prose::analyze(source.clone(), options.clone())?;
+        let report = prose_metrics::analyze(source.clone(), options.clone())?;
         ensure!(
             report.status == Status::Complete,
             "reference is empty/too large; no partial baseline is created"
@@ -207,7 +207,7 @@ pub fn prepare(
         metrics.push(report.metrics);
     }
     references.sort_by(|a, b| a.document.cmp(&b.document));
-    let metrics = prose::merge_metrics(&metrics)?;
+    let metrics = prose_metrics::merge_metrics(&metrics)?;
     let candidate = VoiceProfile {
         id: 1,
         label: name.into(),
@@ -269,7 +269,7 @@ pub struct Deviation {
     pub relative_change: f64,
     pub explanation: String,
 }
-pub fn compare(profile: &VoiceProfile, current: &prose::Report) -> Result<Vec<Deviation>> {
+pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Result<Vec<Deviation>> {
     profile.validate()?;
     ensure!(
         current.status == Status::Complete,
@@ -504,9 +504,10 @@ mod tests {
         let mut store = load(&root).unwrap();
         save(&mut store, prepared()).unwrap();
         let profile = &store.value.profiles[0];
-        let short = prose::analyze(source("current.md", "I waited."), Options::default()).unwrap();
+        let short =
+            prose_metrics::analyze(source("current.md", "I waited."), Options::default()).unwrap();
         assert!(compare(profile, &short).is_err());
-        let now = prose::analyze(
+        let now = prose_metrics::analyze(
             source(
                 "current.md",
                 &"I saw the sea. We waited for her.\n\n".repeat(60),

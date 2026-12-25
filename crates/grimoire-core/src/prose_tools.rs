@@ -5,7 +5,7 @@
 //! do not depend on it. Child outputs are untrusted until fully checked.
 use crate::{
     diagnostics::{self, Category, Context, Diagnostic, Profile, RuleKey, Snapshot, SourceStamp},
-    prose::Options,
+    prose_metrics::Options,
 };
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -181,7 +181,7 @@ pub fn analyze(
             "cancelled before dispatch",
         ));
     }
-    if snapshot.text().len() > crate::prose::MAX_ANALYSIS_BYTES {
+    if snapshot.text().len() > crate::prose_metrics::MAX_ANALYSIS_BYTES {
         return Ok(empty(
             engine,
             snapshot,
@@ -399,7 +399,7 @@ fn decode(
     for finding in wire.findings {
         ensure!(
             finding.start < finding.end
-                && finding.expected.len() <= crate::prose::MAX_ANALYSIS_BYTES
+                && finding.expected.len() <= crate::prose_metrics::MAX_ANALYSIS_BYTES
                 && finding.alternatives.len() <= 8,
             "invalid finding bounds"
         );
@@ -606,7 +606,7 @@ mod tests {
         let options = revision();
         let permit = ModelPermit::allow_once(&snapshot, &options);
         let mut changed = options.clone();
-        changed.preset = crate::prose::FictionPreset::Experimental;
+        changed.preset = crate::prose_metrics::FictionPreset::Experimental;
         assert!(!permit.consume(&snapshot, &changed));
         assert!(permit.consume(&snapshot, &options));
         assert!(!permit.consume(&snapshot, &options));

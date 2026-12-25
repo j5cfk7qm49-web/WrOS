@@ -5,6 +5,8 @@ mod backend;
 pub mod desk;
 #[cfg(target_os = "linux")]
 mod sway;
+#[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
+mod window;
 #[cfg(target_os = "linux")]
 pub(crate) use sway::move_divider_shares;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
@@ -37,9 +39,7 @@ pub fn init() -> std::io::Result<Terminal> {
     }
     #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
     if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wgpu") {
-        return ratatui::Terminal::new(backend::Backend::Window(Box::new(
-            crate::window::Engine::new()?,
-        )));
+        return ratatui::Terminal::new(backend::Backend::Window(Box::new(window::Engine::new()?)));
     }
     use ratatui::crossterm::{
         execute,

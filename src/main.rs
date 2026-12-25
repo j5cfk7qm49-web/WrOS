@@ -40,8 +40,6 @@ mod visualizer;
 mod viz_view;
 mod voice;
 mod wifi;
-#[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
-mod window;
 #[cfg(target_os = "linux")]
 mod worker_pipe;
 mod wros_cli;

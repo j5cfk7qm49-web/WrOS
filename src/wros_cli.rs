@@ -337,7 +337,7 @@ fn backup_command(mut args: impl Iterator<Item = String>) -> Result<()> {
 fn prose_command(mut args: impl Iterator<Item = String>) -> Result<()> {
     use grimoire_core::{
         diagnostics::{Profile, Snapshot, SourceRole, SourceUnit},
-        prose, prose_tools,
+        prose_metrics, prose_tools,
     };
     use std::{
         fs::File,
@@ -350,7 +350,7 @@ fn prose_command(mut args: impl Iterator<Item = String>) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("supply one UTF-8 Markdown file"))?;
     let mut engine = "native".to_owned();
     let mut permit_model = false;
-    let mut options = prose::Options::default();
+    let mut options = prose_metrics::Options::default();
     options.analysis.profile = Profile::Revision;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -364,9 +364,9 @@ fn prose_command(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--include-footnotes" => options.analysis.include_footnotes = true,
             "--preset" => {
                 options.preset = match args.next().as_deref() {
-                    Some("general") => prose::FictionPreset::General,
-                    Some("accessible") => prose::FictionPreset::Accessible,
-                    Some("experimental") => prose::FictionPreset::Experimental,
+                    Some("general") => prose_metrics::FictionPreset::General,
+                    Some("accessible") => prose_metrics::FictionPreset::Accessible,
+                    Some("experimental") => prose_metrics::FictionPreset::Experimental,
                     _ => bail!("unknown/missing fiction preset"),
                 }
             }
@@ -399,7 +399,7 @@ fn prose_command(mut args: impl Iterator<Item = String>) -> Result<()> {
         text,
     )?;
     let (status, findings, metrics, omitted, elapsed, peak, notice) = if engine == "native" {
-        let report = prose::analyze(source.clone(), options)?;
+        let report = prose_metrics::analyze(source.clone(), options)?;
         (
             format!("{:?}", report.status).to_lowercase(),
             report.findings,

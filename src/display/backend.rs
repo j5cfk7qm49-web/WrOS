@@ -389,7 +389,7 @@ pub enum Backend {
     #[cfg(target_os = "linux")]
     Wayland(Box<WaylandState>),
     #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
-    Window(Box<crate::window::Engine>),
+    Window(Box<super::window::Engine>),
 }
 
 impl Backend {

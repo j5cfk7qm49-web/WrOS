@@ -40,7 +40,7 @@ pub mod productivity;
 pub mod project;
 pub mod project_files;
 pub mod projects_shelf;
-pub mod prose;
+pub mod prose_metrics;
 pub mod prose_tools;
 pub mod recovery;
 pub mod resume;
