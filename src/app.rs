@@ -134,6 +134,25 @@ pub const RECOVER_CHOICES: [&str; 3] = [
     "Decide later (offered again next time)",
 ];
 
+/// A scene or note as it was in a session: which session, where the file was
+/// then (from the project's folder), and all that it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Then {
+    pub hash: String,
+    pub path: PathBuf,
+    pub text: String,
+}
+
+impl Then {
+    /// What it was called.
+    fn title(&self) -> String {
+        let front = project::split_frontmatter(&self.text).0;
+        front
+            .and_then(|f| project::front_scalar(&f, "title"))
+            .unwrap_or_else(|| grimoire_core::titles::of_file(&self.path))
+    }
+}
+
 #[derive(Debug, Clone)]
 enum TreeStep {
     /// Things moved on disk: a delete (to the trash) or a move. Each batch was
@@ -505,6 +524,9 @@ pub struct App {
     /// The sessions list a change was opened from, kept so that closing the
     /// change comes back to the same session and the same row.
     pub sessions_back: Option<Overlay>,
+    /// How far a text with changes in it can be read, up and down from where
+    /// it opens; set as it's drawn.
+    pub reads: std::cell::Cell<(isize, isize)>,
     /// A search across the book that a match was opened from: what was
     /// looked for, the replacement if one was typed, and the row.
     pub book_find: Option<(String, Option<String>, usize)>,
@@ -983,10 +1005,15 @@ pub enum Overlay {
     /// One scene's changes in one session, as a word diff.
     SessionDiff {
         title: String,
-        label: String,
+        /// Which session this is, as a sentence.
+        says: String,
         before: String,
         after: String,
-        scroll: usize,
+        /// How far somebody has read on from the first change, up or down.
+        scroll: isize,
+        /// The scene at the end of the session, and as it was before it:
+        /// what can be brought back.
+        back: [Option<Then>; 2],
     },
     /// Export for readers: formats, which acts, how much, then the result.
     Export {
@@ -1359,6 +1386,7 @@ impl App {
             box_hits: std::cell::RefCell::default(),
             clicked: None,
             sessions_back: None,
+            reads: Default::default(),
             book_find: None,
             from_sheet: None,
             books_home,
@@ -4756,11 +4784,6 @@ impl App {
     }
 
     /// Back from a diff to the sessions list (the list is re-read; it's cheap).
-    fn open_sessions_keeping_place(&mut self) {
-        self.overlay = Overlay::None;
-        self.open_sessions();
-    }
-
     pub fn open_sessions(&mut self) {
         if !sessions::git_available() {
             self.msg =

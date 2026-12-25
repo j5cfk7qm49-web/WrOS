@@ -7,6 +7,9 @@
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
   on one board. `i` opens a scene's details. Cards take clicks, and `Ctrl-Z` takes back what you
   wrote on one or did to it.
+- **Writing sessions bring a scene back.** Open a session, then a scene in it: `Enter` brings it back
+  as it was then, `b` as it was before. WrOS finds the scene if you've renamed or moved it since,
+  and puts it back if it's gone. The words you have now go into its history first.
 - **Goals can have a date.** *Goals…* takes a day you'd like to be done by, written the way you'd
   say it (`March 1`, `12 weeks`), and works out the words a day from it. RC36 ignores the date and
   keeps it in the file. *Progress…* shows this week, roughly when you'll be done, and how long each

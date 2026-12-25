@@ -10,8 +10,23 @@ Every project keeps a timeline of small saves, writing sessions and changes that
 
 *Writing sessions* lists every session, newest first.
 
-- `Enter` (or `→`) shows the scenes that session changed; `Enter` on one shows the words that changed.
-- `←` or `Esc` goes back; `s` saves a session now; `Esc` closes.
+- `Enter` or `→` shows the scenes and notes you worked on in that session, with the words you added or cut in each.
+- `Enter` on one of them shows its text: what you cut is struck through, what you wrote is underlined. `↑` `↓`, `PgUp` and `PgDn` read on, `Home` and `End` go to its first and last line.
+- `←` or `Esc` goes back a step.
+- `s`, in the list, keeps the session you're in now.
+
+The mouse does all of it too: click a row to pick it, and again to open it.
+
+## Bringing a scene back
+
+Open a session, open a scene in it, and look at what changed.
+
+- `Enter` brings the scene back the way it was at the end of that session.
+- `b` brings it back the way it was before it.
+
+The words you have now aren't lost. They go into the scene's history first, and `Ctrl-Z` takes the whole thing back.
+
+It doesn't matter if you've renamed or moved the scene since then: WrOS finds it. And if the scene isn't in the project any more, it comes back as a scene, in the folder it was in.
 
 ## Where it's kept
 
@@ -21,7 +36,7 @@ Your journal, productivity figures and review notes go to Drive with the timelin
 
 ## Outside WrOS
 
-Writing sessions work as before and need Git installed. *Writing sessions* in `Ctrl-K` offers to turn them on for this project (`y`). Each session is kept when you quit or use *Save this session now*. History stays on this computer, outside the project's folder, in Grimoire's data folder (`~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows). Grimoire never pushes it automatically.
+Writing sessions work as before and need Git installed. *Writing sessions* in `Ctrl-K` offers to turn them on for this project (`Enter`). Each session is kept when you quit or use *Save this session now*. History stays on this computer, outside the project's folder, in Grimoire's data folder (`~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows). Grimoire never pushes it automatically.
 
 ## Older projects
 

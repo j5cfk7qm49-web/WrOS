@@ -1,6 +1,15 @@
-//! Writing sessions: turning them on, the list, and one scene's changes.
+//! Writing sessions: turning them on, the list, what changed in one of them,
+//! and bringing a scene back the way it was then.
 
 use super::*;
+use crate::app::Then;
+use crate::app::click::Hit;
+use grimoire_core::project::split_frontmatter;
+use grimoire_core::sessions::{Change, ChangeKind, Session};
+use ratatui::crossterm::event::KeyCode;
+
+/// The columns the list and the changes take, where there's room.
+const WIDE: u16 = 92;
 
 impl App {
     pub(super) fn on_sessions_off_key(&mut self, key: Key) {
@@ -9,21 +18,24 @@ impl App {
             return;
         }
         match key {
-            Key::Char('y') | Key::Char('Y') => {
+            Key::Enter | Key::Char('y' | 'Y') => {}
+            Key::Esc | Key::Char('n' | 'N' | 'q') => {
                 self.overlay = Overlay::None;
-                self.commit_saves();
-                self.save_resume(true);
-                match sessions::enable(&self.project.root) {
-                    Ok(()) => {
-                        self.sessions_on = true;
-                        self.msg =
-                            "session history is on · each session is kept when you quit".into();
-                        self.open_sessions();
-                    }
-                    Err(e) => self.msg = format!("couldn't turn on session history: {e}"),
-                }
+                return;
             }
-            _ => self.overlay = Overlay::None,
+            _ => return,
+        }
+        self.overlay = Overlay::None;
+        self.commit_saves();
+        self.save_resume(true);
+        match sessions::enable(&self.project.root) {
+            Ok(()) => {
+                self.sessions_on = true;
+                self.open_sessions();
+                self.msg =
+                    "writing sessions are on · each one is kept when you close the project".into();
+            }
+            Err(e) => self.msg = format!("couldn't turn writing sessions on: {e}"),
         }
     }
 
@@ -39,39 +51,11 @@ impl App {
                 return;
             }
             match key {
-                Key::Enter => {
+                Key::Enter | Key::Right | Key::Char('l') => {
                     if let (Some(s), Some(c)) =
                         (list.get(*which).cloned(), items.get(*csel).cloned())
                     {
-                        let root = self.project.root.clone();
-                        let parent = format!("{}^", s.hash);
-                        let old_path = match &c.kind {
-                            sessions::ChangeKind::Renamed { from } => from.clone(),
-                            _ => c.path.clone(),
-                        };
-                        let before = sessions::file_at(&root, &parent, &old_path)
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        let after = sessions::file_at(&root, &s.hash, &c.path)
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        let title = c
-                            .path
-                            .file_stem()
-                            .map(|x| x.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        // The list as it stands, to come back to: the same
-                        // session, the same file in it.
-                        self.sessions_back = Some(self.overlay.clone());
-                        self.overlay = Overlay::SessionDiff {
-                            title,
-                            label: s.label.clone(),
-                            before: grimoire_core::project::split_frontmatter(&before).1,
-                            after: grimoire_core::project::split_frontmatter(&after).1,
-                            scroll: 0,
-                        };
+                        self.open_session_diff(&s, &c);
                     }
                 }
                 Key::Esc | Key::Left | Key::Char('h') => *changes = None,
@@ -86,7 +70,11 @@ impl App {
             Key::Enter | Key::Right | Key::Char('l') => {
                 if let Some(s) = list.get(*sel) {
                     match sessions::changes(&self.project.root, &s.hash) {
-                        Ok(items) => *changes = Some((*sel, items, 0)),
+                        Ok(mut items) => {
+                            // The story first, then the notebook, as in the outline.
+                            items.sort_by_key(|c| !c.path.starts_with("manuscript"));
+                            *changes = Some((*sel, items, 0));
+                        }
                         Err(e) => self.msg = format!("couldn't read that session: {e}"),
                     }
                 }
@@ -94,72 +82,205 @@ impl App {
             Key::Char('s') => {
                 self.overlay = Overlay::None;
                 if let Some(label) = self.save_session() {
-                    self.msg = format!("session saved: {label}");
+                    self.msg = format!("kept: {label}");
                 }
                 self.open_sessions();
             }
-            Key::Esc => self.overlay = Overlay::None,
+            Key::Esc | Key::Char('q') => self.overlay = Overlay::None,
             _ => {}
         }
     }
 
-    pub(super) fn on_session_diff_key(&mut self, key: Key) {
-        let Overlay::SessionDiff { scroll, .. } = &mut self.overlay else {
+    /// What changed in one scene or note in that session.
+    fn open_session_diff(&mut self, s: &Session, c: &Change) {
+        let root = &self.project.root;
+        let read = |hash: String, path: &Path| {
+            let text = sessions::file_at(root, &hash, path).ok().flatten()?;
+            let path = path.to_path_buf();
+            Some(Then { hash, path, text })
+        };
+        let from = match &c.kind {
+            ChangeKind::Renamed { from } => from,
+            _ => &c.path,
+        };
+        let was = read(format!("{}^", s.hash), from);
+        let then = read(s.hash.clone(), &c.path);
+        let Some(last) = then.as_ref().or(was.as_ref()) else {
+            self.msg = "couldn't read that scene from the session".into();
             return;
         };
-        match key {
-            Key::Down | Key::PageDown | Key::Char(' ') => *scroll += 5,
-            Key::Up | Key::PageUp => *scroll = scroll.saturating_sub(5),
-            _ => match self.sessions_back.take() {
-                Some(list) => self.overlay = list,
-                None => self.open_sessions_keeping_place(),
+        let words = |t: Option<&Then>| t.map_or(String::new(), |t| split_frontmatter(&t.text).1);
+        let diff = Overlay::SessionDiff {
+            title: last.title(),
+            says: if is_start(s) {
+                "The way it was when the history began.".into()
+            } else {
+                format!("What you changed in this one: {}.", s.label)
             },
+            before: words(was.as_ref()),
+            after: words(then.as_ref()),
+            scroll: 0,
+            back: [then, was],
+        };
+        // The list as it stands, to come back to: the same session, the same
+        // scene in it.
+        self.sessions_back = Some(std::mem::replace(&mut self.overlay, diff));
+    }
+
+    pub(super) fn on_session_diff_key(&mut self, key: Key) {
+        let ends = self.reads.get();
+        let Overlay::SessionDiff { scroll, back, .. } = &mut self.overlay else {
+            return;
+        };
+        let [then, was] = back;
+        let picked = match key {
+            Key::Enter => then.clone().or_else(|| was.clone()),
+            Key::Char('b') if then.is_some() => was.clone(),
+            Key::Esc | Key::Left | Key::Char('h' | 'q') => {
+                self.overlay = self.sessions_back.take().unwrap_or(Overlay::None);
+                return;
+            }
+            _ => {
+                versions::read_on_key(key, scroll, ends);
+                return;
+            }
+        };
+        if let Some(version) = picked {
+            self.bring_back(&version);
         }
+    }
+
+    /// Bring a scene back the way it was: into the scene it is today,
+    /// wherever that has gone and whatever it's called now, or into the project
+    /// again if it isn't there any more.
+    fn bring_back(&mut self, then: &Then) {
+        if !self.commit_saves() {
+            return;
+        }
+        let root = self.project.root.clone();
+        let now = match sessions::where_now(&root, &then.hash, &then.path) {
+            Ok(rel) => rel.map(|rel| root.join(rel)),
+            Err(e) => {
+                self.msg = format!("couldn't look for it in the project: {e:#}");
+                return;
+            }
+        };
+        let here = |p: &PathBuf| self.project.nodes.iter().any(|n| &n.path == p);
+        match now.filter(here) {
+            Some(path) if fs::read_to_string(&path).is_ok_and(|now| now == then.text) => {
+                self.msg = "it's just as it was then already".into();
+            }
+            Some(path) => {
+                self.overlay = Overlay::None;
+                self.sessions_back = None;
+                self.restore_version(&path, &then.text);
+            }
+            None => self.put_back(then),
+        }
+    }
+
+    /// A scene that isn't in the project any more comes back as a scene.
+    fn put_back(&mut self, then: &Then) {
+        let before = self.day_totals();
+        let root = &self.project.root;
+        let path = match grimoire_core::project::bring_back(root, &then.path, &then.text) {
+            Ok(path) => path,
+            Err(e) => {
+                self.msg = format!("couldn't bring it back: {e:#}");
+                return;
+            }
+        };
+        self.overlay = Overlay::None;
+        self.sessions_back = None;
+        self.undo_stash.remove(&path);
+        let title = then.title();
+        self.record(TreeStep::Created {
+            what: format!("bring back {title}"),
+            path: path.clone(),
+            trashed: None,
+        });
+        if let Err(e) = self.reload_tree() {
+            self.msg = format!("it's back, but couldn't re-read the tree: {e}");
+            return;
+        }
+        // Words from another day aren't today's.
+        self.keep_today(before, self.day_totals());
+        if let Some(i) = self.project.nodes.iter().position(|n| n.path == path) {
+            self.reveal(i);
+            self.open_scene(i);
+            self.focus = Focus::Editor;
+        }
+        // Undo is this, until something is typed.
+        self.replace_undoable = true;
+        let m = self.mod_label();
+        self.msg = format!("{title} is back in the project · {m}Z takes it out again");
     }
 }
 
-pub(super) fn draw_sessions_off(f: &mut Frame, _app: &App, area: Rect, t: &Theme) {
-    let box_area = centred(area, 70, 12);
-    f.render_widget(Clear, box_area);
-    let block = pane_block("WRITING SESSIONS", true, t);
-    let inner = block.inner(box_area);
-    f.render_widget(block, box_area);
-    let dim = Style::default().fg(t.dim);
-    let text = Style::default().fg(t.text);
-    let lines = vec![
-        Line::from(Span::styled(
-            " Keep a snapshot of the whole project for each writing session,",
-            text,
-        )),
-        Line::from(Span::styled(
-            " with a label like “Tuesday evening · Act Two · 1,240 words”.",
-            text,
-        )),
-        Line::from(Span::styled(
-            " See what changed on any evening, and get any of it back.",
-            text,
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            " Git history is local. Older projects may keep it in their folder.",
-            dim,
-        )),
-        Line::from(Span::styled(
-            " A configured remote never causes WrOS to upload your writing.",
-            dim,
-        )),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                " y ",
-                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("turn it on for this project   ", text),
-            Span::styled("any other key", key_style(t)),
-            Span::styled(": not now", dim),
-        ]),
-    ];
-    f.render_widget(Paragraph::new(lines), inner);
+/// The first one is the project as it was, not a session yet.
+fn is_start(s: &Session) -> bool {
+    s.label == sessions::FIRST_LABEL
+}
+
+/// What a session is called in these boxes.
+fn name_of(s: &Session) -> &str {
+    if is_start(s) {
+        if crate::installed_session() {
+            "The project when its timeline began"
+        } else {
+            "The project when you turned this on"
+        }
+    } else {
+        &s.label
+    }
+}
+
+/// What's at that path of the project now, by its title.
+fn title_at<'a>(app: &'a App, rel: &Path) -> Option<&'a str> {
+    let path = app.project.root.join(rel);
+    let node = app.project.nodes.iter().find(|n| n.path == path)?;
+    Some(&node.title)
+}
+
+/// What became of a scene in a session, in a few words.
+fn what_changed(c: &Change) -> String {
+    let (was, now) = (c.words_before, c.words_after);
+    let name = grimoire_core::titles::of_file;
+    match &c.kind {
+        ChangeKind::Added => format!("new · {}", count(now, "word")),
+        ChangeKind::Deleted => format!("removed · {}", count(was, "word")),
+        ChangeKind::Renamed { from } if was == now => {
+            let same = name(from) == name(&c.path);
+            if same { "moved" } else { "renamed" }.into()
+        }
+        _ if now > was => format!("{} added", count(now - was, "word")),
+        _ if now < was => format!("{} cut", count(was - now, "word")),
+        _ => "revised".into(),
+    }
+}
+
+pub(super) fn draw_sessions_off(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
+    let body = kit::Sheet {
+        title: "WRITING SESSIONS",
+        says: "WrOS can keep how the whole project stood each time you stop writing. Look back at any evening, see what you wrote and what you cut, and bring a scene back.",
+        foot: "Enter turn it on for this project   Esc not now",
+        width: 72,
+        rows: 6,
+    }
+    .open(f, app, area, t);
+    let label = format!(
+        "Tuesday evening · {} Two · 1,240 words",
+        app.project.meta.part_label
+    );
+    let like = Line::styled(
+        "Each one is named like a line in a diary:",
+        Style::default().fg(t.dim),
+    );
+    f.render_widget(like, kit::line_of(body, 0));
+    let label = Line::styled(label, Style::default().fg(t.accent));
+    f.render_widget(label, kit::line_of(body, 1));
+    let how = "It uses Git, which is on this computer already. Everything stays here, outside the project's folder. WrOS never sends it anywhere.";
+    kit::nothing(f, kit::below(body, 3), how, t);
 }
 
 pub(super) fn draw_sessions(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
@@ -173,199 +294,150 @@ pub(super) fn draw_sessions(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     else {
         return;
     };
-    let box_area = centred(
-        area,
-        area.width.saturating_sub(4).min(96),
-        area.height.saturating_sub(2).min(34),
+    if let Some((which, items, csel)) = changes {
+        if let Some(s) = list.get(*which) {
+            draw_one_session(f, app, area, (s, items, *csel), t);
+        }
+        return;
+    }
+    let over = 1 + u16::from(pending.is_some());
+    let body = kit::Sheet {
+        title: "WRITING SESSIONS",
+        says: if app.timeline.is_some() {
+            "How the whole project stood at each save and sitting, newest first."
+        } else {
+            "How the whole project stood each time you stopped writing, newest first."
+        },
+        foot: if pending.is_some() || app.timeline.is_some() {
+            "↑↓ choose   Enter what changed   s keep this one now   Esc close"
+        } else {
+            "↑↓ choose   Enter what changed   Esc close"
+        },
+        width: WIDE,
+        rows: over + list.len().clamp(1, 24) as u16,
+    }
+    .open(f, app, area, t);
+    let room = body.width as usize;
+    let head = kit::heading_with(
+        &match (app.timeline.is_some(), list.len()) {
+            (true, 1) => "1 entry".to_string(),
+            (true, n) => format!("{} entries", thousands(n)),
+            (false, n) => count(n, "session"),
+        },
+        backup,
+        room,
+        t,
     );
-    f.render_widget(Clear, box_area);
-    let block = pane_block("WRITING SESSIONS", true, t);
-    let inner = block.inner(box_area);
-    f.render_widget(block, box_area);
-    let dim = Style::default().fg(t.dim);
-    let iw = inner.width as usize;
-    let item = match (app.timeline.is_some(), list.len() == 1) {
-        (true, true) => "entry",
-        (true, false) => "entries",
-        (false, true) => "session",
-        (false, false) => "sessions",
-    };
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            format!(" {} {item}", list.len()),
-            Style::default().fg(t.text),
-        ),
-        Span::styled(
-            format!("   {backup}"),
-            Style::default().fg(if backup.contains('✓') {
-                t.accent
-            } else {
-                t.dim
-            }),
-        ),
-    ])];
-    if let Some(p) = pending {
-        lines.push(Line::from(vec![
-            Span::styled(" now: ", dim),
-            Span::styled(p.clone(), Style::default().fg(t.sun)),
-            Span::styled("  · saved when you quit, or s to save it now", dim),
-        ]));
+    f.render_widget(head, kit::line_of(body, 0));
+    if let Some(now) = pending {
+        let at = kit::line_of(body, 1);
+        f.render_widget(kit::row(false, now, "now, not kept yet", room, t), at);
+        app.lands(at, kit::press(KeyCode::Char('s')));
     }
-    lines.push(Line::from(""));
-    let footer = 2;
-    let room = (inner.height as usize).saturating_sub(lines.len() + footer);
-    match changes {
-        None => {
-            let start = sel.saturating_sub(room.saturating_sub(1));
-            for (i, s) in list.iter().enumerate().skip(start).take(room) {
-                let on = i == *sel;
-                let when = s.when.format("%a %-d %b %-I:%M %P").to_string();
-                let row = Line::from(vec![
-                    Span::styled(
-                        " ● ",
-                        Style::default().fg(if i == 0 { t.sun } else { t.border }),
-                    ),
-                    Span::styled(
-                        format!(
-                            "{:<width$}",
-                            truncate(&s.label, iw.saturating_sub(24)),
-                            width = iw.saturating_sub(24)
-                        ),
-                        Style::default().fg(if on { t.accent } else { t.text }),
-                    ),
-                    Span::styled(format!("{when:>19}"), dim),
-                ]);
-                lines.push(if on {
-                    row.style(Style::default().bg(t.sel))
-                } else {
-                    row
-                });
-            }
-            while lines.len() < (inner.height as usize).saturating_sub(1) {
-                lines.push(Line::from(""));
-            }
-            let hint = if app.timeline.is_some() {
-                " ↑↓ choose   ↵ what changed   s save this session now   esc close"
+    let rows = kit::below(body, over);
+    if list.is_empty() {
+        let words = "None yet. The first one is kept when you close the project.";
+        kit::nothing(f, rows, words, t);
+        return;
+    }
+    kit::list(
+        f,
+        app,
+        rows,
+        (*sel, list.len()),
+        Hit::Row,
+        t,
+        |i, on, room| kit::row(on, name_of(&list[i]), &when_label(list[i].when), room, t),
+    );
+}
+
+/// The scenes and notes one session changed.
+fn draw_one_session(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    (s, items, sel): (&Session, &[Change], usize),
+    t: &Theme,
+) {
+    let body = kit::Sheet {
+        title: "WRITING SESSIONS",
+        says: if is_start(s) {
+            "Every scene and note, the way it was that day."
+        } else {
+            "The scenes and notes you worked on in this one."
+        },
+        foot: "↑↓ choose   Enter see the changes   Esc back to the sessions",
+        width: WIDE,
+        rows: 1 + items.len().clamp(1, 24) as u16,
+    }
+    .open(f, app, area, t);
+    let head = kit::heading_with(name_of(s), &when_label(s.when), body.width as usize, t);
+    f.render_widget(head, kit::line_of(body, 0));
+    let rows = kit::below(body, 1);
+    if items.is_empty() {
+        kit::nothing(f, rows, "No scene or note changed in this one.", t);
+        return;
+    }
+    kit::list(
+        f,
+        app,
+        rows,
+        (sel, items.len()),
+        Hit::Row,
+        t,
+        |i, on, room| {
+            let c = &items[i];
+            let name = title_at(app, &c.path)
+                .map_or_else(|| grimoire_core::titles::of_file(&c.path), String::from);
+            let chapter = c.path.parent().and_then(|p| title_at(app, p));
+            let what = if is_start(s) {
+                count(c.words_after, "word")
             } else {
-                " ↑↓ choose   ↵ what changed that session   s save this session now   esc close"
+                what_changed(c)
             };
-            lines.push(hint_line(hint, t));
-        }
-        Some((which, items, csel)) => {
-            let s = &list[*which];
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {}", s.label), Style::default().fg(t.accent)),
-                Span::styled(format!("  {}", s.when.format("%a %-d %b %-I:%M %P")), dim),
-            ]));
-            lines.push(Line::from(""));
-            if items.is_empty() {
-                lines.push(Line::from(Span::styled(" no scenes or notes changed", dim)));
-            }
-            let visible = room.saturating_sub(2);
-            let start = csel.saturating_sub(visible.saturating_sub(1));
-            for (i, c) in items.iter().enumerate().skip(start).take(visible) {
-                let on = i == *csel;
-                let delta = c.words_after as i64 - c.words_before as i64;
-                let what = match &c.kind {
-                    grimoire_core::sessions::ChangeKind::Added => {
-                        format!("new · {} words", thousands(c.words_after))
-                    }
-                    grimoire_core::sessions::ChangeKind::Deleted => {
-                        format!("removed · {} words", thousands(c.words_before))
-                    }
-                    grimoire_core::sessions::ChangeKind::Renamed { .. } if delta == 0 => {
-                        "moved".to_string()
-                    }
-                    _ if delta > 0 => format!("{} words added", thousands(delta as usize)),
-                    _ if delta < 0 => format!("{} words cut", thousands((-delta) as usize)),
-                    _ => "revised".to_string(),
-                };
-                let name = c.path.to_string_lossy().replace('\\', "/");
-                let row = Line::from(vec![
-                    Span::styled(
-                        if on { " ▸ " } else { "   " },
-                        Style::default().fg(t.accent),
-                    ),
-                    Span::styled(
-                        format!(
-                            "{:<width$}",
-                            truncate(&name, iw.saturating_sub(28)),
-                            width = iw.saturating_sub(28)
-                        ),
-                        Style::default().fg(if on { t.accent } else { t.text }),
-                    ),
-                    Span::styled(format!("{what:>24}"), dim),
-                ]);
-                lines.push(if on {
-                    row.style(Style::default().bg(t.sel))
-                } else {
-                    row
-                });
-            }
-            while lines.len() < (inner.height as usize).saturating_sub(1) {
-                lines.push(Line::from(""));
-            }
-            lines.push(hint_line(
-                " ↑↓ choose   ↵ see the changes   esc back to sessions",
-                t,
-            ));
-        }
-    }
-    f.render_widget(Paragraph::new(lines), inner);
+            let about = chapter.map_or(what.clone(), |ch| format!("{ch} · {what}"));
+            kit::row(on, &name, &about, room, t)
+        },
+    );
 }
 
 pub(super) fn draw_session_diff(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let Overlay::SessionDiff {
         title,
-        label,
+        says,
         before,
         after,
         scroll,
+        back,
     } = &app.overlay
     else {
         return;
     };
-    let box_area = centred(
-        area,
-        area.width.saturating_sub(4).min(110),
-        area.height.saturating_sub(2).min(40),
-    );
-    f.render_widget(Clear, box_area);
-    let head = format!("{} · {}", title, label);
-    let block = pane_block(&head, true, t);
-    let inner = block.inner(box_area);
-    f.render_widget(block, box_area);
-    let dim = Style::default().fg(t.dim);
+    let wide = area.width.saturating_sub(4).min(WIDE);
     let pieces = grimoire_core::history::diff(before, after);
-    let (body, first) = diff_lines(&pieces, inner.width.saturating_sub(1) as usize, t);
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(
-                "struck",
-                Style::default()
-                    .fg(t.warn)
-                    .add_modifier(Modifier::CROSSED_OUT),
-            ),
-            Span::styled(" cut that session · ", dim),
-            Span::styled(
-                "underlined",
-                Style::default()
-                    .fg(t.accent)
-                    .add_modifier(Modifier::UNDERLINED),
-            ),
-            Span::styled(" written that session", dim),
-        ]),
-        Line::from(""),
-    ];
-    let room = (inner.height as usize).saturating_sub(4);
-    lines.extend(
-        body.into_iter()
-            .skip(first.saturating_sub(2) + *scroll)
-            .take(room),
-    );
-    while lines.len() < (inner.height as usize).saturating_sub(1) {
-        lines.push(Line::from(""));
+    let room = wide.saturating_sub(kit::EDGES) as usize;
+    let (body, first) = diff_lines(&pieces, room, t);
+    let page = kit::Sheet {
+        title: &format!("WRITING SESSIONS · {}", title.to_uppercase()),
+        says,
+        foot: match back {
+            [Some(_), Some(_)] => {
+                "↑↓ read on   Enter bring it back   b as it was before   Esc back"
+            }
+            _ => "↑↓ read on   Enter bring it back   Esc back",
+        },
+        width: wide,
+        rows: (body.len() as u16).clamp(6, 30) + versions::HEAD,
     }
-    lines.push(hint_line("↑↓ scroll   any other key: back to sessions", t));
-    f.render_widget(Paragraph::new(lines), inner);
+    .open(f, app, area, t);
+    let same = "The words didn't change in this one.";
+    versions::draw_changes(
+        f,
+        app,
+        page,
+        (body, first, versions::changed(&pieces)),
+        ["cut then", "written then", same],
+        *scroll,
+        t,
+    );
 }

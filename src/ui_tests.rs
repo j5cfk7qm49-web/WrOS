@@ -25,6 +25,7 @@ mod pdf;
 mod pdf_capture;
 #[cfg(target_os = "linux")]
 mod pdf_review;
+mod sessions;
 
 struct Desk {
     app: App,
@@ -3387,7 +3388,7 @@ fn name_and_session_lists_keep_a_far_selection_on_screen() {
         )),
     };
     d.draw();
-    assert!(d.shows("▸ scene-39.md"));
+    assert!(d.shows("▸ scene 39"), "{}", d.screen());
 }
 
 #[test]
