@@ -11,7 +11,9 @@
 
 use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 const AGENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -306,7 +308,7 @@ impl Catalog for Plex {
 
 // ── the player ───────────────────────────────────────────────────────
 
-trait TrackLoader: Send {
+trait TrackLoader: Send + Sync {
     fn fetch(
         &self,
         track: &TrackRef,
@@ -409,11 +411,93 @@ impl SinkBackend for RodioSink {
     }
 }
 
+/// How long a key waits for its track. One that's quick starts, or says what's
+/// wrong, there and then. The rest arrive while the keys go on working.
+const QUICK: Duration = Duration::from_millis(250);
+
+/// A downloaded track in a file of its own, deleted with this unless it's kept.
+struct Staged(Option<PathBuf>);
+
+impl Staged {
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new(""))
+    }
+    fn keep(mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A track on its way here. Dropped, it stops at the next piece that arrives,
+/// and nothing of it is left.
+struct Download {
+    index: usize,
+    /// Paused while it was on its way: it waits for a key to start.
+    paused: bool,
+    result: std::sync::mpsc::Receiver<Result<Staged>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Download {
+    fn start(loader: Arc<dyn TrackLoader>, track: TrackRef, index: usize, budget: u64) -> Download {
+        let (tx, result) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            let mut staged = Staged(None);
+            let fetched = loader.fetch(&track, &mut |reader| {
+                let tmp = staged_track_file();
+                let mut out = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&tmp)?;
+                staged = Staged(Some(tmp));
+                copy_with_budget(&mut Until(reader, &stop), &mut out, budget)?;
+                Ok(())
+            });
+            // Nobody waiting for it any more: the file goes with it.
+            let _ = tx.send(fetched.map(|()| staged));
+        });
+        Download {
+            index,
+            paused: false,
+            result,
+            cancelled,
+        }
+    }
+}
+
+/// Reads until it's told to stop.
+struct Until<'a>(&'a mut dyn std::io::Read, &'a AtomicBool);
+
+impl std::io::Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the track isn't wanted any more"));
+        }
+        self.0.read(buf)
+    }
+}
+
 /// Owns the queue and, when built with the `audio` feature, the output device.
 /// Named to avoid colliding with `rodio::Player`, which is rodio's sink.
 pub struct Jukebox {
     catalog: Box<dyn Catalog>,
-    loader: Box<dyn TrackLoader>,
+    loader: Arc<dyn TrackLoader>,
+    download: Option<Download>,
     queue: Vec<TrackRef>,
     /// Navigation cursor: moves immediately on `step`/`play_at` so a failed
     /// track does not strand manual skipping.
@@ -440,12 +524,13 @@ impl Drop for Jukebox {
 impl Jukebox {
     pub fn new(catalog: Box<dyn Catalog>) -> Jukebox {
         #[cfg(feature = "audio")]
-        let loader: Box<dyn TrackLoader> = Box::new(HttpLoader);
+        let loader: Arc<dyn TrackLoader> = Arc::new(HttpLoader);
         #[cfg(not(feature = "audio"))]
-        let loader: Box<dyn TrackLoader> = Box::new(NoAudioLoader);
+        let loader: Arc<dyn TrackLoader> = Arc::new(NoAudioLoader);
         Jukebox {
             catalog,
             loader,
+            download: None,
             queue: Vec::new(),
             idx: 0,
             playing: None,
@@ -465,7 +550,8 @@ impl Jukebox {
     ) -> Jukebox {
         Jukebox {
             catalog,
-            loader,
+            loader: loader.into(),
+            download: None,
             queue: Vec::new(),
             idx: 0,
             playing: None,
@@ -539,53 +625,59 @@ impl Jukebox {
     /// Fetch to a fresh temp file, then decode and swap into the sink.
     /// Leaving the old file untouched until decode succeeds keeps the active
     /// track playing cleanly if the next track fails to download or decode.
+    ///
+    /// A slow server isn't waited for: its track starts when it has come, and
+    /// until then what's playing can be paused, or another one chosen.
     fn load(&mut self, i: usize) -> Result<()> {
+        self.download = None;
         let Some(track) = self.queue.get(i).cloned() else {
             return Ok(());
         };
-        let tmp = staged_track_file();
-        let available = {
-            #[cfg(test)]
-            {
-                match self.limits.available_override {
-                    Some(bytes) => bytes,
-                    None => available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?,
-                }
-            }
-            #[cfg(not(test))]
-            {
-                available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?
-            }
+        let folder = std::env::temp_dir();
+        #[cfg(test)]
+        let known = self.limits.available_override;
+        #[cfg(not(test))]
+        let known = None;
+        let available = match known {
+            Some(bytes) => bytes,
+            None => available_bytes(&folder)?,
         };
         let budget = download_budget(available, self.limits)?;
-        let mut created = false;
-        let copy_res = self.loader.fetch(&track, &mut |reader| {
-            let mut out = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp)?;
-            created = true;
-            copy_with_budget(reader, &mut out, budget)?;
-            Ok(())
-        });
-        if let Err(err) = copy_res {
-            if created {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            return Err(err);
-        }
+        let download = Download::start(Arc::clone(&self.loader), track, i, budget);
+        let quick = download.result.recv_timeout(QUICK);
+        self.download = Some(download);
+        self.arrived(quick)
+    }
 
-        let play_res = self.ensure_sink().and_then(|sink| sink.load_and_play(&tmp));
-        if let Err(err) = play_res {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
+    /// Start the track that was on its way, if it has come.
+    fn finish_download(&mut self) -> Result<()> {
+        let Some(download) = &self.download else {
+            return Ok(());
+        };
+        let came = download.result.recv_timeout(Duration::ZERO);
+        self.arrived(came)
+    }
 
-        if let Some(old) = self.playing_file.replace(tmp) {
+    fn arrived(&mut self, came: Result<Result<Staged>, RecvTimeoutError>) -> Result<()> {
+        if matches!(came, Err(RecvTimeoutError::Timeout)) {
+            return Ok(());
+        }
+        let Some(download) = self.download.take() else {
+            return Ok(());
+        };
+        let staged = came.map_err(|_| anyhow!("fetching the track stopped"))??;
+        let sink = self.ensure_sink()?;
+        sink.load_and_play(staged.path())?;
+        if download.paused {
+            sink.pause();
+        }
+        if let Some(new) = staged.keep()
+            && let Some(old) = self.playing_file.replace(new)
+        {
             let _ = std::fs::remove_file(old);
         }
-        self.playing = Some(i);
-        self.idx = i;
+        self.playing = Some(download.index);
+        self.idx = download.index;
         self.started = true;
         self.auto_retry_at = None;
         Ok(())
@@ -594,14 +686,22 @@ impl Jukebox {
     pub fn toggle(&mut self) -> Result<()> {
         self.ensure_queue()?;
         if !self.started || self.ensure_sink()?.empty() {
+            // Nothing to hear yet but one on its way: the key takes that back.
+            if self.download.take().is_some() {
+                return Ok(());
+            }
             let i = self.idx;
             return self.load(i);
         }
         let sink = self.ensure_sink()?;
-        if sink.is_paused() {
-            sink.play();
-        } else {
+        let pause = !sink.is_paused();
+        if pause {
             sink.pause();
+        } else {
+            sink.play();
+        }
+        if let Some(next) = &mut self.download {
+            next.paused = pause;
         }
         Ok(())
     }
@@ -633,13 +733,23 @@ impl Jukebox {
 
     /// Roll onto the next track when the current one runs out, backing off
     /// after failures so an unreachable queue is not polled repeatedly.
-    pub fn advance_if_finished(&mut self) {
+    ///
+    /// An error is about a track that was asked for and came too late to say
+    /// so at the key.
+    pub fn advance_if_finished(&mut self) -> Result<()> {
+        if self.download.is_some() {
+            let came = self.finish_download();
+            if came.is_err() {
+                self.auto_retry_at = Some(Instant::now() + AUTO_ADVANCE_RETRY_AFTER);
+            }
+            return came;
+        }
         let (_, _, ended) = self.progress();
         if !self.started || !ended {
-            return;
+            return Ok(());
         }
         if self.auto_retry_at.is_some_and(|at| Instant::now() < at) {
-            return;
+            return Ok(());
         }
         match self.step(1) {
             Ok(()) => self.auto_retry_at = None,
@@ -647,6 +757,7 @@ impl Jukebox {
                 self.auto_retry_at = Some(Instant::now() + AUTO_ADVANCE_RETRY_AFTER);
             }
         }
+        Ok(())
     }
 }
 
@@ -881,9 +992,9 @@ mod tests {
         sink_state3.lock().unwrap().empty = true;
         calls3.lock().unwrap().clear();
 
-        p3.advance_if_finished();
-        p3.advance_if_finished();
-        p3.advance_if_finished();
+        p3.advance_if_finished().unwrap();
+        p3.advance_if_finished().unwrap();
+        p3.advance_if_finished().unwrap();
         assert_eq!(
             calls3.lock().unwrap().len(),
             1,
@@ -1136,5 +1247,96 @@ mod tests {
             "toggle on an empty sink must reload the current track"
         );
         assert!(p.progress().1);
+    }
+
+    /// A server that takes its time: the keys work meanwhile, and what was
+    /// paused doesn't start by itself when its track comes.
+    #[test]
+    fn a_slow_track_holds_up_neither_pause_nor_next() {
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, channel};
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+
+        /// Every track but the first waits for a word.
+        struct Slow(Mutex<Receiver<()>>);
+        impl TrackLoader for Slow {
+            fn fetch(
+                &self,
+                track: &TrackRef,
+                read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                if track.title != "one" {
+                    self.0.lock().unwrap().recv()?;
+                }
+                read(&mut track.title.as_bytes())
+            }
+        }
+        #[derive(Default)]
+        struct Heard {
+            track: String,
+            paused: bool,
+        }
+        struct Speaker(Arc<Mutex<Heard>>);
+        impl SinkBackend for Speaker {
+            fn load_and_play(&mut self, path: &Path) -> Result<()> {
+                let track = std::fs::read_to_string(path)?;
+                *self.0.lock().unwrap() = Heard {
+                    track,
+                    paused: false,
+                };
+                Ok(())
+            }
+            fn is_paused(&self) -> bool {
+                self.0.lock().unwrap().paused
+            }
+            fn play(&mut self) {
+                self.0.lock().unwrap().paused = false;
+            }
+            fn pause(&mut self) {
+                self.0.lock().unwrap().paused = true;
+            }
+            fn position(&self) -> f64 {
+                0.0
+            }
+            fn empty(&self) -> bool {
+                false
+            }
+        }
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let now = || {
+            let h = heard.lock().unwrap();
+            (h.track.clone(), h.paused)
+        };
+        let (go, wait) = channel();
+        let mut p = Jukebox::with_test_io(
+            Box::new(Fake(vec![t("one"), t("two"), t("three")])),
+            Box::new(Slow(Mutex::new(wait))),
+            Box::new(Speaker(Arc::clone(&heard))),
+        );
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        p.play_at(0).unwrap();
+        assert_eq!(now(), ("one".into(), false));
+
+        let asked = Instant::now();
+        p.step(1).unwrap();
+        p.toggle().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert_eq!(now(), ("one".into(), true), "paused at once");
+        assert_eq!(p.current().unwrap().title, "one");
+
+        // Another one instead: the second never starts, even when it comes.
+        p.step(1).unwrap();
+        p.toggle().unwrap();
+        assert_eq!(now(), ("one".into(), false));
+        p.toggle().unwrap();
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while now().0 != "three" && Instant::now() < end {
+            p.advance_if_finished().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(now(), ("three".into(), true), "it was paused");
+        assert_eq!(p.index(), 2);
     }
 }

@@ -27,7 +27,7 @@ From a terminal, `grimoire music-setup <source>` configures a music source. If Y
 
 ## From anywhere
 
-- `F5` play / pause, `F4` previous, `F6` next.
+- `F5` play / pause, `F4` previous, `F6` next. They answer at once, even while the next track from Jellyfin or Plex is still on its way.
 - `F7` opens the player.
 - The laptop's own play/pause, next and previous keys do the same while you write. Volume still works while the screen is locked.
 
