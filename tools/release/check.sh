@@ -17,7 +17,7 @@ dst=${DST:-$HOME/check-$(basename "$src")}
 # shellcheck disable=SC2034  # read by build_folder_ok
 work=$dst
 . "$here/sync-src.sh"; build_folder_ok || exit 1
-mkdir -p "$dst"
+mkdir -p "$dst"; note_copy
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
 cd "$dst"

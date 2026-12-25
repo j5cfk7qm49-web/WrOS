@@ -94,7 +94,11 @@ if [ "${WITH_ISO:-0}" = 1 ]; then
   [ "$iso_rc" = 0 ] || fail "an ISO boot check failed"
 fi
 # Last, so a build that failed anything has none (release-build.sh empties the folder first).
-(cd "$out" && echo "$WROS_REV" > commit.txt &&
-  find . -type f ! -name qualified.sha256 -print0 | sort -z | xargs -0 sha256sum > passed.tmp &&
-  mv passed.tmp qualified.sha256) || fail "could not note which files passed"
+# qualified.txt tells whoever signs it which commit this is and which checks ran.
+checks="every one"
+[ -z "${SKIP:-}" ] || checks="all but $SKIP"
+[ -z "${ONLY:-}" ] || checks="only $ONLY"
+(cd "$out" && printf 'commit %s\nchecks: %s\n' "$WROS_REV" "$checks" > qualified.txt &&
+  passed=$(find . -type f -print0 | sort -z | xargs -0 sha256sum) &&
+  echo "$passed" > qualified.sha256) || fail "could not note which files passed"
 echo "total $(( $(date +%s) - t0 ))s" | tee -a "$steps"

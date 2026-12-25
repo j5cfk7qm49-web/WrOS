@@ -15,9 +15,9 @@ spec.loader.exec_module(tool)
 
 
 def rust(**files):
-    """An llvm-cov export: {path with __ for /: (covered, count)}, built under a sandbox folder."""
+    """An llvm-cov export: {path with __ for /: (covered, count)}, in the repository."""
     return {'type': 'llvm.coverage.json.export', 'data': [{'files': [
-        {'filename': '/build/source/' + name.replace('__', '/') + '.rs',
+        {'filename': name.replace('__', '/') + '.rs',
          'summary': {'lines': {'count': count, 'covered': covered}}}
         for name, (covered, count) in files.items()]}]}
 
@@ -63,14 +63,13 @@ class Summary(unittest.TestCase):
         before = rust(**{BRAIN + 'a': (3, 6), BRAIN + 'b': (2, 4), BRAIN + 'gone': (0, 7), 'src__app': (9, 10)})
         self.assertIn('No file reaches fewer lines than before.', tool.summary(RUST, PYTHON, before=(before, PYTHON)))
 
-    def test_paths_already_relative_to_the_repository_are_kept(self):
-        report = rust(**{BRAIN + 'lib': (1, 2), 'crates__grimoire_core__src__lib': (3, 4), 'src__lib': (5, 6)})
-        for entry in report['data'][0]['files']:
-            entry['filename'] = entry['filename'].removeprefix('/build/source/')
-        self.assertEqual(tool.rust_files(report), {
-            'crates/grimoire_brain/src/lib.rs': (1, 2),
-            'crates/grimoire_core/src/lib.rs': (3, 4),
-            'src/lib.rs': (5, 6)})
+    def test_paths_are_the_repository_s_own(self):
+        report = rust(**{'src__bin__..__pdf_reader__worker': (1, 2), 'crates__src__src__lib': (3, 4)})
+        self.assertEqual(tool.rust_files(report), {'src/pdf_reader/worker.rs': (1, 2), 'crates/src/src/lib.rs': (3, 4)})
+        # Where the repository starts can't be told from a full path: /home/me/src/WrOS/src/app.rs.
+        report['data'][0]['files'][0]['filename'] = '/home/me/src/WrOS/src/app.rs'
+        with self.assertRaisesRegex(ValueError, 'full path'):
+            tool.rust_files(report)
 
     def test_nothing_lost_is_said_plainly(self):
         self.assertIn('No file reaches fewer lines than before.', tool.summary(RUST, PYTHON, before=(RUST, PYTHON)))

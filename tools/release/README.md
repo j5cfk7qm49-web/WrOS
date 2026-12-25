@@ -51,7 +51,8 @@ before you push.
      (`iso-checks.sh`: a stick as Rufus writes it and a SATA CD, both under UEFI).
    - Step times go to `~/build-rc37q/steps.txt`.
 2. **Sign:** `bash sign-thin.sh OUT SRC` signs the bundle offline. `OUT` is `rc37-release/build`
-   and `SRC` is the source tree. It signs only the files that passed step 1 and names their commit.
+   and `SRC` is the source tree. It signs only the files that passed step 1, and shows
+   their commit and which checks ran.
 3. **Check the update:** `NEW=37 LAPTOP=36 HOLDS="35" bash channel-check.sh OUT/signed`
    - The laptop's own version of the updater fetches and verifies the update.
    - Run it once for every version a laptop may run.

@@ -7,6 +7,7 @@ sudo du -sh /nix/store /tmp /var/tmp "$HOME" 2>/dev/null
 echo "--- home"; du -sh "$HOME"/* "$HOME"/.cache 2>/dev/null | sort -h | tail -12
 echo "--- leftover build dirs in /tmp"; ls -d /tmp/nix-build-* /tmp/nix-shell* 2>/dev/null | wc -l
 echo "--- store: dead (collectable) vs total"
-nix-store --gc --print-dead 2>/dev/null | wc -l | sed 's/$/ dead paths/'
+if dead=$(nix-store --gc --print-dead 2>&1); then grep -c '^/nix/store/' <<< "$dead" | sed 's/$/ dead paths/'
+else echo "could not ask the store: $(tail -1 <<< "$dead")"; fi
 ls /nix/store | wc -l | sed 's/$/ store entries/'
 echo "--- old system generations"; sudo nix-env -p /nix/var/nix/profiles/system --list-generations | tail -5

@@ -253,8 +253,9 @@ let
       # Without -p, `report` leaves out every crate but the app's own, and says nothing.
       cargo llvm-cov report -p '*' --ignore-filename-regex "$skip" --json --summary-only --output-path rust.json
       cargo llvm-cov report -p '*' --ignore-filename-regex "$skip" --lcov --output-path rust.lcov
+      sed -i "s#$PWD/##g" rust.json rust.lcov
       for crate in crates/*/; do
-        [ "$crate" = crates/crossterm-upstream/ ] || grep -q "^SF:.*/$crate" rust.lcov           || { echo "the coverage report has nothing from $crate" >&2; exit 1; }
+        [ "$crate" = crates/crossterm-upstream/ ] || grep -q "^SF:$crate" rust.lcov           || { echo "the coverage report has nothing from $crate" >&2; exit 1; }
       done
     '';
     result = ''cp rust.json rust.lcov seconds.txt "$out/"'';

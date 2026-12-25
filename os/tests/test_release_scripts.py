@@ -60,6 +60,11 @@ class Scripts(unittest.TestCase):
             (folder / file).write_text(text + '\n', encoding='utf-8', newline='\n')
         return folder
 
+    def mark(self, folder):
+        done = self.bash('-c', f'. "{(RELEASE / "sync-src.sh").as_posix()}"; work=$1; note_copy', 'bash', folder.as_posix())
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        return folder
+
 
 class ReleaseScripts(Scripts):
     def test_no_personal_paths_or_secrets(self):
@@ -100,17 +105,25 @@ class ReleaseScripts(Scripts):
             return self.root / name
         refused = {
             'other files': folder('letters', 'draft.txt'),
-            'a worktree': folder('worktree', 'os/VERSION', 'flake.nix', '.git'),
-            'a clone': folder('clone', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/logs/HEAD'),
+            'an unpacked source archive': folder('unpacked', 'os/VERSION', 'flake.nix'),
+            # Copies that someone has worked in since.
+            'a worktree': self.mark(folder('worktree', 'os/VERSION', 'flake.nix', '.git')),
+            'a clone': self.mark(folder('clone', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/logs/HEAD')),
             # Git can be told to keep no logs, so these have commits and nothing under .git/logs.
-            'a branch': folder('branch', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/refs/heads/main'),
-            'packed branches': folder('packed', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/packed-refs'),
-            'no branch': folder('detached', 'os/VERSION', 'flake.nix', '.git/HEAD'),
+            'a branch': self.mark(folder('branch', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/refs/heads/main')),
+            'packed branches': self.mark(folder('packed', 'os/VERSION', 'flake.nix', '.git/HEAD', '.git/packed-refs')),
+            'no branch': self.mark(folder('detached', 'os/VERSION', 'flake.nix', '.git/HEAD')),
         }
+        # The note is about the folder it was made for, not about whatever has its name now.
+        folder('replaced', 'draft.txt')
+        self.mark(self.root / 'replaced')
+        (self.root / 'replaced').rename(self.root / 'moved away')
+        refused['another folder of that name'] = folder('replaced', 'os/VERSION', 'flake.nix')
         (refused['no branch'] / '.git/HEAD').write_text('ab' * 20 + '\n', encoding='utf-8')
         # `git init` with no commit is what a stopped qualify.sh leaves behind.
         allowed = {
-            'an earlier copy': folder('copy', 'os/VERSION', 'flake.nix', '.git/HEAD'),
+            'an earlier copy': self.mark(folder('copy', 'os/VERSION', 'flake.nix', '.git/HEAD')),
+            'a copy that stopped halfway': self.mark(folder('half', 'os/VERSION')),
             'a new folder': self.root / 'not there yet',
         }
         script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; build_folder_ok'
@@ -134,6 +147,7 @@ class ReleaseScripts(Scripts):
         for name in ('os/VERSION', 'flake.nix'):
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             (copy / name).write_text('old', encoding='utf-8')
+        self.mark(copy)
         self.shim('rm', 'exit 1')
         self.shim('nix-shell', 'exit 1')
         self.shim('git', 'tar -c -C "$TREES/new" .')
@@ -231,7 +245,10 @@ class ReleaseScripts(Scripts):
         self.assertEqual(self.ran(), [])
         digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
         (out / 'qualified.sha256').write_text(f'{digest}  ./unsigned/closure-manifest.json\n', encoding='utf-8', newline='\n')
-        self.assertNotIn('is not what qualify.sh passed', sign().stderr)
+        (out / 'qualified.txt').write_text('commit 1\nchecks: only good\n', encoding='utf-8', newline='\n')
+        done = sign()
+        self.assertNotIn('is not what qualify.sh passed', done.stderr)
+        self.assertIn('checks: only good', done.stdout)
         self.assertIn('nix', self.ran())
         self.noted.unlink()
         bundle.write_text('{"rebuilt": 1}', encoding='utf-8')
@@ -254,6 +271,14 @@ class ReleaseScripts(Scripts):
         self.assertEqual(done.stdout.splitlines(), [
             '[0.01s] installer: starting vm', '[0.53s] wayland: waiting for unit greetd.service',
             '[9.10s] !!! Test "sign in" failed', 'machine: an older driver, with no time'], done.stderr)
+
+    def test_space_says_when_it_cannot_ask_the_store(self):
+        self.shim('nix-store', 'echo "finding garbage collector roots..." >&2; printf "/nix/store/a\\n/nix/store/b\\n"')
+        self.assertIn('2 dead paths', self.bash(RELEASE / 'space.sh').stdout)
+        self.shim('nix-store', 'echo "error: cannot connect to the daemon" >&2; exit 1')
+        done = self.bash(RELEASE / 'space.sh')
+        self.assertIn('cannot connect to the daemon', done.stdout)
+        self.assertNotIn('dead paths', done.stdout)
 
     def test_cleanup_refuses_while_any_build_runs_and_reports_a_failure(self):
         self.shim('pgrep', 'grep -Eq -- "$2" "$RUNNING"')
@@ -334,9 +359,21 @@ esac''')
         done = self.qualify()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('release', self.ran())
-        passed = (self.root / 'work/rc37-release/build/qualified.sha256').read_text(encoding='utf-8')
-        self.assertIn('./unsigned/closure-manifest.json', passed)
-        self.assertIn('./commit.txt', passed)
+        build = self.root / 'work/rc37-release/build'
+        passed = (build / 'qualified.sha256').read_text(encoding='utf-8')
+        self.assertEqual(sorted(line.split()[1].lstrip('*') for line in passed.splitlines()),
+                         ['./qualified.txt', './unsigned/closure-manifest.json'])
+        # sign-thin.sh's own test of the list: a good release must pass it.
+        checked = self.bash('-c', 'sha256sum --quiet -c qualified.sha256', cwd=build)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_the_signer_is_told_which_checks_ran(self):
+        for env, said in (({}, 'checks: only good'), ({'ONLY': ''}, 'checks: every one'),
+                          ({'ONLY': '', 'SKIP': 'bad'}, 'checks: all but bad')):
+            with self.subTest(said):
+                self.assertEqual(self.qualify(**env).returncode, 0)
+                note = (self.root / 'work/rc37-release/build/qualified.txt').read_text(encoding='utf-8')
+                self.assertEqual(note.splitlines(), ['commit 1', said])
 
     def test_a_release_whose_iso_does_not_boot_cannot_be_signed(self):
         """Its files are there by then, so the note that they passed must not be."""

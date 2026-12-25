@@ -9,7 +9,7 @@ every file that has fewer lines reached than in the earlier pair of reports.
 import argparse
 import json
 from pathlib import Path
-import re
+import posixpath
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,11 +18,12 @@ LISTED = 20
 
 
 def rust_files(report):
-    """{path in the repository: (lines reached, lines)}; the export has the build folder's paths,
-    or the repository's own."""
+    """{path in the repository: (lines reached, lines)}; coverage-rust takes the build folder off."""
     files = {}
     for entry in report['data'][0]['files']:
-        path = re.sub(r'^(?!crates/|src/).*?/(?=(?:crates/[^/]+|src)/)', '', entry['filename'])
+        path = posixpath.normpath(entry['filename'])
+        if posixpath.isabs(path):
+            raise ValueError(f'the Rust report has a full path: {path}')
         lines = entry['summary']['lines']
         files[path] = (lines['covered'], lines['count'])
     return files

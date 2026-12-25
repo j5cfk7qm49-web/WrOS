@@ -14,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out="$1"; src="$2"
 (cd "$out" && sha256sum --quiet -c qualified.sha256) >&2 \
   || { echo "$out is not what qualify.sh passed: qualify it again before signing" >&2; exit 1; }
-[ ! -r "$out/commit.txt" ] || echo "signing the build of $(cat "$out/commit.txt")"
+[ ! -r "$out/qualified.txt" ] || { echo "signing:"; cat "$out/qualified.txt"; }
 export NIX_CONFIG="experimental-features = nix-command flakes"
 pin=(--inputs-from "$WROS_BUILD_TREE")
 py=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#python3^out")/bin/python3
