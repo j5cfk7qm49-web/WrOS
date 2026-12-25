@@ -23,6 +23,8 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and it knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS makes it again from your folder.
 
+If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update.
+
 `typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change.
 
 If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name.

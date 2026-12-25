@@ -14,8 +14,12 @@
 //! A save only adds a piece to `changes.wros`. Now and then all of it becomes
 //! a new `book.wros`, in one step. A piece that was cut off by a power loss is
 //! left out: the folder still has its words, and they're taken in again.
+//!
+//! What a newer WrOS wrote is never changed: not the book, not the one before
+//! it, and no piece of the changes.
 
-use crate::doc::{Book, State};
+use crate::doc::{Book, Newer, State};
+use crate::judge::within;
 use crate::working::{Reader, Working, mark_of, working};
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
@@ -23,9 +27,9 @@ use grimoire_core::atomic;
 use grimoire_core::sync::{Fingerprint, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 /// Where the book file is in a project.
@@ -39,6 +43,9 @@ const WRITING: &str = "writing.json";
 pub const COPIES: &str = "typst";
 
 const AWAY: &str = "the project's folder isn't there just now";
+const SHUT: &str = "the project's book file can't be opened";
+/// A new format gets a new number here, whatever else says so inside: only
+/// this one is looked at before a file is written over.
 const HEAD: &str = "WrOS book 1 ";
 /// Changes are put together with the book once they're this big.
 const TOGETHER: u64 = 512 * 1024;
@@ -54,7 +61,8 @@ struct Seen {
 }
 
 /// A change from elsewhere on its way into the folder: for each file, a mark of
-/// what it said and of what it will say. `None` is no file.
+/// what it said and of what it will say. `None` is no file. The folder of a
+/// chapter that comes or goes ends in `/` and has no marks.
 ///
 /// If the writing stops halfway, this tells the words of another device from
 /// the writer's own.
@@ -88,8 +96,9 @@ pub struct Store {
     root: PathBuf,
     pub book: Book,
     reader: Reader,
-    /// What is on the disk already.
+    /// What is on the disk already, and where its past begins there.
     saved: VersionVector,
+    begins: VersionVector,
     seen: Seen,
     /// Something that went wrong with the file and was put right.
     pub notice: Option<String>,
@@ -114,15 +123,31 @@ fn wrapped(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Does it begin like a file of a later format?
+fn is_newer(file: &[u8]) -> bool {
+    let Some(rest) = file.strip_prefix(b"WrOS book ") else {
+        return false;
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    &rest[..digits] > b"1".as_slice()
+}
+
+/// Is the file itself bad? One from a newer WrOS isn't, and neither is one
+/// that can't be read just now.
+fn is_damage(e: &anyhow::Error) -> bool {
+    let reading = e.downcast_ref::<std::io::Error>();
+    !e.is::<Newer>() && reading.is_none_or(|e| e.kind() == ErrorKind::NotFound)
+}
+
 /// The bytes behind a line of [`wrapped`], and how long both are.
 fn unwrapped(file: &[u8]) -> Result<(&[u8], usize)> {
+    if is_newer(file) {
+        return Err(Newer.into());
+    }
     let end = file.iter().take(200).position(|&b| b == b'\n');
     let line = end.and_then(|end| std::str::from_utf8(&file[..end]).ok());
     let line = line.context("it doesn't begin like a WrOS book")?;
     let Some(rest) = line.strip_prefix(HEAD) else {
-        if line.starts_with("WrOS book ") {
-            bail!("it was saved by a newer version of WrOS. Update WrOS to open it");
-        }
         bail!("it doesn't begin like a WrOS book");
     };
     let (mark, len) = rest.split_once(' ').context("its first line is damaged")?;
@@ -167,6 +192,7 @@ impl Store {
             book: Book::new(),
             reader: Reader::default(),
             saved: VersionVector::new(),
+            begins: VersionVector::new(),
             seen: Seen::default(),
             notice: None,
             _lock: lock,
@@ -178,32 +204,42 @@ impl Store {
         Ok(out)
     }
 
-    /// Open the book file. A damaged one falls back to the one before it.
+    /// Open the book file. A damaged one falls back to the one before it. One
+    /// from a newer WrOS ([`Newer`]) or one that can't be read just now
+    /// doesn't: then nothing on the disk changes.
     pub fn open(root: &Path) -> Result<Store> {
         let lock = lock(root)?;
         let dir = root.join(DIR);
+        let before = dir.join(BEFORE);
+        // Looked at beside a good book too: the next whole one would be
+        // written over it.
+        if is_newer(&first_bytes(&before).context(SHUT)?) {
+            return Err(Newer).context(SHUT);
+        }
         let mut notice = None;
         let (book, whole) = match read_book(&dir.join(BOOK)) {
             Ok(book) => (book, true),
-            Err(e) => {
-                let before = dir.join(BEFORE);
-                if !before.exists() {
-                    return Err(e).context("the project's book file can't be opened");
-                }
+            Err(e) if is_damage(&e) && before.exists() => {
                 let book = read_book(&before)
-                    .map_err(|_| e)
-                    .context("the project's book file can't be opened")?;
+                    .map_err(|b| if is_damage(&b) { e } else { b })
+                    .context(SHUT)?;
                 notice = Some("The book file was damaged. The one before it is open.".to_string());
                 (book, false)
             }
+            Err(e) => return Err(e).context(SHUT),
         };
-        let changes = fs::read(dir.join(CHANGES)).unwrap_or_default();
+        let changes = bytes_at(&dir.join(CHANGES)).context(SHUT)?;
+        let changes = changes.unwrap_or_default();
         let mut rest = &changes[..];
         let mut torn = false;
         while !rest.is_empty() {
-            let Ok((bytes, len)) = unwrapped(rest) else {
-                torn = true;
-                break;
+            let (bytes, len) = match unwrapped(rest) {
+                Ok(piece) => piece,
+                Err(e) if e.is::<Newer>() => return Err(e).context(SHUT),
+                Err(_) => {
+                    torn = true;
+                    break;
+                }
             };
             // Changes that build on the damaged file don't fit the one before
             // it. The folder has their words.
@@ -213,13 +249,16 @@ impl Store {
             }
             rest = &rest[len..];
         }
-        let seen = fs::read(dir.join(SEEN))
-            .ok()
+        // A change may have made it a book of a later format.
+        book.check_format().context(SHUT)?;
+        let seen = bytes_at(&dir.join(SEEN))
+            .context(SHUT)?
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let mut out = Store {
             root: root.to_path_buf(),
             saved: book.version(),
+            begins: book.begins(),
             book,
             reader: Reader::default(),
             seen,
@@ -251,8 +290,9 @@ impl Store {
         };
         let note: Writing =
             serde_json::from_slice(&note).context("reading what was being written")?;
-        let want = every_file(&working(&self.book.state()));
-        for (at, marks) in &note {
+        let want = working(&self.book.state());
+        let (folders, want) = (every_folder(&want), every_file(&want));
+        for (at, marks) in note.iter().filter(|(at, _)| !at.ends_with('/')) {
             let file = self.root.join(at);
             let now = bytes_at(&file).with_context(|| format!("reading {at}"))?;
             let want = want.get(at);
@@ -272,6 +312,9 @@ impl Store {
                 }
                 None => fs::remove_file(&file)?,
             }
+        }
+        for at in note.keys().filter_map(|at| at.strip_suffix('/')) {
+            put_folder(&self.root, at, &folders)?;
         }
         fs::remove_file(&path)?;
         atomic::sync_parent(&path);
@@ -310,6 +353,12 @@ impl Store {
     /// there afterwards or none.
     pub fn save(&mut self) -> Result<()> {
         let now = self.book.version();
+        // Another book may stand in the place of the one that was saved: a
+        // newer one from elsewhere, one that forgot its past, or a trimmed one.
+        // As a change it would be mixed with the old one, or leave it whole.
+        if !within(&self.saved, &now) || self.book.begins() != self.begins {
+            return self.put_together();
+        }
         if now == self.saved {
             return Ok(());
         }
@@ -350,6 +399,7 @@ impl Store {
             _ => {}
         }
         self.saved = self.book.version();
+        self.begins = self.book.begins();
         Ok(())
     }
 
@@ -406,6 +456,7 @@ impl Store {
         }
         let there = self.reader.read(&self.root)?;
         let want = working(&self.book.state());
+        let (had, folders) = (every_folder(&there), every_folder(&want));
         let (there, want) = (every_file(&there), every_file(&want));
         let mut note = Writing::new();
         for at in there.keys().chain(want.keys()) {
@@ -414,6 +465,9 @@ impl Store {
                 let mark = |t: Option<&String>| t.map(|t| mark_of(t.as_bytes()));
                 note.insert(at.clone(), [mark(old), mark(new)]);
             }
+        }
+        for at in had.symmetric_difference(&folders) {
+            note.insert(format!("{at}/"), [None, None]);
         }
         let writing = self.root.join(DIR).join(WRITING);
         if !note.is_empty() {
@@ -430,6 +484,11 @@ impl Store {
             Ok(())
         };
         let mut done = Vec::new();
+        // A project may have no scene yet, and a chapter neither.
+        fs::create_dir_all(self.root.join("manuscript"))?;
+        for at in folders.difference(&had) {
+            put_folder(&self.root, at, &folders)?;
+        }
         // New words first: a power loss in between leaves too much, not too
         // little.
         for (at, text) in &want {
@@ -443,6 +502,9 @@ impl Store {
             still(at)?;
             write(&self.root.join(at), None)?;
             done.push(at.clone());
+        }
+        for at in had.difference(&folders) {
+            put_folder(&self.root, at, &folders)?;
         }
         let now = self.look()?;
         self.save()?;
@@ -548,6 +610,43 @@ fn every_file(w: &Working) -> BTreeMap<String, String> {
     let prose = w.prose().into_iter().map(|(at, p)| (at, p.raw()));
     let files = w.files.iter().map(|(a, t)| (a.clone(), t.clone()));
     prose.chain(files).collect()
+}
+
+/// The folder of each chapter, with scenes in it or without.
+fn every_folder(w: &Working) -> BTreeSet<String> {
+    let places = w.folders.iter().map(|f| f.place.clone());
+    places.filter(|p| p.starts_with("manuscript/")).collect()
+}
+
+/// Make the folder of a chapter in `want`, or take away one that isn't: left
+/// there empty, it would be a new chapter. One with anything in it stays.
+fn put_folder(root: &Path, place: &str, want: &BTreeSet<String>) -> Result<()> {
+    if want.contains(place) {
+        let path = root.join(place);
+        fs::create_dir_all(&path).with_context(|| format!("making {place}"))?;
+        atomic::sync_parent(&path);
+        return Ok(());
+    }
+    // The part it was in goes too, if nothing else is in there.
+    let mut place = place;
+    while let Some((above, _)) = place.rsplit_once('/').filter(|_| !want.contains(place)) {
+        match fs::remove_dir(root.join(place)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => break,
+            _ => place = above,
+        }
+    }
+    Ok(())
+}
+
+/// How a file begins. Nothing, if there is no such file.
+fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    match File::open(path) {
+        Ok(file) => file.take(32).read_to_end(&mut out)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    Ok(out)
 }
 
 /// What a file holds, or `None` if there is no such file.

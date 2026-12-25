@@ -60,6 +60,9 @@
 
   If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
   know the book file or the plain copies. What you write there is taken in when you're back on RC37.
+
+  If a newer WrOS saved the book file, an older one from RC37 on leaves it alone and asks you to
+  update. What you write meanwhile is saved in the project's folder.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical

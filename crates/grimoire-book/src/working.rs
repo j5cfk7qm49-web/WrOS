@@ -10,7 +10,7 @@ use crate::doc::{Kind, Scene, State, Taken, Text, chapter};
 use crate::{Book, fresh_id};
 use anyhow::{Context, Result};
 use grimoire_core::typst_text::{to_working, turn};
-use grimoire_core::{project, sync};
+use grimoire_core::{project, sources, sync};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -54,6 +54,8 @@ const PAGES: [&str; 7] = [
 
 /// The biggest file that goes along as it is.
 const SMALL: u64 = 1024 * 1024;
+/// The biggest list of sources: as big as the app lets it be.
+const SOURCES: u64 = 4 * 1024 * 1024;
 
 /// Reads the folder again and again, and only the files that changed.
 #[derive(Default)]
@@ -214,7 +216,7 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
 }
 
 /// The files that aren't prose: what the project is called, its words, its
-/// story facts, pins and days.
+/// sources, story facts, pins and days.
 fn small_files(root: &Path, out: &mut Working) -> Result<()> {
     fn walk(root: &Path, at: &str, out: &mut Working) -> Result<()> {
         let path = root.join(at);
@@ -234,7 +236,12 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         {
             return Ok(());
         }
-        if meta.len() > SMALL {
+        let most = if at == sources::FILENAME {
+            SOURCES
+        } else {
+            SMALL
+        };
+        if meta.len() > most {
             out.left.push((at.into(), "too big for the book".into()));
             return Ok(());
         }
@@ -250,6 +257,7 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         "project.toml",
         "Project-Format.md",
         "dictionary.txt",
+        sources::FILENAME,
         ".grimoire/days.txt",
         ".grimoire/progress.toml",
         ".grimoire/writingdeck",

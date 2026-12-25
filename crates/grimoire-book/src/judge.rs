@@ -12,8 +12,8 @@ use crate::doc::{Book, Kind, Scene, State, Text, style};
 use crate::fresh_id;
 use crate::ids::spans;
 use anyhow::{Context, Result, anyhow, bail};
-use grimoire_core::merge;
 use grimoire_core::typst_text::to_working;
+use grimoire_core::{merge, sources};
 use loro::{ContainerTrait, ID, LoroDoc, VersionVector};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -271,7 +271,13 @@ fn details(b: Option<&Scene>, m: &Scene, t: &Scene) -> Option<Scene> {
 }
 
 /// A small file changed on both devices, where no line was changed on both.
-fn small_file(b: Option<&String>, m: &str, t: &str) -> Option<String> {
+fn small_file(name: &str, b: Option<&String>, m: &str, t: &str) -> Option<String> {
+    if name == sources::FILENAME {
+        // By their keys: two new ones often stand on the same line.
+        let list = |s: &str| sources::Sources::parse(s).ok();
+        let all = sources::Sources::merge(&list(b?)?, &list(m)?, &list(t)?);
+        return all.ok()?.to_json().ok();
+    }
     let pieces = merge::three_way(b?, m, t);
     (merge::clashes(&pieces) == 0)
         .then(|| merge::assemble(&pieces, &[]))
@@ -326,10 +332,15 @@ impl Trial {
             } else {
                 Some(m.clone().or(t.clone()))
             };
+            // Before its first source, a project has no list.
+            let b = b.or_else(|| {
+                let none = name == sources::FILENAME && self.base.is_some();
+                none.then(|| "[]".to_string())
+            });
             let new = match (one, &m, &t) {
                 (Some(one), _, _) => one,
-                (None, Some(m), Some(t)) if small_file(b.as_ref(), m, t).is_some() => {
-                    small_file(b.as_ref(), m, t)
+                (None, Some(m), Some(t)) if small_file(name, b.as_ref(), m, t).is_some() => {
+                    small_file(name, b.as_ref(), m, t)
                 }
                 _ if only_state(name) => self.merged.files.get(name).cloned(),
                 _ => {

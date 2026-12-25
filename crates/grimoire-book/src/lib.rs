@@ -17,7 +17,7 @@ pub mod judge;
 pub mod store;
 pub mod working;
 
-pub use doc::{Book, Kind, Scene, State, Taken, Text};
+pub use doc::{Book, Kind, Newer, Scene, State, Taken, Text};
 pub use judge::{Judged, Pick, Trial};
 pub use working::Working;
 
