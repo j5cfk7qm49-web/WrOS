@@ -9,6 +9,11 @@ fn left_behind(root: &Path, scene: &Path, body: &str) {
     recovery::keep(root, scene, body).unwrap();
 }
 
+/// Nothing can be kept for this project.
+fn no_recovery(root: &Path) {
+    fs::write(root.join(".grimoire/recovery"), "blocked").unwrap();
+}
+
 /// Something in the way of a folder in `.grimoire`: nothing can be put there.
 /// One run with `sudo` does the same to a real book.
 fn block(root: &Path, name: &str) -> PathBuf {
@@ -99,6 +104,97 @@ fn replacing_one_match_says_so_when_it_isnt_saved() {
     assert!(d.app.msg.contains("0 saved"), "{}", d.app.msg);
 }
 
+/// Look at the disk now, as the desk does every couple of seconds. Twice, for
+/// a file that's missing gets a second look.
+fn looks(d: &mut Desk) {
+    for _ in 0..3 {
+        d.app.check_documents_now();
+    }
+}
+
+/// "Decide later" means later: writing on in that scene first must not take
+/// the words that are waiting.
+#[test]
+fn words_left_for_later_are_offered_again_after_a_day_of_writing() {
+    let root = book("later-still", true);
+    let scene = first_scene(&root);
+    left_behind(&root, &scene, "The words from before the crash.\n");
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Tab);
+    d.typed("Another day. ");
+    d.ctrl('s');
+    assert!(fs::read_to_string(&scene).unwrap().contains("Another day."));
+    let waiting = || recovery::pending(&Project::load(&root).unwrap());
+    assert_eq!(waiting().len(), 1, "a save took them");
+    // Nor may a save that fails put its own copy over them.
+    let mut p = Project::load(&root).unwrap();
+    let i = p.nodes.iter().position(|n| n.path == scene).unwrap();
+    p.nodes[i].body = "Words of the new day.\n".into();
+    recovery::keep(&root, &scene, &p.nodes[i].file_text()).unwrap();
+    assert_eq!(waiting().len(), 2);
+
+    // The newest goes back into the scene, the older copy into its history.
+    let mut d = Desk::open(root.clone(), 120, 35);
+    assert!(matches!(d.app.overlay, Overlay::Recover { .. }));
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("restored 1 scene"), "{}", d.app.msg);
+    let now = fs::read_to_string(&scene).unwrap();
+    assert!(now.contains("Words of the new day."), "{now}");
+    let kept = fs::read_dir(history::dir_for(&root, &scene)).unwrap();
+    let kept: Vec<String> = kept
+        .filter_map(|e| fs::read_to_string(e.unwrap().path()).ok())
+        .collect();
+    assert!(
+        kept.iter()
+            .any(|t| t.contains("The words from before the crash.")),
+        "{kept:?}"
+    );
+    assert!(waiting().is_empty());
+}
+
+/// Another program cuts a scene to nothing: a full disk, a crash, a service
+/// that has the file only online. The words are on the desk and nowhere else.
+/// They stay there, and if the file never fills again, the next start offers
+/// them back.
+#[test]
+fn words_of_a_scene_that_was_emptied_come_back() {
+    for back in [false, true] {
+        let root = book(if back { "emptied-back" } else { "emptied" }, true);
+        let scene = first_scene(&root);
+        let was = "---\ntitle: \"Scene One\"\n---\n\nThe lamp went out.\n";
+        fs::write(&scene, was).unwrap();
+        let mut d = Desk::open(root.clone(), 120, 35);
+        fs::write(&scene, "").unwrap();
+        looks(&mut d);
+        // A new file from elsewhere: the whole book is read again.
+        fs::write(scene.with_file_name("09-New.md"), "New.\n").unwrap();
+        looks(&mut d);
+        let nodes = &d.app.project.nodes;
+        assert!(nodes.iter().any(|n| n.path.ends_with("09-New.md")));
+        let n = nodes.iter().find(|n| n.path == scene).unwrap();
+        assert_eq!(n.file_text(), was, "still on the desk");
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "", "not written over");
+        if back {
+            fs::write(&scene, was).unwrap();
+            looks(&mut d);
+        }
+        // No goodbye.
+        d.root = PathBuf::new();
+        drop(d);
+
+        let mut d = Desk::open(root.clone(), 120, 35);
+        assert_eq!(matches!(d.app.overlay, Overlay::Recover { .. }), !back);
+        if !back {
+            d.key(KeyCode::Enter);
+            assert!(d.app.msg.contains("restored 1 scene"), "{}", d.app.msg);
+        }
+        assert_eq!(fs::read_to_string(&scene).unwrap(), was);
+        let p = Project::load(&root).unwrap();
+        assert!(recovery::pending(&p).is_empty());
+    }
+}
+
 /// A scene that can't be changed takes no words back. They aren't "restored",
 /// and they aren't thrown away either.
 #[test]
@@ -116,6 +212,45 @@ fn recovered_words_wait_for_a_scene_that_cant_take_them() {
     assert_eq!(fs::read(&scene).unwrap(), b"caf\xe9\n", "untouched");
     let p = Project::load(&root).unwrap();
     assert_eq!(recovery::pending(&p).len(), 1);
+}
+
+/// Obsidian renames the open scene, and the next thing done here reads the
+/// book again before the regular look at the disk does.
+#[test]
+fn an_open_scene_that_moved_away_is_followed_or_closed_whoever_looks_first() {
+    for gone in [false, true] {
+        let root = book("moved-away", true);
+        let scene = first_scene(&root);
+        let mut d = Desk::open(root.clone(), 120, 35);
+        d.key(KeyCode::Tab);
+        d.typed("mine ");
+        assert!(d.app.commit_saves(), "{}", d.app.msg);
+        let words = fs::read_to_string(&scene).unwrap();
+        let elsewhere = scene.with_file_name("01-Somewhere Else.md");
+        if gone {
+            fs::remove_file(&scene).unwrap();
+        } else {
+            fs::rename(&scene, &elsewhere).unwrap();
+        }
+        // A new chapter: the project is read again, and no scene opens.
+        d.app.focus = Focus::Tree;
+        d.key(KeyCode::Char('c'));
+        d.typed("Another");
+        d.key(KeyCode::Enter);
+        assert!(d.app.msg.contains("Another"), "{}", d.app.msg);
+        d.app.focus = Focus::Editor;
+        d.typed("later ");
+        d.app.commit_saves();
+        if gone {
+            assert!(!d.app.editor.text().contains("later"), "typed into nothing");
+            assert_eq!(d.app.editor.text(), "");
+            assert!(d.app.msg.contains("no scene is open"), "{}", d.app.msg);
+        } else {
+            let now = fs::read_to_string(&elsewhere).unwrap();
+            assert!(now.contains("later "), "{}", d.app.msg);
+            assert_eq!(now.replace("later ", ""), words);
+        }
+    }
 }
 
 /// Every file of a book with its words, but for the app's own folder.
@@ -198,6 +333,34 @@ fn a_rename_taken_back_leaves_every_file_as_it_was() {
     }
 }
 
+/// "Letter 2" is not a copy of "Letter" when it says something else: a delete
+/// of the one leaves the other where it is, and the box says so before.
+#[test]
+fn a_second_letter_stays_when_the_first_is_deleted() {
+    let root = book("second-letter", false);
+    let dir = first_scene(&root).parent().unwrap().to_path_buf();
+    fs::write(dir.join("Letter.md"), "The harbor froze last night.\n").unwrap();
+    fs::write(
+        dir.join("Letter 2.md"),
+        "I sold the piano, not the stool.\n",
+    )
+    .unwrap();
+    let mut d = Desk::open(root, 120, 35);
+    let path = dir.join("Letter.md");
+    let row = |a: &App| {
+        let is = |&v: &usize| a.project.nodes[v].path == path;
+        a.visible.iter().position(is)
+    };
+    assert!(row(&d.app).is_some(), "{}", d.rows().join("\n"));
+    d.app.sel = row(&d.app).unwrap();
+    d.app.focus = Focus::Tree;
+    d.key(KeyCode::Char('d'));
+    assert!(d.shows("5 words go with it"), "{}", d.rows().join("\n"));
+    d.key(KeyCode::Char('y'));
+    assert!(!path.exists());
+    assert!(dir.join("Letter 2.md").exists(), "{}", d.status());
+}
+
 /// A sync service or another desk can put something in the Trash while the
 /// question about emptying it is open. The question didn't name it, so it
 /// stays.
@@ -241,6 +404,65 @@ fn emptying_the_trash_of_a_book_thats_away_deletes_nothing() {
     assert!(d.app.msg.starts_with("couldn't delete it"), "{}", d.app.msg);
     fs::rename(&away, &root).unwrap();
     assert!(named.exists());
+}
+
+/// A new book's first scenes are all alike, and none is another one moved: when
+/// the open one is deleted elsewhere, its words don't land in the next chapter.
+#[test]
+fn a_scene_deleted_elsewhere_is_not_taken_for_another_empty_one() {
+    let root = book("alike", true);
+    let scene = first_scene(&root);
+    let old = scene.with_file_name("09-Old.md");
+    fs::write(&old, "old").unwrap();
+    project::trash(&root, &old).unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("words nobody else has ");
+    let before = everything(&root);
+    fs::remove_file(&scene).unwrap();
+    // Anything that reads the outline again: here, emptying the Trash.
+    d.app.start_empty_trash();
+    d.key(KeyCode::Char('y'));
+    assert_eq!(d.app.editor.text(), "", "it closed");
+    let said = "isn't in the project any more · its unsaved words are kept";
+    let notice = d.app.deck.shell.notices.latest().unwrap_or_default();
+    assert!(notice.contains(said), "{notice} / {}", d.app.msg);
+    d.app.commit_saves();
+    let after = everything(&root);
+    let left = before.into_iter().filter(|(p, _)| *p != scene);
+    assert_eq!(after, left.collect::<Vec<_>>(), "no other scene changed");
+    let e = Desk::open(root.clone(), 120, 35);
+    let Overlay::Recover { items, .. } = &e.app.overlay else {
+        panic!("nothing is offered: {}", e.rows().join("\n"));
+    };
+    assert!(items[0].text.contains("words nobody else has"));
+}
+
+/// An act renamed elsewhere takes all its chapters along, and in a new book
+/// their first scenes are all alike: the open one is the one in its place.
+#[test]
+fn a_scene_that_moved_with_others_like_it_is_followed_by_its_place() {
+    let root = book("moved-alike", true);
+    let act = root.join("manuscript/01-Part-One");
+    let scene = act.join("02-Chapter-Two/01-Scene-One.md");
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let i = d.app.project.nodes.iter().position(|n| n.path == scene);
+    d.app.reveal(i.unwrap());
+    d.app.focus = Focus::Tree;
+    d.key(KeyCode::Enter);
+    let renamed = act.with_file_name("01-The-Coast");
+    fs::rename(&act, &renamed).unwrap();
+    looks(&mut d);
+    assert!(d.app.msg.contains("followed it"), "{}", d.app.msg);
+    d.app.focus = Focus::Editor;
+    d.typed("thunder ");
+    d.app.commit_saves();
+    let holds: Vec<PathBuf> = everything(&root)
+        .into_iter()
+        .filter(|(_, text)| text.contains("thunder"))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(holds, [renamed.join("02-Chapter-Two/01-Scene-One.md")]);
 }
 
 fn confirm_book_replace(d: &mut Desk) {
@@ -321,6 +543,20 @@ fn review_partial_trash_preserves_survivor_origin() {
 }
 
 #[test]
+fn review_refresh_keeps_unrecoverable_node() {
+    let root = book("refresh-failed", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("My only words");
+    fs::remove_file(scene).unwrap();
+    no_recovery(&root);
+    d.app.reload_for_shots();
+    assert!(d.app.open.is_some());
+    assert_eq!(d.app.project.dirty_count(), 1);
+}
+
+#[test]
 fn review_replace_counts_pending_scenes() {
     let root = book("pending-replace", true);
     let scene = first_scene(&root);
@@ -352,6 +588,35 @@ fn review_restoring_metadata_is_one_undo_step() {
     d.ctrl('z');
     assert_eq!(fs::read_to_string(&scene).unwrap(), old);
     assert!(d.app.project.nodes[d.app.open.unwrap()].compile);
+}
+
+#[test]
+fn review_storage_location_never_claims_a_completed_sync() {
+    let mut d = Desk::open(book("sync-location", true), 100, 32);
+    d.app.open_kept();
+    d.draw();
+    assert!(d.shows("Local to this laptop."), "{}", d.rows().join("\n"));
+    d.app.cloud = Some(grimoire_core::cloud::Client::Dropbox);
+    d.draw();
+    assert!(d.shows("In a Dropbox folder"), "{}", d.rows().join("\n"));
+    assert!(d.shows("Only Dropbox knows if it's up to date"));
+    assert!(!d.shows("Synced"));
+}
+
+#[test]
+fn review_waiting_quit_needs_a_durable_copy() {
+    let root = book("undurable", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("My only words");
+    fs::remove_file(scene).unwrap();
+    no_recovery(&root);
+    d.ctrl('q');
+    assert!(!d.left);
+    d.ctrl('q');
+    assert!(!d.left);
+    assert!(d.app.editor.text().contains("My only words"));
 }
 
 #[test]

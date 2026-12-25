@@ -1825,7 +1825,20 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
 const NO_QUIT: &str = "Saved as you go. To stop, lock or shut down in Battery and power.";
 
 fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
-    if *armed || app.try_quit() {
+    if *armed {
+        // Whatever is still unsaved has to be safe somewhere first.
+        app.commit_saves();
+    } else if app.try_quit() {
+        return true;
+    }
+    if !app.rescue() {
+        *armed = false;
+        app.msg =
+            "couldn't save, or keep a copy to recover · copy your words somewhere safe before closing"
+                .into();
+        return false;
+    }
+    if *armed {
         return true;
     }
     if app.deck.shell.backup.sync.has_work()

@@ -1742,10 +1742,7 @@ impl App {
         // Waiting on a file that can't be read or checked yet: the words stay
         // unsaved in memory, and a copy goes to recovery in case Grimoire
         // closes before the file comes back.
-        for &i in &report.waiting {
-            let n = &self.project.nodes[i];
-            let _ = recovery::keep(&root, &n.path, &n.file_text());
-        }
+        let no_copy = self.keep_safe(&report.waiting).err();
         let notes_changed = report
             .saved
             .iter()
@@ -1773,6 +1770,12 @@ impl App {
         if report.failed.is_empty() {
             for (i, _) in report.parked.iter().chain(&report.gone) {
                 recovery::clear(&root, &self.project.nodes[*i].path);
+            }
+            if let Some(why) = no_copy {
+                self.save_state = SaveState::Failed(why.clone());
+                self.msg =
+                    format!("{why}. Keep this project open and copy your words somewhere safe.");
+                return false;
             }
             if let Some(&i) = report.waiting.first() {
                 let n = &self.project.nodes[i];
@@ -1808,7 +1811,7 @@ impl App {
             }
             return true;
         }
-        let mut kept = true;
+        let mut kept = no_copy.is_none();
         for (i, _) in &report.failed {
             let n = &self.project.nodes[*i];
             kept &= recovery::keep(&root, &n.path, &n.file_text()).is_ok();
@@ -1826,6 +1829,25 @@ impl App {
             )
         };
         false
+    }
+
+    /// Copies of words that can't go to their files yet, in case WrOS closes
+    /// before they can. An error, in words, when one of them has no safe place.
+    fn keep_safe(&self, waiting: &[usize]) -> std::result::Result<(), String> {
+        let mut lost = Ok(());
+        for &i in waiting {
+            let n = &self.project.nodes[i];
+            if let Err(e) = recovery::keep(&self.project.root, &n.path, &n.file_text())
+                && lost.is_ok()
+            {
+                lost = Err(format!(
+                    "couldn't save {}, or keep a copy of it ({})",
+                    n.title,
+                    project::short_reason(&e)
+                ));
+            }
+        }
+        lost
     }
 
     /// "Today" starts again at midnight, even with Grimoire left open.
@@ -2075,14 +2097,26 @@ impl App {
                 self.tree_stale = true;
             }
             DiskChange::Unavailable(why) => {
+                // An empty file may stay empty: the next start offers these.
+                let kept = why == project::Unavailable::empty() && self.keep_safe(&[i]).is_ok();
                 if open || self.project.nodes[i].dirty {
-                    self.msg = format!(
-                        "{title}: {} · what's here is kept, and nothing is saved over it until it can be read",
-                        why.why
-                    );
+                    self.msg = if kept {
+                        format!(
+                            "{title}: {} · the words here are kept, and offered next time if they aren't back by then",
+                            why.why
+                        )
+                    } else {
+                        format!(
+                            "{title}: {} · what's here is kept, and nothing is saved over it until it can be read",
+                            why.why
+                        )
+                    };
                 }
             }
             DiskChange::Available => {
+                if !self.project.nodes[i].dirty {
+                    recovery::clear(&self.project.root, &self.project.nodes[i].path);
+                }
                 if open {
                     self.update_document_editor(i);
                     self.msg = format!("{title} can be read again");
@@ -2106,17 +2140,6 @@ impl App {
             return;
         }
         self.tree_stale = false;
-        let open_was = [Pane::Primary, Pane::Secondary].map(|pane| {
-            (
-                pane,
-                self.view_open(pane).map(|i| {
-                    (
-                        self.project.nodes[i].path.clone(),
-                        self.project.nodes[i].seen,
-                    )
-                }),
-            )
-        });
         if let Err(e) = self.reload_tree() {
             self.msg = format!("couldn't re-read the project: {e}");
             self.reload_failed = Some(Instant::now());
@@ -2124,72 +2147,74 @@ impl App {
             return;
         }
         self.reload_failed = None;
-        for (pane, before) in open_was {
-            let Some((path, seen)) = before else {
-                continue;
-            };
-            if self.view_open(pane).is_some() {
-                continue;
-            }
-            // A unique, unchanged fingerprint can follow an external rename.
-            // Never guess between identical copies, use a parked/trash copy,
-            // or attach two views to a document already owned by the other.
-            let matches: Vec<usize> = seen
-                .map(|fp| {
-                    self.project
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, n)| {
-                            (n.kind == Kind::Scene
-                                && !n.parked
-                                && !self.project.in_trash(j)
-                                && n.seen == Some(fp))
-                            .then_some(j)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let [j] = matches.as_slice()
-                && self.view_open(pane.other()) != Some(*j)
-            {
-                let j = *j;
-                self.with_editor_view(pane, |app| {
-                    app.open = Some(j);
-                    if app.editor.text() != app.project.nodes[j].body {
-                        // Dirty old-path text was already parked by check_disk.
-                        // Adopt the moved disk version, never reflush stale text.
-                        app.editor.set_text(&app.project.nodes[j].body);
-                    }
-                });
-                if self.views.active == pane {
-                    self.reveal(j);
-                }
-                self.msg = format!(
-                    "{} was moved outside WrOS · followed it",
-                    self.project.nodes[j].title
-                );
-            } else {
-                self.undo_stash.remove(&path);
-                self.with_editor_view(pane, |app| {
-                    app.open = None;
-                    app.editor = productivity::source_editor("");
-                });
-                if pane == Pane::Secondary {
-                    self.views.secondary_visible = false;
-                }
-                if self.focus.pane() == Some(pane) {
-                    self.focus = Focus::Tree;
-                }
-            }
-        }
-        if self.view_open(Pane::Secondary).is_none() {
-            self.swap_editor_context(Pane::Primary);
-        }
         if let Err(e) = self.ensure_document_claims() {
             self.rescue();
             self.save_state = SaveState::Failed(e.to_string());
             self.msg = format!("reloaded, but saving paused: {e}; both buffers kept");
+        }
+    }
+
+    /// The scene open in `pane` isn't where it `was` any more. If the same
+    /// words turned up somewhere else, it was moved or renamed there: follow
+    /// it. Not to one that was `alike` all along, as a new project's empty
+    /// scenes are; and where a whole part moved, to the one in the same place
+    /// in it. Between two that fit equally well there's no telling. Otherwise
+    /// it closes, or the next words would be typed into nothing.
+    fn follow_or_close(&mut self, pane: Pane, was: &project::Node, alike: &[PathBuf]) {
+        let same_place = |p: &Path| {
+            let parts = p.components().rev().zip(was.path.components().rev());
+            parts.take_while(|(a, b)| a == b).count()
+        };
+        let fits: Vec<(usize, usize)> = was
+            .seen
+            .map(|fp| {
+                (self.project.nodes.iter().enumerate())
+                    .filter(|(j, n)| {
+                        n.kind == Kind::Scene
+                            && !n.parked
+                            && !self.project.in_trash(*j)
+                            && n.seen == Some(fp)
+                            && !alike.contains(&n.path)
+                    })
+                    .map(|(j, n)| (same_place(&n.path), j))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let best = fits.iter().map(|&(place, _)| place).max();
+        let mut nearest = fits.iter().filter(|&&(place, _)| Some(place) == best);
+        let moved = match (nearest.next(), nearest.next()) {
+            (Some(&(_, j)), None) => Some(j),
+            _ => None,
+        };
+        // Never two views of one document.
+        if let Some(j) = moved.filter(|&j| self.view_open(pane.other()) != Some(j)) {
+            self.with_editor_view(pane, |app| {
+                app.open = Some(j);
+                if app.editor.text() != app.project.nodes[j].body {
+                    // What wasn't saved is kept already: show what the moved
+                    // file says, or the next key would write over it.
+                    app.editor.set_text(&app.project.nodes[j].body);
+                }
+            });
+            if self.views.active == pane {
+                self.reveal(j);
+            }
+            self.msg = format!(
+                "{} was moved outside WrOS · followed it",
+                self.project.nodes[j].title
+            );
+            return;
+        }
+        self.undo_stash.remove(&was.path);
+        self.with_editor_view(pane, |app| {
+            app.open = None;
+            app.editor = productivity::source_editor("");
+        });
+        if pane == Pane::Secondary {
+            self.views.secondary_visible = false;
+        }
+        if self.focus.pane() == Some(pane) {
+            self.focus = Focus::Tree;
         }
     }
 
@@ -2227,18 +2252,15 @@ impl App {
     }
 
     /// Last resort after a crash: keep every unsaved scene in recovery rather
-    /// than trusting a half-broken state to write the real files.
-    pub fn rescue(&mut self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.flush()));
-        let root = self.project.root.clone();
-        for n in self
-            .project
-            .nodes
-            .iter()
-            .filter(|n| n.dirty && n.kind == Kind::Scene)
-        {
-            let _ = recovery::keep(&root, &n.path, &n.file_text());
-        }
+    /// than trusting a half-broken state to write the real files. False when
+    /// some of them have no safe copy anywhere.
+    pub fn rescue(&mut self) -> bool {
+        let flushed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.flush())).is_ok();
+        let unsaved: Vec<usize> = (0..self.project.nodes.len())
+            .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
+            .collect();
+        self.keep_safe(&unsaved).is_ok() && flushed
     }
 
     // ---- undo, cut and paste -------------------------------------------
@@ -5629,6 +5651,11 @@ impl App {
     }
 
     pub(crate) fn reload_tree(&mut self) -> Result<()> {
+        // A project emptied down to its Trash still has its own folder.
+        let root = self.project.root.clone();
+        if !project::is_here(&root) && !root.join(".grimoire").is_dir() {
+            anyhow::bail!(project::AWAY);
+        }
         self.flush();
         let unsaved: Vec<project::Node> = self
             .project
@@ -5644,6 +5671,16 @@ impl App {
             .filter(|n| n.kind != Kind::Scene)
             .map(|n| (n.path.clone(), n.expanded))
             .collect();
+        // What each view shows, and the other scenes with the same words on
+        // disk (none yet, often): if it's gone, it isn't one of them.
+        let open_was = [Pane::Primary, Pane::Secondary].map(|pane| {
+            let open = &self.project.nodes[self.view_open(pane)?];
+            let alike: Vec<PathBuf> = (self.project.nodes.iter())
+                .filter(|n| n.seen == open.seen && n.path != open.path)
+                .map(|n| n.path.clone())
+                .collect();
+            Some((pane, open.clone(), alike))
+        });
         let open_path = self.open.map(|i| self.project.nodes[i].path.clone());
         let other_path = self
             .views
@@ -5651,12 +5688,27 @@ impl App {
             .as_ref()
             .and_then(|v| v.open)
             .map(|i| self.project.nodes[i].path.clone());
-        let root = self.project.root.clone();
         let stranded = project::restore_stranded(&root);
         if !stranded.is_empty() {
             self.msg = Self::stranded_note(&stranded);
         }
-        self.project = Project::load(&root)?;
+        let mut next = Project::load(&root)?;
+        self.project.hand_over(&mut next);
+        // Gone from where it was: its words are kept where the next start
+        // looks for them, out of the way of a new scene with its name. If
+        // they can't be, nothing is given up: the project stays as it is.
+        let mut gone = None;
+        for old in &unsaved {
+            if !next.nodes.iter().any(|n| n.path == old.path) {
+                recovery::keep(&root, &old.path, &old.file_text())?;
+                recovery::keep_unlisted(&root, &old.path, &[])?;
+                gone = Some(format!(
+                    "{} isn't in the project any more · its unsaved words are kept, and offered next time",
+                    old.title
+                ));
+            }
+        }
+        self.project = next;
         for n in &mut self.project.nodes {
             if let Some(&(_, open)) = collapsed.iter().find(|(p, _)| *p == n.path) {
                 n.expanded = open;
@@ -5669,22 +5721,15 @@ impl App {
                 other_path.and_then(|p| self.project.nodes.iter().position(|n| n.path == p));
         }
         for old in unsaved {
-            match self.project.nodes.iter().position(|n| n.path == old.path) {
-                Some(i) => {
-                    let n = &mut self.project.nodes[i];
-                    // The title and other fields follow the kept front matter,
-                    // not what's on disk.
-                    Self::apply_frontmatter(n, old.front);
-                    n.body = old.body;
-                    n.seen = old.seen;
-                    n.stat = None;
-                    self.mark_changed(i);
-                }
-                // Gone from where it was: keep its words where the next launch
-                // looks for them rather than let them drop.
-                None => {
-                    let _ = recovery::keep(&root, &old.path, &old.file_text());
-                }
+            if let Some(i) = self.project.nodes.iter().position(|n| n.path == old.path) {
+                let n = &mut self.project.nodes[i];
+                // The title and other fields follow the kept front matter,
+                // not what's on disk.
+                Self::apply_frontmatter(n, old.front);
+                n.body = old.body;
+                n.seen = old.seen;
+                n.stat = None;
+                self.mark_changed(i);
             }
         }
         // Nothing unsaved in the editor, and the file says something else (a
@@ -5709,6 +5754,20 @@ impl App {
         self.refresh_pin_sources();
         self.refresh_journal_source();
         self.refresh_workflow_sources();
+        for (pane, was, alike) in open_was.into_iter().flatten() {
+            if self.view_open(pane).is_none() {
+                self.follow_or_close(pane, &was, &alike);
+            }
+        }
+        if self.view_open(Pane::Secondary).is_none() {
+            self.swap_editor_context(Pane::Primary);
+        }
+        if let Some(gone) = gone {
+            // Whatever made the project be read again says its own piece
+            // next, over this one. The notices keep it.
+            self.deck.shell.notices.push(&gone);
+            self.msg = gone;
+        }
         self.ensure_document_claims()
     }
 
@@ -6323,6 +6382,13 @@ impl App {
     }
 
     pub fn on_editor_key(&mut self, key: Key) {
+        // An empty page has nowhere to put a word: say so, don't swallow it.
+        if self.open.is_none() {
+            if matches!(key, Key::Char(_) | Key::Enter) {
+                self.msg = "no scene is open · pick one in the outline and press Enter".into();
+            }
+            return;
+        }
         if key == Key::Char('@') && self.maybe_open_citation_picker() {
             return;
         }

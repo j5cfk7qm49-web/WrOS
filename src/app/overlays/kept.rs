@@ -222,7 +222,14 @@ pub(super) fn draw_kept(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let synced = if app.sync_enabled() {
         ("Synced with Google Drive.".to_string(), dim)
     } else if let Some(client) = app.cloud {
-        (format!("Synced by {}.", client.label()), dim)
+        // Where it is, not that it got there: a paused app looks the same.
+        (
+            format!(
+                "In a {0} folder. Only {0} knows if it's up to date.",
+                client.label()
+            ),
+            dim,
+        )
     } else {
         (
             "Local to this laptop.".to_string(),
