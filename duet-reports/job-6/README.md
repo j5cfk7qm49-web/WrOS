@@ -13,3 +13,4 @@ libpam0g-dev libsystemd-dev libwayland-dev libwayland-bin wordnet-base.
 | # | Branch | Commit | Compiles | fmt / clippy | Tests (passed / failed / ignored, workspace) | Failures from code |
 |---|---|---|---|---|---|---|
 | 1 | claude/rc37-renderers | 14f9b04 | yes | clean | 3721 / 17 / 14 | none found |
+| 2 | claude/rc37-storage-design | 9f89ef5 | yes | clippy fails: 3 errors | 3784 / 15 / 14 | 3 clippy errors, 1 test (test_isolation); fix on duet/fix-rc37-storage-design |
