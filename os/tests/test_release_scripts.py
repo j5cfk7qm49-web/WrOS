@@ -323,7 +323,7 @@ class ReleaseScripts(Scripts):
                   '{ [ -z "$NOTE" ] || note_folder "$1"; } && folder_ok "$1"')
         for disk, known in (('v9fs', True), ('nfs', False)):
             with self.subTest(disk):
-                self.shim('stat', f'case "$*" in *-f*) echo {disk} ;; *) echo "7 -" ;; esac')
+                self.shim('stat', f'case "$*" in *" -f "*) echo {disk} ;; *) echo "7 -" ;; esac')
                 self.assertEqual(self.bash('-c', script, 'bash', folder, NOTE='1').returncode == 0, known)
                 self.assertEqual(self.bash('-c', script, 'bash', folder, NOTE='').returncode == 0, known)
 
@@ -520,6 +520,18 @@ def fetch_online(*, cache, **_):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
                 self.assertFalse((self.root / 'copy/out here').exists())
+        # Someone changes the client file between the builds: they must all still see the same one.
+        clients = self.root / 'clients'
+        clients.write_text('first', encoding='utf-8')
+        self.shim('nix', 'cat "$WROS_GOOGLE_CLIENTS" >> "$TREES/seen"; echo >> "$TREES/seen"; echo "$WROS_GOOGLE_CLIENTS" > "$TREES/where"; '
+                         'stat -c %a "$WROS_GOOGLE_CLIENTS" > "$TREES/mode"; echo other > "$TREES/clients"; '
+                         'case "$*" in *toplevel*) echo "$TREES/top" ;; *) echo "$TREES/bundle" ;; esac')
+        done = build('out here/build', clients.as_posix())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / 'seen').read_text(encoding='utf-8').split(), ['first', 'first'])
+        if os.name == 'posix':
+            self.assertEqual((self.root / 'mode').read_text(encoding='utf-8').strip(), '600')
+            self.assertFalse(Path((self.root / 'where').read_text(encoding='utf-8').strip()).exists())
         # What passed before no longer counts, even if this build fails before it replaces anything.
         self.shim('nix', 'exit 1')
         for clients in (lock, '/not/there'):

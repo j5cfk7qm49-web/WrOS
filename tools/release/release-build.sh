@@ -14,11 +14,15 @@ out=$1; baseline="$2"
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC
 work=$WROS_BUILD_TREE
-clients=$WROS_CLIENTS
 . "$here/sync-src.sh"
 folder_ok "$out" || exit 1  # before the long build, not after it
 rm -f "$out/qualified.sha256"  # what passed before no longer counts
-test -r "$clients"
+# A copy of its own: the system, the bundle and the ISO each read the file, and a change in between
+# would give them different clients.
+clients=$(mktemp)
+trap 'rm -f "$clients"' EXIT
+trap 'exit 130' HUP INT TERM
+cat "$WROS_CLIENTS" > "$clients"
 sync_src || exit 1
 cd "$work"
 cp "$WROS_LOCK" flake.lock
