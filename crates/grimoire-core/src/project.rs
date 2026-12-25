@@ -235,6 +235,62 @@ impl ProjectMeta {
         }
     }
 
+    /// Every setting a box can change, the way the settings file keeps it.
+    pub(crate) fn settings(&self) -> Vec<novel_toml::Setting> {
+        let words = |s: &str| Some(Value::from(s.trim()));
+        let count = |n: usize| Some(Value::from(n as i64));
+        let (c, m) = (&self.contact, &self.manuscript);
+        let (e, p) = (&self.ebook, &self.paperback);
+        vec![
+            ("", "title", words(&self.title)),
+            ("", "author", words(&self.author)),
+            ("", "target_words", count(self.target_words)),
+            ("", "daily_target", count(self.daily_target)),
+            (
+                "",
+                "finish_by",
+                self.finish_by.map(|d| Value::from(d.to_string())),
+            ),
+            ("", "part_label", words(&self.part_label)),
+            ("contact", "legal_name", words(&c.legal_name)),
+            ("contact", "address", Some(novel_toml::list(&c.address))),
+            ("contact", "phone", words(&c.phone)),
+            ("contact", "email", words(&c.email)),
+            ("contact", "agent", Some(novel_toml::list(&c.agent))),
+            ("manuscript", "format", words(m.format.key())),
+            ("manuscript", "paper", words(m.paper.key())),
+            ("manuscript", "spacing", words(m.spacing.key())),
+            (
+                "manuscript",
+                "chapter_heading",
+                words(m.chapter_heading.key()),
+            ),
+            (
+                "manuscript",
+                "first_paragraph",
+                words(m.first_paragraph.key()),
+            ),
+            ("manuscript", "ending", words(m.ending.key())),
+            ("manuscript", "header_keyword", words(&m.header_keyword)),
+            ("manuscript", "spaced_hyphen", words(m.spaced_hyphen.key())),
+            ("ebook", "language", words(&e.language)),
+            ("ebook", "publisher", words(&e.publisher)),
+            ("ebook", "isbn", words(&e.isbn)),
+            ("ebook", "description", words(&e.description)),
+            ("ebook", "subjects", Some(novel_toml::list(&e.subjects))),
+            ("ebook", "series", words(&e.series)),
+            ("ebook", "series_number", e.series_number.map(Value::from)),
+            ("ebook", "rights", words(&e.rights)),
+            ("ebook", "published", words(&e.published)),
+            ("ebook", "cover", words(&e.cover)),
+            ("paperback", "trim", words(&p.trim)),
+            ("paperback", "font", words(&p.font)),
+            ("paperback", "size", Some(Value::from(p.size))),
+            ("paperback", "ornament", words(&p.ornament)),
+            ("paperback", "drop_cap", Some(Value::from(p.drop_cap))),
+        ]
+    }
+
     /// "Act" — capitalised, for naming a new one.
     pub fn part_word(&self) -> &str {
         let w = self.part_label.trim();

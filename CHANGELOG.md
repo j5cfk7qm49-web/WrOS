@@ -12,6 +12,11 @@
 - **Writing sessions bring a scene back.** Open a session, then a scene in it: `Enter` brings it back
   as it was then, `b` as it was before. WrOS finds the scene if you've renamed or moved it since,
   and puts it back if it's gone. The words you have now go into its history first.
+- **Exporting has new boxes.** *Export for readers* shows what to make, what goes in and how it looks
+  on one page, and `t` goes to the TKs that are left. The paperback's look and the ebook's cover,
+  description and ISBN have boxes of their own, so you no longer need to edit `project.toml` for
+  them. They are in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`. RC36 reads
+  what they save.
 - **Goals can have a date.** *Goals…* takes a day you'd like to be done by, written the way you'd
   say it (`March 1`, `12 weeks`), and works out the words a day from it. RC36 ignores the date and
   keeps it in the file. *Progress…* shows this week, roughly when you'll be done, and how long each

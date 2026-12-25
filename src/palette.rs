@@ -47,6 +47,10 @@ pub enum Action {
     ExportBrainMarkdown,
     /// The submission manuscript's look (format, paper, headings…).
     ManuscriptLook,
+    /// The paperback's pages (size, font, what stands between scenes).
+    PaperbackLook,
+    /// What a shop asks about the ebook (cover, description, ISBN…).
+    EbookDetails,
     /// The byline and the title page's contact block.
     AuthorDetails,
     Sessions,
@@ -557,6 +561,16 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "Manuscript look (format, paper, headings)",
             "",
             Action::ManuscriptLook,
+        ),
+        Entry::new(
+            "Paperback look (page size, font, text size)",
+            "",
+            Action::PaperbackLook,
+        ),
+        Entry::new(
+            "Ebook details (cover, description, ISBN)",
+            "",
+            Action::EbookDetails,
         ),
         Entry::new(
             "Author details (title page contact block)",

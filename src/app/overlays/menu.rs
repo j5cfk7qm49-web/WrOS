@@ -363,6 +363,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "How the exported manuscript looks: the font, paper, spacing and chapter headings.",
             "compile",
         ),
+        Action::PaperbackLook => (
+            "How the printed book looks: the page size, the font and the size of the text.",
+            "paperback",
+        ),
+        Action::EbookDetails => (
+            "What a shop asks about the ebook: a cover, a description, an ISBN and so on.",
+            "paperback",
+        ),
         Action::AuthorDetails => (
             "Your name and contact details, for the manuscript's title page.",
             "compile",

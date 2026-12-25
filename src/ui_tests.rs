@@ -25,6 +25,7 @@ mod pdf;
 mod pdf_capture;
 #[cfg(target_os = "linux")]
 mod pdf_review;
+mod readers;
 mod sessions;
 
 struct Desk {
@@ -5013,7 +5014,7 @@ fn unsaved_words_wait_for_a_file_that_cannot_be_read() {
 
 // ---- export: TKs first, the manuscript's look, the author's details ---------
 
-/// A seen book with words in its first scene, the export dialog open.
+/// A seen project with words in its first scene, the export box open.
 fn export_desk(tag: &str, words: &str) -> Desk {
     let root = book(tag, true);
     let scene = first_scene(&root);
@@ -5025,18 +5026,37 @@ fn export_desk(tag: &str, words: &str) -> Desk {
     d
 }
 
-fn export_rows(d: &Desk) -> (usize, usize, usize, usize) {
+/// The rows under the formats and the acts, each by its number.
+struct Rows {
+    how_much: usize,
+    look: usize,
+    paperback: usize,
+    ebook: usize,
+    author: usize,
+    paper: usize,
+    button: usize,
+}
+
+fn export_rows(d: &Desk) -> Rows {
     let Overlay::Export { parts, .. } = &d.app.overlay else {
-        panic!("the export dialog isn't up");
+        panic!("the export box isn't up");
     };
-    // Word, PDF, Paperback, EPUB, Markdown; then each part.
+    // Word, PDF, paperback, ebook, Markdown; then each act.
     let how_much = 5 + parts.len();
-    (how_much, how_much + 1, how_much + 2, how_much + 3)
+    Rows {
+        how_much,
+        look: how_much + 1,
+        paperback: how_much + 2,
+        ebook: how_much + 3,
+        author: how_much + 4,
+        paper: how_much + 5,
+        button: how_much + 6,
+    }
 }
 
 fn go_to(d: &mut Desk, row: usize) {
     for _ in 0..20 {
-        if matches!(d.app.overlay, Overlay::Export { sel, .. } if sel == row) {
+        if picked(d) == Some(row) {
             return;
         }
         d.key(KeyCode::Down);
@@ -5044,21 +5064,23 @@ fn go_to(d: &mut Desk, row: usize) {
     panic!("row {row} not reached");
 }
 
-#[test]
-fn export_says_what_tks_are_left_before_it_writes_anything() {
-    let mut d = export_desk("tk-warn", "She took the TK from her coat.");
-    assert!(d.shows("PDF"), "PDF is on offer");
-    d.typed("x");
-    assert!(d.shows("1 TK is still in the text"), "warned first");
-    assert!(d.shows("took the TK from her coat"));
-    assert!(!d.root.join("exports").exists(), "nothing written yet");
-    d.typed("x");
-    assert!(
-        (d.shows("✓ exports/") || d.shows("✓ exports\\")),
-        "the second x exports anyway"
-    );
-    assert!(d.shows("1 TK is left in the text"));
-    assert!(d.root.join("exports").exists());
+/// The row the export box is on; `None` when it isn't up.
+fn picked(d: &Desk) -> Option<usize> {
+    match d.app.overlay {
+        Overlay::Export { sel, .. } => Some(sel),
+        _ => None,
+    }
+}
+
+fn toml(d: &Desk) -> String {
+    fs::read_to_string(d.root.join("project.toml")).unwrap()
+}
+
+/// Rub out what's in the row that's picked, and paste `words` there.
+fn fill(d: &mut Desk, words: &str) {
+    d.keys(&[KeyCode::Backspace; 80]);
+    d.app.paste_overlay(words);
+    d.draw();
 }
 
 #[test]
@@ -5155,136 +5177,6 @@ fn export_preflight_reviews_selected_source_without_writing_at_four_sizes() {
         d.key(KeyCode::Esc);
         assert_eq!(d.app.editor.text(), editor);
         assert_eq!(fs::read(&scene).unwrap(), before);
-    }
-}
-
-#[test]
-fn the_look_dialog_saves_to_project_toml_and_goes_back_to_export() {
-    let mut d = export_desk("look", "Words.");
-    let (_, look, _, _) = export_rows(&d);
-    go_to(&mut d, look);
-    d.key(KeyCode::Enter);
-    assert!(matches!(d.app.overlay, Overlay::Look { .. }));
-    assert!(d.shows("MANUSCRIPT LOOK"));
-    d.key(KeyCode::Right); // Format: Modern → Classic
-    d.key(KeyCode::Down);
-    d.key(KeyCode::Right); // Paper: Letter → A4
-    d.key(KeyCode::Esc);
-    assert!(
-        matches!(d.app.overlay, Overlay::Export { .. }),
-        "back to the export dialog"
-    );
-    let toml = fs::read_to_string(d.root.join("project.toml")).unwrap();
-    assert!(
-        toml.contains("format = \"classic\"") && toml.contains("paper = \"a4\""),
-        "{toml}"
-    );
-    assert!(toml.contains("part_label"), "the rest of novel.toml stays");
-    assert!(d.shows("Classic (Courier) · A4"));
-}
-
-#[test]
-fn author_details_are_typed_in_and_kept() {
-    let mut d = export_desk("author", "Words.");
-    let (_, _, author, _) = export_rows(&d);
-    assert!(d.shows("not set (the title page wants your name"));
-    go_to(&mut d, author);
-    d.key(KeyCode::Enter);
-    assert!(matches!(d.app.overlay, Overlay::Author { .. }));
-    d.key(KeyCode::Down); // legal name
-    d.typed("Jane Q Smith");
-    for _ in 0..5 {
-        d.key(KeyCode::Down); // to email
-    }
-    d.typed("jane@example.com");
-    d.key(KeyCode::Esc);
-    assert!(matches!(d.app.overlay, Overlay::Export { .. }));
-    assert!(d.shows("Jane Q Smith · jane@example.com"));
-    let toml = fs::read_to_string(d.root.join("project.toml")).unwrap();
-    assert!(toml.contains("legal_name = \"Jane Q Smith\""), "{toml}");
-    assert!(toml.contains("email = \"jane@example.com\""));
-    // A fresh desk reads them back.
-    let p = Project::load(&d.root).unwrap();
-    assert_eq!(p.meta.contact.legal_name, "Jane Q Smith");
-}
-
-#[test]
-fn how_much_takes_a_number_and_names_the_sample() {
-    let mut d = export_desk("sample", "Words.");
-    let (how_much, ..) = export_rows(&d);
-    go_to(&mut d, how_much);
-    assert!(d.shows("◂ the whole project ▸"));
-    assert!(d.shows("x export"));
-    d.typed("2");
-    assert!(
-        d.shows("◂ the first 2 chapters ▸"),
-        "typing a number asks for chapters"
-    );
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ chapters 1-3 ▸"));
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ the first 10000 words ▸"));
-    d.typed("x");
-    assert!(
-        d.shows("_First-10000-Words.docx"),
-        "the sample's own file name"
-    );
-}
-
-// ---- the paperback in the export dialog ------------------------------------
-
-#[test]
-fn the_export_dialog_offers_a_paperback_and_its_trim() {
-    let mut d = Desk::open(book("paperback-row", true), 120, 35);
-    d.app.open_export();
-    d.draw();
-    assert!(d.shows("[ ] Paperback"), "offered, off by default");
-    assert!(
-        d.shows("◂ 6 × 9 in ▸"),
-        "the trim from novel.toml's default"
-    );
-    d.key(KeyCode::Down);
-    d.key(KeyCode::Down);
-    assert!(d.status().contains("trim size") || d.shows("←→ trim size"));
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ 5 × 8 in ▸"), "→ changes the trim");
-    assert!(d.shows("[x] Paperback"), "and ticks it");
-    d.key(KeyCode::Left);
-    d.key(KeyCode::Left);
-    assert!(d.shows("◂ 5.5 × 8.5 in ▸"), "← goes back round");
-}
-
-#[test]
-fn the_export_dialog_fits_a_short_terminal_and_scrolls_to_the_cursor() {
-    // Three parts, a TK to warn about, 80×24: more rows than fit.
-    let mut d = export_desk(
-        "export-short",
-        "She took the TK from her coat.\n\nThe TK was cold.\n\nHe said TK and left.",
-    );
-    d.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    d.draw();
-    assert!(d.shows("Word document"), "the top shows at first");
-    assert!(d.shows("choose"), "the hint row is always there");
-    d.typed("x"); // the TK warning adds rows
-    assert!(d.shows("still in the text"));
-    let Overlay::Export { parts, .. } = &d.app.overlay else {
-        panic!("the export dialog isn't up");
-    };
-    let last = 5 + parts.len() + 3; // the Export button
-    go_to(&mut d, last);
-    assert!(d.shows("Export to exports/"), "the cursor's row is in view");
-    assert!(d.shows("x export") || d.shows("esc close"), "and the hint");
-    // Every row can be reached and seen, one at a time, going back up.
-    for row in (0..last).rev() {
-        d.key(KeyCode::Up);
-        assert!(
-            matches!(d.app.overlay, Overlay::Export { sel, .. } if sel == row),
-            "row {row}"
-        );
-        assert!(
-            d.rows().iter().any(|r| r.contains("▸")),
-            "row {row}: the cursor is on screen"
-        );
     }
 }
 

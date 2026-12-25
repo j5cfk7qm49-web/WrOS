@@ -13,7 +13,7 @@ fn settings(d: &Desk) -> String {
 fn an_export_somebody_wrote_in_is_kept_and_the_box_says_so() {
     let mut d = export_desk("wrote-in", "She took the lamp.");
     d.typed("x");
-    assert!(d.shows("✓ exports") && !d.shows("it's kept"));
+    assert!(d.shows("Done.") && !d.shows("it's kept"), "{}", d.screen());
     let words = || -> Vec<PathBuf> {
         let mut all: Vec<_> = fs::read_dir(d.root.join("exports"))
             .unwrap()

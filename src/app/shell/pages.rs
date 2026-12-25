@@ -49,6 +49,8 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                 app,
                 &[
                     Action::ManuscriptLook,
+                    Action::PaperbackLook,
+                    Action::EbookDetails,
                     Action::AuthorDetails,
                     Action::MlaPaperDetails,
                     Action::CatalogueSearch,

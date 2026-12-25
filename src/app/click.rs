@@ -16,6 +16,8 @@ pub enum Hit {
     Row(usize),
     /// A row that's only picked: what Enter does is too much for a click.
     Go(usize),
+    /// A row that acts at once.
+    Choose(usize),
     /// Pick a row of a form, then press a key there so many times: how a
     /// click changes what the row holds.
     On(usize, KeyCode, usize),
@@ -71,6 +73,10 @@ impl App {
             Hit::Row(i) | Hit::Go(i) => {
                 self.go_to_row(i);
                 None
+            }
+            Hit::Choose(i) => {
+                self.go_to_row(i);
+                press(KeyCode::Enter)
             }
             Hit::On(i, key, times) => {
                 self.go_to_row(i);

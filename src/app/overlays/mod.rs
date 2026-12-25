@@ -31,6 +31,8 @@ mod looks;
 mod marks;
 mod menu;
 mod naming;
+mod pages;
+mod paper;
 pub(crate) mod new_format;
 mod player;
 mod progress;
@@ -49,6 +51,7 @@ pub use bar::BarHit;
 pub(crate) use bar::BarRow;
 pub(crate) use bar::bar_band;
 pub use details::Field as DetailField;
+pub(in crate::app) use readers::HowMuch;
 pub use footnote_reader::Reader as FootnoteReader;
 pub use footnotes::FootnoteRow;
 #[cfg(test)]
@@ -84,6 +87,7 @@ impl App {
             | Overlay::Palette { .. }
             | Overlay::Find { .. }
             | Overlay::Author { .. }
+            | Overlay::Ebook { .. }
             | Overlay::DeleteBook { .. }
             | Overlay::PinCategory { .. }
             | Overlay::ProductivityInput { .. }
@@ -92,6 +96,9 @@ impl App {
                 fields.get(*sel).is_some_and(details::typed_in)
             }
             Overlay::Goals { sel, .. } => *sel != progress::START_FROM,
+            Overlay::Look { sel, .. } => *sel == pages::KEYWORD,
+            Overlay::Paperback { sel, .. } => pages::typed_on_paper(*sel),
+            Overlay::PaperDetails { field, .. } => paper::typed_in(*field),
             Overlay::Custom { field, .. } => *field < crate::theme::ROLES.len(),
             Overlay::FindBook { confirm, .. } => !confirm,
             Overlay::Help { reading, .. } => !reading,
@@ -182,6 +189,8 @@ impl App {
             Overlay::SessionDiff { .. } => self.on_session_diff_key(key),
             Overlay::Export { .. } => self.on_export_key(key),
             Overlay::Look { .. } => self.on_look_key(key),
+            Overlay::Paperback { .. } => self.on_paperback_key(key),
+            Overlay::Ebook { .. } => self.on_ebook_key(key),
             Overlay::Author { .. } => self.on_author_key(key),
             Overlay::Spelling { .. } => self.on_spelling_key(key),
             Overlay::Names { .. } => self.on_names_key(key),
@@ -311,6 +320,12 @@ impl Overlay {
                     | Self::SessionsOff
                     | Self::Sessions { .. }
                     | Self::SessionDiff { .. }
+                    | Self::Export { .. }
+                    | Self::Look { .. }
+                    | Self::Paperback { .. }
+                    | Self::Ebook { .. }
+                    | Self::Author { .. }
+                    | Self::PaperDetails { .. }
             )
     }
 
@@ -325,6 +340,12 @@ impl Overlay {
             Self::Cork { sel, .. }
             | Self::Goals { sel, .. }
             | Self::Details { sel, .. }
+            | Self::Export { sel, .. }
+            | Self::Look { sel, .. }
+            | Self::Paperback { sel, .. }
+            | Self::Ebook { sel, .. }
+            | Self::Author { sel, .. }
+            | Self::PaperDetails { field: sel, .. }
             | Self::Sessions { sel, .. } => Some(sel),
             _ => None,
         }
@@ -377,8 +398,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Sessions { .. } => session_list::draw_sessions(f, app, area, t),
         Overlay::SessionDiff { .. } => session_list::draw_session_diff(f, app, area, t),
         Overlay::Export { .. } => readers::draw_export(f, app, area, t),
-        Overlay::Look { .. } => readers::draw_look(f, app, area, t),
-        Overlay::Author { .. } => readers::draw_author(f, app, area, t),
+        Overlay::Look { .. } => pages::draw_look(f, app, area, t),
+        Overlay::Paperback { .. } => pages::draw_paperback(f, app, area, t),
+        Overlay::Ebook { .. } => pages::draw_ebook(f, app, area, t),
+        Overlay::Author { .. } => pages::draw_author(f, app, area, t),
         Overlay::Spelling { .. } => spelling::draw_spelling(f, app, area, t),
         Overlay::Cork { .. } => cards::draw_cork(f, app, area, t),
         Overlay::Names { .. } => spelling::draw_names(f, app, area, t),
@@ -387,7 +410,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Bar { .. } => bar::draw_dropdowns(f, app, area, t),
         Overlay::NewBook { .. } => shelf::draw_new_book(f, app, area, t),
         Overlay::ProjectSources(dialog) => sources::draw(f, dialog, area, t),
-        Overlay::PaperDetails { .. } => readers::draw_paper_details(f, app, area, t),
+        Overlay::PaperDetails { .. } => paper::draw_paper_details(f, app, area, t),
         Overlay::Books { .. } => shelf::draw_books(f, app, area, t),
         Overlay::Import(_) => import::draw(f, app, area, t),
         Overlay::DeleteBook { .. } => shelf::draw_delete_book(f, app, area, t),

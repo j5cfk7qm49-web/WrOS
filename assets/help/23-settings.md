@@ -47,13 +47,15 @@ The *Settings* menu opens Settings on one of its six groups, in a box over the p
 - **Turn typewriter scrolling on / off**: in focus mode, keep the line you're writing mid-screen (see *Focus mode*).
 - **Reading voice…**: the voice for *Read aloud* (see *Revision*). Its speed is set while it reads, with `-` and `+`.
 - **Manuscript look…**: the submission manuscript's format (see *Compile*).
+- **Paperback look…**: the printed book's page size, font and size of text (see *Paperback & EPUB*).
+- **Ebook details…**: the cover, description, ISBN and the rest a shop asks for.
 - **Author details…**: your name and contact block for the title page.
 
 Open **Settings › Look and keyboard › Keyboard › Keyboard shortcuts** to give an
 action a `Ctrl-Alt` letter or a function key from `F10` through `F12`. `F12` is
 available for an alias. Shortcuts use the letters from your active keyboard layout.
 
-Settings are remembered in `~/.config/grimoire/`, and the manuscript's look and your author details are kept in the project's `project.toml`, so they travel with it.
+Settings are remembered in `~/.config/grimoire/`, and the manuscript's look, the paperback's, the ebook's details and your author details are kept in the project's `project.toml`, so they travel with it.
 
 Press `f` in *Tools › Progress › Edits…* to change whether footnotes count toward the project total and today's words in the lower bar and on the Progress page. See *Recorded edits, goals and daily challenges*.
 

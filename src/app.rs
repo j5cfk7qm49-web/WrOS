@@ -231,7 +231,7 @@ impl Setup {
 
 /// A PDF for LibreOffice to make off the main thread: what it is ("PDF",
 /// "paperback PDF"), and the work.
-type PdfJob = (
+pub(in crate::app) type PdfJob = (
     &'static str,
     Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>,
 );
@@ -260,13 +260,6 @@ pub(crate) fn write_stamp(path: &Path) -> Option<WriteStamp> {
     let changed = (0, 0);
     Some((meta.modified().ok(), changed.0, changed.1))
 }
-
-/// The byline, the title page's contact block and the manuscript's look.
-pub(crate) type SubmissionBox = (
-    String,
-    grimoire_core::submission::Contact,
-    grimoire_core::submission::Manuscript,
-);
 
 pub struct App {
     pub productivity: productivity::Productivity,
@@ -381,7 +374,7 @@ pub struct App {
     /// The project's folder isn't there, and the writer has been told.
     pub(crate) away: bool,
     /// What the author's or the look box held when it couldn't be saved.
-    stuck_on: Option<SubmissionBox>,
+    stuck_on: Option<project::ProjectMeta>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
     /// What was at each path when the writer was asked about deleting it for good.
@@ -599,53 +592,6 @@ pub struct BesidePane {
 pub enum CardField {
     Synopsis,
     Pov,
-}
-
-/// The export dialog's "How much" choices.
-pub const SAMPLE_KINDS: [&str; 4] = [
-    "the whole project",
-    "the first chapters",
-    "chapters",
-    "the first words",
-];
-
-/// What to type for each kind, to start with.
-pub fn sample_default(kind: usize) -> String {
-    match kind {
-        1 => "3".into(),
-        2 => "1-3".into(),
-        3 => "10000".into(),
-        _ => String::new(),
-    }
-}
-
-/// The export dialog's sample, as an export scope.
-pub fn sample_scope((kind, text): &(usize, String)) -> Result<export::Scope, String> {
-    let digits = |s: &str| {
-        s.trim()
-            .trim_end_matches('\0')
-            .replace(',', "")
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0)
-    };
-    match kind {
-        1 => digits(text)
-            .map(export::Scope::first)
-            .ok_or_else(|| "how many chapters? type a number".into()),
-        2 => {
-            let t = text.replace('–', "-");
-            let (a, b) = t.split_once('-').unwrap_or((&t, &t));
-            match (digits(a), digits(b)) {
-                (Some(from), Some(to)) if from <= to => Ok(export::Scope::Chapters { from, to }),
-                _ => Err("which chapters? type a range like 1-3".into()),
-            }
-        }
-        3 => digits(text)
-            .map(export::Scope::Words)
-            .ok_or_else(|| "how many words? type a number".into()),
-        _ => Ok(export::Scope::Whole),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1023,9 +969,8 @@ pub enum Overlay {
         trim: grimoire_core::export_print::Trim,
         /// Each act by path, with its title and whether it's included.
         parts: Vec<(PathBuf, String, bool)>,
-        /// How much: the kind (see [`SAMPLE_KINDS`]) and the number or range
-        /// typed for it.
-        sample: (usize, String),
+        /// How much of the project goes in.
+        sample: overlays::HowMuch,
         sel: usize,
         /// The TKs found when Export was pressed; pressing it again exports
         /// anyway.
@@ -1039,6 +984,20 @@ pub enum Overlay {
     Look {
         sel: usize,
         look: grimoire_core::submission::Manuscript,
+        back: Option<Box<Overlay>>,
+    },
+    /// How the paperback's pages look, as rows.
+    Paperback {
+        sel: usize,
+        look: project::PaperbackMeta,
+        back: Option<Box<Overlay>>,
+    },
+    /// What a shop wants to know about the ebook, as rows to fill in.
+    Ebook {
+        sel: usize,
+        fields: Vec<String>,
+        /// What there is to say about the cover, as things are.
+        cover: String,
         back: Option<Box<Overlay>>,
     },
     /// The byline and the title page's contact block.
@@ -2781,7 +2740,7 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         self.note_input();
         if matches!(self.overlay, Overlay::PaperDetails { .. }) {
-            self.paste_paper_details(text);
+            self.paste_overlay(text);
             return;
         }
         if matches!(self.overlay, Overlay::ProjectSources(_)) {
@@ -3307,6 +3266,8 @@ impl App {
             Action::ExportBrainMarkdown => self.open_brain_markdown_export(),
             Action::ManuscriptLook => self.open_look(None),
             Action::AuthorDetails => self.open_author(None),
+            Action::PaperbackLook => self.open_paperback(None),
+            Action::EbookDetails => self.open_ebook(None),
             Action::Sessions => self.open_sessions(),
             Action::MoveHistoryOut => self.move_history_out(),
             Action::SaveSession => {
@@ -4159,441 +4120,6 @@ impl App {
         self.speller
             .as_ref()
             .is_some_and(|s| s.is_correct(&word.to_lowercase()))
-    }
-
-    // ---- export ----------------------------------------------------------
-
-    pub fn open_export(&mut self) {
-        if !self.review_library_changes(true) {
-            self.open_export_ready();
-        }
-    }
-
-    pub(super) fn open_export_ready(&mut self) {
-        self.flush();
-        if self.office.is_none() {
-            self.office = Some(grimoire_core::pdf::find());
-        }
-        let parts = export::parts(&self.project)
-            .into_iter()
-            .map(|(i, title)| (self.project.nodes[i].path.clone(), title, true))
-            .collect();
-        let trim =
-            grimoire_core::export_print::Layout::from_meta(&self.project.meta.paperback).trim;
-        self.overlay = Overlay::Export {
-            formats: [true, false, false, !self.project.meta.uses_mla(), false],
-            trim,
-            parts,
-            sample: (0, String::new()),
-            sel: 0,
-            tks: None,
-            review: None,
-            done: None,
-        };
-    }
-
-    /// Whether this machine can make a PDF.
-    pub fn has_office(&self) -> bool {
-        matches!(self.office, Some(Some(_)))
-    }
-
-    /// The export the dialog describes, or why it can't run.
-    fn export_options(
-        &self,
-        formats: [bool; 5],
-        trim: grimoire_core::export_print::Trim,
-        parts: &[(PathBuf, String, bool)],
-        sample: &(usize, String),
-    ) -> Result<export::ExportOptions, String> {
-        if !formats.iter().any(|&f| f) {
-            return Err("choose at least one format".into());
-        }
-        if !parts.is_empty() && !parts.iter().any(|p| p.2) {
-            return Err(format!(
-                "choose at least one {}",
-                self.project.meta.part_noun()
-            ));
-        }
-        let chosen: Vec<usize> = parts
-            .iter()
-            .filter(|(_, _, on)| *on)
-            .filter_map(|(p, _, _)| self.project.nodes.iter().position(|n| &n.path == p))
-            .collect();
-        let whole = parts.is_empty() || chosen.len() == parts.len();
-        Ok(export::ExportOptions {
-            // A PDF is made from the manuscript, so it comes with one. PDFs
-            // are made off the main thread (see `run_export`), not by export.
-            docx: formats[0] || formats[1],
-            pdf: false,
-            paperback: formats[2],
-            paperback_pdf: false,
-            trim: Some(trim),
-            epub: formats[3],
-            markdown: formats[4],
-            parts: if whole { None } else { Some(chosen) },
-            scope: sample_scope(sample)?,
-        })
-    }
-
-    /// Export, or first say what TKs are still in: pressed again, it goes.
-    pub(crate) fn export_pressed(&mut self) {
-        let Overlay::Export {
-            formats,
-            trim,
-            parts,
-            sample,
-            tks,
-            ..
-        } = &self.overlay
-        else {
-            return;
-        };
-        let (formats, trim, parts, sample, warned) = (
-            *formats,
-            *trim,
-            parts.clone(),
-            sample.clone(),
-            tks.is_some(),
-        );
-        let opts = match self.export_options(formats, trim, &parts, &sample) {
-            Ok(o) => o,
-            Err(why) => {
-                self.msg = why;
-                return;
-            }
-        };
-        if !self.commit_saves() || self.project.dirty_count() != 0 {
-            self.msg = format!("Export paused · {}", self.msg);
-            return;
-        }
-        if !warned
-            && let Ok(found) = export::tks(&self.project, &opts)
-            && !found.is_empty()
-        {
-            if let Overlay::Export { tks, .. } = &mut self.overlay {
-                *tks = Some(found);
-            }
-            return;
-        }
-        let lines = self.run_export(&opts, formats[1]);
-        if let Overlay::Export { done, .. } = &mut self.overlay {
-            *done = Some(lines);
-        }
-    }
-
-    fn run_export(&mut self, opts: &export::ExportOptions, pdf: bool) -> Vec<String> {
-        if self.pdf_job.is_some() {
-            return vec![
-                "The current PDF is still being made; wait before exporting again.".into(),
-            ];
-        }
-        self.footnote_export_pending = None;
-        match export::export(&self.project, opts) {
-            Ok(done) => {
-                // Tutorial credit is earned only after the actual exporter has
-                // written a nonempty Markdown artifact under this book's
-                // exports directory. An invalid dialog, warning, failed
-                // export, or an async PDF request cannot grant completion.
-                if opts.markdown
-                    && done.files.iter().any(|path| {
-                        path.starts_with(self.project.root.join("exports"))
-                            && path.extension().is_some_and(|ext| ext == "md")
-                            && fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
-                    })
-                {
-                    self.observe_deck(grimoire_core::tutorial::Event::MarkdownExported);
-                }
-                let mut lines: Vec<String> = done
-                    .files
-                    .iter()
-                    .map(|f| {
-                        let size = fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-                        let rel = f.strip_prefix(&self.project.root).unwrap_or(f);
-                        format!("✓ {}  {}", rel.display(), human_size(size))
-                    })
-                    .collect();
-                // An older file somebody worked in steps aside, and is named.
-                let mut kept = done.kept.clone();
-                let root = self.project.root.clone();
-                let mut make_room = |pdf: &Path| {
-                    kept.extend(grimoire_core::made::step_aside(&root, pdf).ok().flatten());
-                };
-                // The PDFs LibreOffice makes, off the main thread: the
-                // manuscript's from its DOCX, the paperback's from its layout.
-                let mut jobs: Vec<PdfJob> = Vec::new();
-                let office = self.office.clone().flatten();
-                if pdf && let Some((document, path)) = done.mla_document {
-                    if done.manuscript_footnotes > 0 {
-                        self.footnote_export_pending = Some(path.clone());
-                    }
-                    make_room(&path);
-                    jobs.push((
-                        "PDF",
-                        Box::new(move || match grimoire_core::pdf::typst(&document, &path) {
-                            Ok(()) => Ok(path),
-                            Err(e) if path.is_file() => {
-                                Err(e.context("The existing PDF is from an earlier export"))
-                            }
-                            Err(e) => Err(e),
-                        }),
-                    ));
-                } else if pdf {
-                    let docx = done
-                        .files
-                        .iter()
-                        .find(|f| {
-                            f.extension().is_some_and(|e| e == "docx")
-                                && !f.to_string_lossy().ends_with("_Paperback.docx")
-                        })
-                        .cloned();
-                    match (office.clone(), docx) {
-                        (Some(office), Some(docx)) => {
-                            if done.manuscript_footnotes > 0 {
-                                self.footnote_export_pending = Some(docx.with_extension("pdf"));
-                            }
-                            make_room(&docx.with_extension("pdf"));
-                            jobs.push((
-                                "PDF",
-                                Box::new(move || grimoire_core::pdf::convert(&office, &docx)),
-                            ));
-                        }
-                        _ => lines.push(format!(
-                            "couldn't make a PDF: {}",
-                            grimoire_core::pdf::HOW_TO_GET
-                        )),
-                    }
-                }
-                if let Some((document, pdf_path)) = done.paperback_document.clone() {
-                    if office.is_some() {
-                        make_room(&pdf_path);
-                        jobs.push((
-                            "paperback PDF",
-                            Box::new(move || {
-                                grimoire_core::export_print::to_pdf(&document, &pdf_path)
-                            }),
-                        ));
-                    } else {
-                        lines.push(format!(
-                            "couldn't make the paperback PDF: {}",
-                            grimoire_core::pdf::HOW_TO_GET
-                        ));
-                    }
-                }
-                lines.extend(kept.iter().map(|k| grimoire_core::made::kept_line(k)));
-                lines.extend(done.notes.iter().cloned());
-                if !jobs.is_empty() {
-                    for (label, _) in &jobs {
-                        lines.push(format!("… the {label} is being made by LibreOffice"));
-                    }
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        for (label, job) in jobs {
-                            let _ = tx.send((label, job().map_err(|e| format!("{e:#}"))));
-                        }
-                    });
-                    self.pdf_job = Some(rx);
-                }
-                lines.push(String::new());
-                // Shunn rounds, which makes a short book "about 100 words".
-                let rounded = manuscript::rounded_words(done.words);
-                let words = if rounded == 0 {
-                    format!("{} words", done.words)
-                } else {
-                    format!("about {} words", manuscript::commas(rounded))
-                };
-                lines.push(format!(
-                    "{} chapter{} · {words} · {} manuscript page{}",
-                    done.chapters,
-                    if done.chapters == 1 { "" } else { "s" },
-                    done.pages,
-                    if done.pages == 1 { "" } else { "s" },
-                ));
-                if done.empty > 0 {
-                    lines.push(format!(
-                        "{} empty scene{}, chapter{} or part{} left out",
-                        done.empty,
-                        if done.empty == 1 { "" } else { "s" },
-                        if done.empty == 1 { "" } else { "s" },
-                        if done.empty == 1 { "" } else { "s" },
-                    ));
-                }
-                if !done.tks.is_empty() {
-                    lines.push(format!(
-                        "{} TK{} left in the text",
-                        done.tks.len(),
-                        if done.tks.len() == 1 { " is" } else { "s are" }
-                    ));
-                }
-                self.msg = format!(
-                    "exported {} file{} to exports/",
-                    done.files.len(),
-                    if done.files.len() == 1 { "" } else { "s" }
-                );
-                lines
-            }
-            Err(e) => vec![format!("couldn't export: {e}")],
-        }
-    }
-
-    /// A PDF finished (or failed) off the main thread: say so, and add it to
-    /// the export dialog if that's still up.
-    pub fn tick_pdf(&mut self) {
-        let Some(rx) = &self.pdf_job else {
-            return;
-        };
-        let mut said: Vec<(String, String)> = Vec::new();
-        let mut finished = false;
-        let mut footnotes_exported = false;
-        loop {
-            match rx.try_recv() {
-                Ok((label, Ok(path))) => {
-                    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    if label == "PDF"
-                        && self.footnote_export_pending.as_ref() == Some(&path)
-                        && path.starts_with(self.project.root.join("exports"))
-                        && size > 0
-                    {
-                        footnotes_exported = true;
-                        self.footnote_export_pending = None;
-                    }
-                    let rel = path.strip_prefix(&self.project.root).unwrap_or(&path);
-                    self.msg = format!("{label} ready: {}", rel.display());
-                    said.push((
-                        format!("… the {label}"),
-                        format!("✓ {}  {}", rel.display(), human_size(size)),
-                    ));
-                }
-                Ok((label, Err(why))) => {
-                    if label == "PDF" {
-                        self.footnote_export_pending = None;
-                    }
-                    self.msg = format!("couldn't make the {label}: {why}");
-                    said.push((
-                        format!("… the {label}"),
-                        format!("couldn't make the {label}: {why}"),
-                    ));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    finished = true;
-                    break;
-                }
-            }
-        }
-        if finished {
-            self.pdf_job = None;
-            self.footnote_export_pending = None;
-        }
-        if footnotes_exported {
-            self.observe_deck(grimoire_core::tutorial::Event::ManuscriptFootnotesExported);
-        }
-        if let Overlay::Export {
-            done: Some(lines), ..
-        } = &mut self.overlay
-        {
-            for (placeholder, line) in said {
-                if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&placeholder)) {
-                    *slot = line;
-                } else {
-                    lines.insert(0, line);
-                }
-            }
-            if finished {
-                // A job that never answered (LibreOffice gone): say so.
-                for l in lines.iter_mut().filter(|l| l.starts_with("… the ")) {
-                    let what = l
-                        .trim_start_matches("… ")
-                        .trim_end_matches(" is being made by LibreOffice")
-                        .to_string();
-                    *l = format!("couldn't make {what}: LibreOffice stopped");
-                }
-            }
-        }
-    }
-
-    // ---- the manuscript's look and the author's details --------------------
-
-    pub fn open_look(&mut self, back: Option<Box<Overlay>>) {
-        self.overlay = Overlay::Look {
-            sel: 0,
-            look: self.project.meta.manuscript.clone(),
-            back,
-        };
-    }
-
-    pub fn open_author(&mut self, back: Option<Box<Overlay>>) {
-        let m = &self.project.meta;
-        let c = &m.contact;
-        // A row for every line there is, and an empty one to go on in: a line
-        // that isn't shown would be lost on saving.
-        let lines = |all: &[String], least: usize| {
-            let mut all = all.to_vec();
-            all.resize((all.len() + 1).max(least), String::new());
-            all
-        };
-        let address = lines(&c.address, 3);
-        let rows = address.len();
-        let mut fields = vec![m.author.clone(), c.legal_name.clone()];
-        fields.extend(address);
-        fields.extend([c.phone.clone(), c.email.clone()]);
-        fields.extend(lines(&c.agent, 2));
-        self.caret = None;
-        self.overlay = Overlay::Author {
-            sel: 0,
-            fields,
-            address: rows,
-            back,
-        };
-    }
-
-    /// Save what the author's or the look box holds and go back to where it
-    /// was opened from. When the project's settings can't be written the box
-    /// stays, with everything in it, and Esc once more leaves without saving:
-    /// nobody is shut in.
-    pub(crate) fn save_box(&mut self, now: SubmissionBox, said: &str) {
-        let m = &self.project.meta;
-        let was = (m.author.clone(), m.contact.clone(), m.manuscript.clone());
-        if self.stuck_on.as_ref() == Some(&now) {
-            self.msg = "closed without saving".into();
-        } else if now == was {
-            self.msg.clear();
-        } else if self.save_submission(now.0.clone(), now.1.clone(), now.2.clone()) {
-            self.msg = said.into();
-        } else {
-            self.msg.push_str(". Esc again closes without saving");
-            self.stuck_on = Some(now);
-            return;
-        }
-        self.stuck_on = None;
-        self.caret = None;
-        let back = match &mut self.overlay {
-            Overlay::Look { back, .. } | Overlay::Author { back, .. } => back.take(),
-            _ => None,
-        };
-        self.overlay = back.map_or(Overlay::None, |b| *b);
-    }
-
-    /// Write the byline, contact block and look to novel.toml, and take them
-    /// up. False (with a message) if novel.toml couldn't be changed.
-    pub(crate) fn save_submission(
-        &mut self,
-        byline: String,
-        contact: grimoire_core::submission::Contact,
-        look: grimoire_core::submission::Manuscript,
-    ) -> bool {
-        match grimoire_core::submission::save(&self.project.root, &byline, &contact, &look) {
-            Ok(()) => {
-                let m = &mut self.project.meta;
-                m.author = byline;
-                m.contact = contact;
-                m.manuscript = look;
-                true
-            }
-            Err(e) => {
-                self.msg = format!("{e:#}");
-                false
-            }
-        }
     }
 
     // ---- spelling --------------------------------------------------------
@@ -7318,6 +6844,8 @@ impl App {
             ),
             ("Reading voice…".into(), Action::Voices),
             ("Manuscript look…".into(), Action::ManuscriptLook),
+            ("Paperback look…".into(), Action::PaperbackLook),
+            ("Ebook details…".into(), Action::EbookDetails),
             ("Author details…".into(), Action::AuthorDetails),
             (
                 format!(
@@ -7842,15 +7370,6 @@ pub enum Key {
     BackTab,
     F(u8),
     Other,
-}
-
-/// "84 KB", "1.2 MB".
-fn human_size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1_048_576 => format!("{:.1} MB", b as f64 / 1_048_576.0),
-        b if b >= 1024 => format!("{} KB", b / 1024),
-        b => format!("{b} bytes"),
-    }
 }
 
 /// Put the likeliest fix first: fewest edits (a swap counts as one), then the

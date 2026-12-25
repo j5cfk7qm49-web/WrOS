@@ -58,7 +58,7 @@ A note can have `aliases` too. WrOS only changes the one field it means to, so O
 
 ## project.toml
 
-`title`, `author`, `target_words`, `daily_target`, and `part_label` (what the project calls its parts: Part, Act, Book). Below them, tables WrOS writes for you: `[contact]` (author details), `[manuscript]` (the manuscript's look), and optionally `[ebook]` and `[paperback]`.
+`title`, `author`, `target_words`, `daily_target`, `finish_by` (the day you'd like to be done, if you gave one), and `part_label` (what the project calls its parts: Part, Act, Book). Below them, tables WrOS writes for you: `[contact]` (author details), `[manuscript]` (the manuscript's look), and optionally `[ebook]` and `[paperback]`.
 
 Before rc22, this file was `novel.toml`. WrOS still reads that name and renames the file to `project.toml` when it opens the project.
 

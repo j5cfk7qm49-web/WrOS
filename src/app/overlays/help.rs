@@ -119,6 +119,7 @@ impl App {
             | Overlay::Author { .. }
             | Overlay::ProjectSources(_)
             | Overlay::PaperDetails { .. } => "compile",
+            Overlay::Paperback { .. } | Overlay::Ebook { .. } => "paperback",
             Overlay::Conflicts { .. } | Overlay::Settle { .. } | Overlay::Merge { .. } => "sync",
             Overlay::Cork { .. } => "corkboard",
             Overlay::History { .. } | Overlay::Recover { .. } => "history",
@@ -198,13 +199,15 @@ impl App {
             | Overlay::Rename { .. }
             | Overlay::Sprint { .. }
             | Overlay::Author { .. }
+            | Overlay::Ebook { .. }
             | Overlay::ExportWrosLibrary { .. }
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }
             | Overlay::Help { .. } => false,
             Overlay::Spelling { inline, .. } => !*inline,
-            Overlay::Look { sel, .. } => *sel != super::readers::KEYWORD_ROW,
+            Overlay::Look { sel, .. } => *sel != super::pages::KEYWORD,
+            Overlay::Paperback { sel, .. } => !super::pages::typed_on_paper(*sel),
             Overlay::Cork { typing, .. } => typing.is_none(),
             Overlay::Player { typing, .. } => !*typing,
             _ => true,

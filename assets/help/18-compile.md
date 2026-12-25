@@ -69,35 +69,36 @@ three hyphens (`---.`) in place of the name, as MLA 9 does. Word uses Times New 
 Liberation Serif in the PDF. The Markdown export preserves written markers
 such as `[@baron, p. 194]`.
 
-## The export dialog
+## The export box
 
-- `↑` `↓` move between rows. `Space` or `Enter` ticks a format or a part.
-- **Formats**: Word manuscript, PDF, Paperback, EPUB and Markdown.
-- **Include**: which parts go in.
-- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. While the suggested number is untouched, the first character you type replaces it. Once you've changed it, even with `Backspace`, what you type goes on the end. The title page still gives the whole project's word count.
-- **Look…** and **Author details…** (below).
-- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway. To find them, press `Esc` to close the box, then `Ctrl-T` on the writing desk.
-- `p` reviews the loaded source selected by these formats, parts and sample.
-  It checks footnotes, public TK/TODO/FIXME markers, links, local assets, covers,
-  unclosed %% notes, continuity and revision notes. It does not write export
-  files, render pages or fetch external resources. Up/Down, Page Up/Down and
-  Home/End scroll; Esc returns to the export settings. Reopen the review after
-  changing the source. It inspects at most 512 scenes,
-  16 MiB total, 2 MiB and 8,192 footnote markers per scene, and 512 findings; an exceeded limit
-  refuses the review instead of displaying a partial report.
-- `x` (or `Enter` on the Export button) exports into the project's `exports/` folder. Files are named the way agents ask: `Surname_Title_Manuscript.docx`.
-- After exporting, `o` opens the exports folder in the file manager.
-- Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
-- A sample, or a choice of parts, gets a file name of its own in every format, so it never takes the place of the whole project's file.
-- Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
+`↑` `↓` move, a click picks, and `Space` ticks. The box reads from top to bottom:
 
-## Look…
+- **What to make**: a Word document, a PDF, a paperback, an ebook (EPUB) or Markdown. Tick as many as you like. `←` `→` on the paperback's row choose its page size.
+- **What goes in**: each part can stay in or out. On **How much**, `←` `→` choose the whole project, the first chapters, chapters 1-3 or the first 10,000 words (the samples agents ask for). Type a number to change it. The first character you type takes the place of the suggested number. Press `Backspace` first to add to it instead. The title page still gives the whole project's word count.
+- **How it looks**: five boxes, and what you pick in them is kept with the project. *Manuscript look…* and *Author details…* are below, *Paperback look…* and *Ebook details…* are in *Paperback & EPUB*, and *Paper details…* is above.
+- `x` exports from any row. So does `Enter` on the **Export** button, which says what it's about to make.
 
-The manuscript's format, also in *Settings › Writing › Manuscript › Manuscript look…*: **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter heading style (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, how a spaced hyphen is set, and the header keyword. `↑` `↓` choose, `←` `→` change, `Esc` saves.
+If there's still a TK in the text, you see it before anything is written: `x` exports anyway, and `t` takes you to the list of them.
+
+`p` is a preflight: it looks through what you've picked before you make anything. It checks footnotes, public TK/TODO/FIXME markers, links, pictures and covers in the project, unclosed `%% notes`, continuity and revision notes. It doesn't write files, lay out pages or go online. `↑` `↓`, `Page Up`, `Page Down`, `Home` and `End` scroll, and `Esc` goes back to the box. Open it again after you change the text. It looks at up to 512 scenes and 16 MiB in all, with 2 MiB and 8,192 footnote markers a scene, and lists up to 512 things. Past any of those it says so instead of showing you half.
+
+The files go in the project's `exports/` folder, named the way agents ask: `Surname_Title_Manuscript.docx`. When it's done, `o` opens that folder, and so does a click on a file.
+
+Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
+
+A sample, or a choice of parts, gets a file name of its own in every format, so it never takes the place of the whole project's file. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
+
+## Manuscript look…
+
+Also in *Settings › Writing › Manuscript* and `Ctrl-K`. **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter headings (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, what a spaced hyphen turns into, and the word at the top of each page. `↑` `↓` go from row to row, `←` `→` change one, and each row says what it's for. `Esc` saves.
+
+The header keyword is typed or pasted. Leave it empty and it's the title's first real word.
 
 ## Author details…
 
-Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so. If saving would alter unrelated settings or hits an ambiguous header-like line inside a multiline string, WrOS refuses and leaves the file unchanged.
+Also in *Settings › Writing › Manuscript* and `Ctrl-K`: your byline (a pen name is fine), your legal name, address, phone, email, and your agent if you have one. They go on the title page. `Enter` goes to the next row, and `Esc` saves. Until there's a name and an email, the export box says so.
+
+These boxes write to the project's `project.toml` and change only the lines they need to. If that file has a mistake in it, WrOS says which line, leaves the file alone and keeps your box open. A second `Esc` closes it without saving.
 
 ## PDF
 
