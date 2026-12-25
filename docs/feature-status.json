@@ -485,7 +485,7 @@
       "status": "Existing",
       "verification": "Existing conversion plus mandatory real manuscript-note page fixtures in Debian CI",
       "hardware_verified": false,
-      "detail": "LibreOffice remains optional at runtime and is not in the minimal image; build/CI dependencies do not refresh it"
+      "detail": "From RC37 WrOS makes its PDFs with the Typst it brings; LibreOffice is only used where there is no Typst, and is not in the image"
     },
     {
       "area": "Publishing",

@@ -14,7 +14,7 @@ missing or unsupported linked metadata before assigning replacement identities.
 
 Writing checks use local Spellbook/optional Harper, Proselint and Nabokov/spaCy.
 Dictionary and thesaurus lookups use local WordNet. Word/EPUB generation is local;
-PDF conversion uses the existing headless LibreOffice adapter when installed. Export preserves
+PDFs are made on the laptop by Typst, which fetches nothing. Without Typst, a headless LibreOffice makes them when it is installed. Export preserves
 URL text without fetching the linked resource. These features do not call a
 hosted AI, online grammar or cloud document service.
 

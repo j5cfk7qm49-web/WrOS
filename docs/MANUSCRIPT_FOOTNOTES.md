@@ -1,8 +1,8 @@
 # Manuscript Word/PDF page footnotes
 
 The existing manuscript exporter now uses the pinned pulldown-cmark parser to
-place public Markdown notes in a real Word footnotes part. The existing
-LibreOffice adapter produces the PDF. Original Markdown/YAML is never rewritten.
+place public Markdown notes in a real Word footnotes part. Typst prints the
+PDF from the same paragraphs. Original Markdown/YAML is never rewritten.
 No external links, images or manuscript content are fetched or transmitted.
 
 In **Export for readers**, choose Word and/or PDF for a manuscript. Paperback also
@@ -26,7 +26,7 @@ The existing typography formatter carries quote context across inline prose
 runs; literal code and targets remain exact. Markdown keeps footnoted syntax.
 
 Missing, duplicate, uncited, empty or nested notes and unsupported structures
-such as lists, images or raw HTML in footnoted scenes refuse before any output
+such as lists inside a note, images or raw HTML in footnoted scenes refuse before any output
 directory or companion format is written. The paperback sets the same notes
 at the foot of its pages, in its Word file and its PDF.
 Markdown-only export remains available. Bounds are 2 MiB and 8192 markers per
@@ -36,7 +36,7 @@ or a promise of identical pagination in every Word-compatible application.
 
 Lesson 34 opens the actual export workflow. Completion requires a safe demo,
 a successfully serialized Word manuscript containing page-note references and
-its matching nonempty PDF after LibreOffice succeeds. Viewing, Word alone,
+its matching nonempty PDF. Viewing, Word alone,
 failed exports, or merely starting conversion cannot complete it. Existing
 tutorial history is preserved.
 
