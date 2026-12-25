@@ -9,12 +9,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 one_at_a_time
 . "$here/sync-src.sh"
 iso=$(ls "$1"/iso/*.iso); out="$2"
-folder_ok "$out" || exit 1
+folder_ok "$out" results || exit 1
 echo "iso: $iso"
 mkdir -p "$HOME/rufus"
 bash "$here/rufus-stick.sh" "$iso" "$HOME/rufus/stick16.img" 2>&1 | tail -2 \
   || { echo "FAIL: could not make the USB stick" >&2; exit 1; }
-empty_folder "$out" || exit 1
+empty_folder "$out" results || exit 1
 bad=0
 MODES=uefi-usb bash "$here/iso-boot-check.sh" "$HOME/rufus/stick16.img" "$out/rufus" 2>&1 | tail -2 || { echo "FAIL: the USB boot check"; bad=1; }
 MODES=uefi bash "$here/iso-boot-check.sh" "$iso" "$out/cd" 2>&1 | tail -2 || { echo "FAIL: the CD boot check"; bad=1; }

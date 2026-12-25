@@ -19,7 +19,7 @@ SHELL = '/usr/bin/bash' if ' ' in BASH else BASH
 WATCHED = ('nix', 'nix-build', 'nix-shell', 'nix-store', 'nix-collect-garbage', 'sudo', 'gpg', 'gpgv', 'rm', 'rsync')
 SETTINGS = {
     'build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT'),
-    'release-build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_CLIENTS'),
+    'release-build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_CLIENTS', 'WROS_BASELINES'),
     'qualify.sh': ('WROS_WORK', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_BASELINES', 'WROS_CLIENTS'),
     'sign-thin.sh': ('WROS_KEYS', 'WROS_GIT'),
     'channel-check.sh': ('WROS_TAGS_REPO', 'WROS_GIT', 'WROS_BASELINES'),
@@ -284,8 +284,13 @@ class ReleaseScripts(Scripts):
     def test_a_copy_can_be_named_from_the_folder_it_is_in(self):
         self.tree('source')
         self.shim('nix', 'for arg; do case $arg in path:*) (cd "${arg#path:}" && basename "$PWD") >> "$NOTED" ;; esac; done')
-        done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST='copy')
-        self.assertEqual((done.returncode, self.ran()[-1]), (0, 'copy'), done.stderr)
+        # The same folder each time, however it's written.
+        for name in ('copy', 'copy/', 'copy//', 'copy/.', 'copy/./', './copy'):
+            with self.subTest(name):
+                done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST=name)
+                self.assertEqual((done.returncode, self.ran()[-1]), (0, 'copy'), done.stderr)
+                (self.root / 'copy/earlier').touch()
+        self.assertFalse((self.root / 'copy/.wros-copy').exists())
 
     @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
     def test_a_linked_folder_is_known_by_the_name_every_script_gives_it(self):
@@ -513,13 +518,30 @@ def fetch_online(*, cache, **_):
         def build(out, clients=lock):
             return self.bash(RELEASE / 'release-build.sh', out, '/nix/store/base', cwd=self.root,
                              TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_GIT='git',
-                             WROS_CLIENTS=clients, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
+                             WROS_CLIENTS=clients, WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
+                             WROS_BASELINES=(self.root / 'baselines').as_posix())
         for run in ('new', 'again'):
             with self.subTest(run):
                 done = build('out here/build')
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
                 self.assertFalse((self.root / 'copy/out here').exists())
+        # A release and a copy of the source never take each other's place.
+        for script, args, env in (('check.sh', ('gates',), {'SRC': 'source', 'DST': 'out here/build'}),
+                                  ('release-build.sh', ('copy', '/nix/store/base'), {})):
+            with self.subTest(script):
+                done = self.bash(RELEASE / script, *args, cwd=self.root, TREES=self.root.as_posix(), **{
+                    'WROS_SRC': '/x', 'WROS_REV': '1', 'WROS_LOCK': lock, 'WROS_GIT': 'git', 'WROS_CLIENTS': lock,
+                    'WROS_BUILD_TREE': (self.root / 'copy').as_posix(), 'WROS_BASELINES': '/x', **env})
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('is not a folder these scripts filled', done.stderr)
+                self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
+                self.assertTrue((self.root / 'copy/os/VERSION').is_file())
+        # Cleaning up between the build and the release must not take the system that was built.
+        self.shim('nix', 'case "$*" in *toplevel*) echo "$*" > "$TREES/how"; echo "$TREES/top" ;; *) echo "$TREES/bundle" ;; esac')
+        done = build('out here/build')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"--out-link {(self.root / 'baselines').as_posix()}/next ", (self.root / 'how').read_text(encoding='utf-8'))
         # Someone changes the client file between the builds: they must all still see the same one.
         clients = self.root / 'clients'
         clients.write_text('first', encoding='utf-8')
@@ -820,7 +842,7 @@ class Qualify(Scripts):
         self.scripts = self.root / 'scripts'
         shutil.copytree(RELEASE, self.scripts)
         (self.scripts / 'release-build.sh').write_text(
-            '. "$(dirname "$0")/sync-src.sh"; echo release >> "$NOTED"; empty_folder "$1" || exit 1\n'
+            '. "$(dirname "$0")/sync-src.sh"; echo release >> "$NOTED"; empty_folder "$1" results || exit 1\n'
             'mkdir "$1/unsigned"; echo x > "$1/unsigned/closure-manifest.json"\n'
             'echo "iso store: $TREES/store"; echo DONE\n', encoding='utf-8', newline='\n')
         self.lock = self.root / 'lock'

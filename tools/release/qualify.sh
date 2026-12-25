@@ -29,7 +29,7 @@ fail() { echo "$*" >&2; step "stopped"; exit 1; }
 . "$here/sync-src.sh"
 # What passed before stops counting now, however early this run fails: sign-thin.sh needs the record.
 out=$WROS_WORK/rc$RC-release/build
-folder_ok "$out" || fail "the release would go there"
+folder_ok "$out" results || fail "the release would go there"
 rm -f "$out/qualified.sha256" || fail "could not take back what passed before"
 
 # Every step copies the source again, so settle the commit once: HEAD may move while the checks run.

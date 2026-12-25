@@ -9,7 +9,8 @@
 # Filling a folder deletes what was there, so it must be new, empty, or one these scripts filled. A
 # file beside it (FOLDER.wros-copy) says which folder that was, by inode and time made: a file inside
 # would change what Nix builds. A copy with git history in it is someone's work by now (qualify.sh's
-# `git init` leaves none).
+# `git init` leaves none). A folder of results (a release, boot pictures) says so, because a copy of
+# the source must never take its place: KIND is "results" for those, and nothing for a copy.
 # To the nanosecond (%w, not %W): Linux can give a new folder the inode of one just deleted. -L: the
 # folder itself, not a link to it, which could lead to another one later.
 folder_id() {
@@ -23,9 +24,15 @@ folder_id() {
   fi
   echo "$id"
 }
-note_folder() {
+# FOLDER, FOLDER/ and FOLDER/. are one folder.
+note_of() {
+  local folder=$1
+  while [[ $folder == */ || $folder == */. ]]; do folder=${folder%.}; folder=${folder%/}; done
+  echo "$folder.wros-copy"
+}
+note_folder() {  # FOLDER [KIND]
   local id
-  id=$(folder_id "$1") && echo "$id" > "${1%/}.wros-copy"
+  id=$(folder_id "$1") && echo "$id${2:+ $2}" > "$(note_of "$1")"
 }
 has_history() {
   local git=$1/.git
@@ -33,19 +40,19 @@ has_history() {
   [ -f "$git" ] || [ -e "$git/logs/HEAD" ] || [ -e "$git/packed-refs" ] || [ -e "$git/reftable" ] ||
     ! grep -q '^ref: ' "$git/HEAD" || [ -n "$(find "$git/refs" -type f 2>/dev/null)" ]
 }
-folder_ok() {
+folder_ok() {  # FOLDER [KIND]
   local id
   if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>&1)" ]; then
     id=$(folder_id "$1") || return 1
-    if [ "$(cat "${1%/}.wros-copy" 2>/dev/null)" != "$id" ] || has_history "$1"; then
-      echo "$1 is not a folder these scripts filled: name a new or empty one, or delete it yourself" >&2
+    if [ "$(cat "$(note_of "$1")" 2>/dev/null)" != "$id${2:+ $2}" ] || has_history "$1"; then
+      echo "$1 is not a folder these scripts filled with ${2:-a copy of the source}: name a new or empty one, or delete it yourself" >&2
       return 1
     fi
   fi
 }
 # It empties the folder rather than making it again, so a link to one on another disk stays a link.
-empty_folder() {
-  folder_ok "$1" && mkdir -p "$1" && find -H "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && note_folder "$1"
+empty_folder() {  # FOLDER [KIND]
+  folder_ok "$@" && mkdir -p "$1" && find -H "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && note_folder "$@"
 }
 
 sync_src() {

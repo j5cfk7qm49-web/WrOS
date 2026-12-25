@@ -18,7 +18,7 @@ file, the keys and the Google clients out of the repository.
 | `WROS_SRC` | The source tree to build, for `build.sh` and `release-build.sh` (`qualify.sh` sets it) |
 | `WROS_BUILD_TREE` | The folder the source is copied to and built in. Its contents are replaced each time |
 | `WROS_LOCK` | The `flake.lock` the release must match |
-| `WROS_BASELINES` | Links to each released system, named `rc36`. They keep those systems from garbage collection |
+| `WROS_BASELINES` | Links to each released system, named `rc36`, and to the one built last, named `next`. They keep those systems from garbage collection |
 | `WROS_KEYS` | The folder with the release signing key (`gnupg/`) and `update-signers` |
 | `WROS_CLIENTS` | The file with WrOS's Google clients |
 | `WROS_TAGS_REPO` | A checkout that has the release tags |
@@ -68,8 +68,13 @@ before you push.
      `.sha256` files.
    - Push the annotated tag, then set `draft=false`. `release-updates.yml` deploys the update site.
 5. **Finish:** run `channel-check.sh` on the live site, then keep the release's system:
-   `nix-store --realise SYSTEM --add-root "$WROS_BASELINES/rc37"`. A plain link wouldn't protect it
-   from garbage collection.
+   ```sh
+   (. ./settings.sh WROS_BASELINES
+    nix-store --realise "$(cat OUT/toplevel.txt)" --add-root "$WROS_BASELINES/rc37")
+   ```
+
+   Do it before the next release build, which replaces the link that has kept the system until now.
+   A plain link wouldn't protect it from garbage collection.
 
 The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the procedure.
 
@@ -78,7 +83,8 @@ The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the pro
 show what the store uses, and free space.
 
 Only one release script runs at a time, `check.sh` included, because they share the build tree, the
-stick image and the copies. They replace a folder only if it is new, empty or one they filled.
+stick image and the copies. They replace a folder only if it is new, empty or one they filled, and
+never a release with a copy of the source.
 
 A script finishes as it started even if its file changes meanwhile. It reads each script it calls only
 when it gets there, so leave the folder it runs from on the same commit until it is done.

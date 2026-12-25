@@ -16,7 +16,7 @@ export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=${DST:-$HOME/check-$(basename "$src")}
 [[ $dst == /* ]] || dst=$PWD/$dst  # a link stays one: folder_ok looks beside it
-# Two worktrees of the same name share a copy, and DST can name the release's build folder.
+# Two worktrees of the same name share a copy, and DST can name the folder releases are built in.
 . "$here/settings.sh"; one_at_a_time
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1
 mkdir -p "$dst"; note_folder "$dst"

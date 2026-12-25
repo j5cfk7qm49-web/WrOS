@@ -6,7 +6,7 @@
 {  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-. "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS
+. "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS WROS_BASELINES
 one_at_a_time
 # From the caller's folder: this script moves to the build folder, which the next build empties.
 out=$1; baseline="$2"
@@ -15,7 +15,7 @@ out=$1; baseline="$2"
 src=$WROS_SRC
 work=$WROS_BUILD_TREE
 . "$here/sync-src.sh"
-folder_ok "$out" || exit 1  # before the long build, not after it
+folder_ok "$out" results || exit 1  # before the long build, not after it
 rm -f "$out/qualified.sha256"  # what passed before no longer counts
 # A copy of its own: the system, the bundle and the ISO each read the file, and a change in between
 # would give them different clients.
@@ -32,7 +32,9 @@ logs="$HOME/build-release"; mkdir -p "$logs"
 # Lines "Ns what" time each step (qualify.sh collects them).
 last=$(date +%s)
 lap() { local now; now=$(date +%s); echo "$(( now - last ))s $1"; last=$now; }
-top=$(nix build --no-update-lock-file --impure path:.#nixosConfigurations.wros.config.system.build.toplevel --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/toplevel.log")
+# The link keeps this system from garbage collection until the next build. By then the release has its
+# own (README.md, "Finish").
+top=$(nix build --no-update-lock-file --impure path:.#nixosConfigurations.wros.config.system.build.toplevel --out-link "$WROS_BASELINES/next" --print-out-paths -L --cores 6 -j 2 2> "$logs/toplevel.log")
 echo "toplevel: $top"
 lap toplevel
 # The release must carry the clients, readable, with both entries (contents never printed).
@@ -47,7 +49,7 @@ echo "bundle: $bundle"
 lap bundle
 btop=$(nix-shell -p jq --run "jq -r .toplevel '$bundle/closure-manifest.json'")
 [ "$btop" = "$top" ] || { echo "bundle toplevel $btop is not the release system $top" >&2; exit 1; }
-empty_folder "$out" || exit 1
+empty_folder "$out" results || exit 1
 if [ "${WITH_ISO:-0}" = 1 ]; then
   # The ISO installs this same system, clients included.
   isodir=$(nix build --no-update-lock-file --impure path:.#wros-iso --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/iso.log")
