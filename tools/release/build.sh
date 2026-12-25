@@ -31,7 +31,7 @@ bad=0
 for attr in "$@"; do
   safe=$(echo "$attr" | tr -c 'A-Za-z0-9._-' '_')
   start=$(date +%s)
-  nix build ".#$attr" --no-link --print-out-paths -L --cores 6 -j 2 ${NIX_EXTRA:-} > "$logs/$safe.log" 2>&1
+  nix build --no-update-lock-file ".#$attr" --no-link --print-out-paths -L --cores 6 -j 2 ${NIX_EXTRA:-} > "$logs/$safe.log" 2>&1
   rc=$?; [ "$rc" = 0 ] || bad=1
   echo "$attr rc=$rc $(( $(date +%s) - start ))s $(tail -1 "$logs/$safe.log" | cut -c1-120)" | tee -a "$logs/summary.txt"
 done

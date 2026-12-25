@@ -13,7 +13,7 @@ esac
 export NIX_CONFIG="experimental-features = nix-command flakes"
 export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
-dst=${DST:-$HOME/check-$(basename "$src")}
+dst=$(realpath -m "${DST:-$HOME/check-$(basename "$src")}")
 . "$here/sync-src.sh"; folder_ok "$dst" || exit 1
 mkdir -p "$dst"
 # Worktrees of the same name share a copy, so a second check there stops here.
@@ -25,12 +25,12 @@ rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /
 cd "$dst"
 case "$1" in
     py)
-        nix build --offline --no-write-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
+        nix build --offline --no-update-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
         ;;
     gates)
         # As in qualify.sh: some gates ask git which files it tracks, and the copy has no .git.
         rm -rf "$dst/.git"
-        nix develop --offline --no-write-lock-file "path:$dst" -c \
+        nix develop --offline --no-update-lock-file "path:$dst" -c \
             bash -c 'git init -q && git add -A && bash tools/nix-gates.sh'
         ;;
     all)
@@ -38,7 +38,7 @@ case "$1" in
         export GRIMOIRE_BINARY=$CARGO_TARGET_DIR/debug/grimoire
         # Flushes to disk do nothing during the tests, as in nixos/pkgs/rust-packages.nix.
         eatmydata=$(nix build --offline --no-link --print-out-paths --inputs-from "path:$dst" nixpkgs#libeatmydata)
-        nix develop --offline --no-write-lock-file "path:$dst" -c env TMPDIR=/tmp bash -c '
+        nix develop --offline --no-update-lock-file "path:$dst" -c env TMPDIR=/tmp bash -c '
             set -eu
             printf "== fmt\n"
             cargo fmt --all -- --check

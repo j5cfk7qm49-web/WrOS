@@ -1,6 +1,7 @@
 """The release scripts: no personal paths or secrets, and nothing runs without its settings."""
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -209,6 +210,24 @@ class ReleaseScripts(Scripts):
         done = self.bash(RELEASE / 'check.sh', 'all', cwd=self.root, SRC='source', TARGET=self.root.as_posix())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.ran(), ['rsync', 'fmt:check-source', 'clippy:check-source', 'test:check-source'])
+
+    def test_a_copy_can_be_named_from_the_folder_it_is_in(self):
+        self.tree('source')
+        self.shim('nix', 'for arg; do case $arg in path:*) (cd "${arg#path:}" && basename "$PWD") >> "$NOTED" ;; esac; done')
+        done = self.bash(RELEASE / 'check.sh', 'gates', cwd=self.root, SRC='source', DST='copy')
+        self.assertEqual((done.returncode, self.ran()[-1]), (0, 'copy'), done.stderr)
+
+    def test_no_step_builds_anything_the_lock_does_not_name(self):
+        """Without the flag, or with --no-write-lock-file, Nix only updates a stale lock in memory."""
+        found = 0
+        for script in sorted(RELEASE.glob('*.sh')):
+            for line in script.read_text(encoding='utf-8').splitlines():
+                # `--inputs-from` ("pin") only fetches a tool, by the lock of a commit that passed these steps.
+                if re.search(r'\bnix (build|develop|eval) ', line) and not re.search(r'--inputs-from|\{pin\[', line):
+                    found += 1
+                    with self.subTest(f'{script.name}: {line.strip()}'):
+                        self.assertIn(' --no-update-lock-file ', line)
+        self.assertGreater(found, 8)
 
     def test_two_checks_do_not_share_a_copy(self):
         done = self.bash(RELEASE / 'check.sh', 'gates', SRC=self.tree('source').as_posix(), BUSY='1')

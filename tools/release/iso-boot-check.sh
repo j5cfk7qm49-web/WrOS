@@ -18,7 +18,8 @@ ovmf="$(pick -OVMF-)/FV/OVMF.fd"
 pnmtopng="$(pick -netpbm-)/bin/pnmtopng"
 socat="$(pick -socat-)/bin/socat"
 for f in "$qemu" "$ovmf" "$pnmtopng" "$socat"; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
-[ "$(stat -c %a /dev/kvm)" = 666 ] || sudo chmod 0666 /dev/kvm
+# WSL gives it back to root whenever it likes.
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || sudo chown "$(id -u)" /dev/kvm
 
 # Stopped early, this takes the machine it started down with it.
 pid=

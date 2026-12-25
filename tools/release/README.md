@@ -64,8 +64,9 @@ before you push.
    - `gh release create vX --draft --target rc37-build` with the thin tar, the ISO and their
      `.sha256` files.
    - Push the annotated tag, then set `draft=false`. `release-updates.yml` deploys the update site.
-5. **Finish:** run `channel-check.sh` on the live site, then link the release's system in
-   `WROS_BASELINES`.
+5. **Finish:** run `channel-check.sh` on the live site, then keep the release's system:
+   `nix-store --realise SYSTEM --add-root "$WROS_BASELINES/rc37"`. A plain link wouldn't protect it
+   from garbage collection.
 
 The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the procedure.
 
