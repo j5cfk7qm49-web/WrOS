@@ -28,7 +28,7 @@ logs="$HOME/build-release"; mkdir -p "$logs"
 # Lines "Ns what" time each step (qualify.sh collects them).
 last=$(date +%s)
 lap() { local now; now=$(date +%s); echo "$(( now - last ))s $1"; last=$now; }
-top=$(nix build --no-update-lock-file --impure .#nixosConfigurations.wros.config.system.build.toplevel --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/toplevel.log")
+top=$(nix build --no-update-lock-file --impure path:.#nixosConfigurations.wros.config.system.build.toplevel --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/toplevel.log")
 echo "toplevel: $top"
 lap toplevel
 # The release must carry the clients, readable, with both entries (contents never printed).
@@ -38,7 +38,7 @@ nix-shell -p jq --run "jq -e '[.linking, .mailbox | .client_id, .client_secret] 
   || { echo "client file incomplete" >&2; exit 1; }
 echo "google clients: present in $top"
 grep -q '^0.1.0~rc' "$top/etc/wros/version" && echo "version: $(cat "$top/etc/wros/version")"
-bundle=$(nix build --no-update-lock-file --impure .#wros-update-bundle --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/bundle.log")
+bundle=$(nix build --no-update-lock-file --impure path:.#wros-update-bundle --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/bundle.log")
 echo "bundle: $bundle"
 lap bundle
 btop=$(nix-shell -p jq --run "jq -r .toplevel '$bundle/closure-manifest.json'")
@@ -46,10 +46,10 @@ btop=$(nix-shell -p jq --run "jq -r .toplevel '$bundle/closure-manifest.json'")
 empty_folder "$out" || exit 1
 if [ "${WITH_ISO:-0}" = 1 ]; then
   # The ISO installs this same system, clients included.
-  isodir=$(nix build --no-update-lock-file --impure .#wros-iso --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/iso.log")
+  isodir=$(nix build --no-update-lock-file --impure path:.#wros-iso --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/iso.log")
   iso=$(ls "$isodir"/iso/*.iso)
   echo "iso store: $isodir"
-  installed=$(nix eval --no-update-lock-file --impure --raw .#nixosConfigurations.wros-live.config.environment.etc.\"wros/installed-system-path\".text | tr -d '\n')
+  installed=$(nix eval --no-update-lock-file --impure --raw path:.#nixosConfigurations.wros-live.config.environment.etc.\"wros/installed-system-path\".text | tr -d '\n')
   [ "$installed" = "$top" ] || { echo "ISO installs $installed, not the release system $top" >&2; exit 1; }
   cp "$iso" "$out/"
   (cd "$out" && sha256sum "$(basename "$iso")" > "$(basename "$iso").sha256")

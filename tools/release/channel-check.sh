@@ -12,6 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_TAGS_REPO WROS_GIT WROS_BASELINES
 : "${NEW:?}" "${LAPTOP:?}"
 serve="${1:-}"
+[ -z "$serve" ] || one_at_a_time  # sign-thin.sh replaces this folder
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/store" "$work/cache" "$work/src"

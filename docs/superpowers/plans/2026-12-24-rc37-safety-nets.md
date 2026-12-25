@@ -200,7 +200,7 @@ def test_no_personal_paths_or_secrets(self):
     for path in RELEASE.iterdir():
         text = path.read_text(encoding='utf-8')
         self.assertNotRegex(text, r'/mnt/[a-z]/Users/|[A-Z]:\\Users\\|/home/\w+', path.name)
-        self.assertNotRegex(text, r'PRIVATE KEY|client_secret"?\s*[:=]\s*"', path.name)
+        self.assertNotRegex(text, r"""PRIVATE KEY|GOCSPX-|client_secret["']?\s*[:=]\s*["']?[\w-]""", path.name)
 
 def test_a_script_without_its_settings_stops_first(self):
     # an empty HOME, and a PATH whose nix, sudo, gpg and rm only record that they ran

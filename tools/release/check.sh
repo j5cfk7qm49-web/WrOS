@@ -22,23 +22,24 @@ dst=${DST:-$HOME/check-$(basename "$src")}
 mkdir -p "$dst"; note_folder "$dst"
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
+target=${TARGET:-}; [[ -z $target || $target == /* ]] || target=$PWD/$target
 cd "$dst"
 case "$1" in
     py)
-        nix build --offline --no-update-lock-file --no-link -L "path:$dst#checks.x86_64-linux.${CHECK:-python-suite}"
+        nix build --offline --no-update-lock-file --no-link -L "path:.#checks.x86_64-linux.${CHECK:-python-suite}"
         ;;
     gates)
         # As in qualify.sh: some gates ask git which files it tracks, and the copy has no .git.
         rm -rf "$dst/.git"
-        nix develop --offline --no-update-lock-file "path:$dst" -c \
+        nix develop --offline --no-update-lock-file path:. -c \
             bash -c 'git init -q && git add -A && bash tools/nix-gates.sh'
         ;;
     all)
-        export CARGO_TARGET_DIR=${TARGET:?TARGET}
+        export CARGO_TARGET_DIR=${target:?TARGET=the folder cargo builds in}
         export GRIMOIRE_BINARY=$CARGO_TARGET_DIR/debug/grimoire
         # Flushes to disk do nothing during the tests, as in nixos/pkgs/rust-packages.nix.
-        eatmydata=$(nix build --offline --no-link --print-out-paths --inputs-from "path:$dst" nixpkgs#libeatmydata)
-        nix develop --offline --no-update-lock-file "path:$dst" -c env TMPDIR=/tmp bash -c '
+        eatmydata=$(nix build --offline --no-link --print-out-paths --inputs-from path:. nixpkgs#libeatmydata)
+        nix develop --offline --no-update-lock-file path:. -c env TMPDIR=/tmp bash -c '
             set -eu
             printf "== fmt\n"
             cargo fmt --all -- --check

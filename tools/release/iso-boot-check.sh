@@ -10,8 +10,8 @@ one_at_a_time
 iso="$1"; out="$2"
 mkdir -p "$out"
 export NIX_CONFIG="experimental-features = nix-command flakes"
-tools=$(nix build --no-link --print-out-paths --inputs-from "$WROS_BUILD_TREE" \
-  nixpkgs#qemu_kvm nixpkgs#OVMF.fd nixpkgs#netpbm nixpkgs#socat 2>"$out/tools.err") || { cat "$out/tools.err"; exit 1; }
+tools=$({ cd "$WROS_BUILD_TREE" && nix build --no-link --print-out-paths --inputs-from path:. \
+  nixpkgs#qemu_kvm nixpkgs#OVMF.fd nixpkgs#netpbm nixpkgs#socat; } 2>"$out/tools.err") || { cat "$out/tools.err"; exit 1; }
 # Only the printed outputs: with stderr mixed in, a fresh store's "will be fetched" list was read
 # as the tools, and the check silently didn't start ("missing ...qemu-system-x86_64", rc20-rc31).
 pick() { echo "$tools" | grep '^/nix/store/' | grep -- "$1" | head -1; }

@@ -57,7 +57,7 @@ cmp -s "$work/flake.lock" "$WROS_LOCK" || fail "flake.lock is not the pinned loc
 cp "$work/flake.lock" "$logs/flake.lock" || fail "could not keep the lock"
 export WROS_LOCK=$logs/flake.lock
 grep -Fqx "0.1.0~rc$RC" "$work/os/VERSION" || fail "os/VERSION is not 0.1.0~rc$RC"
-gates=$(cd "$work" && nix develop --no-update-lock-file -c bash -c 'git init -q && git add -A && bash tools/nix-gates.sh' 2>&1)
+gates=$(cd "$work" && nix develop --no-update-lock-file path:. -c bash -c 'git init -q && git add -A && bash tools/nix-gates.sh' 2>&1)
 gates_rc=$?; rm -rf "$work/.git"
 echo "$gates" | tail -4
 step "gates rc=$gates_rc"
@@ -68,7 +68,7 @@ c=checks.x86_64-linux
 if [ -z "${ONLY:-}" ]; then
   for attr in $c.rust-suite $c.rust-driven-suite $c.app-suite \
       nixosConfigurations.wros.config.system.build.toplevel packages.x86_64-linux.wros-iso; do
-    (cd "$work" && nix build --no-update-lock-file --dry-run ".#$attr" 2>&1) | awk '/will be fetched/{f=1;next} /will be built/{f=0} f&&/^ *\/nix\/store/{print $1}'
+    (cd "$work" && nix build --no-update-lock-file --dry-run "path:.#$attr" 2>&1) | awk '/will be fetched/{f=1;next} /will be built/{f=0} f&&/^ *\/nix\/store/{print $1}'
   done | sort -u > "$logs/fetch.txt"
   [ -s "$logs/fetch.txt" ] && xargs -a "$logs/fetch.txt" nix-store -r --quiet > /dev/null 2>&1
   step "warm ($(wc -l < "$logs/fetch.txt") paths fetched)"
@@ -78,7 +78,7 @@ fi
 if [ -n "${ONLY:-}" ]; then
   attrs=""; for a in $ONLY; do attrs+=" $c.$a"; done
 else
-  names=$(cd "$work" && nix eval --no-update-lock-file --json ".#$c" --apply builtins.attrNames | tr -d '[]"' | tr ',' ' ') \
+  names=$(cd "$work" && nix eval --no-update-lock-file --json "path:.#$c" --apply builtins.attrNames | tr -d '[]"' | tr ',' ' ') \
     || fail "could not list the checks in flake.nix"
   attrs=""
   for a in $names; do [[ " ${SKIP:-} " == *" $a "* ]] || attrs+=" $c.$a"; done

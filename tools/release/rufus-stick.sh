@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 one_at_a_time
 iso="$1"; img="$2"
 export NIX_CONFIG="experimental-features = nix-command flakes"
-tools=$(nix build --no-link --print-out-paths --inputs-from "$WROS_BUILD_TREE" \
+tools=$(cd "$WROS_BUILD_TREE" && nix build --no-link --print-out-paths --inputs-from path:. \
   nixpkgs#xorriso nixpkgs#mtools nixpkgs#parted nixpkgs#dosfstools)
 pick() { echo "$tools" | grep -v -- "-man$" | grep -- "$1" | head -1; }
 xorriso="$(pick -libisoburn-)/bin/xorriso"; mt="$(pick -mtools-)/bin"

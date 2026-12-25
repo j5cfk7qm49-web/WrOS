@@ -70,13 +70,28 @@ class Scripts(unittest.TestCase):
         return folder
 
 
+# A secret written out, quoted or not. One read from a variable is fine.
+SECRET = r"""PRIVATE KEY|GOCSPX-|client_secret["']?\s*[:=]\s*["']?[\w-]"""
+
+
 class ReleaseScripts(Scripts):
     def test_no_personal_paths_or_secrets(self):
         self.assertTrue(list(RELEASE.glob('*.sh')))
         for path in RELEASE.iterdir():
             text = path.read_text(encoding='utf-8')
             self.assertNotRegex(text, r'/mnt/[a-z]/Users/|[A-Za-z]:[\\/]Users[\\/]|/home/\w+', path.name)
-            self.assertNotRegex(text, r'PRIVATE KEY|client_secret"?\s*[:=]\s*"', path.name)
+            self.assertNotRegex(text, SECRET, path.name)
+        for text in ('client_secret="abc"', "client_secret='abc'", 'client_secret=abc', '"client_secret": "abc"'):
+            self.assertRegex(text, SECRET)
+        for text in ('client_secret=$secret', 'client_secret="$(cat file)"', '[.client_id, .client_secret] | all'):
+            self.assertNotRegex(text, SECRET)
+
+    def test_every_flake_is_named_as_a_folder(self):
+        """Without path:, Nix looks for a Git folder around the copy, and sees only the files that one tracks."""
+        for script in RELEASE.glob('*.sh'):
+            text = script.read_text(encoding='utf-8')
+            for unnamed in (r'(?<!path:)\.#', r'--inputs-from (?!"?path:)', r'nix develop (?!.*path:)'):
+                self.assertNotRegex(text, unnamed, script.name)
 
     def test_a_script_missing_any_setting_stops_before_doing_anything(self):
         for script, needed in SETTINGS.items():
@@ -258,6 +273,14 @@ class ReleaseScripts(Scripts):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.ran(), ['rsync', 'fmt:check-source', 'clippy:check-source', 'test:check-source'])
 
+    def test_the_cargo_folder_can_be_named_from_the_folder_it_is_in(self):
+        self.tree('source')
+        self.shim('nix', 'case $1 in develop) while [ "$1" != -c ]; do shift; done; shift; '
+                         'exec "${@//export LD_PRELOAD/unused}" ;; esac')
+        self.shim('cargo', '[[ $CARGO_TARGET_DIR == /* ]] && basename "$(dirname "$CARGO_TARGET_DIR")" >> "$NOTED"')
+        done = self.bash(RELEASE / 'check.sh', 'all', cwd=self.root, SRC='source', TARGET='cargo target')
+        self.assertEqual((done.returncode, self.ran()[1:]), (0, [self.root.name] * 3), done.stderr)
+
     def test_a_copy_can_be_named_from_the_folder_it_is_in(self):
         self.tree('source')
         self.shim('nix', 'for arg; do case $arg in path:*) (cd "${arg#path:}" && basename "$PWD") >> "$NOTED" ;; esac; done')
@@ -329,7 +352,7 @@ class ReleaseScripts(Scripts):
         self.shim('truncate', 'touch "${@: -1}"')
         self.shim('dd', '')
         done = self.bash(RELEASE / 'rufus-stick.sh', 'wros.iso', (self.root / 'stick.img').as_posix(),
-                         WROS_BUILD_TREE='/x', TREES=self.root.as_posix(), TMPDIR=self.root.as_posix())
+                         WROS_BUILD_TREE=self.root.as_posix(), TREES=self.root.as_posix(), TMPDIR=self.root.as_posix())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLessEqual({'.disk', 'EFI'}, set(self.ran()))
 
@@ -442,18 +465,19 @@ def fetch_online(*, cache, **_):
             tool.parent.mkdir(parents=True)
             tool.write_text(f'#!{SHELL}\n{body}\n', encoding='utf-8', newline='\n')
             tool.chmod(0o755)
-        self.shim('nix', 'printf "%s\\n" "$TREES"/store/*')
+        self.shim('nix', 'printf "%s\\n" "$TREES"/store/*; echo "these paths will be fetched" >&2')
         self.shim('sleep', '')
         folder = self.root / 'rc 37, again'
         folder.mkdir()
         (folder / 'wros.iso').touch()
         def check(mode='uefi'):
-            return self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE='/x', MODES=mode,
+            return self.bash(script, 'wros.iso', 'the pictures, too', cwd=folder, WROS_BUILD_TREE=self.root.as_posix(), MODES=mode,
                              TREES=self.root.as_posix())
         done = check()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(sorted(p.name for p in (folder / 'the pictures, too').glob('*.png')),
                          ['uefi-3s.png', 'uefi-40s.png', 'uefi-6s.png', 'uefi-75s.png', 'uefi-tty2.png'])
+        self.assertEqual((folder / 'the pictures, too/tools.err').read_text(), 'these paths will be fetched\n')
         options = self.noted.read_text(encoding='utf-8').splitlines()
         drive = next(option for option in options if option.startswith('if=none'))
         self.assertTrue(drive.endswith('/rc 37,, again/wros.iso'), drive)
@@ -532,12 +556,16 @@ def fetch_online(*, cache, **_):
         for name, args in (('build.sh', ('n', 'x')), ('release-build.sh', ('out', '/x')),
                            ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ()), ('nix-cleanup.sh', ()),
                            ('check.sh', ('gates',)), ('rufus-stick.sh', ('iso', 'img')),
-                           ('iso-boot-check.sh', ('iso', 'out'))):
+                           ('iso-boot-check.sh', ('iso', 'out')), ('channel-check.sh', ('signed',))):
             with self.subTest(name):
-                done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', SRC='/x', **settings)
+                done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', NEW='37', SRC='/x',
+                                 **settings)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn('another release script is running', done.stderr)
                 self.assertEqual(self.ran(), [])
+        # Looking at the live update site shares nothing with them.
+        done = self.bash(RELEASE / 'channel-check.sh', BUSY='1', LAPTOP='36', NEW='37', **settings)
+        self.assertNotIn('another release script', done.stderr)
         # A script started by another one works under that one's lock.
         outer = 'set -e; . "$1"; one_at_a_time; export BUSY=1; bash -c "$INNER" bash "$1"'
         for lost, code in (('', 0), ('unset WROS_RELEASE_LOCKED; ', 1)):
