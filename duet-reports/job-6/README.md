@@ -18,3 +18,4 @@ libpam0g-dev libsystemd-dev libwayland-dev libwayland-bin wordnet-base.
 | 4 | claude/rc37-desk-views | bff045e | yes | clippy fails: 8 errors | 3837 / 15 / 14 | 4 new lints in layout/tabs.rs, layout/screens.rs, desk_views_ui_tests.rs |
 | 5 | claude/rc37-boxes | 225cb8c | yes | clippy fails: 14 new errors | 3928 / 15 / 14 | sessions.rs expect misplaced, hint.rs expect() x3, 10 dead items in overlays/kit.rs and shelf.rs |
 | 6 | claude/rc37-editor | 7cc61d8 | **no**: 5 errors | fmt fails (1 diff) | not run | 3 test calls missing `&Pictures`, missing `Color` import, private `inspector_wheel`, and two features both named `OutlineBeside` (needs a product choice); partial fix on duet/fix-rc37-editor |
+| 7 | claude/rc37-history | 86280f0 | yes | fmt fails (1 diff); clippy: storage-design errors only | 3786 / 15 / 14 | nothing new besides formatting; fix on duet/fix-rc37-history |
