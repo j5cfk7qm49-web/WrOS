@@ -59,6 +59,7 @@ before you push.
    thin update asks cache.nixos.org which packages it has. The key is only used locally.
 3. **Check the update:** `NEW=37 LAPTOP=36 HOLDS="35" bash channel-check.sh OUT/signed`
    - The laptop's own version of the updater fetches and verifies the update.
+   - It also checks the firmware for every kind of laptop, about 130 MB more.
    - Run it once for every version a laptop may run.
    - Without the folder it checks the live update site instead, for after publishing.
 4. **Publish:**

@@ -1,10 +1,12 @@
 """The release scripts: no personal paths or secrets, and nothing runs without its settings."""
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -285,6 +287,22 @@ class ReleaseScripts(Scripts):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((copy / '.git').exists())
         self.assertTrue((copy / 'flake.nix').is_file())
+        # One that won't go stops the build: Nix would read it.
+        (copy / '.git').mkdir()
+        (copy / '.git/HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8', newline='\n')
+        self.shim('rm', 'exit 1')
+        self.assertNotEqual(self.bash('-c', script, FROM=source.as_posix(), TO=copy.as_posix()).returncode, 0)
+
+    def test_a_folder_on_a_disk_without_birth_times_is_only_known_where_numbers_are_not_used_again(self):
+        """Windows's disks never give a new folder an old one's number. Others can."""
+        folder = self.tree('copy')
+        script = (f'. "{(RELEASE / "sync-src.sh").as_posix()}"; '
+                  '{ [ -z "$NOTE" ] || note_folder "$1"; } && folder_ok "$1"')
+        for disk, known in (('v9fs', True), ('nfs', False)):
+            with self.subTest(disk):
+                self.shim('stat', f'case "$*" in *-f*) echo {disk} ;; *) echo "7 -" ;; esac')
+                self.assertEqual(self.bash('-c', script, 'bash', folder, NOTE='1').returncode == 0, known)
+                self.assertEqual(self.bash('-c', script, 'bash', folder, NOTE='').returncode == 0, known)
 
     def test_no_step_builds_anything_the_lock_does_not_name(self):
         """Without the flag, or with --no-write-lock-file, Nix only updates a stale lock in memory."""
@@ -344,6 +362,53 @@ class ReleaseScripts(Scripts):
         flag, stdin, src, work, *rest = self.noted.read_text(encoding='utf-8').splitlines()
         self.assertEqual((flag, stdin, src, rest[:3]), ('-I', '-', work + '/src', [serve, '36', '37']))
         self.assertIn("/o'brien/", work)
+
+    @unittest.skipUnless(os.name == 'posix', 'the update engine only runs on Linux')
+    def test_the_update_check_looks_at_the_firmware_of_every_laptop(self):
+        """Which of it a laptop downloads depends on its devices, and this one has none of them."""
+        engine = """
+import json, os, types
+from pathlib import Path
+GPGV = '/usr/bin/gpgv'
+_base = types.SimpleNamespace()
+ONLINE_URL = 'http://127.0.0.1:9/'
+def check_online(**_):
+    return {}
+def fetch_online(*, cache, **_):
+    (cache / 'cache').mkdir()
+    (cache / 'closure-manifest.json').write_text(os.environ['MANIFEST'])
+    return {'status': 'fetched', 'version': '0.1.0~rc37', 'path': str(cache)}
+"""
+        tag = self.root / 'tag'
+        for path in ('os/scripts/wros-update-engine.py', 'nixos/scripts/wros-update-engine.py'):
+            (tag / path).parent.mkdir(parents=True)
+            (tag / path).write_text(engine, encoding='utf-8')
+        (tag / 'os/config/update-trust').mkdir(parents=True)
+        for name in ('wros-archive-keyring.gpg', 'update-signers'):
+            (tag / 'os/config/update-trust' / name).touch()
+        (self.root / 'baselines/rc36').mkdir(parents=True)
+        self.shim('git', 'tar -c -C "$TREES/tag" .')
+        self.shim('nix-shell', 'case "$*" in *"command -v gpgv"*) echo /x/gpgv ;; *) exec bash -c "${@: -1}" ;; esac')
+        self.shim('python3', f'exec "{sys.executable}" "$@"')
+        (self.root / 'shims/rm').unlink()
+        archive = self.root / 'signed/firmware/cache/nar/x.nar.zst'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'firmware')
+        manifest = {'firmware_subdir': True, 'firmware': {'ath10k': {'files': [
+            {'path': 'cache/nar/x.nar.zst', 'size': 8, 'sha256': hashlib.sha256(b'firmware').hexdigest()}]}}}
+
+        def check():
+            return self.bash(RELEASE / 'channel-check.sh', self.root / 'signed', NEW='37', LAPTOP='36',
+                             WROS_TAGS_REPO='/x', WROS_GIT='git', WROS_BASELINES=(self.root / 'baselines').as_posix(),
+                             TREES=self.root.as_posix(), TMPDIR=self.root.as_posix(), MANIFEST=json.dumps(manifest))
+        done = check()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        archive.write_bytes(b'firmwarf')
+        self.assertNotEqual(check().returncode, 0)
+        archive.unlink()
+        done = check()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('cache/nar/x.nar.zst', done.stdout)
 
     @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
     def test_another_folder_behind_the_same_link_is_not_a_copy(self):

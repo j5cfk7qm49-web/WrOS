@@ -28,7 +28,7 @@ grep -q "'$gpgv'" "$work/src/os/scripts/wros-update-engine.py"
 # shellcheck disable=SC2016
 work=$work serve=$serve LAPTOP=$LAPTOP NEW=$NEW nix-shell -p python3 gnupg \
   --run 'python3 -I - "$work/src" "$work" "$serve" "$LAPTOP" "$NEW"' <<'PY'
-import functools, http.server, importlib.machinery, importlib.util, json, os, sys, threading
+import functools, hashlib, http.server, importlib.machinery, importlib.util, json, os, sys, threading, urllib.request
 from pathlib import Path
 src, work, serve = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 laptop, new = f'0.1.0~rc{sys.argv[4]}', f'0.1.0~rc{sys.argv[5]}'
@@ -69,6 +69,20 @@ for narinfo in cache.glob('*.narinfo'):
     if not (cache / url).is_file():
         missing.append(narinfo.name)
 print('packages without their archive:', missing or 'none')
-sys.exit(1 if missing else 0)
+# Which firmware a laptop downloads depends on its devices, and this one has none: look at all of it.
+manifest = json.loads((Path(fetched['path']) / 'closure-manifest.json').read_text())
+base = kw.get('base_url', engine.ONLINE_URL) + ('firmware/' if manifest.get('firmware_subdir') else '')
+files = [item for package in manifest.get('firmware', {}).values() for item in package['files']]
+wrong = []
+for item in files:
+    try:
+        with urllib.request.urlopen(base + item['path'], timeout=60) as reply:
+            same = hashlib.file_digest(reply, 'sha256').hexdigest() == item['sha256']
+    except OSError:
+        same = False
+    if not same:
+        wrong.append(item['path'])
+print(f'firmware files: {len(files)}, missing or different:', wrong or 'none')
+sys.exit(1 if missing or wrong else 0)
 PY
 exit; }

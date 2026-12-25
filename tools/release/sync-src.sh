@@ -12,8 +12,21 @@
 # `git init` leaves none).
 # To the nanosecond (%w, not %W): Linux can give a new folder the inode of one just deleted. -L: the
 # folder itself, not a link to it, which could lead to another one later.
-folder_id() { TZ=UTC stat -L -c '%i %w' "$1"; }
-note_folder() { folder_id "$1" > "${1%/}.wros-copy"; }
+folder_id() {
+  local id
+  id=$(TZ=UTC stat -L -c '%i %w' "$1") || return 1
+  # No time made ("-"): then the number alone must do, as on Windows's disks (v9fs in WSL), which
+  # never use one again.
+  if [ "${id#* }" = - ] && [ "$(stat -L -f -c %T "$1")" != v9fs ]; then
+    echo "$1 is on a disk that doesn't say when a folder was made: use another disk" >&2
+    return 1
+  fi
+  echo "$id"
+}
+note_folder() {
+  local id
+  id=$(folder_id "$1") && echo "$id" > "${1%/}.wros-copy"
+}
 has_history() {
   local git=$1/.git
   [ -e "$git" ] || return 1
@@ -21,8 +34,10 @@ has_history() {
     ! grep -q '^ref: ' "$git/HEAD" || [ -n "$(find "$git/refs" -type f 2>/dev/null)" ]
 }
 folder_ok() {
+  local id
   if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>&1)" ]; then
-    if [ "$(cat "${1%/}.wros-copy" 2>/dev/null)" != "$(folder_id "$1")" ] || has_history "$1"; then
+    id=$(folder_id "$1") || return 1
+    if [ "$(cat "${1%/}.wros-copy" 2>/dev/null)" != "$id" ] || has_history "$1"; then
       echo "$1 is not a folder these scripts filled: name a new or empty one, or delete it yourself" >&2
       return 1
     fi
@@ -42,7 +57,7 @@ sync_src() {
   else
     mkdir -p "$work" && note_folder "$work" || return 1
     # check.sh's gates leave one, and with it Nix would only see the files it knew then.
-    rm -rf "$work/.git"
+    rm -rf "$work/.git" || return 1
     # The paths go through the environment: in the command itself, a quote in one would end it.
     # shellcheck disable=SC2016
     from="$src/" to="$work/" nix-shell -p rsync --run 'rsync -a --delete --exclude=target --exclude=build --exclude=.git --exclude=result --exclude=flake.lock "$from" "$to"' 2>/dev/null \
