@@ -23,7 +23,10 @@ echo "fake store: $(ls "$work/store" | wc -l) paths (rc$LAPTOP and HOLDS=${HOLDS
 gpgv=$(nix-shell -p gnupg --run 'command -v gpgv')
 sed -i "s#'/usr/bin/gpgv'#'$gpgv'#" "$work/src/os/scripts/wros-update-engine.py"
 grep -q "'$gpgv'" "$work/src/os/scripts/wros-update-engine.py"
-nix-shell -p python3 gnupg --run "python3 -I - '$work/src' '$work' '$serve' '$LAPTOP' '$NEW'" <<'PY'
+# The paths go through the environment: in the command itself, a quote in one would end it.
+# shellcheck disable=SC2016
+work=$work serve=$serve LAPTOP=$LAPTOP NEW=$NEW nix-shell -p python3 gnupg \
+  --run 'python3 -I - "$work/src" "$work" "$serve" "$LAPTOP" "$NEW"' <<'PY'
 import functools, http.server, importlib.machinery, importlib.util, json, os, sys, threading
 from pathlib import Path
 src, work, serve = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]

@@ -74,5 +74,5 @@ The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the pro
 `rufus-stick.sh` are what these call. `steps.sh`, `space.sh` and `nix-cleanup.sh` show step times,
 show what the store uses, and free space.
 
-Only one release script runs at a time, because they share the build tree and the stick image. They
-replace a folder only if it is new, empty or one they filled.
+Only one release script runs at a time, `check.sh` included, because they share the build tree, the
+stick image and the copies. They replace a folder only if it is new, empty or one they filled.

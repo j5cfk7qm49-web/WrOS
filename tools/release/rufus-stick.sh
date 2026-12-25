@@ -5,6 +5,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE
+one_at_a_time
 iso="$1"; img="$2"
 export NIX_CONFIG="experimental-features = nix-command flakes"
 tools=$(nix build --no-link --print-out-paths --inputs-from "$WROS_BUILD_TREE" \

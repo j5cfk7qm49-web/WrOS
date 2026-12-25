@@ -47,6 +47,9 @@ work=$WROS_BUILD_TREE
 src=$WROS_SRC
 . "$here/sync-src.sh"; sync_src || fail "could not copy the source"
 cmp -s "$work/flake.lock" "$WROS_LOCK" || fail "flake.lock is not the pinned lock"
+# Every later step reads the lock again, and the pinned one may change while the checks run.
+cp "$work/flake.lock" "$logs/flake.lock" || fail "could not keep the lock"
+export WROS_LOCK=$logs/flake.lock
 grep -qx "0.1.0~rc$RC" "$work/os/VERSION" || fail "os/VERSION is not 0.1.0~rc$RC"
 gates=$(cd "$work" && nix develop --no-update-lock-file -c bash -c 'git init -q && git add -A && bash tools/nix-gates.sh' 2>&1)
 gates_rc=$?; rm -rf "$work/.git"

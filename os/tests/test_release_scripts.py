@@ -229,12 +229,6 @@ class ReleaseScripts(Scripts):
                         self.assertIn(' --no-update-lock-file ', line)
         self.assertGreater(found, 8)
 
-    def test_two_checks_do_not_share_a_copy(self):
-        done = self.bash(RELEASE / 'check.sh', 'gates', SRC=self.tree('source').as_posix(), BUSY='1')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('another check is using', done.stderr)
-        self.assertEqual(self.ran(), [])
-
     def test_the_stick_gets_the_iso_s_hidden_files_too(self):
         for package, program, body in (
                 ('libisoburn', 'xorriso', 'mkdir "${@: -1}/.disk" "${@: -1}/EFI"'),
@@ -261,6 +255,26 @@ class ReleaseScripts(Scripts):
         done = self.bash('-c', script, FROM=source.as_posix(), TO=copy.as_posix())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.noted.read_text().splitlines(), [source.as_posix() + '/', copy.as_posix() + '/'])
+
+    def test_the_update_check_takes_folder_names_with_a_quote_in_them(self):
+        (self.root / 'baselines/rc36').mkdir(parents=True)
+        engine = self.root / 'tag/os/scripts/wros-update-engine.py'
+        engine.parent.mkdir(parents=True)
+        engine.write_text("GPGV = '/usr/bin/gpgv'\n", encoding='utf-8', newline='\n')
+        (self.root / "o'brien").mkdir()
+        self.shim('git', 'tar -c -C "$TREES/tag" .')
+        self.shim('nix-shell', 'exec bash -c "${@: -1}"')
+        self.shim('python3', 'printf "%s\\n" "$@" > "$NOTED"')
+        serve = (self.root / "o'brien/signed").as_posix()
+        # Git for Windows's bash would take the quote out of an argument.
+        done = self.bash('-c', 'bash "$SCRIPT" "$SERVE"', SCRIPT=(RELEASE / 'channel-check.sh').as_posix(), SERVE=serve,
+                         NEW='37', LAPTOP='36', WROS_TAGS_REPO='/x', WROS_GIT='git',
+                         WROS_BASELINES=(self.root / 'baselines').as_posix(), TREES=self.root.as_posix(),
+                         TMPDIR=(self.root / "o'brien").as_posix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        flag, stdin, src, work, *rest = self.noted.read_text(encoding='utf-8').splitlines()
+        self.assertEqual((flag, stdin, src, rest[:3]), ('-I', '-', work + '/src', [serve, '36', '37']))
+        self.assertIn("/o'brien/", work)
 
     def test_a_release_goes_where_the_caller_said(self):
         """A path from the caller's folder, not from the build folder, which the next build empties."""
@@ -316,9 +330,11 @@ class ReleaseScripts(Scripts):
         """They share the build tree, the USB stick image and the release's folder."""
         settings = {name: '/x' for names in SETTINGS.values() for name in names}
         for name, args in (('build.sh', ('n', 'x')), ('release-build.sh', ('out', '/x')),
-                           ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ()), ('nix-cleanup.sh', ())):
+                           ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ()), ('nix-cleanup.sh', ()),
+                           ('check.sh', ('gates',)), ('rufus-stick.sh', ('iso', 'img')),
+                           ('iso-boot-check.sh', ('iso', 'out'))):
             with self.subTest(name):
-                done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', **settings)
+                done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', SRC='/x', **settings)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn('another release script is running', done.stderr)
                 self.assertEqual(self.ran(), [])
@@ -660,6 +676,16 @@ esac''')
             (self.root / 'work/rc37' / name).write_text('later', encoding='utf-8')
         done = self.qualify()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_lock_that_changes_during_the_checks_is_not_what_gets_released(self):
+        """The pinned lock is usually a worktree's own file, and that worktree can move on meanwhile."""
+        self.shim('nix', 'case $1 in build) cat flake.lock >> "$NOTED"; echo later > "$PINNED" ;; esac')
+        step = self.scripts / 'release-build.sh'
+        step.write_text('cat "$WROS_LOCK" >> "$NOTED"\n' + step.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
+        done = self.qualify(PINNED=self.lock.as_posix())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.lock.read_text(encoding='utf-8'), 'later\n')
+        self.assertEqual([line for line in self.ran() if line in ('pinned', 'later')], ['pinned', 'pinned'])
 
     def test_build_says_when_something_failed(self):
         env = dict(WROS_SRC='/x', WROS_REV='1', WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
