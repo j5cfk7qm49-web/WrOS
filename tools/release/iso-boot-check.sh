@@ -2,6 +2,7 @@
 # NixOS-WSL. Boot a built WrOS ISO in QEMU, once with UEFI (OVMF) and once with legacy BIOS,
 # and save pictures of the boot menus and of the live session it starts.
 # usage: iso-boot-check.sh ISO OUTDIR      (pictures: OUTDIR/*.png, serial logs: OUTDIR/serial-*.log)
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE
@@ -83,3 +84,4 @@ for mode in ${MODES:-bios uefi uefi-usb}; do
 done
 ls -la "$out"
 exit "$bad"
+exit; }

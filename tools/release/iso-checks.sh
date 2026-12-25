@@ -2,6 +2,7 @@
 # NixOS-WSL. Boot checks for a WrOS ISO: (1) a stick written the way Rufus's "ISO image mode"
 # writes it (FAT32 copy of the files) under UEFI as USB (#132); (2) the ISO as a UEFI CD on SATA (#130).
 # usage: iso-checks.sh ISO_STORE_PATH OUTDIR
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE
@@ -30,3 +31,4 @@ for f in "$out/rufus/serial-uefi-usb.log" "$out/cd/serial-uefi.log"; do
   else echo "ok $f"; fi
 done
 exit $bad
+exit; }

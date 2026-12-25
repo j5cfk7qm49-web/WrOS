@@ -691,6 +691,26 @@ esac''')
         self.assertEqual(self.lock.read_text(encoding='utf-8'), 'later\n')
         self.assertEqual([line for line in self.ran() if line in ('pinned', 'later')], ['pinned', 'pinned'])
 
+    def test_a_script_changed_while_it_runs_finishes_as_it_started(self):
+        """Bash reads a script as it goes: a longer line near its start made it run half of a later one."""
+        script = self.scripts / 'qualify.sh'
+        self.shim('nix', 'case $1 in build) { echo "# $(printf %300s)"; cat "$CHANGED"; } > "$CHANGED.new"\n'
+                         'cat "$CHANGED.new" > "$CHANGED" ;; esac')
+        done = self.qualify(CHANGED=script.as_posix())
+        self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
+        self.assertGreater(script.stat().st_size, (RELEASE / 'qualify.sh').stat().st_size)
+        self.assertIn('release', self.ran())
+        self.assertTrue((self.root / 'work/rc37-release/build/qualified.sha256').is_file())
+
+    def test_every_script_is_read_whole_before_it_starts(self):
+        for script in sorted(RELEASE.glob('*.sh')):
+            text = script.read_text(encoding='utf-8')
+            if 'shellcheck shell=bash' in text.splitlines()[0]:
+                continue  # sourced, which reads all of it
+            with self.subTest(script.name):
+                first = next(line for line in text.splitlines() if line and not line.startswith('#'))
+                self.assertEqual((first[:1], text.splitlines()[-1]), ('{', 'exit; }'))
+
     def test_build_says_when_something_failed(self):
         env = dict(WROS_SRC='/x', WROS_REV='1', WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
                    WROS_GIT='git', TREES=self.root.as_posix())

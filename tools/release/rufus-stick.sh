@@ -2,6 +2,7 @@
 # NixOS-WSL. Make a USB-stick image the way Rufus's "ISO image mode" writes the WrOS ISO:
 # one MBR partition, FAT32, labelled with the ISO's volume label, holding a copy of the ISO's files.
 # usage: rufus-stick.sh ISO OUT.img
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE
@@ -28,3 +29,4 @@ MTOOLS_SKIP_CHECK=1 "$mt/mcopy" -s -i "$part" "$tree"/* ::/
 dd if="$part" of="$img" bs=1M seek=1 conv=notrunc status=none
 MTOOLS_SKIP_CHECK=1 "$mt/mdir" -i "$img@@1M" ::/ | sed -n '1,20p'
 ls -la "$img"
+exit; }

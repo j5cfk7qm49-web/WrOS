@@ -4,6 +4,7 @@
 # usage: SRC=<worktree> [CHECK=python-suite] check.sh py       one flake check
 #        SRC=<worktree> check.sh gates                       the repository gates
 #        SRC=<worktree> TARGET=<cargo folder> check.sh all   fmt, clippy and the Rust tests
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case "${1:-}" in
@@ -49,3 +50,4 @@ case "$what" in
         ' bash "$eatmydata"
         ;;
 esac
+exit; }

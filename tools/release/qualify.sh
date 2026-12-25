@@ -11,6 +11,7 @@
 # Every step's seconds go to ~/build-$NAME/steps.txt; the checks' to ~/build-$NAME/summary.txt.
 # usage: RC=31 LAPTOP=30 ALSO=29 WITH_ISO=1 bash qualify.sh
 #   (SRC defaults to WROS_WORK/rcRC, REV to HEAD, NAME to rcRCq, EXTRA to packages.x86_64-linux.hp-measure)
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_WORK WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_BASELINES WROS_CLIENTS
@@ -111,3 +112,4 @@ checks="every one"
   passed=$(find . -type f -print0 | sort -z | xargs -0 sha256sum) &&
   echo "$passed" > qualified.new && mv qualified.new qualified.sha256) || fail "could not note which files passed"
 echo "total $(( $(date +%s) - t0 ))s" | tee -a "$steps"
+exit; }

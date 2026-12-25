@@ -2,6 +2,7 @@
 # NixOS-WSL. Remove everything in the Nix store that nothing roots (all earlier rounds' builds, test
 # VMs, bundles), old profile generations, and stale build logs; then trim so a sparse disk shrinks.
 # Keeps ~/build-* test logs and the copied source trees. Refuses while a build or VM runs.
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh"
@@ -17,3 +18,4 @@ after=$(df -B1 --output=used / | tail -1)
 echo "store after: $(sudo du -sh /nix/store | cut -f1); freed $(( (before - after) / 1073741824 )) GB"
 sudo fstrim -v / 2>&1 | tail -1 || { echo "the trim failed" >&2; exit 1; }
 df -h / | tail -1
+exit; }

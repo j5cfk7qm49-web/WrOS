@@ -3,6 +3,7 @@
 # clients (WROS_GOOGLE_CLIENTS, --impure), check the clients are in the system, and copy the
 # unsigned bundle plus the baseline's store paths out for signing in Ubuntu.
 # usage: release-build.sh OUTDIR BASELINE_TOPLEVEL
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS
@@ -63,3 +64,4 @@ echo "$baseline" > "$out/baseline-toplevel.txt"
 echo "$top" > "$out/toplevel.txt"
 du -sh "$out/unsigned"
 echo DONE
+exit; }

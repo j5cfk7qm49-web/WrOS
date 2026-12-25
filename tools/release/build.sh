@@ -2,6 +2,7 @@
 # NixOS-WSL. Build flake outputs one at a time from a copy of WROS_SRC and record
 # pass/fail with the tail of each log. usage: build.sh <name> <attr>...   (logs in ~/build-<name>/)
 # Every one is tried; the exit status says whether all of them passed.
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT
@@ -37,3 +38,4 @@ for attr in "$@"; do
 done
 echo DONE >> "$logs/summary.txt"
 exit "$bad"
+exit; }

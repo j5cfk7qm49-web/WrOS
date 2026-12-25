@@ -12,6 +12,7 @@
 # Output: OUT/{signed/,wros-nixos-updates-thin.tar,.sha256,sign.log}, replaced only once the new one
 # has passed every check. Nothing is published. It needs the network: a thin update asks
 # cache.nixos.org which packages it has. build-nixos-update-bundle.py without --thin doesn't.
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_KEYS WROS_GIT
@@ -100,3 +101,4 @@ for f in "${results[@]}"; do [ ! -e "$out/$f" ] || mv "$out/$f" "$old/$f"; done
 for f in "${results[@]}"; do mv "$new/$f" "$out/$f"; done
 rmdir "$new"  # from here on, the new ones stay
 tail -12 "$log"; cat "$out/$tarball.sha256"
+exit; }

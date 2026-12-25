@@ -6,6 +6,7 @@
 # usage: NEW=31 LAPTOP=29 HOLDS="28" channel-check.sh [SIGNED_DIR]
 #   SIGNED_DIR given: serve it on 127.0.0.1 (preflight, before publishing);
 #   otherwise: the live channel on GitHub Pages.
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_TAGS_REPO WROS_GIT WROS_BASELINES
@@ -70,3 +71,4 @@ for narinfo in cache.glob('*.narinfo'):
 print('packages without their archive:', missing or 'none')
 sys.exit(1 if missing else 0)
 PY
+exit; }

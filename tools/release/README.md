@@ -76,3 +76,6 @@ show what the store uses, and free space.
 
 Only one release script runs at a time, `check.sh` included, because they share the build tree, the
 stick image and the copies. They replace a folder only if it is new, empty or one they filled.
+
+A script finishes as it started even if its file changes meanwhile. It reads each script it calls only
+when it gets there, so leave the folder it runs from on the same commit until it is done.
