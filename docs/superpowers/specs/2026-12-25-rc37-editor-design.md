@@ -66,7 +66,7 @@ the app ── the chapter as Typst, and where each piece came from ──▶ wr
         ◀── pages as pictures, and the place of every letter ─────
 ```
 
-- `grimoire_core::page` writes the chapter out with the look of the export (manuscript, paperback or MLA paper) and keeps a map from
+- `grimoire_core::export::page` writes the chapter out with the look of the manuscript or the MLA paper and keeps a map from
   each piece of Typst to the scene, line and letters it stands for.
 - `wros-page` compiles it and answers with the letters' places for the whole chapter, and pictures of the part in view. It has the
   PDF reader's limits: no new files, no network, a memory limit, and it is killed if it doesn't answer. If it dies, the page says so,
@@ -74,17 +74,35 @@ the app ── the chapter as Typst, and where each piece came from ──▶ wr
 - **A letter shows at once.** Until the new page comes, WrOS draws what you typed itself, in the page's own letters, at the cursor.
 - Typst never fails on half-typed text, because the writer's words go in as letters and not as code.
 - What the page can't edit (a table, a formula, code) is a locked block with a dotted edge. `Enter` on it opens Source there.
-- Citations and footnotes show as they print. Page numbers, chapter numbers and the running head are guesses until the whole project
-  is laid out, and are drawn quieter.
+- Citations and footnotes show as they print. A footnote that is missing or named twice shows `*`. Page numbers are guessed, at 270
+  words a page, because only this chapter is laid out.
+
+**What the page doesn't do yet:** the paperback's look; spelling underlines; a selection past the end of its scene. Notes to yourself
+are grey on it, and an empty line shows only where the cursor is. While a box is up over the page, the text shows behind it.
 
 `Ctrl-P` changes between clean text and page (*proposal*). *View › Writing view ›* has the three, and *Page beside*, which is the
-same page in a tile of its own and follows the cursor (`Ctrl-Alt-P`, *proposal*). The toolbar of the mock-up is a proposal and isn't
+same page at the side of the text and follows the cursor (`Ctrl-Alt-P`, *proposal*). The toolbar of the mock-up is a proposal and isn't
 built: the same things are in *Edit › Format ›*.
 
 ## Headings while typing
 
-*Settings › Writing › Editor › Headings: bold / big letters / book font.* Bold is the default and is ordinary text. The other two take two
-rows, drawn as a picture: the screen font doubled, or a book font from `wros-page`. On the console they are bold.
+*Settings › Writing › Editor › Headings while typing: bold / big letters / the book's font.* Bold is the default and is ordinary text.
+The other two take two rows for a large heading, drawn as a picture: the screen font doubled, or a book font from `wros-page`. Small
+headings stay bold. On the console, and while the signs show, they are all bold.
+
+## Pictures
+
+A picture is a line of its own, `![words](pictures/map.png)`, as RC36 and other Markdown programs know it. The file is a JPEG or a PNG in
+the project. RC36 prints the line as it stands.
+
+- *Edit › Insert picture…* copies the file into `pictures/` and puts the line in after the paragraph, as one Undo. Nothing there is
+  overwritten, and the same file twice is one copy. Taking the line out leaves the copy.
+- In clean text on the desk the picture lies under its words, over empty rows that belong to the line: at most 14 rows and the width of
+  the page. The cursor steps over them. `wros-page` reads the file, so a broken one can't hurt the app.
+- Every export prints it at 150 dots to the inch, never wider than the text or higher than 70% of the page, turned as the camera says.
+  In an MLA paper it is *Fig. 1* and on. A picture that is gone or unreadable stops the export, and the preflight names it first.
+- On the page and in the text, one that is gone, or has over 24 million dots, shows as its words.
+- The plain Typst copies show the words only.
 
 ## PDFs
 
@@ -93,7 +111,22 @@ and measures. LibreOffice isn't used any more in WrOS. Outside WrOS, where there
 
 ## Writing in Brain
 
-*Settings › Writing › Editor › Writing in Brain: outline beside / page alone.* Default: beside.
+*Settings › Writing › Editor › Outline while writing: beside the page / only when you go to it.* Default: beside. This is the project's
+outline in Write. The project isn't a page of the Brain's own outline, as the mock-ups draw it: that is a proposal.
+
+## The details beside the outline
+
+The owner's pick of 2026-12-11: a side pane, and the outline never shifts. In Outline, `i` opens it. It has the note's source, fields,
+tags, links, backlinks and other places, and follows the chosen row. A section with nothing in it isn't there.
+
+| Mock-up (`b2-inspector`) | Built | Why |
+|---|---|---|
+| `Tab` goes into the details | A number before each thing that opens, and the mouse | `Tab` sets a note in, and has to go on doing so with the pane open |
+| A scene with status, POV and word target | Notes, sources, pages and cards | A project isn't in the Brain's outline. A scene has its own box, *Scene details…* |
+| Values changed in the pane | `f`, `#`, `@` and *Types and fields*, as before | One way to change each thing |
+
+The pane needs a window 104 columns wide (the HP Stream has 170). Below that, and beside Write, `i` shows the details in place of the
+list, as in RC36. Whether it was open isn't remembered when WrOS closes. The peek drawer and the import table stay out of RC37.
 
 ## Order
 
