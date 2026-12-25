@@ -20,7 +20,8 @@ use crate::model::FieldId;
 #[cfg(feature = "runtime")]
 use crate::review::{CardId, CardKey};
 
-const CURSOR_VERSION: u8 = 1;
+/// Version 2 adds the publication counter (CR250-022).
+const CURSOR_VERSION: u8 = 2;
 const CURSOR_SCOPE_CHILDREN: u8 = 1;
 const CURSOR_SCOPE_CONNECTIONS: u8 = 2;
 
@@ -150,34 +151,52 @@ pub(crate) fn validate_cursor_scope(
     Ok(())
 }
 
-pub(crate) fn encode_children_cursor(order: &OrderKey, id: PlacementId) -> Vec<u8> {
+// Children and connections cursors carry the projection's publication
+// counter, which changes with every applied delta. Staging batches and
+// same-revision changes keep `Revision` as it is, so the revision alone can't
+// tell that a cursor's position was taken from facts that have since changed
+// (CR250-022).
+
+pub(crate) fn encode_children_cursor(
+    publication: u64,
+    order: &OrderKey,
+    id: PlacementId,
+) -> Vec<u8> {
     let order_bytes = encode_order_key(order);
     let id_bytes = encode_placement_id(id);
-    encode_pair_cursor(CURSOR_SCOPE_CHILDREN, &order_bytes, &id_bytes)
+    encode_pair_cursor(CURSOR_SCOPE_CHILDREN, publication, &order_bytes, &id_bytes)
 }
 
 pub(crate) fn decode_children_cursor(
     position: &[u8],
+    publication: u64,
 ) -> Result<(Vec<u8>, Vec<u8>), ProjectionError> {
-    decode_pair_cursor(CURSOR_SCOPE_CHILDREN, position)
+    decode_pair_cursor(CURSOR_SCOPE_CHILDREN, publication, position)
 }
 
-pub(crate) fn encode_connections_cursor(kind: EdgeKind, id: EdgeId) -> Vec<u8> {
+pub(crate) fn encode_connections_cursor(publication: u64, kind: EdgeKind, id: EdgeId) -> Vec<u8> {
     let kind_bytes = encode_edge_kind(kind);
     let id_bytes = encode_edge_id(id);
-    encode_pair_cursor(CURSOR_SCOPE_CONNECTIONS, &kind_bytes, &id_bytes)
+    encode_pair_cursor(
+        CURSOR_SCOPE_CONNECTIONS,
+        publication,
+        &kind_bytes,
+        &id_bytes,
+    )
 }
 
 pub(crate) fn decode_connections_cursor(
     position: &[u8],
+    publication: u64,
 ) -> Result<(Vec<u8>, Vec<u8>), ProjectionError> {
-    decode_pair_cursor(CURSOR_SCOPE_CONNECTIONS, position)
+    decode_pair_cursor(CURSOR_SCOPE_CONNECTIONS, publication, position)
 }
 
-fn encode_pair_cursor(scope_tag: u8, first: &[u8], second: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(2 + 4 + first.len() + 4 + second.len());
+fn encode_pair_cursor(scope_tag: u8, publication: u64, first: &[u8], second: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + 8 + 4 + first.len() + 4 + second.len());
     out.push(CURSOR_VERSION);
     out.push(scope_tag);
+    out.extend_from_slice(&publication.to_be_bytes());
     out.extend_from_slice(&(first.len() as u32).to_be_bytes());
     out.extend_from_slice(first);
     out.extend_from_slice(&(second.len() as u32).to_be_bytes());
@@ -187,16 +206,22 @@ fn encode_pair_cursor(scope_tag: u8, first: &[u8], second: &[u8]) -> Vec<u8> {
 
 fn decode_pair_cursor(
     expected_scope: u8,
+    publication: u64,
     position: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), ProjectionError> {
-    if position.len() < 2 || position[0] != CURSOR_VERSION || position[1] != expected_scope {
+    if position.len() < 10 || position[0] != CURSOR_VERSION || position[1] != expected_scope {
         return Err(ProjectionError::WrongCursor);
     }
-    let mut rest = &position[2..];
+    let mut stamp = [0u8; 8];
+    stamp.copy_from_slice(&position[2..10]);
+    let mut rest = &position[10..];
     let first = take_len_prefixed(&mut rest)?;
     let second = take_len_prefixed(&mut rest)?;
     if !rest.is_empty() {
         return Err(ProjectionError::WrongCursor);
+    }
+    if u64::from_be_bytes(stamp) != publication {
+        return Err(ProjectionError::StaleRevision);
     }
     Ok((first.to_vec(), second.to_vec()))
 }
@@ -488,3 +513,6 @@ pub(crate) fn decode_op_id(bytes: &[u8]) -> Result<OpId, ProjectionError> {
         device: u64::from_be_bytes(device_bytes),
     })
 }
+
+#[cfg(test)]
+mod cursor_tests;

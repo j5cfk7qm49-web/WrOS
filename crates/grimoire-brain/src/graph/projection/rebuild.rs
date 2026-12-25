@@ -45,10 +45,10 @@ pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported
 use facts::{DomainReplay, FactEmitter, ReplayedDomains};
 use generations::{StagedGeneration, check_space};
 use journal::{
-    JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
-    decode_graph_command_entry, decode_legacy_entry, import_checked_update, init_doc_from_plan,
-    pin_journal, read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
-    scan_updates_after_held,
+    HeldUpdate, JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
+    decode_graph_command_entry, decode_legacy_entry, engine_for_layout, import_checked_update,
+    init_doc_from_plan, pin_journal, read_graph_command_entries, read_legacy_map_entries,
+    scan_updates_after, scan_updates_after_held,
 };
 
 /// Configuration for a bounded graph cache rebuild.
@@ -231,7 +231,7 @@ enum State<B: GenerationBackend> {
         pin: JournalPin,
         engine: Engine,
         doc: LoroDoc,
-        updates: Vec<(u64, PathBuf)>,
+        updates: Vec<HeldUpdate>,
         next_update: usize,
         current_tail: u64,
     },
@@ -341,6 +341,8 @@ pub struct BoundedRebuilder<'a, B: GenerationBackend> {
     catch_up_rounds: usize,
     base_active_generation: Option<GenerationId>,
     carried_unknown_envelopes: Vec<UnknownEnvelope>,
+    /// Whether the last pinned journal had a manifest naming its engine.
+    engine_from_manifest: bool,
 }
 
 impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
@@ -363,6 +365,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             catch_up_rounds: 0,
             base_active_generation: manager.active_record().map(|r| r.generation),
             carried_unknown_envelopes: Vec::new(),
+            engine_from_manifest: true,
         }
     }
 
@@ -491,15 +494,18 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 let PinnedJournalPlan {
                     pin,
                     engine,
+                    engine_from_manifest,
                     snapshot_bytes,
                     pending_bytes,
                     update_files,
                     root,
                 } = pin_journal(&self.journal_root)?;
+                self.engine_from_manifest = engine_from_manifest;
                 let doc = init_doc_from_plan(&PinnedJournalPlan {
                     root,
                     pin: pin.clone(),
                     engine,
+                    engine_from_manifest,
                     snapshot_bytes,
                     pending_bytes,
                     update_files: Vec::new(),
@@ -527,7 +533,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 pin,
                 engine,
                 doc,
-                updates,
+                mut updates,
                 mut next_update,
                 current_tail,
             } => {
@@ -536,11 +542,12 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     if cancel.is_cancelled() {
                         return Err(RebuildError::Cancelled);
                     }
-                    let (seq, ref path) = updates[next_update];
-                    if !import_checked_update(&doc, path)? {
+                    let update = &mut updates[next_update];
+                    if !import_checked_update(&doc, update)? {
                         return Err(RebuildError::Journal(format!(
-                            "update {seq} ({}) failed integrity verification; refusing to publish incomplete generation",
-                            path.display()
+                            "update {} ({}) failed integrity verification; refusing to publish incomplete generation",
+                            update.number,
+                            update.path.display()
                         )));
                     }
                     next_update += 1;
@@ -564,6 +571,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         }),
                     ))
                 } else {
+                    let engine = engine_for_layout(&doc, engine, self.engine_from_manifest);
                     let map_names = collect_legacy_map_names(&doc, engine)?;
                     Ok((
                         State::ScanningLegacyPages {

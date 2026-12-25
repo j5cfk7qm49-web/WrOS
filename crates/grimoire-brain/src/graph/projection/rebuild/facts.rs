@@ -26,6 +26,8 @@ use crate::review::{CardKey, cards_for_text};
 use super::RebuildError;
 
 #[cfg(test)]
+mod binding_tests;
+#[cfg(test)]
 mod r124_tests;
 
 /// Adapts `TaxonomyState` + `ItemGraph` to Session 5's `TaxonomyView` trait.
@@ -50,6 +52,31 @@ impl TaxonomyView for ReplayTaxonomyView<'_> {
             self.items.status(item),
             ItemStatus::Live | ItemStatus::Unfiled
         )
+    }
+}
+
+/// Stand-in item for resolving a type's own binding: it belongs to exactly
+/// one type. Only `bindings` of the result are used, which don't depend on
+/// the item.
+const PROBE_ITEM: NodeId = NodeId::Builtin(crate::model::Builtin::Book);
+
+/// A taxonomy view in which every item belongs to `owner` alone.
+struct OneTypeView<'a> {
+    owner: TypeId,
+    base: ReplayTaxonomyView<'a>,
+}
+
+impl TaxonomyView for OneTypeView<'_> {
+    fn effective_types(&self, _item: NodeId) -> BTreeSet<TypeId> {
+        BTreeSet::from([self.owner])
+    }
+
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        self.base.is_type_live(ty)
+    }
+
+    fn is_item_live(&self, item: NodeId) -> bool {
+        self.base.is_item_live(item)
     }
 }
 
@@ -287,6 +314,12 @@ enum EmitStage {
         cursor: Option<NodeId>,
         emitted_bindings: BTreeSet<(TypeId, FieldId)>,
     },
+    /// Bindings the field store holds whose type no item has (yet), so the
+    /// item pass above never saw them.
+    TypeBindings {
+        cursor: Option<(TypeId, FieldId)>,
+        emitted_bindings: BTreeSet<(TypeId, FieldId)>,
+    },
     Entries {
         cursor: Option<EntryId>,
     },
@@ -494,6 +527,45 @@ impl FactEmitter {
                         }
                         if !emitted_any {
                             units += 1;
+                        }
+                    } else {
+                        self.stage = EmitStage::TypeBindings {
+                            cursor: None,
+                            emitted_bindings: std::mem::take(emitted_bindings),
+                        };
+                    }
+                }
+                EmitStage::TypeBindings {
+                    cursor,
+                    emitted_bindings,
+                } => {
+                    let items = domains.items.as_ref().ok_or_else(Self::missing_domain)?;
+                    let taxonomy = domains.taxonomy.as_ref().ok_or_else(Self::missing_domain)?;
+                    let fields = domains.fields.as_ref().ok_or_else(Self::missing_domain)?;
+                    let next = domains
+                        .indexes
+                        .bindings_by_owner
+                        .iter()
+                        .flat_map(|(&owner, fields)| fields.iter().map(move |&f| (owner, f)))
+                        .find(|pair| cursor.is_none_or(|after| *pair > after));
+                    if let Some((owner, field)) = next {
+                        *cursor = Some((owner, field));
+                        units += 1;
+                        if !emitted_bindings.contains(&(owner, field)) {
+                            let view = OneTypeView {
+                                owner,
+                                base: ReplayTaxonomyView { taxonomy, items },
+                            };
+                            // The same resolution an item of this type gets.
+                            let binding = fields
+                                .effective_field(&view, PROBE_ITEM, field)
+                                .bindings
+                                .into_iter()
+                                .find(|binding| binding.owner == owner && binding.field == field);
+                            if let Some(binding) = binding {
+                                emitted_bindings.insert((owner, field));
+                                changes.push(FactChange::Binding(owner, field, Some(binding)));
+                            }
                         }
                     } else {
                         self.stage = EmitStage::Entries { cursor: None };

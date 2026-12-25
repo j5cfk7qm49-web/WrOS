@@ -94,9 +94,34 @@ pub(crate) struct PinnedJournalPlan {
     pub root: PathBuf,
     pub pin: JournalPin,
     pub engine: Engine,
+    /// Whether `CURRENT` named the engine. Without a manifest (a journal
+    /// before its first checkpoint) the engine is read from the layout.
+    pub engine_from_manifest: bool,
     pub snapshot_bytes: Option<Vec<u8>>,
     pub pending_bytes: Option<Vec<u8>>,
-    pub update_files: Vec<(u64, PathBuf)>,
+    pub update_files: Vec<HeldUpdate>,
+}
+
+/// A journal update file opened when it was pinned. The open file keeps its
+/// bytes readable even if a checkpoint removes the name before the rebuild
+/// replays it. It is closed as soon as it has been replayed, and when the
+/// rebuild is dropped or cancelled.
+#[derive(Debug)]
+pub(crate) struct HeldUpdate {
+    pub number: u64,
+    pub path: PathBuf,
+    file: Option<File>,
+}
+
+impl HeldUpdate {
+    fn open(number: u64, path: PathBuf) -> io::Result<Self> {
+        let file = File::open(&path)?;
+        Ok(Self {
+            number,
+            path,
+            file: Some(file),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -153,6 +178,7 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
     let _publish_guard = lock_publish_shared(journal_root)?;
 
     let manifest = read_manifest(journal_root)?;
+    let engine_from_manifest = manifest.is_some();
     let engine = match manifest {
         Some(m) => {
             if !matches!(m.engine, Engine::LoroPaged | Engine::Loro) {
@@ -185,12 +211,14 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
     let updates_dir = journal_root.join(JOURNAL_DIR);
     let mut update_files = Vec::new();
     if updates_dir.is_dir() {
+        // Opened while the shared publish lock is held, so no checkpoint can
+        // prune them between listing and opening.
         for (number, path) in numbered_files(&updates_dir, "", ".update")? {
             journal_tail = journal_tail.max(number);
             if number <= covered {
                 continue;
             }
-            update_files.push((number, path));
+            update_files.push(HeldUpdate::open(number, path)?);
         }
     }
 
@@ -206,6 +234,7 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
         root: journal_root.to_path_buf(),
         pin,
         engine,
+        engine_from_manifest,
         snapshot_bytes,
         pending_bytes,
         update_files,
@@ -217,8 +246,9 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
 pub(crate) struct JournalTail {
     /// The newest durable sequence, from update files and the checkpoint.
     pub tail: u64,
-    /// `.update` files strictly newer than the sequence asked about, in order.
-    pub newer: Vec<(u64, PathBuf)>,
+    /// `.update` files strictly newer than the sequence asked about, in order,
+    /// held open from the scan until they are replayed.
+    pub newer: Vec<HeldUpdate>,
     /// Whether every sequence after the one asked about, through `tail`,
     /// still has its own update file. When a checkpoint has folded some in
     /// and pruned their files, the journal must be pinned again.
@@ -300,14 +330,14 @@ fn scan_updates_unlocked(
         for (number, path) in numbered_files(&updates_dir, "", ".update")? {
             tail = tail.max(number);
             if number > after_sequence {
-                newer.push((number, path));
+                newer.push(HeldUpdate::open(number, path)?);
             }
         }
     }
-    newer.sort_by_key(|(number, _)| *number);
+    newer.sort_by_key(|update| update.number);
     let contiguous = newer
         .iter()
-        .map(|(number, _)| *number)
+        .map(|update| update.number)
         .eq((after_sequence + 1)..=tail);
     Ok(JournalTail {
         tail,
@@ -316,11 +346,19 @@ fn scan_updates_unlocked(
     })
 }
 
-/// Import a single checked `.update` file into a read-only `LoroDoc`.
-/// Corrupt/partial update files (checksum mismatch) are skipped without
-/// modifying disk, matching `storage.rs` recovery semantics.
-pub(crate) fn import_checked_update(doc: &LoroDoc, path: &Path) -> Result<bool, JournalReadError> {
-    match read_checked(path) {
+/// Import a single held, checked `.update` file into a read-only `LoroDoc`
+/// and let go of it. Corrupt/partial update files (checksum mismatch) are
+/// reported as `false` without modifying disk, matching `storage.rs`
+/// recovery semantics.
+pub(crate) fn import_checked_update(
+    doc: &LoroDoc,
+    update: &mut HeldUpdate,
+) -> Result<bool, JournalReadError> {
+    let read = match update.file.take() {
+        Some(file) => read_checked_file(file, &update.path),
+        None => read_checked(&update.path),
+    };
+    match read {
         Ok(bytes) => {
             doc.import(&bytes)
                 .map_err(|err| JournalReadError::Loro(err.to_string()))?;
@@ -344,6 +382,24 @@ pub(crate) fn init_doc_from_plan(plan: &PinnedJournalPlan) -> Result<LoroDoc, Jo
             .map_err(|err| JournalReadError::Loro(err.to_string()))?;
     }
     Ok(doc)
+}
+
+/// The engine whose layout `doc` holds. When `CURRENT` named the engine it
+/// is trusted. Without a manifest, an unpaged `Journal<LoroStore>` and a
+/// paged one look alike on disk, so look at which layout has edits: the
+/// unpaged one keeps them in `brain-edits-v1`, the paged one in pages listed
+/// by `brain-edit-pages-v1`.
+pub(crate) fn engine_for_layout(doc: &LoroDoc, engine: Engine, from_manifest: bool) -> Engine {
+    if from_manifest {
+        return engine;
+    }
+    let has_pages = !doc.get_map(EDIT_PAGES).is_empty();
+    let has_unpaged = !doc.get_map(EDITS).is_empty();
+    match (has_pages, has_unpaged) {
+        (false, true) => Engine::Loro,
+        (true, _) => Engine::LoroPaged,
+        (false, false) => engine,
+    }
 }
 
 /// Collect the ordered list of legacy edit map names present in `doc`.
@@ -591,7 +647,10 @@ fn numbered_files(directory: &Path, prefix: &str, suffix: &str) -> io::Result<Ve
 }
 
 pub(crate) fn read_checked(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
+    read_checked_file(File::open(path)?, path)
+}
+
+fn read_checked_file(mut file: File, path: &Path) -> io::Result<Vec<u8>> {
     let mut expected = [0u8; CHECKSUM_LEN];
     file.read_exact(&mut expected).map_err(|err| {
         if err.kind() == io::ErrorKind::UnexpectedEof {
@@ -654,3 +713,6 @@ mod publish_lock_tests {
         writer.try_lock().unwrap();
     }
 }
+
+#[cfg(test)]
+mod tests;
