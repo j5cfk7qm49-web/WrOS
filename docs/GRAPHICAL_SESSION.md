@@ -16,23 +16,13 @@ missing it opens the console. **Settings › System › Display › Graphical se
 changes the next login. **Console session** at sign-in applies for one login.
 See [Graphical session measurements](GRAPHICAL_TRIAL.md) for measuring a build.
 
-## Font (rc13)
+## Font
 
-The graphical session draws in GNU Unifont's own 8×16 bitmaps instead of
-rasterising WrOS Mono (DejaVu Sans Mono) through cosmic-text. Pixels are the
-font's pixels, so text matches the console's Fixed 8×16, which Debian builds
-from Unifont. A 1366×768 panel holds 170×48 cells (it held 136×42). The startup,
-login and writing screens share the 8×16 cell, since Unifont is crisp only at
-its own size. A glyph wider than its cells is squeezed into them and never
-paints its neighbours; a character Unifont lacks shows a box. Symbols
-(U+2000-U+2BFF) that Unifont draws two cells wide but the layout gives one
-are fitted into the cell at build time, scaled evenly so they keep their
-shape; the 18 the interface itself uses are drawn by hand in the frame of
-Unifont's own one-cell symbols. Letters of scripts drawn two cells wide keep
-their height and are squeezed. Details and sources:
-`assets/fonts/UNIFONT-SOURCE.md`. Previews: `docs/evidence/rc13-font/`
-(1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
-Unifont's own and the earlier squeezed drawing).
+The desk draws GNU Unifont's own 8×16 bitmaps, so text matches the console's font.
+A 1366×768 panel holds 170×48 cells. A glyph wider than its cells is squeezed into
+them and never covers its neighbours. A character Unifont lacks shows a box.
+Symbols that Unifont draws two cells wide are fitted into one when WrOS is built.
+[Font source and details](../assets/fonts/UNIFONT-SOURCE.md)
 
 ## Lock, sleep and screen colour
 
@@ -88,27 +78,4 @@ writes under sway, or on the text console when sway can't start. The start,
 sign-in and text lock screens still draw through DRM/KMS on their own.
 `grimoire --wros-renderers` reports the screens a build has as JSON.
 
-## Debian qualification history (rc10–rc13)
-
-The retained Debian release VM chain accepts `--bootscreen` to include graphical unlock,
-loading/login handoff, writing, VT switching, lock, renderer SIGKILL and text
-recovery after the saved-system update and feature checks. Its screenshots use
-exact glyph atlases from `cargo run -p wros-graphics --example font_atlas`.
-Set `WROS_NATIVE_FONT` to the startup atlas. Generate the writing atlas by adding
-`-- --writing` to the command and set `WROS_NATIVE_WRITING_FONT` to that PPM file.
-
-These runs do not qualify a NixOS release; current check definitions are in
-`nixos/tests/`.
-
-The [native input qualification record](evidence/rc10-native-input.json) retains
-the isolated installed-VM checks for physical Colemak, compose, live layout
-changes, repeat, cursor pixels, device retirement on VT switches, two locks,
-suspend/wake and reader-crash recovery. The input milestone's native run is
-`graphical-drm-20261108T123102Z`. Foot passed the lock/suspend regression. OpenGL
-passed a 12-lock stress run. A later controlled regression reproduced a second
-lock refused while the post-login health query was busy. The Lock row now shows
-that it is waiting and becomes actionable after the request finishes.
-[The follow-up record](evidence/rc10-lock-action.json) keeps the red/green checks
-for [#101](https://github.com/j5cfk7qm49-web/WrOS/issues/101), including six locks
-and suspend/wake. Earlier failed results and full software-check failures remain
-in the input record.
+Results from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#graphical-screens-rc10-to-rc13).

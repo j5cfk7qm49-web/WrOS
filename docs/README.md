@@ -10,9 +10,13 @@ plans are preserved in the archive. Test results live in the evidence folder.
 ## Start here
 
 - [WROS](WROS.md): what WrOS is.
+- [NIXOS_BASE](NIXOS_BASE.md): the current release and base, partitions, start-up
+  and firmware.
+- [ROADMAP](ROADMAP.md): what each release takes, and what comes next.
 - [ARCHITECTURE](ARCHITECTURE.md): how the parts fit.
 - [FEATURE_MATRIX](FEATURE_MATRIX.md): what exists and how it is tested.
 - [RISKS](RISKS.md): technical, security and licensing risks.
+- [UPSTREAM](UPSTREAM.md): how WrOS follows Grimoire, and which files are whose.
 - [NAMING_MIGRATION](NAMING_MIGRATION.md): the WritingDeck to WrOS rename.
 
 ## Releases, testing and recovery
@@ -29,8 +33,8 @@ plans are preserved in the archive. Test results live in the evidence folder.
   [LINUX_SYSTEM_INTEGRATION](LINUX_SYSTEM_INTEGRATION.md): system services,
   helpers and polkit rules. [LINUX_BASE_COMPARISON](LINUX_BASE_COMPARISON.md):
   why WrOS runs on NixOS.
-- [GRAPHICAL_SESSION](GRAPHICAL_SESSION.md): the start, sign-in and
-  writing screens and text recovery.
+- [GRAPHICAL_SESSION](GRAPHICAL_SESSION.md): the graphical desk under sway, which is
+  the default, with sign-in, the lock and what happens when it can't start.
 - [GRAPHICAL_TRIAL](GRAPHICAL_TRIAL.md): measuring the graphical
   session, and remaining hardware checks.
 - [RATATUI_PROJECTS](RATATUI_PROJECTS.md): libraries chosen for rc10 and the
@@ -39,9 +43,10 @@ plans are preserved in the archive. Test results live in the evidence folder.
   [GREETER_KEYBOARD](GREETER_KEYBOARD.md): the login screen.
 - [CONSOLE_LOCK](CONSOLE_LOCK.md) and [POWER_SAFETY](POWER_SAFETY.md): locking,
   sleep and power.
-- [WARM_SCREEN](WARM_SCREEN.md): the warm screen.
-- [RATATUI_BOOT](RATATUI_BOOT.md): the start screens from power-on to the login,
-  drawn with Ratatui, with systemd-cryptsetup's text prompt as the disk-unlock fallback.
+- [WARM_SCREEN](WARM_SCREEN.md): night light and automatic brightness on the graphical
+  desk, and Warm screen on the text console.
+- [RATATUI_BOOT](RATATUI_BOOT.md): the start screens WrOS draws itself when Plymouth
+  is off. Plymouth draws them by default.
 - [SETTINGS_MENU_PLAN](SETTINGS_MENU_PLAN.md): the Settings layout and how to
   move a page.
 - [UNIFIED_SHELL](UNIFIED_SHELL.md): one app for writing and system settings.
@@ -65,6 +70,8 @@ plans are preserved in the archive. Test results live in the evidence folder.
 
 - [SYNC_AND_BACKUP](SYNC_AND_BACKUP.md): saving, history, backup and sync.
 - [NATIVE_BACKUP](NATIVE_BACKUP.md): encrypted backup and restore.
+- [GOOGLE_SIGN_IN_SETUP](GOOGLE_SIGN_IN_SETUP.md): setting up Google sign-in for a
+  release build.
 
 ## Writing features
 
@@ -84,3 +91,12 @@ plans are preserved in the archive. Test results live in the evidence folder.
 ## Licences and reuse
 
 - [CONTENT_LICENSES](CONTENT_LICENSES.md) and [FOSS_REUSE](FOSS_REUSE.md)
+
+## Ideas for later
+
+None of these is built. The roadmap decides what happens and when.
+
+- [RC-FORWARD-DESIGN-NOTES](RC-FORWARD-DESIGN-NOTES.md): older working notes and
+  research prompts.
+- [DESKTOP_APP_VISION](DESKTOP_APP_VISION.md): WrOS as an application on other systems.
+- [PLUGIN_VISION](PLUGIN_VISION.md): optional plugins.

@@ -12,7 +12,7 @@ The NixOS installer selects a registered layout and attempts to switch its keybo
 
 ## Important scope
 
-This switcher targets an installed WrOS **Linux virtual console tty1**. It does not change a remote SSH client's keyboard or a conventional desktop terminal's XKB/Wayland configuration. Use the desktop compositor's supported settings or the SSH client's OS in those cases. Changing loadkeys in a desktop terminal is not the correct fix.
+On WrOS, the choice reaches every screen: disk unlock, sign-in, the graphical desk and the text console. The helper sets the console's key map and writes `/run/wros/sway-keyboard.conf` for sway. If you run the app on another computer, use that computer's own keyboard settings. The same goes for an SSH client.
 
 The baseline application already normalizes AltGr, receives Unicode and terminal escape sequences, and uses logical-character shortcuts. New aliases protect existing bindings and never intercept unmodified prose letters. Raw physical-key shortcuts cannot be implemented reliably through a generic Linux tty byte stream; do not infer hardware positions from characters. Function keys/arrow keys offer layout-independent navigation.
 

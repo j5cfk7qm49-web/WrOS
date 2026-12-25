@@ -85,7 +85,10 @@ To protect the 32 GB eMMC from filling up across releases:
 
 ### Where online update files are hosted (`D2`)
 
-The current updater fetches online channel files from GitHub Pages. It refuses redirects,
+WrOS's own files come from GitHub Pages. A thin update (rc24 and later) takes ordinary
+packages from `cache.nixos.org` instead. The signed manifest lists each of those files
+with its size and hash, and the updater checks them like every other file. The updater
+refuses redirects,
 so GitHub Release download URLs cannot supply its NAR files. Publish deltas that fit the
 Pages checks; use release assets to distribute offline bundles. The manifest supports
 per-file `url` entries, but not `archive_base_url`, and Release download URLs remain
@@ -93,12 +96,19 @@ unusable by this opener.
 
 ### Current fetch restriction
 
-The engine refuses redirects for metadata and streamed files. Every online channel file must be available directly from
-Pages. The [publishing workflow](../.github/workflows/release-updates.yml) checks the complete
-offline-signed channel, rejects files matching `find -size +99M`, and deploys
+The engine refuses redirects for metadata and streamed files. Every file that isn't from
+`cache.nixos.org` must be available directly from Pages. The [publishing workflow](../.github/workflows/release-updates.yml) checks the complete
+offline-signed channel, rejects files over 99 MiB (`find -size +99M`), and deploys
 `nixos-updates/` and the static pages together. It selects the thin release asset
 when available and falls back to the full asset. A deploy requires both the
 verified channel and the static pages.
+
+Two size limits apply:
+
+- **Any file on Pages:** 99 MiB. The publishing workflow and `tools/release/sign-thin.sh`
+  check it. GitHub's own limit is 100 MB.
+- **A firmware package:** 95,000,000 bytes. `tools/build-nixos-update-bundle.py` and
+  `tools/check-firmware-sizes.sh` check it.
 
 Historical measurement from publishing rc15: the rc14-to-rc15 delta contained 44 store
 paths, about 120 MiB before compression, the largest 40 MiB. These are historical sizes,

@@ -38,7 +38,7 @@ See [Issue #14](https://github.com/j5cfk7qm49-web/WrOS/issues/14).
 
 ## rc9 developer names
 
-The tools (`tools/check-wros.py`, `verify-wros.py`, `wros_source.py` and the
+The tools (`tools/check-wros.py`, `tools/wros_source.py` and the
 others), the bundled content folder `crates/grimoire-core/assets/wros/`, test
 names, VM test markers (`WROS_VM_*`) and the help page (`28-wros.md`, help ID
 `wros`) now say WrOS. Settings read from the environment use `WROS_` names
@@ -64,6 +64,6 @@ their words as written.
 
 ## CLI & Helper Naming Increment (2026-10-30)
 
-- Added `grimoire wros ...` as the primary user-facing CLI subcommand in `src/main.rs` and `src/writingdeck_cli.rs` while preserving `grimoire writingdeck ...` as a 100% backward-compatible alias.
+- Added `grimoire wros ...` as the primary user-facing CLI subcommand in `src/main.rs` and `src/wros_cli.rs` while preserving `grimoire writingdeck ...` as a 100% backward-compatible alias.
 - Added bounded local `docs-audit` comparison to both aliases. It performs no provider operation.
 - Submitted backup/update/Wi-Fi helper prototypes remain outside the product pending maintained-engine integration and qualification; see [the contribution review](archive/ARGON_REVIEW_2026-10-30.md).

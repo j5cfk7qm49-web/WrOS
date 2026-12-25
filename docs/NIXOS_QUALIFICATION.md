@@ -25,7 +25,7 @@ gates with `nix develop -c bash tools/nix-gates.sh`.
 
 ## Step 2: Verify `flake.lock` and evaluate all flake outputs
 
-`flake.lock` is committed and pins `nixpkgs` (`f1e5c356f35d07e7b71a6b5e6c9338e0b029e0c0`) and `rust-overlay` (`84edd48f141b0c8910dffdd0296ddd577e829132`), and `nixos/pkgs/wlroots-0.18.nix` pins `wlroots` `0.18.3` (`sha256-D8RapSeH+5JpTtq+OU8PyVZubLhjcebbCBPuSO5Q7kU=`). Evaluate all flake outputs without building:
+`flake.lock` is committed and pins `nixpkgs` and `rust-overlay`. The flake also patches wlroots 0.20 with [one fix](../nixos/pkgs/wlroots-skip-unsupported-gamma.patch). [Release and base](NIXOS_BASE.md#current-release-and-base) has the versions. Evaluate all flake outputs without building:
 
 ```sh
 nix --extra-experimental-features "nix-command flakes" flake check --no-build
@@ -41,9 +41,9 @@ nix build .#wros-console-reset .#wros-display-hw .#wros-keymaps .#wros-helpers .
 nix build .#checks.x86_64-linux.helpers-no-fhs
 ```
 
-## Step 4: Build the installed system closure & measure the `S1` closure reduction
+## Step 4: Build the installed system and check its size
 
-Build `nixosConfigurations.wros.config.system.build.toplevel` and inspect its closure size against the `<= 3.0 GiB` budget (`S1`):
+Build the installed system and look at its size. The budget is 3.0 GiB:
 
 ```sh
 nix build .#nixosConfigurations.wros.config.system.build.toplevel
@@ -51,7 +51,8 @@ nix path-info -Sh ./result
 nix path-info -rS ./result | sort -nk2 | tail -25
 ```
 
-Compare the measured closure total and largest store paths against the Round 2 baseline (`4.1 GiB` across `918` paths) and the individual removals documented in [`docs/NIXOS_BASE.md`](NIXOS_BASE.md).
+Compare it with the previous release, and look at the largest paths if it grew. The
+[rc14 size study](archive/NIXOS_BASE_RC14.md) shows what was taken out and why.
 
 ## Step 5: Run the Rust, Python, and ten KVM NixOS VM suites
 

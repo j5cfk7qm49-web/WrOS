@@ -1,17 +1,11 @@
 # Manual console locking
 
-**Debian qualification history, rc13 and earlier.** Focused software, the full
-isolated-guest sequence and [Debian CI](evidence/console-lock-ci.json)
-passed: 964 Rust/configuration, 120 Python/zero skips, both Clippys and 17 gates.
-The rc7 VM also exercises suspend and wake with this locker. Physical security,
-lid wake and Wi-Fi reconnection still require the HP Stream.
-
-Current NixOS coverage is defined in [nixos/tests/console-lock.nix](../nixos/tests/console-lock.nix):
-reserved units, wrong/right authentication, and input/password isolation. This
-does not claim a new pass result or NixOS suspend/wake qualification.
-
-This page covers the text lock on tty8 used by the console. The [Wayland writing session](GRAPHICAL_SESSION.md#lock-sleep-and-screen-colour)
-has its own lock screen.
+This page covers the text lock on tty8, which the text console uses. The graphical
+desk is the default and has [its own lock screen](GRAPHICAL_SESSION.md#lock-sleep-and-screen-colour).
+The [console-lock](../nixos/tests/console-lock.nix),
+[console-lock-text](../nixos/tests/console-lock-text.nix) and
+[console-lock-vlock](../nixos/tests/console-lock-vlock.nix) VM checks cover the text lock.
+Results from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#console-lock).
 
 ## WrOS text lock screen
 
@@ -51,12 +45,6 @@ the old console and stops rendering and terminal queries. It keeps tty1
 non-echoing while starting the fixed polkit helper. The editor never prompts for
 or receives an unlock password.
 
-The native graphical reader additionally closes its libinput devices and releases
-logind's seat controller synchronously before its successful exit. A crash or
-forced kill cannot supply that retirement acknowledgment. Unlock starts a new
-reader with fresh XKB/compose state and device descriptors, then restores the
-renderer as the VT owner. Terminal and window input retain their existing paths.
-
 The root-owned helper requires the direct installed editor parent, matching
 non-root UIDs, an active local logind user session on seat0/tty1, tty1 descriptors,
 a password-bearing local writer and a locked root account. It checks fixed
@@ -87,12 +75,6 @@ fail. systemd stops remaining children and runs the fixed cleanup
 command, which uses `chvt` and restores the prior SysRq setting. It returns
 the service's completion status to the waiting editor. Worker/cleanup roles
 require a root process started by PID 1 and reject a pkexec environment.
-
-**Debian qualification history, rc13 and earlier.** The
-[guest sequence](evidence/console-lock-vm.json) verifies service ownership,
-five lock cycles and editor/locker/client/worker failure recovery. [Focused
-checks](evidence/console-lock-focused.json) cover the interface and policy; all
-[original failed attempts](evidence/console-lock-attempts.json) remain failed.
 
 ## Suspend and wake
 

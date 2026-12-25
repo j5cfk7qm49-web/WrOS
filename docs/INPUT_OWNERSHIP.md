@@ -1,6 +1,10 @@
-# Input ownership and terminal reads
+# Keyboard input
 
-The Linux editor reads terminal events through an unprivileged child
+On the graphical desk, which is the default, keys come to the app's windows from
+sway. Everything below about a separate reader is for the text console and other
+terminals.
+
+In a terminal, the editor reads events through an unprivileged child
 process. It re-executes the same installed binary in a private mode before any
 project, configuration, rescue or `App` initialization. There is no companion
 executable to find or install. The independent MIT `wros-input` crate has no
@@ -10,8 +14,7 @@ The parser needs a process boundary because crossterm can retain an incomplete
 escape sequence or bracketed paste internally. Pausing a thread and draining
 complete events cannot discard that private partial state. See crossterm's
 [read/poll contract](https://docs.rs/crossterm/0.29.0/crossterm/event/index.html).
-The terminal child keeps its existing blocking read while idle. The Wayland
-writing session doesn't use this reader: its keys come from sway.
+The terminal child keeps its existing blocking read while idle.
 
 ## Terminal read readiness
 
@@ -77,34 +80,14 @@ proof drop, editor-parent SIGKILL, and flush/startup failure. It simulates input
 ownership, not authentication. Actual editor PTYs verify both dirty buffers are
 saved on reader death, parent death leaves no executable reader, and private
 reader mode does not create a project in an invalid context. Existing four-size
-settings/cursor/undo/restart tests cover normal event routing.
+settings/cursor/undo/restart tests cover normal event routing. Results from Debian
+builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#terminal-input-reader).
 
-The original terminal-only [focused software qualification](evidence/input-ownership-focused.json) passed
-four unit tests, one thread-affinity compile-fail test and four real private-PTY
-ownership scenarios in both configurations, both workspace Clippys/build,
-three actual editor fault/context tests and the retained four-size Settings
-PTY. All 11 checks passed with external networking isolated. Source is
-`0f668f5d8bb5e757138060d0321c2bd50bfa5ba161b2655bac8e1ad5f8e17aba` / 304 files.
-The [native-login guest](evidence/input-ownership-vm.json) passed in 376.22 seconds
-with no NICs and an unchanged base image. It verified the actual UID-1000/1001
-reader processes, abrupt writer exit and ordinary logout without orphan readers,
-PAM rejection/success, hidden input, account switching, all four keyboard layouts
-and the journal/home secret scan. Focused and guest editor/greeter binaries match
-the archived fixture exactly. This is session integration, not a VT-lock/unlock test.
+## Super
 
-Fresh [Debian CI 40601108193](https://github.com/j5cfk7qm49-web/WrOS/actions/runs/40601108193)
-passed implementation `930ee9e`: [959 Rust tests per configuration, both Clippys,
-99 Python tests/zero skips and 17 checks](evidence/input-ownership-ci.json). The
-four standalone ownership scenarios also ran in each CI configuration. Its
-source fingerprint matches the focused and guest records; tested merge is
-`25c2b9fd1b7b132f5f966c94c47fe9e6a0b30f95`. CI binaries are recorded independently.
-Previous keyboard/login evidence retains its original source.
-
-## Super (rc13)
-
-In the graphical session a tap of Super on its own (press and release with no
+On the graphical desk, Super+1 to Super+4 switch views. A tap of Super on its own (press and release with no
 other key between) arrives as one `KeyCode::Modifier(LeftSuper)`
 press, sent on the release. The app opens Find anything with the menu bar
-for it. Super held with another key sends nothing at all: on WrOS Super is
-not a second Ctrl, and a chord never types its letter into the page. The
+for it. Super held with any other key does nothing: Super isn't a second Ctrl, and
+a chord never types its letter into the page. The
 console cannot see Super; there, Ctrl+K is the way into Find anything.

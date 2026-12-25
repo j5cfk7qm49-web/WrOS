@@ -1,6 +1,6 @@
 # Linux foundation decision
 
-WrOS 0.1.0~rc16 uses NixOS 26.05 on `x86_64-linux`.
+WrOS uses NixOS on `x86_64-linux`. [Release and base](NIXOS_BASE.md#current-release-and-base) has the versions.
 [flake.nix](../flake.nix) defines the installed system, live image, packages and
 checks. [base.nix](../nixos/modules/base.nix) declares the base and release
 identity. The flake pins Nixpkgs and the Rust overlay; `flake.lock` records the
@@ -27,7 +27,7 @@ installation independent of a network package resolver.
 ## Concrete package evaluation
 
 [base.nix](../nixos/modules/base.nix) includes Grimoire, the native greeter and
-startup program, sway, Foot, keymaps, the prose-tools runtime and helpers.
+startup program, sway, keymaps, the prose-tools runtime and helpers.
 It also includes tools used by the writing workflows, such as Git, restic,
 rclone, WordNet and eSpeak NG. The Python runtime is built by
 [prose-runtime.nix](../nixos/pkgs/prose-runtime.nix) from the shared lock.
@@ -50,7 +50,7 @@ image bytes across builds.
 update/go-back and recovery VM checks, plus Rust and Python suites. The
 [Nix workflow](../.github/workflows/nix-ci.yml) evaluates those outputs, runs the
 Rust, driven, Python and app suites, and builds selected packages and the
-installed system; the VM checks run in local qualification. These definitions
+installed system; the VM checks run in the VM workflow. These definitions
 are not evidence of a passing run or physical hardware qualification. Firmware
 and Secure Boot qualification remain separate.
 

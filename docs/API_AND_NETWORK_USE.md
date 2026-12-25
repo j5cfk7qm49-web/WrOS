@@ -1,6 +1,6 @@
 # APIs and network use
 
-This is an audit of the current Debian and NixOS application source, separate from build
+This lists what the application and the system contact, separate from build
 downloads and optional services installed or configured outside WrOS. It is not
 a claim that the entire operating system is finished.
 
@@ -45,9 +45,10 @@ manuscript text.
 
 | Integration | Actual interface and data |
 |---|---|
-| YouTube Music companion | Configured HTTP host, default `127.0.0.1:26538`; `/auth/grimoiretui` pairing and `/api/v1/` player state, search, queue and playback controls. Pairing uses a local bearer token. |
+| YouTube Music on WrOS | The player searches and plays through the `wros-ytm` helper, with yt-dlp and mpv, on the laptop. It contacts YouTube directly and needs no companion app and no sign-in. |
+| YouTube Music companion, other systems only | Configured HTTP host, default `127.0.0.1:26538`; `/auth/grimoiretui` pairing and `/api/v1/` player state, search, queue and playback controls. Pairing uses a local bearer token. |
 | YouTube playlist browsing | POST `https://music.youtube.com/youtubei/v1/browse?prettyPrint=false` with playlist/browse identifiers and web-client context. This is an inherited website endpoint, not the official YouTube Data API. |
-| YouTube Music setup | GitHub releases API at `https://api.github.com/repos/th-ch/youtube-music/releases/latest`, then the selected release asset. This is companion setup, not WrOS signed system updates. |
+| Companion setup, other systems only | GitHub releases API at `https://api.github.com/repos/th-ch/youtube-music/releases/latest`, then the selected release asset. This is companion setup, not WrOS signed system updates. |
 | Spotify | Off WrOS only: the Spotify desktop app's local MPRIS interface via `playerctl` (AppleScript on macOS). WrOS ships no Spotify player and makes no Spotify requests; Spotify can't be chosen there yet. |
 | Jellyfin | Configured server HTTP API: `/Users/AuthenticateByName`, `/Items` and `/Audio/{id}/stream`. Login credentials/token go to that selected server. |
 | Plex | Configured server HTTP API: `/library/sections`, `/library/sections/{id}/all` and returned media stream paths, using the configured Plex token. |
@@ -149,24 +150,22 @@ exact lookup when you press Enter.
 ## Local system integration
 
 The NixOS backend invokes local `nmcli`, `timedatectl`, `findmnt`,
-`brightnessctl`, WrOS helpers and supported `systemctl` operations. The retained
-APT simulation request is unavailable on NixOS. Wi-Fi scanning is radio activity,
+`brightnessctl`, WrOS helpers and supported `systemctl` operations. An
+old Debian package request remains in the code and always answers that it is unavailable. Wi-Fi scanning is radio activity,
 not an internet API. Confirmed Wi-Fi connections pass WPA passphrases through
 private stdin to `nmcli --ask`, never command arguments.
 
 New NixOS installs enable `systemd-timesyncd` with `0.nixos.pool.ntp.org` through
 `3.nixos.pool.ntp.org`. While enabled and online, it sends NTP requests. Settings
-can set the clock manually and return to network time. The NixOS installer does
-not configure Debian APT sources or apt-daily timers; system updates use the
-signed WrOS NixOS channel.
+can set the clock manually and return to network time. System
+updates use the signed WrOS channel.
 
 An installed NixOS WrOS checks for updates after login and then daily, with
 earlier retries after failed checks. The writer can also check manually. The
 check reads signed `InRelease` metadata and `closure-manifest.json` from
 `https://j5cfk7qm49-web.github.io/WrOS/nixos-updates/`. Choosing **Update WrOS**
 downloads the required binary-cache files and verifies their signed sizes and
-hashes before staging. The separate `updates/` APT channel remains for Debian
-rc13 systems.
+hashes before staging.
 
 Drive browsing and copying use the backup adapter. Signed update application,
 go-back and repair use the WrOS update helpers. The retained general-purpose
@@ -176,7 +175,7 @@ workflows. No successful OAuth enrollment, Drive API call or manuscript upload
 is fabricated. No telemetry or mandatory
 cloud service is introduced by these writing integrations.
 
-## NixOS (`0.1.0~rc14+`) network hosts and online update channel (`D2`)
+## Hosts WrOS contacts
 
 Built-in network services and optional integrations are listed below. DHCP, DNS
 and user-configured server addresses depend on the network and configuration.
@@ -187,7 +186,7 @@ and user-configured server addresses depend on the network and configuration.
 | Online update check & binary-cache metadata (`wros-update check-online`, `wros-update-fetch`) | `j5cfk7qm49-web.github.io` (`https://j5cfk7qm49-web.github.io/WrOS/nixos-updates/`) | HTTPS (TCP/443) | After login, daily, on retries after failed checks or on manual checks for `InRelease` + `closure-manifest.json`; fetches required `cache/nix-cache-info`, `cache/<hash>.narinfo` and `cache/nar/*.nar.zst` files only when the writer explicitly runs **Update WrOS** |
 | Thin online updates' upstream packages (rc23+; used from the first thin release, rc24) | `cache.nixos.org` (`https://cache.nixos.org/<hash>.narinfo`, `…/nar/<file>.nar.xz|zst`) | HTTPS (TCP/443) | Only while the writer runs **Update WrOS** on a thin bundle: the files of packages the signed manifest lists under cache.nixos.org, each checked against the SHA-256 and size in that signed manifest before import. Only those file names are requested; nothing about the writer is sent. The system configuration may point it elsewhere (`/etc/wros/update-upstream-url`; VM tests only). |
 | Optional Google Drive backup / sync (`wros-backup`, `wros-sync` via `rclone`) | `oauth2.googleapis.com`, `www.googleapis.com` | HTTPS (TCP/443) | When linking or validating an account, revoking a supported grant, browsing or copying Drive files, refreshing or operating on a Drive backup repository, running configured automatic backups, or syncing an enabled project |
-| Optional music integrations (idle until first used) | `music.youtube.com`; the configured YouTube companion host, defaulting to loopback; `api.github.com` and the selected companion release-asset URL during setup; user-configured Jellyfin/Plex hosts | HTTP/HTTPS | Explicit companion setup contacts the releases API, selected asset URL and pairing host; an enabled music source makes requests while it runs |
+| Optional music integrations (idle until first used) | `music.youtube.com`; YouTube's own media hosts through yt-dlp; off WrOS, the configured YouTube companion host, defaulting to loopback; `api.github.com` and the selected companion release-asset URL during setup; user-configured Jellyfin/Plex hosts | HTTP/HTTPS | Explicit companion setup contacts the releases API, selected asset URL and pairing host; an enabled music source makes requests while it runs |
 
 The current publisher serves cache files through Pages and rejects oversized
 files. The updater refuses redirects; GitHub release-asset redirects are not a
@@ -195,9 +194,3 @@ working update download path.
 
 NetworkManager connectivity checking is disabled (`[connectivity] enabled=false` in `/etc/NetworkManager/conf.d/60-wros-no-connectivity-check.conf`), and Nix substituters and channels are disabled (`nix.channel.enable = false`, `nix.settings.substituters = lib.mkForce []`), so built-in Nix operations do not use `cache.nixos.org` as a substituter; only the update engine fetches from it, for thin bundles, through its own signature checks. The Debian update channel was retired after rc13, the final Debian release.
 
-## Verification
-
-Focused strict Clippy and compiled four-size local-session/privacy/Undo/restart
-workflows passed, including a remote added while the editor was running. The
-original startup-transfer failure is retained privately. The [independent full Debian run](evidence/local-session-privacy-local.json) passed
-1077 Rust tests per configuration, 187 Python tests with zero skips, both Clippys and 21 gates. [Provenance and frames](evidence/local-session-privacy-local-provenance.json) bind its source and tested binary.

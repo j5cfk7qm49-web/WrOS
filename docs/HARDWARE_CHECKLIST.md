@@ -184,9 +184,10 @@ down, collect the [per-file timings](NIXOS_UPDATES.md#streaming-downloads-with-b
 
 Right after a release candidate installs on the laptop:
 
-- Your settings carried over: warm screen, keyboard layout (Colemak at the
+- Your settings carried over: night light, keyboard layout (Colemak at the
   login, the lock and in the project), Wi-Fi networks, Drive link.
-- The warm screen comes on at boot with no black screen.
+- Sign-in shows standard colours. Night light comes on with the desk, with no black
+  screen.
 - Settings › Updates and recovery › Updates shows the new version, and offers to go back to
   the previous one.
 
@@ -264,7 +265,7 @@ unlock time and the handoff to the desk.
    in again. After a second failed start the text desk should stay selected.
    Check the draft and try enabling the graphical session again in Settings.
 6. On the installed release, check an offline and an online update, then
-   **Go back** to rc33. See [After an update](#8-after-an-update).
+   **Go back** to the previous version. See [After an update](#8-after-an-update).
 
 ## 12. Brightness, volume and music keys
 
@@ -334,7 +335,14 @@ writer, and enter your password for sudo:
 ```sh
 sudo journalctl -b -k --no-pager | grep -E 'rtw|lps|PM: suspend|PM: resume|ACPI: battery'
 sudo journalctl -b --no-pager -u 'wros*' | tail -100
+sudo journalctl -b --no-pager -t wros-session -t wros-reset-gamma -t wros-night-light -t wros-swayidle | tail -100
+sudo journalctl -b --no-pager | grep -E 'wros-session-lock|wros-lock|wros-desk' | tail -100
 ```
+
+The first `wros` line shows system services. The next two show the session: how it
+started, night light and automatic brightness, idle, the lock and the desk. Up to
+rc36, night light and idle wrote to the screen's terminal instead, so those lines
+are empty there.
 
 Use SSH only if remote access has been configured separately.
 

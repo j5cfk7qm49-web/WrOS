@@ -1,6 +1,6 @@
 # M7b prose, dictionary, voice and revision tools
 
-WrOS 0.1.0~rc16 packages the prose-tools runtime through
+WrOS packages the prose-tools runtime through
 [nixos/pkgs/prose-runtime.nix](../nixos/pkgs/prose-runtime.nix). The services
 below remain part of the portable writing core; the installed runtime and tool
 paths come from the NixOS build.
@@ -55,7 +55,7 @@ the packaged runtime, WordNet and tool paths, workspace Clippy and workspace
 tests. [flake.nix](../flake.nix) exposes it as a check. The
 [Nix workflow](../.github/workflows/nix-ci.yml) evaluates every check, runs the
 Rust suite in both audio configurations and the app suites, and builds selected WrOS
-packages and the installed system; it does not run the VM checks. The Debian workflow that
+packages and the installed system. The VM checks have their own workflow. The Debian workflow that
 ran `tools/test-m7b.sh` was retired in rc17. Its verification script is preserved in Git history.
 A workflow definition is not a passing-run record.
 

@@ -1,6 +1,6 @@
 # Linux system integration
 
-WrOS 0.1.0~rc16 runs on NixOS 26.05. The installed system imports its service
+WrOS runs on NixOS. [Release and base](NIXOS_BASE.md#current-release-and-base) has the versions. The installed system imports its service
 modules from [installed.nix](../nixos/modules/installed.nix); the live system uses
 [live.nix](../nixos/modules/live.nix).
 
@@ -27,16 +27,17 @@ executable annotations and loads the narrow authorization rules.
 | Network status and Wi-Fi | Fixed `nmcli` requests for status, radio, scan, joining and saved profiles; passphrases use private stdin and connection changes have readback | NixOS enables NetworkManager and grants its listed Wi-Fi actions to active local `wros` members; physical radio behavior needs separate qualification |
 | Battery | Read-only sysfs aggregation with capacity fallback | UPower is enabled, but this adapter reads sysfs |
 | Brightness and power saver | `brightnessctl --class=backlight set N%` and `powerprofilesctl set` | Brightness is restricted to 1-100; an unavailable device or service is reported |
-| Suspend | Main-thread input/display handoff to `wros-lock --suspend` when supported | Direct backend suspend stays refused; the installed suspend service requires the locker proof. Physical sleep/resume qualification is separate. |
+| Suspend | The graphical desk uses `wros-session-lock --suspend`; the text console uses `wros-lock --suspend` | Direct backend suspend stays refused; the installed suspend service requires the locker proof. Physical sleep/resume qualification is separate. |
 | Restart and shutdown | `systemctl --no-ask-password` requests | The app confirms the action and saves before handing off |
 | Keyboard | Fixed-layout helper with token-bound preview, confirm and cancel | Independent systemd rollback; see the interface below |
-| Warm screen | Typed preview, Keep and Cancel through the display helper; compositor sessions use a separate colour worker | [Warm screen](WARM_SCREEN.md) describes readback, rollback and driver limits |
+| Screen colour and automatic brightness | On the graphical desk, `wros-night-light` runs sunsetr and, with the webcam switch on, wluma. On the text console, Warm screen uses the display helper with a preview, Keep and Cancel | [Warm screen](WARM_SCREEN.md) describes readback, rollback and driver limits |
 | Timezone | Validated local catalog and `timedatectl --no-ask-password`, followed by authoritative readback | [Timezone policy](NATIVE_TIMEZONE.md) grants only the timezone action |
 | Manual clock and network time | Narrow `wros-clock` helper | RTC controls remain unavailable |
 | Sound | `wros-sound` status, volume and mute requests | Volume is restricted to 0-100 |
 | Disk free and OS | `statvfs` and WrOS/NixOS release identity from `/etc/os-release` | Read-only |
 | Login and account creation | greetd/PAM login; the encrypted live installer creates the writer account | Root remains locked; tty2 is available for authenticated maintenance |
-| Manual console lock | Independent Nixpkgs vlock/PAM locker on reserved tty8 after input/display retirement | The [console-lock VM check](../nixos/tests/console-lock.nix) covers tty8 ownership, authentication and input isolation; physical qualification is separate |
+| Lock on the graphical desk | `wros-session-lock` starts and watches `wros-wayland-locker`, WrOS's own lock screen | [wayland-lock](../nixos/tests/wayland-lock.nix) and [wayland-lock-outputs](../nixos/tests/wayland-lock-outputs.nix) |
+| Lock on the text console | `wros-lock` runs `wros-lock-screen` on the reserved tty8. vlock is an option | [console-lock](../nixos/tests/console-lock.nix), [console-lock-text](../nixos/tests/console-lock-text.nix) and [console-lock-vlock](../nixos/tests/console-lock-vlock.nix). Physical checks are separate |
 | Project import from a USB stick | Narrow `wros-import-media` helper through pkexec (`org.wros.import.media`): lists removable USB partitions, mounts the chosen one read-only, `nodev,nosuid,noexec` at `/run/wros-import/media/1`, unmounts | Accepts only a device from its own listing and never the disk holding the system; the [import-book VM check](../nixos/tests/import-book.nix) covers it |
 | Signed updates and recovery | Packaged `wros-update` verifies signed NixOS closure manifests and binary-cache hashes, stages a generation for restart, and supports go back and repair | See [NixOS updates](NIXOS_UPDATES.md); the helper has a compiled Nix store path |
 
@@ -105,7 +106,7 @@ and login, keyboard preview, console lock, generation updates/go back, recovery,
 live sessions and helper paths. The definitions live in `nixos/tests/`; they are
 not pass records. The [Nix workflow](../.github/workflows/nix-ci.yml) evaluates
 all flake packages and checks, runs the Rust, driven, Python and app suites, and
-builds selected WrOS packages and the installed system. It does not run the VM checks.
+builds selected WrOS packages and the installed system. The [VM workflow](../.github/workflows/nix-vm.yml) runs the VM checks. See [CI](CI.md).
 
 ## History
 

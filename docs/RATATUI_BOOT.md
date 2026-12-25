@@ -1,11 +1,16 @@
-# Ratatui from power-on to the login screen (#89, #86)
+# The start screens WrOS draws itself (#89, #86)
+
+**Plymouth draws the start screens now**, set in [plymouth.nix](../nixos/modules/plymouth.nix).
+What follows runs only when `wros.boot.plymouth.enable` is off. The live USB's rescue
+entry turns Plymouth off too. The rest of this page is from the time these screens
+were the default.
 
 The owner's goal (2026-11-07): the whole start, from the logo to the Lemurs-style
 login, is drawn with Ratatui, including the disk password. The disk password is
 the risky step, so every part has a way back to Debian's own prompt, and each is
 tested before it reaches the laptop.
 
-This replaces the Plymouth theme. The owner chose graphical defaults for disk
+This replaced the first Plymouth theme. The owner chose graphical defaults for disk
 unlock, loading, login and writing on 2026-11-07. These screens now use
 `soft_ratatui` with bundled GNU Unifont bitmaps and DRM/KMS scanout.
 The kernel keyboard layout still applies, including before disk unlock.
@@ -190,6 +195,7 @@ Esc to the text prompt, the text-start entry, and timing on the Celeron.
    `wros.unlock=text` start. **Built for rc10:** the **WrOS (text start)** entry
    next to recovery, with the normal login and Debian's unlock prompt.
 5. **Built for rc10:** the shared login logo, theme helper, background rebuild
-   and Settings choice. The Plymouth theme and its packaging are removed.
+   and Settings choice. The Plymouth theme and its packaging were removed. rc34 brought
+   Plymouth back with a new theme.
 6. The owner requested graphical defaults. The laptop checklist still needs
    hardware results; VM qualification does not establish them.

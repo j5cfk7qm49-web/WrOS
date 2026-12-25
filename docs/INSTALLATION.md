@@ -2,7 +2,8 @@
 
 ## Install on an intended target
 
-WrOS rc36 is built on NixOS 26.11, for UEFI amd64 with Secure Boot disabled. Check
+WrOS runs on UEFI amd64 laptops with Secure Boot disabled. [Release and base](NIXOS_BASE.md#current-release-and-base)
+has the current version. Check
 the ISO against the SHA-256 published with the release, and write it to a USB stick (it is a
 hybrid image: write the whole file to the whole stick). Rufus's **DD image mode** or balenaEtcher
 does that; from rc16 Rufus's default "ISO image mode" (a FAT32 copy of the files) also works.
@@ -45,8 +46,9 @@ keeps. The recovery page checks store integrity and repairs the boot generation.
 
 ## Run the editor in a development terminal
 
-In a Debian 13 builder with the repository’s Rust toolchain and locked
-dependencies, run as a normal user. Use a new path for the demo.
+Use `nix develop`, which has the pinned toolchain and libraries, or any Linux with
+the same Rust version and the ALSA, udev, libinput, xkbcommon, seat and Wayland
+headers. Run as a normal user. Use a new path for the demo.
 
 ```sh
 cargo run --locked --no-default-features -- wros tutorial-demo /path/to/new-demo
@@ -54,9 +56,8 @@ cargo run --locked --no-default-features -- /path/to/new-demo
 cargo run --locked --no-default-features -- wros status --simulate
 ```
 
-The writing window for sway is part of every Linux build.
-`nix develop` gives a shell with the pinned toolchain and the libraries it needs. [Development shell](../flake.nix) · [Graphical design](GRAPHICAL_SESSION.md)
+The writing window for sway is part of every Linux build. [Development shell](../flake.nix) · [Graphical design](GRAPHICAL_SESSION.md)
 
-## NixOS appliance build and installation (rc14 and later)
+## Build the system and the installer
 
 For the NixOS operating-system layer (`nixosConfigurations.wros` and `nixosConfigurations.wros-live`), the live ISO (`nix build .#wros-iso`) embeds the complete pre-built system closure in `/iso/nix-store.squashfs` and installs offline to `WROS-ESP` + `WROS-LUKS` (`wros_crypt` -> `WROS-ROOT`) via `wros-install-session`, `wros-installer-backend`, and `wros-install-core`. No Nix evaluation or compilation runs on the target laptop. See [`NIXOS_BASE.md`](NIXOS_BASE.md) and [`NIXOS_QUALIFICATION.md`](NIXOS_QUALIFICATION.md).

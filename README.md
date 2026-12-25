@@ -1,10 +1,10 @@
 # WrOS — Writer’s OS
 
-WrOS is a NixOS 26.11 system for writing offline. It starts in Grimoire, a
+WrOS is a system for writing offline, built on NixOS. It starts in Grimoire, a
 full-screen writing desk with a scene outline, a second editor for notes,
 history, and tools for checking and exporting a manuscript. Projects are folders
 of Markdown files. Wi-Fi, updates, and optional backups and sync live in
-Settings. [Writing features](docs/FEATURE_MATRIX.md) · [Backups and sync](docs/SYNC_AND_BACKUP.md)
+Settings. [Writing features](docs/FEATURE_MATRIX.md) · [Backups and sync](docs/SYNC_AND_BACKUP.md) · [Release and base](docs/NIXOS_BASE.md#current-release-and-base)
 
 ## Writing and getting help
 

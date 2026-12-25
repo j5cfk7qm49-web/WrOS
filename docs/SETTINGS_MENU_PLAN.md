@@ -6,7 +6,7 @@ adjust later.
 ## Moving a page
 
 The layout lives in one place: `MENU` near the top of the Settings code
-(`src/app/shell.rs`). Each line is a group page and the pages under it, in
+(`src/app/shell/navigation.rs`). Each line is a group page and the pages under it, in
 order. Group pages, their rows, the breadcrumb titles and the paths the
 tutorial opens are all built from it, so moving a page to another group, or
 reordering a group, is editing that list. Each page still builds its own rows.
@@ -48,7 +48,8 @@ A 25-line console fits about 21 rows inside a Settings panel.
 
 ## Built
 
-Five groups at the top. Setup actions are split into shorter pages; status, sync
+Five groups at the top when this was built. Music has since become a sixth, at
+**Settings › Music**. Setup actions are split into shorter pages; status, sync
 controls and snapshot rows can make Backups longer.
 
 **Writing**
@@ -61,7 +62,7 @@ controls and snapshot rows can make Backups longer.
 **Look and keyboard** (was Interface)
 - Look: themes, tree icons, workspaces, outline
 - Keyboard: layout, layout wizard, shortcuts
-- Music: source, on or off
+- Music: source, on or off (now its own group)
 
 **System**
 - Wi-Fi and networking

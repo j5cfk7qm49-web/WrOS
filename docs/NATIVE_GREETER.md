@@ -1,9 +1,15 @@
-# Native WrOS login
+# Sign-in
+
+The sign-in screen runs full-screen under sway on tty1. greetd starts
+`wros-greeter-session`, which starts sway with one program, `wros-greeter`. When
+sway can't be used, the same program draws on the text console.
 
 `wros-greeter` is a separate Rust/Ratatui executable. It shares only presentation
 with `wros-shell`, and has no Grimoire/editor dependency. greetd and Linux-PAM
 perform authentication and session setup. The editor never receives login input.
-This is a login implementation, **not a session locker or permission to suspend**.
+Signing in isn't locking. The same crate also builds the two lock screens,
+`wros-wayland-locker` for the graphical desk and `wros-lock-screen` for the text
+console. They are separate programs. See [Locking](CONSOLE_LOCK.md).
 
 ## The login form (from Lemurs)
 
@@ -20,8 +26,8 @@ in from the password; Tab and Shift+Tab move between them; Up and Down in the
 account field pick a local account; F1 opens the power menu and F2 the
 keyboard layout picker.
 
-The switcher offers the usual session and a console session; it does not depend
-on a compositor or Foot. **Usual session** starts the packaged `wros-session` helper at
+The switcher offers the usual session and a console session; it is part of
+the screen itself. **Usual session** starts the packaged `wros-session` helper at
 its compiled Nix store path and follows the writer's choice in Settings
 (graphical or console). **Console session** starts it with `--console`: the
 console for this login only, without changing the setting.
@@ -94,76 +100,16 @@ request it disconnects and exits for greetd to restart. SIGTERM/HUP/INT restore 
 
 ## NixOS integration
 
-NixOS enables the native greeter on tty1 through `nixos/modules/session.nix`.
+`nixos/modules/session.nix` sets up greetd on tty1, and `nixos/modules/sway.nix`
+holds sway's settings for sign-in. A clock sits beside the logo when there is room.
 The flake builds its executable and PAM configuration; no manual staging step is
 required. tty2 remains available for authenticated maintenance and tty8 is
 reserved for locking.
 
-## Debian-era qualification history
+## Tests
 
-The counts, durations, CI runs and fixture commands below record Debian-era work.
-They are not current NixOS pass results; current test definitions are in
-`nixos/tests/`.
-
-`cargo test -p wros-greeter --locked --offline` exercises the conversation, fixed
-command, cancellation, rendering at four supported sizes and very small sizes,
-UTF-8 editing, malformed frames, socket EOF and total deadlines.
-`os/tests/greeter_vm.py` uses a private disposable overlay of the marked VM-demo
-image, a real Debian greetd package, a fresh synthetic password and no network.
-It verifies crash recovery, actual PAM rejection/success, non-echoing VT input,
-the UID-1000 writing session, logout, selection/authentication of a separate
-UID-1001 account and absence of the synthetic secret from the journal and both
-users' files. The [complete software baseline](evidence/native-greeter-software.json) passed
-947 Rust tests per overlapping configuration, both Clippys, 96 Python methods
-with zero skips and 18 checks. After the final cache-only display refinement,
-[focused final checks](evidence/native-greeter-focused.json) passed all 15 greeter
-tests in both configurations, both workspace Clippys, full build and static gates.
-The full baseline retains its own prior source identity.
-
-The [final unattended guest report](evidence/native-greeter-vm.json) passed in
-147.06 seconds. The [separate cold-boot report](evidence/native-greeter-reboot.json)
-verifies automatic native login startup and three seconds of complete visible
-text, followed by six identical complete framebuffer captures. The [actual
-screen](evidence/native-greeter-reboot.png) was visually inspected by the Codex
-agent; the [one-off observer harness, with LF-normalized text](evidence/native-greeter-reboot-harness.txt)
-is retained for audit. It observes the screen and does not start greetd manually
-or submit credentials. Both guest tests preserve their base/fixture disks.
-Final focused, PAM and reboot source/binary identities match. Full remote CI is
-now recorded separately: Debian/macOS [run 40568739789](https://github.com/j5cfk7qm49-web/WrOS/actions/runs/40568739789)
-passed final implementation `e758294`, with [947 Rust/configuration, 96 Python,
-both Clippys and 17 CI checks](evidence/native-greeter-ci.json). Its source matches
-the final guest; CI and local binaries are recorded independently. These records
-are not physical/installer/locker proof. The separate Windows workflow was still
-running when recorded.
-
-After building the marked VM-demo base as described in [installation](INSTALLATION.md),
-run the guest harness as a normal user with the exact Debian package and current
-binaries:
-
-```sh
-python3 os/tests/greeter_vm.py --package /path/to/greetd.deb \
-  --binary target/debug/wros-greeter --editor target/debug/grimoire \
-  --artifacts-directory build/greeter-vm
-```
-
-The VM fixture is not a fresh installer, LUKS, physical keyboard, secure locking,
-lid/resume, update/rollback or full release test. Local accounts can be selected
-with Up/Down, or entered by name; enumeration reads only a bounded local passwd
-file, excludes system/nonlogin accounts and never reads shadow or network NSS.
-PAM still decides whether an account is permitted. [Native keyboard recovery](GREETER_KEYBOARD.md)
-now opens with F2 before authentication, using the existing console layout
-helper with independent rollback. Its focused, real guest and current CI records
-are tracked separately from the older login evidence above. The keyboard/login
-results above retain their original Debian source identity. The current system
-includes an independent vlock/PAM locker and guarded suspend; physical keyboards
-and sleep/resume qualification remain separate.
-
-For rc10, login shows a large local-time clock beside the shared logo. The full
-form still fits at 80 by 25; narrower layouts omit the clock. The packaged binary
-also has a fixed `--lock-message` presentation mode: it writes a bounded static
-**Locked at** clock without opening a terminal or connecting to greetd. The
-independent lock helper prepares this once before starting vlock/PAM.
-Failure falls back to the previous lock message. No clock redraw or input reader
-runs alongside the password exchange. [Clock evidence](evidence/rc10-clocks.json)
-records the focused software and installed-VM checks separately from the older
-login qualification above.
+`cargo test -p wros-greeter --locked` covers the conversation with greetd, the
+fixed command, cancelling, drawing at each size, and bad or cut-off replies.
+The VM checks [wayland-greeter](../nixos/tests/wayland-greeter.nix) and
+[boot-unlock-login](../nixos/tests/boot-unlock-login.nix) sign in for real.
+Results from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#sign-in).

@@ -10,8 +10,9 @@ selector cannot open while credentials or authenticated session state exist.
 The selector reuses the existing root-owned `wros-keyboard` helper. Its
 token-bound transaction and systemd-owned 15-second rollback timer remain the
 authority; the timer is armed before changing the console map and survives a
-greeter crash. The layout change happens in the Linux console, without editing
-manuscript characters or reinterpreting a password in the application.
+greeter crash. The helper changes the console's key map and writes
+`/run/wros/sway-keyboard.conf`, which sway loads, so the graphical screens follow
+the same layout. The application never edits characters or reinterprets a password.
 
 NixOS declares the keyboard action and includes the shared
 [greeter keyboard rule](../os/config/51-wros-greeter-keyboard.rules) through
@@ -38,49 +39,8 @@ selection and early disk unlock use separate paths. Guarded lock-and-suspend is
 available when the installed session supports it; physical keyboard and
 sleep/resume qualification remain separate.
 
-## Debian-era qualification history
+## Tests
 
-These counts, durations, hashes and guest results belong to the retained Debian
-fixtures. They are not NixOS release qualification. The current keyboard-preview
-check is defined in `nixos/tests/keyboard-preview.nix`.
-
-[Focused software checks](evidence/greeter-keyboard-focused.json) cover 22 greeter
-tests in both configurations, both workspace Clippys, the workspace build, the
-13 existing helper tests, syntax, staging ShellCheck and documentation checks.
-The [real guest/PAM run](evidence/greeter-keyboard-vm.json) passed in 302.81 seconds
-with no NICs and an unchanged base disk. It exercises narrow active/inactive
-authorization, all four actual console mappings/cancel, expiry, rollback after
-killing the greeter, durable confirmation, QWERTY recovery, PAM refusal/success,
-hidden input, UID-1000/1001 writing sessions, account switching, logout and the
-secret scan. The [package-only build](evidence/greeter-keyboard-package-build.json)
-matches the exact guest executable and archived fixture; the focused report
-separately records the workspace feature-unified build. All share source
-`18bc11d96e690e6f931537a3256288496bac55119a50865b398dbdf8a195b445`.
-Fresh [Debian CI 40582861536](https://github.com/j5cfk7qm49-web/WrOS/actions/runs/40582861536)
-passed implementation `4381d58`: [954 Rust tests per configuration, both Clippys,
-96 Python tests/zero skips and 17 checks](evidence/greeter-keyboard-ci.json). Its
-source fingerprint matches the focused and guest records. Tested merge is
-`f1cf70511be97ab3158157541d0c4fc6118c2ae6`; CI binaries are recorded independently
-from local builds. Previous native login evidence retains its original source identity.
-
-The [separate cold-boot observer](evidence/greeter-keyboard-boot.json) passed in
-65.93 seconds using that same guest executable. Automatic service startup,
-three seconds of complete login and keyboard text, and six identical keyboard
-framebuffer captures were verified. The agent inspected the actual full-resolution
-[login](evidence/greeter-keyboard-login.png) and [keyboard](evidence/greeter-keyboard-boot.png)
-screens. The [retained observer harness](evidence/greeter-keyboard-boot-harness.txt)
-only reads the guest screen; the host presses F2 and sends no credentials. Its
-completed fixture disk remains unchanged. Test-probe status output is disabled
-for this visual check; the preceding acceptance run retains ordinary status output.
-
-## Release follow-ups (2026-10-31, issue 69)
-
-The helper now preserves Debian keyboards with nonempty XKBOPTIONS or a model
-other than empty/pc105 rather than discarding those choices. A distinct unchanged
-layout refusal lets the greeter return to login after a refused preview, while
-uncertain failures still require resolution. Stale systemd rollback invocations
-cannot retire a newer unexpired preview; cancellation/expiry stop its timer and
-explicit cancellation still reverts immediately. A missing initial configuration
-also adopts the installer's supported choice. New controlled helper/greeter
-regressions cover these paths. The historical guest records above are unchanged;
-the real Debian-installer-question and current-image/hardware gates remain open.
+The [keyboard-preview](../nixos/tests/keyboard-preview.nix) and
+[wayland-greeter](../nixos/tests/wayland-greeter.nix) VM checks cover it. Results
+from Debian builds are in the [archive](archive/DEBIAN_QUALIFICATION.md#keyboard-choice-at-sign-in).

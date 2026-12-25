@@ -14,9 +14,9 @@ operations belong to one keyboard-driven interface. Keep the existing editor,
 portable manuscripts, ownership registry, guarded saves, undo and workspace
 recovery. A conventional desktop and unrelated management TUIs are not the goal.
 
-## Audit of the current source
+## Audit of the source on 2026-10-26
 
-The table below records the initial 2026-10-26 audit. Historical Debian login,
+The table below is about the Debian-era source, not today's. Historical Debian login,
 locking and display results are in [archived STATUS](archive/STATUS.md). Current
 NixOS procedures are in [NixOS qualification](NIXOS_QUALIFICATION.md). The user's subsequent
 interface directive also covers the live installer and every future system
@@ -80,8 +80,8 @@ focus. Network/cloud work must never be added to rendering, typing or autosave.
 
 ## Native settings and maintenance
 
-Settings has five groups: Writing; Look and keyboard; System; Backups and accounts;
-Updates and recovery. System contains network, display, power, sound, storage and
+Settings has six groups: Writing; Look and keyboard; System; Backups and accounts;
+Updates and recovery; Music. System contains network, display, power, sound, storage and
 time. Backups and accounts contains backups, Google Drive and local accounts.
 Updates and Recovery have their own group. Unavailable controls explain what is missing.
 Native Wi-Fi controls call NetworkManager through typed adapters. Packaged

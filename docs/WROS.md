@@ -9,7 +9,7 @@ WrOS is a **dedicated, offline-first Linux writing appliance**: a complete boot-
 
 ## Current release work
 
-The current release is 0.1.0~rc16, built on NixOS 26.05. Graphical disk unlock,
+[Release and base](NIXOS_BASE.md#current-release-and-base) has the version numbers. Graphical disk unlock,
 loading, login and writing are the defaults, with authenticated locking and text
 recovery. The release checklist covers the ISO, signed generation update bundle,
 NixOS VM checks and release-specific hardware checks.
@@ -17,8 +17,7 @@ NixOS VM checks and release-specific hardware checks.
 
 ## Read next
 
-- [Status history, to 2026-10-31](archive/STATUS.md)
-- [Roadmap, to 2026-10-31](archive/ROADMAP.md) and [feature matrix](FEATURE_MATRIX.md)
+- [Roadmap](ROADMAP.md) and [feature matrix](FEATURE_MATRIX.md)
 - [Architecture and persistence](ARCHITECTURE.md), [technical risks](RISKS.md)
 - [Linux development, image building and installation](INSTALLATION.md)
 - [OS-level Colemak and keyboard support](COLEMAK.md)
