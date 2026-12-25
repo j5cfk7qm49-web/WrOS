@@ -6,6 +6,7 @@
 //!   book.before.wros  the one before it
 //!   changes.wros      what came after book.wros, one piece for each save
 //!   seen.json         what the project's folder held at the last save
+//!   writing.json      a change from elsewhere on its way into the folder
 //!   lock              one program at a time writes here
 //! typst/              each chapter and page as ordinary Typst
 //! ```
@@ -19,6 +20,7 @@ use crate::working::{Reader, Working, mark_of, working};
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
+use grimoire_core::sync::{Fingerprint, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,6 +34,7 @@ const BOOK: &str = "book.wros";
 const BEFORE: &str = "book.before.wros";
 const CHANGES: &str = "changes.wros";
 const SEEN: &str = "seen.json";
+const WRITING: &str = "writing.json";
 /// Where the plain copies are.
 pub const COPIES: &str = "typst";
 
@@ -49,6 +52,13 @@ struct Seen {
     /// The plain copies.
     copies: BTreeMap<String, String>,
 }
+
+/// A change from elsewhere on its way into the folder: for each file, a mark of
+/// what it said and of what it will say. `None` is no file.
+///
+/// If the writing stops halfway, this tells the words of another device from
+/// the writer's own.
+type Writing = BTreeMap<String, [Option<String>; 2]>;
 
 /// Another window has the book file. It takes in what this one saves.
 #[derive(Debug)]
@@ -224,7 +234,48 @@ impl Store {
             }
             out.put_together()?;
         }
+        out.settle()?;
         Ok(out)
+    }
+
+    /// A change from elsewhere stopped on its way into the folder. The files
+    /// it was about get what the book says: the new words if the book was
+    /// saved with them, else the old ones, and the change comes again. A file
+    /// somebody wrote in since is left as it is.
+    fn settle(&mut self) -> Result<()> {
+        let path = self.root.join(DIR).join(WRITING);
+        let note = match fs::read(&path) {
+            Ok(note) => note,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).context("reading what was being written"),
+        };
+        let note: Writing =
+            serde_json::from_slice(&note).context("reading what was being written")?;
+        let want = every_file(&working(&self.book.state()));
+        for (at, marks) in &note {
+            let file = self.root.join(at);
+            let now = bytes_at(&file).with_context(|| format!("reading {at}"))?;
+            let want = want.get(at);
+            if now.as_deref() == want.map(|t| t.as_bytes())
+                || !marks.contains(&now.as_deref().map(mark_of))
+            {
+                continue;
+            }
+            match want {
+                Some(text) => {
+                    if let Some(dir) = file.parent() {
+                        fs::create_dir_all(dir)?;
+                    }
+                    let seen = now.as_deref().map(Fingerprint::of_bytes);
+                    // `Conflict`: somebody wrote in it just now. Their words stay.
+                    save_guarded(&file, text, seen)?;
+                }
+                None => fs::remove_file(&file)?,
+            }
+        }
+        fs::remove_file(&path)?;
+        atomic::sync_parent(&path);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -343,9 +394,8 @@ impl Store {
     /// first. `write` gets each file that differs: its place, and what it
     /// should say, or `None` when it's to go. The caller keeps the old one.
     ///
-    /// The book is saved last. If this stops halfway, open the book file
-    /// again: it still says what it said, and the next look at the folder
-    /// takes in what was written.
+    /// If this stops halfway, open the book file again. That puts the folder
+    /// back to what the saved book says, before anything is taken in.
     pub fn write_out(
         &mut self,
         mut write: impl FnMut(&Path, Option<&str>) -> Result<()>,
@@ -356,20 +406,24 @@ impl Store {
         }
         let there = self.reader.read(&self.root)?;
         let want = working(&self.book.state());
-        let all = |w: &Working| -> BTreeMap<String, String> {
-            let prose = w.prose().into_iter().map(|(at, p)| (at, p.raw()));
-            let files = w.files.iter().map(|(a, t)| (a.clone(), t.clone()));
-            prose.chain(files).collect()
-        };
-        let (there, want) = (all(&there), all(&want));
+        let (there, want) = (every_file(&there), every_file(&want));
+        let mut note = Writing::new();
+        for at in there.keys().chain(want.keys()) {
+            let (old, new) = (there.get(at), want.get(at));
+            if old != new {
+                let mark = |t: Option<&String>| t.map(|t| mark_of(t.as_bytes()));
+                note.insert(at.clone(), [mark(old), mark(new)]);
+            }
+        }
+        let writing = self.root.join(DIR).join(WRITING);
+        if !note.is_empty() {
+            atomic::write(&writing, &serde_json::to_vec_pretty(&note)?)
+                .context("noting what is about to be written")?;
+        }
         // Somebody may type between the look and the write. Their words win.
         let root = self.root.clone();
         let still = |at: &str| -> Result<()> {
-            let now = match fs::read(root.join(at)) {
-                Ok(now) => Some(now),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e).with_context(|| format!("reading {at}")),
-            };
+            let now = bytes_at(&root.join(at)).with_context(|| format!("reading {at}"))?;
             if now.as_deref() != there.get(at).map(|t| t.as_bytes()) {
                 bail!("{at} was changed just now");
             }
@@ -393,6 +447,9 @@ impl Store {
         let now = self.look()?;
         self.save()?;
         self.remember(&now)?;
+        if !note.is_empty() {
+            fs::remove_file(&writing)?;
+        }
         Ok(done)
     }
 
@@ -483,6 +540,22 @@ impl Store {
         self.seen.copies = self.write_copies()?;
         let path = self.root.join(DIR).join(SEEN);
         atomic::write(&path, &serde_json::to_vec_pretty(&self.seen)?)
+    }
+}
+
+/// Each working file and what it says.
+fn every_file(w: &Working) -> BTreeMap<String, String> {
+    let prose = w.prose().into_iter().map(|(at, p)| (at, p.raw()));
+    let files = w.files.iter().map(|(a, t)| (a.clone(), t.clone()));
+    prose.chain(files).collect()
+}
+
+/// What a file holds, or `None` if there is no such file.
+fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(now) => Ok(Some(now)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

@@ -382,3 +382,99 @@ fn a_book_file_that_was_deleted_is_made_again_beside_the_same_copies() {
     assert_eq!(aside.count(), 0, "{:?}", left.keys());
     assert!(!had_one(&root));
 }
+
+/// Another device's changes: a word, a new scene, a scene that moved, a note that went.
+fn from_far(store: &Store, dir: &Path) -> Vec<u8> {
+    let mut far = Book::read(&store.book.bytes().unwrap()).unwrap();
+    let there = dir.join("far");
+    fs::create_dir_all(there.join(DIR)).unwrap();
+    fs::write(book_file(&there, BOOK), to_file(&store.book).unwrap()).unwrap();
+    Store::open(&there).unwrap().write_out(guarded).unwrap();
+    change(&there, WREN, "went out", "lit her lantern");
+    let new = "manuscript/01-Part/01-Harbour/09-Dawn.md";
+    fs::write(there.join(new), "The sun came up.").unwrap();
+    fs::remove_file(there.join("notes/ideas/Later.md")).unwrap();
+    far.take_in(&Reader::default().read(&there).unwrap(), true)
+        .unwrap();
+    far.bytes().unwrap()
+}
+
+fn accept(store: &mut Store, far: &[u8]) {
+    let Judged::Fits(t) = store.book.judge(far).unwrap() else {
+        panic!("not a quiet change");
+    };
+    store.book.accept(t).unwrap();
+}
+
+#[test]
+fn a_change_from_elsewhere_cut_off_while_it_is_written_is_never_taken_for_ours() {
+    for saved_first in [false, true] {
+        for cut in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            let far = from_far(&store, dir.path());
+            let (folder, book) = (own(&root), store.book.state());
+            accept(&mut store, &far);
+            let after = store.book.state();
+            assert_ne!(after, book);
+            if saved_first {
+                store.save().unwrap();
+            }
+            let mut wrote = 0;
+            let result = store.write_out(|path, text| {
+                if wrote == cut {
+                    bail!("the power went");
+                }
+                wrote += 1;
+                guarded(path, text)
+            });
+            let all_written = result.is_ok();
+            assert_eq!((all_written, wrote), (cut == 3, cut.min(3)));
+            drop(store);
+
+            let mut store = Store::open(&root).unwrap();
+            let taken = store.take_in(true).unwrap();
+            assert!(taken.texts.is_empty(), "{saved_first} {cut}: {taken:?}");
+            if saved_first || all_written {
+                assert_eq!(store.book.state(), after, "{saved_first} {cut}");
+            } else {
+                assert_eq!(store.book.state(), book, "{cut}");
+                assert_eq!(own(&root), folder, "{cut}");
+                // It's judged again as what it is: a change from the other device.
+                accept(&mut store, &far);
+                store.write_out(guarded).unwrap();
+                assert_eq!(store.book.state(), after);
+            }
+            assert!(!book_file(&root, WRITING).exists());
+            assert!(store.is_current().unwrap());
+            assert_eq!(own(&root), own(&dir.path().join("far")));
+        }
+    }
+}
+
+#[test]
+fn words_typed_after_a_change_was_cut_off_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let far = from_far(&store, dir.path());
+    accept(&mut store, &far);
+    let mut wrote = 0;
+    let cut = store.write_out(|path, text| {
+        wrote += 1;
+        if wrote == 3 {
+            bail!("the power went");
+        }
+        guarded(path, text)
+    });
+    assert!(cut.is_err());
+    drop(store);
+    // Before the book file is open again, the page with the new word gets another.
+    change(&root, WREN, "lit her lantern", "lit her lantern twice");
+    let mut store = Store::open(&root).unwrap();
+    store.take_in(true).unwrap();
+    let page = fs::read_to_string(root.join(WREN)).unwrap();
+    assert!(page.contains("lit her lantern twice"), "{page}");
+    assert!(!root.join("manuscript/01-Part/01-Harbour/09-Dawn.md").exists());
+}
