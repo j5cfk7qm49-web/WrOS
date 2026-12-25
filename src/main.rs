@@ -50,6 +50,8 @@ mod music;
 mod music_view;
 mod palette;
 #[cfg(target_os = "linux")]
+mod page_worker;
+#[cfg(target_os = "linux")]
 mod pdf_reader;
 mod scene;
 mod scenery;
@@ -1151,7 +1153,11 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         let checking_screens = false;
         let tick = if let Some(wait) = splash_wait {
             wait
-        } else if app::read::epub_picture_pending(app) || app.pair.pending || checking_screens {
+        } else if app::read::epub_picture_pending(app)
+            || app.page_busy()
+            || app.pair.pending
+            || checking_screens
+        {
             FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
@@ -1196,6 +1202,15 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 return Ok(());
             }
         };
+        #[cfg(target_os = "linux")]
+        if let display::InputEvent::Wayland(wros_wayland::WindowEvent::PointerMove {
+            pixel: (x, y),
+            ..
+        }) = &ev
+        {
+            // A letter on the page is narrower than a cell.
+            app.page_view.in_cell = Some((x.rem_euclid(8) as u16, y.rem_euclid(16) as u16));
+        }
         #[cfg(target_os = "linux")]
         let ev = if splash_wait.is_none()
             && matches!(
@@ -1765,6 +1780,10 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
                 app.delete_word(false);
                 return false;
             }
+            KeyCode::Char('p') if alt && ctrl => {
+                app.run_action(palette::Action::PageBeside);
+                return false;
+            }
             KeyCode::Char(c @ '0'..='3') if alt && ctrl => {
                 app.format(match c {
                     '0' => app::page::Format::Plain,
@@ -1914,6 +1933,9 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::Char('o') if matches!(app.overlay, Overlay::None) => app.open_codex(),
             KeyCode::Char('t') if matches!(app.overlay, Overlay::None) => app.open_marks(),
             KeyCode::Char('d') if matches!(app.overlay, Overlay::None) => app.toggle_focus_mode(),
+            KeyCode::Char('p') if matches!(app.overlay, Overlay::None) => {
+                app.run_action(palette::Action::Page);
+            }
             // On the corkboard, what was done to the cards.
             KeyCode::Char(c @ ('z' | 'Z' | 'y')) if matches!(app.overlay, Overlay::Cork { .. }) => {
                 app.undo_on_board(c == 'z' && !shift);

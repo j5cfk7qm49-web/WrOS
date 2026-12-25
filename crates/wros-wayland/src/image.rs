@@ -48,6 +48,13 @@ impl Bitmap {
         &mut self.rgba
     }
 
+    /// One pixel, RGBA, if there is one there.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        let (x, y) = (x as usize, y as usize);
+        let at = (x < self.width && y < self.height).then(|| y * self.width + x)?;
+        self.rgba.as_chunks::<4>().0.get(at).copied()
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.width as u32, self.height as u32)
     }

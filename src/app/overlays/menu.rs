@@ -57,7 +57,15 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "writing",
         ),
         Action::Side(crate::palette::Side::WritingView) => (
-            "Other ways to look at the scene: its source, another scene beside it, a second document.",
+            "Other ways to look at the scene: the page as it will print, its source, another scene beside it, a second document.",
+            "writing",
+        ),
+        Action::Page => (
+            "The chapter as it will print. Type, select and click on it as in the text. Again to go back.",
+            "writing",
+        ),
+        Action::PageBeside => (
+            "The page as it will print, beside the text. It follows the cursor. Again to close it.",
             "writing",
         ),
         Action::Source => (

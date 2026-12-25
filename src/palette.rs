@@ -137,6 +137,9 @@ pub enum Action {
     Typewriter,
     /// The scene as Typst.
     Source,
+    /// The chapter as it will print, to type on.
+    Page,
+    PageBeside,
     /// Formatting shows while typing, or its signs do.
     Formatting,
     PomodoroChime,
@@ -601,6 +604,8 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "",
             Action::AuthorDetails,
         ),
+        Entry::new("Page: type on it as it will print", "Ctrl-P", Action::Page),
+        Entry::new("Page beside the text", "Ctrl-Alt-P", Action::PageBeside),
         Entry::new("Source of this scene", "", Action::Source),
         Entry::new("Writing sessions", "", Action::Sessions),
         Entry::new("Save this session now", "", Action::SaveSession),

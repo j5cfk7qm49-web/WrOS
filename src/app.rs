@@ -52,6 +52,8 @@ pub(crate) mod outline;
 pub(crate) mod overlays;
 pub(crate) use layout as pair;
 pub(crate) mod page;
+#[cfg(target_os = "linux")]
+pub(crate) mod page_view;
 pub(crate) mod pins;
 pub(crate) mod productivity;
 pub(crate) mod project_names;
@@ -439,6 +441,9 @@ pub struct App {
     /// Formatting shows while typing. Without it, its signs do.
     pub formatting: bool,
     cite_names: page::CiteNames,
+    /// The chapter as it will print.
+    #[cfg(target_os = "linux")]
+    pub(crate) page_view: page_view::PageView,
     pub pomodoro_chime: bool,
     /// The editor's whole pane, for clicks: `rect_editor` is only the column
     /// the prose is set in.
@@ -1322,6 +1327,8 @@ impl App {
             source: None,
             formatting: setup.settings.formatting,
             cite_names: Default::default(),
+            #[cfg(target_os = "linux")]
+            page_view: Default::default(),
             pomodoro_chime: setup.settings.pomodoro_chime,
             rect_prose: Rect::default(),
             side_room: true,
@@ -2617,6 +2624,9 @@ impl App {
         } else {
             self.editor.clear_selection();
         }
+        if !by_word && self.page_move(key) {
+            return;
+        }
         let rows = self.editor.layout(self.edit_width);
         match key {
             Key::Left if by_word => self.editor.word_left(),
@@ -3032,6 +3042,8 @@ impl App {
             | Action::Bold
             | Action::Format(_)
             | Action::Source
+            | Action::Page
+            | Action::PageBeside
             | Action::InsertFootnote
             | Action::FindInScene
             | Action::FootnoteAtCaret
@@ -3238,6 +3250,8 @@ impl App {
             Action::Typewriter => self.toggle_typewriter(),
             Action::Formatting => self.toggle_formatting(),
             Action::Source => self.open_source(),
+            Action::Page => self.toggle_page(),
+            Action::PageBeside => self.toggle_page_beside(),
             Action::PomodoroChime => {
                 self.pomodoro_chime = !self.pomodoro_chime;
                 Self::save_setting(|s| s.pomodoro_chime = self.pomodoro_chime);
@@ -6220,6 +6234,9 @@ impl App {
         if key == Key::Char('@') && self.maybe_open_citation_picker() {
             return;
         }
+        if self.page_keeps(key) {
+            return;
+        }
         // With undo, a selection behaves the way it does everywhere else:
         // typing replaces it and Backspace or Delete removes it. Anything else
         // just lets go of it.
@@ -6229,6 +6246,9 @@ impl App {
         ) && self.editor.delete_selection();
         if !replacing {
             self.editor.clear_selection();
+        }
+        if self.page_move(key) {
+            return;
         }
         let rows = self.editor.layout(self.edit_width);
         match key {
@@ -6581,9 +6601,11 @@ impl App {
             let r = self.rect_editor;
             let cx = x.clamp(r.x, r.x + r.width.saturating_sub(1));
             let cy = y.clamp(r.y, r.y + r.height.saturating_sub(1));
-            let rows = self.editor.layout(self.edit_width);
-            let vis = self.editor.scroll + (cy - r.y) as usize;
-            self.editor.click(&rows, vis, (cx - r.x) as usize);
+            if !self.page_pointer(x, y, false) {
+                let rows = self.editor.layout(self.edit_width);
+                let vis = self.editor.scroll + (cy - r.y) as usize;
+                self.editor.click(&rows, vis, (cx - r.x) as usize);
+            }
             // Two clicks in the same place pick the word, three the paragraph.
             let now = Instant::now();
             let clicks = match self.last_click {
@@ -6702,6 +6724,9 @@ impl App {
         if r.width == 0 || r.height == 0 {
             return;
         }
+        if self.page_pointer(x, y, true) {
+            return;
+        }
         // Clamp to the pane so dragging past an edge keeps extending.
         let cx = x.clamp(r.x, r.x + r.width.saturating_sub(1));
         let cy = y.clamp(r.y, r.y + r.height.saturating_sub(1));
@@ -6797,6 +6822,9 @@ impl App {
             if !matches!(self.overlay, Overlay::Spelling { .. } | Overlay::Reading) {
                 self.on_overlay_key(if down { Key::Down } else { Key::Up });
             }
+            return;
+        }
+        if self.page_wheel(x, y, down) {
             return;
         }
         if let Some(pane) = self.editor_at(x, y) {

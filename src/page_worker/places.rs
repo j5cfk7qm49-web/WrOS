@@ -39,6 +39,7 @@ pub struct Band {
     pub right: f32,
     pub top: f32,
     pub bottom: f32,
+    pub baseline: f32,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +62,7 @@ impl Row {
             right,
             top: self.top(),
             bottom: self.bottom(),
+            baseline: self.baseline,
         }
     }
 }

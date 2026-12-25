@@ -573,6 +573,13 @@ impl Editor {
         self.anchor = None;
     }
 
+    /// The same with what is selected kept, from where it began to here.
+    pub fn reach(&mut self, line: usize, ch: usize) {
+        let from = self.anchor;
+        self.place(line, ch);
+        self.anchor = from;
+    }
+
     /// The cursor has gone somewhere new: forget what Up and Down were
     /// aiming for.
     fn settle(&mut self) {

@@ -44,6 +44,8 @@ pub struct Chapter {
     /// In the order they stand in the source.
     pub pieces: Vec<Piece>,
     pub scenes: Vec<usize>,
+    /// Set like a typewriter's page.
+    pub typewriter: bool,
 }
 
 /// The scene that is open: what it says now, and the line the cursor is in.
@@ -84,6 +86,7 @@ pub fn chapter(
     let mut w = Writer {
         out: Chapter {
             scenes: scenes.clone(),
+            typewriter: look.classic,
             ..Chapter::default()
         },
         look: &look,

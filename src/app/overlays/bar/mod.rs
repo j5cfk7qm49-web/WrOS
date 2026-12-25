@@ -526,6 +526,9 @@ impl App {
                 })
                 .collect(),
             Side::WritingView => vec![
+                BarRow::new("Page", "Ctrl-P", Action::Page).dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Page beside", "Ctrl-Alt-P", Action::PageBeside)
+                    .dim_unless(writing, WRITE_FIRST),
                 BarRow::new("Source of this scene", "", Action::Source)
                     .dim_unless(writing, WRITE_FIRST),
                 BarRow::new("Open a scene beside…", "v", Action::BesidePicker)

@@ -319,7 +319,7 @@ fn draw_surface(
     } else if app.desk_view == DeskView::Second {
         draw_second(f, app, main, &t);
     } else {
-        draw_write(f, app, main, &t, compact);
+        draw_write(f, app, main, &t, compact, pictures);
     }
     let now = Instant::now();
     if focused {
@@ -391,7 +391,14 @@ fn draw_surface(
     animating
 }
 
-fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool) {
+fn draw_write(
+    f: &mut Frame,
+    app: &mut App,
+    main: Rect,
+    t: &Theme,
+    compact: bool,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
         // nothing left behind for a click to land on.
@@ -455,8 +462,8 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
             ])
             .areas::<2>(edit_area)
         };
-        app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, parts[0], t));
-        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, parts[1], t));
+        app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, parts[0], t, pictures));
+        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, parts[1], t, None));
     } else {
         if app.focus == Focus::Secondary && !apart {
             app.activate_editor(Pane::Primary);
@@ -464,14 +471,20 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
         if app.side_room && (app.codex.is_some() || app.beside.is_some()) {
             let [ed, side] = Layout::horizontal([Constraint::Min(34), Constraint::Percentage(38)])
                 .areas(edit_area);
-            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t));
+            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t, pictures));
             if app.codex.is_some() {
                 draw_codex(f, app, side, t);
             } else {
                 draw_beside(f, app, side, t);
             }
+        } else if app.page_beside() && app.side_room {
+            let [ed, side] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(edit_area);
+            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t, None));
+            draw_page_beside(f, app, side, t, pictures);
         } else {
-            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, edit_area, t));
+            app.with_editor_view(Pane::Primary, |app| {
+                draw_editor(f, app, edit_area, t, pictures)
+            });
         }
     }
     if matches!(app.focus, Focus::Codex | Focus::Beside) && !app.side_room {
@@ -480,6 +493,30 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
     if !app.commonplace.side_area.is_empty() {
         crate::app::outline::draw(f, app, app.commonplace.side_area, t, true);
     }
+}
+
+/// The page beside the text. It follows the cursor.
+fn draw_page_beside(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
+    let block = pane_block("Page · follows the cursor", false, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures {
+        app.with_editor_view(Pane::Primary, |app| {
+            crate::app::page_view::draw(f, app, inner, t, pictures, false)
+        });
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, pictures);
+    let says = Paragraph::new("The page needs the desk.").style(Style::default().fg(t.dim));
+    f.render_widget(says, inner);
 }
 
 /// The second editor in a tile of its own.
@@ -493,7 +530,7 @@ fn draw_second(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
     app.scene_visible = false;
     app.views.secondary_room = true;
     if app.view_open(Pane::Secondary).is_some() {
-        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, main, t));
+        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, main, t, None));
         return;
     }
     let block = pane_block("Second editor", true, t);
@@ -1186,7 +1223,13 @@ fn marked(st: Style, colour: ratatui::style::Color, underline_colour: bool) -> S
     }
 }
 
-fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
+fn draw_editor(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
     let focused = app.view_is_focused() && !app.desk_accepts_input();
     let mut title = app.open_title();
     if app.views.active == Pane::Secondary {
@@ -1241,6 +1284,15 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     }
 
     app.look_up_cite_names();
+    #[cfg(target_os = "linux")]
+    if app.page_view.on
+        && let Some(pictures) = pictures
+        && crate::app::page_view::draw(f, app, inner, t, pictures, focused)
+    {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pictures;
     let rows = app.editor.layout(app.edit_width);
     app.follow_caret(&rows);
 

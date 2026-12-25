@@ -191,3 +191,32 @@ impl App {
         }
     }
 }
+
+/// The page needs the desk, which only Linux has.
+#[cfg(not(target_os = "linux"))]
+impl App {
+    pub(crate) fn toggle_page(&mut self) {
+        self.msg = "the page needs WrOS's desk".into();
+    }
+    pub(crate) fn toggle_page_beside(&mut self) {
+        self.toggle_page();
+    }
+    pub(crate) fn page_keeps(&mut self, _: Key) -> bool {
+        false
+    }
+    pub(crate) fn page_move(&mut self, _: Key) -> bool {
+        false
+    }
+    pub(crate) fn page_pointer(&mut self, _: u16, _: u16, _: bool) -> bool {
+        false
+    }
+    pub(crate) fn page_wheel(&mut self, _: u16, _: u16, _: bool) -> bool {
+        false
+    }
+    pub(crate) fn page_busy(&self) -> bool {
+        false
+    }
+    pub(crate) fn page_beside(&self) -> bool {
+        false
+    }
+}
