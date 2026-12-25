@@ -1,7 +1,7 @@
 use super::{Deck, Page};
 use crate::app::{App, Focus, Overlay, productivity, prose_dashboard, shell};
 use crate::palette::Action;
-use grimoire_core::{project, tutorial};
+use grimoire_core::tutorial;
 use std::fs;
 
 impl Deck {
