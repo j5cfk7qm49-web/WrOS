@@ -255,7 +255,7 @@ impl WaylandEvents {
                         .as_mut()
                         .is_none_or(|lock| lock.accepts(&event))
                     {
-                        self.push(event);
+                        self.queued.push_back(event);
                     }
                 }
             }
@@ -263,17 +263,10 @@ impl WaylandEvents {
         frame_done
     }
 
-    /// Only where the pointer is now matters, so a move takes the place of a move still waiting
-    /// just before it. Everything else keeps its order: a click stays where it was made.
-    fn push(&mut self, event: WindowEvent) {
-        if let WindowEvent::PointerMove { window, .. } = &event
-            && let Some(last) = self.queued.back_mut()
-            && matches!(last, WindowEvent::PointerMove { window: waiting, .. } if waiting == window)
-        {
-            *last = event;
-        } else {
-            self.queued.push_back(event);
-        }
+    /// Is a pointer move the next event to be read?
+    fn pointer_move_next(&self) -> bool {
+        !self.input_held()
+            && matches!(self.queued.front(), Some(WindowEvent::PointerMove { .. }))
     }
 
     fn confirm_unlock(
@@ -583,6 +576,12 @@ impl Backend {
         }
     }
 
+    /// Is a pointer move already waiting to be received next?
+    #[cfg(target_os = "linux")]
+    pub fn pointer_move_next(&self) -> bool {
+        matches!(self, Self::Wayland(wl) if wl.events.pointer_move_next())
+    }
+
     pub fn service_locked(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
@@ -673,55 +672,36 @@ impl ratatui::backend::Backend for Backend {
 mod tests {
     use super::*;
 
-    /// One pass of the loop takes one event and redraws, so a queue of old positions leaves a
-    /// menu's highlight trailing behind the pointer (#297).
     #[test]
-    fn waiting_pointer_moves_become_the_latest_one() {
+    fn every_pointer_move_is_kept_and_a_waiting_one_is_seen() {
         use wros_wayland::{PixelSize, PointerButton, WindowConfig, surface::SurfaceTable};
 
-        let size = PixelSize {
-            width: 640,
-            height: 400,
-        };
         let mut table = SurfaceTable::new();
-        let first = table
-            .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+        let window = table
+            .open_window(
+                WindowConfig::new("wros.grimoire", "Grimoire"),
+                PixelSize {
+                    width: 640,
+                    height: 400,
+                },
+            )
             .unwrap();
-        let second = table
-            .open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)
-            .unwrap();
-        table.handle_pointer_enter(first, 0.0, 0.0);
+        table.handle_pointer_enter(window, 0.0, 0.0);
         table.drain_events();
-        let mut events = WaylandEvents::default();
-
-        // Two reads of the socket, with a click between moves in the first.
-        for y in 1..=20 {
-            table.handle_pointer_motion(8.0, f64::from(y));
-        }
+        table.handle_pointer_motion(8.0, 1.0);
+        table.handle_pointer_motion(8.0, 2.0);
         table.handle_pointer_button(PointerButton::Left, true);
-        for y in 21..=40 {
-            table.handle_pointer_motion(8.0, f64::from(y));
-        }
-        events.queue(first, table.drain_events());
-        for y in 41..=60 {
-            table.handle_pointer_motion(8.0, f64::from(y));
-        }
-        events.queue(first, table.drain_events());
-        // Another window's moves are its own.
-        table.handle_pointer_enter(second, 3.0, 5.0);
-        table.handle_pointer_motion(3.0, 7.0);
-        events.queue(first, table.drain_events());
+        table.handle_pointer_motion(8.0, 3.0);
 
-        let seen: Vec<_> = events
-            .queued
-            .iter()
-            .filter_map(|event| match event {
-                WindowEvent::PointerMove { window, pixel, .. } => Some((*window, pixel.1)),
-                WindowEvent::PointerButton { window, .. } => Some((*window, -1)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(seen, [(first, 20), (first, -1), (first, 60), (second, 7)]);
+        let mut events = WaylandEvents::default();
+        assert!(!events.pointer_move_next());
+        events.queue(window, table.drain_events());
+        let mut next = Vec::new();
+        while !events.queued.is_empty() {
+            next.push(events.pointer_move_next());
+            events.queued.pop_front();
+        }
+        assert_eq!(next, [true, true, false, true]);
     }
 
     #[test]

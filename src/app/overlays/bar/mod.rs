@@ -1019,6 +1019,21 @@ impl App {
         }
     }
 
+    /// Which menu is open, and the side group beside it. While this stays the same, the rows are
+    /// where they were last drawn.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn menu_shown(&self) -> Option<(Title, Option<Side>)> {
+        match &self.overlay {
+            Overlay::Bar {
+                title,
+                open: true,
+                side,
+                ..
+            } => Some((*title, side.map(|(group, _)| group))),
+            _ => None,
+        }
+    }
+
     /// The pointer moving with a menu open: across the titles switches menus,
     /// over a row highlights it.
     pub fn bar_hover(&mut self, x: u16, y: u16) {
