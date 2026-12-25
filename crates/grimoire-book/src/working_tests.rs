@@ -1,0 +1,363 @@
+use super::*;
+use std::path::PathBuf;
+
+/// An invented project: two chapters, a character, a note, and its settings.
+pub(crate) fn project(dir: &Path) -> PathBuf {
+    let root = dir.join("The Lamp");
+    let put = |at: &str, text: &str| {
+        let path = root.join(at);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "manuscript/01-Part/01-Harbour/01-Wren.md",
+        "---\ntitle: Wren\nstatus: draft\n---\n\nWren lit the *old* lamp.\n\nIt went out again.\n",
+    );
+    put(
+        "manuscript/01-Part/01-Harbour/02-Tide.md",
+        "The tide was early.\n%% check the date %%\n\n***\n\nNobody came.\n",
+    );
+    put(
+        "manuscript/01-Part/02-Storm/01-Night.md",
+        "Rain on the roof.\r\n\r\nShe counted to nine.\r\n",
+    );
+    put(
+        "characters/Wren.md",
+        "---\nage: 34\n---\n\nKeeper of the lamp.\n",
+    );
+    put("notes/ideas/Later.md", "A ship with no lights.");
+    put("project.toml", "title = \"The Lamp\"\n");
+    put(".grimoire/days.txt", "2026-12-24 20 20\n");
+    root
+}
+
+pub(crate) fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in fs::read_dir(at).unwrap().flatten() {
+            if e.path().is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let name = e
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.insert(name.replace('\\', "/"), fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn taken(root: &Path) -> Book {
+    let mut book = Book::new();
+    book.take_in(&Reader::default().read(root).unwrap(), true)
+        .unwrap();
+    book
+}
+
+fn scene_ids(book: &Book) -> BTreeMap<String, String> {
+    let s = book.state();
+    let mut out = BTreeMap::new();
+    for t in s.texts.values().filter(|t| !t.gone) {
+        for (id, _) in t.scenes().1 {
+            out.insert(s.scenes[id].file.clone(), id.to_string());
+        }
+    }
+    out
+}
+
+/// The IDs of the paragraphs that say this.
+fn id_of(book: &Book, words: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in book.state().texts.values() {
+        let chars: Vec<char> = t.typst.chars().collect();
+        for ((s, e), id) in crate::ids::spans(&chars).into_iter().zip(&t.ids) {
+            if chars[s..e].iter().collect::<String>().contains(words) {
+                out.push(id.clone());
+            }
+        }
+    }
+    out
+}
+
+fn change(root: &Path, at: &str, from: &str, to: &str) {
+    let was = fs::read_to_string(root.join(at)).unwrap();
+    assert!(was.contains(from), "{at}: {was}");
+    fs::write(root.join(at), was.replace(from, to)).unwrap();
+}
+
+const WREN: &str = "manuscript/01-Part/01-Harbour/01-Wren.md";
+const TIDE: &str = "manuscript/01-Part/01-Harbour/02-Tide.md";
+const NIGHT: &str = "manuscript/01-Part/02-Storm/01-Night.md";
+
+#[test]
+fn a_book_gives_back_every_file_letter_for_letter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let book = Book::read(&taken(&root).bytes().unwrap()).unwrap();
+    let out = book.working();
+    let before = files(&root);
+    let mut all = 0;
+    for (at, page) in out.prose() {
+        assert_eq!(page.raw().as_bytes(), before[&at], "{at}");
+        all += 1;
+    }
+    for (at, text) in &out.files {
+        assert_eq!(text.as_bytes(), before[at], "{at}");
+        all += 1;
+    }
+    assert_eq!(all, before.len());
+}
+
+#[test]
+fn a_chapter_is_ordinary_typst_with_its_scenes_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let book = taken(&root);
+    let s = book.state();
+    let text = s
+        .texts
+        .values()
+        .find(|t| t.place.ends_with("Harbour"))
+        .unwrap();
+    let ids = scene_ids(&book);
+    let want = format!(
+        "\n\n#scene(\"{}\")\n\nWren lit the _old_ lamp.\n\n\nIt went out again.\n\n\n\
+         #scene(\"{}\")\n\nThe tide was early.\n\n#note[\\u{{20}}check the date\\u{{20}}]\n\n\n\
+         #scene-break(\"***\")\n\n\nNobody came.\n",
+        ids["01-Wren.md"], ids["02-Tide.md"]
+    );
+    assert_eq!(text.typst, want);
+    assert!(text.ids.iter().all(|id| id.len() == 10));
+    // A page is only its words. What's above them is kept beside.
+    let wren = s
+        .texts
+        .values()
+        .find(|t| t.kind == Kind::Page && t.place.contains("Wren"));
+    assert!(!wren.unwrap().typst.contains("age"));
+}
+
+#[test]
+fn nothing_new_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let before = book.version();
+    let now = Reader::default().read(&root).unwrap();
+    assert_eq!(book.take_in(&now, true).unwrap(), Taken::default());
+    assert_eq!(book.version(), before);
+}
+
+#[test]
+fn a_word_changes_one_text_and_no_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let before = book.state();
+    change(&root, WREN, "lamp", "lantern");
+    let now = Reader::default().read(&root).unwrap();
+    let done = book.take_in(&now, true).unwrap();
+    assert_eq!(done.texts.len(), 1);
+    let after = book.state();
+    for (id, t) in &before.texts {
+        assert_eq!(t.ids, after.texts[id].ids);
+    }
+    assert_eq!(before.scenes, after.scenes);
+}
+
+#[test]
+fn a_scene_that_moves_keeps_its_name_and_its_paragraphs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    // Long enough to know again: a scene of seven words could be anybody's.
+    let rest = "Nobody came down to the boats that morning, and nobody asked why.";
+    change(&root, TIDE, "Nobody came.", rest);
+    let mut book = taken(&root);
+    let (scenes, tide) = (scene_ids(&book), id_of(&book, "tide was"));
+    // Out of one chapter into the other, renamed, with one word changed.
+    let to = "manuscript/01-Part/02-Storm/02-Early.md";
+    fs::rename(root.join(TIDE), root.join(to)).unwrap();
+    change(&root, to, "early", "very early");
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    assert_eq!(scene_ids(&book)["02-Early.md"], scenes["02-Tide.md"]);
+    assert_eq!(id_of(&book, "tide was"), tide);
+    // The move is written down: the two chapters are judged together.
+    assert_eq!(book.carried().len(), 1);
+}
+
+#[test]
+fn paragraphs_that_change_places_keep_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let (lamp, out) = (id_of(&book, "lit the"), id_of(&book, "It went out"));
+    change(
+        &root,
+        WREN,
+        "Wren lit the *old* lamp.\n\nIt went out again.",
+        "It went out again.\n\nWren lit the *old* lamp.",
+    );
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    assert_eq!(id_of(&book, "lit the"), lamp);
+    assert_eq!(id_of(&book, "It went out"), out);
+}
+
+#[test]
+fn chapters_that_are_renumbered_stay_the_same_chapters() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let before = book.state();
+    let part = root.join("manuscript/01-Part");
+    fs::rename(part.join("02-Storm"), part.join("03-Storm")).unwrap();
+    fs::rename(part.join("01-Harbour"), part.join("02-Harbour")).unwrap();
+    fs::create_dir(part.join("01-Before")).unwrap();
+    fs::write(part.join("01-Before/01-Sea.md"), "The sea.\n").unwrap();
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    let after = book.state();
+    for (id, t) in &before.texts {
+        assert_eq!(t.typst, after.texts[id].typst, "{}", t.place);
+        assert!(!after.texts[id].gone);
+    }
+    assert_eq!(after.texts.len(), before.texts.len() + 1);
+}
+
+#[test]
+fn words_that_go_and_come_back_have_their_ids_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let before = id_of(&book, "counted to nine");
+    let go = |book: &mut Book| {
+        book.take_in(&Reader::default().read(&root).unwrap(), true)
+            .unwrap();
+    };
+    change(&root, NIGHT, "She counted to nine.", "");
+    go(&mut book);
+    assert!(id_of(&book, "counted to nine").is_empty());
+    // Pasted into the other chapter.
+    change(
+        &root,
+        TIDE,
+        "Nobody came.",
+        "Nobody came.\n\nShe counted to nine.",
+    );
+    go(&mut book);
+    assert_eq!(id_of(&book, "counted to nine"), before);
+    assert_eq!(book.carried().len(), 1);
+    // A copy is a new paragraph.
+    change(&root, NIGHT, "Rain", "She counted to nine.\r\n\r\nRain");
+    go(&mut book);
+    let now = id_of(&book, "counted to nine");
+    assert_eq!(now.len(), 2);
+    assert_ne!(now[0], now[1]);
+}
+
+#[test]
+fn a_deleted_text_is_marked_and_can_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let was = fs::read(root.join("notes/ideas/Later.md")).unwrap();
+    fs::remove_file(root.join("notes/ideas/Later.md")).unwrap();
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    let gone = |b: &Book| b.state().texts.values().filter(|t| t.gone).count();
+    assert_eq!(gone(&book), 1);
+    assert!(!book.working().pages.contains_key("notes/ideas/Later.md"));
+    fs::write(root.join("notes/ideas/Later.md"), was).unwrap();
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    let there = book.working();
+    let page = &there.pages["notes/ideas/Later.md"];
+    assert_eq!(page.raw(), "A ship with no lights.");
+}
+
+#[test]
+fn a_name_changed_on_a_page_is_the_same_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut book = taken(&root);
+    let page = |b: &Book, at: &str| {
+        let s = b.state();
+        s.texts.iter().find(|t| t.1.place == at).unwrap().0.clone()
+    };
+    let before = page(&book, "characters/Wren.md");
+    fs::rename(
+        root.join("characters/Wren.md"),
+        root.join("characters/Ada.md"),
+    )
+    .unwrap();
+    book.take_in(&Reader::default().read(&root).unwrap(), true)
+        .unwrap();
+    assert_eq!(page(&book, "characters/Ada.md"), before);
+}
+
+#[test]
+fn what_isnt_text_is_named_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    fs::write(root.join("notes/Old.md"), b"caf\xe9").unwrap();
+    let now = Reader::default().read(&root).unwrap();
+    assert_eq!(
+        now.left,
+        [("notes/Old.md".into(), "not text in UTF-8".into())]
+    );
+    assert!(!now.pages.contains_key("notes/Old.md"));
+}
+
+/// Any file at all, with any line ends and any front matter.
+#[test]
+fn any_file_comes_back_as_it_was() {
+    for raw in [
+        "",
+        "\n",
+        "\n\n\n",
+        "One",
+        "One\n",
+        "\n\nOne\n\n\nTwo\n\n",
+        "---\n---\n",
+        "---\n---\n\n\n\nOne\n",
+        "---\ntitle: a\n---\nOne",
+        "---\r\ntitle: a\r\n---\r\n\r\nOne\r\n",
+        "One\r\nTwo\nThree\r\n",
+        "---\nnot closed\n",
+        "#scene(\"abcdefghij\")\n",
+        "```typst\n#scene(\"abcdefghij\")\n```\n",
+        "```\n#scene(\"abcdefghij\")\n```\n",
+        "\u{feff}One\n",
+        "One\rTwo\n",
+        "```\ncode\n\nmore\n```\n",
+        "  leading\n\ttabs\t\n",
+    ] {
+        let page = Page::of("a.md", raw);
+        assert_eq!(page.raw(), raw, "{raw:?} {page:?}");
+        // And the same inside a chapter, between two others.
+        let scene = |file: &str, raw| Page::of(file, raw);
+        let there = Working {
+            folders: vec![Folder {
+                place: "manuscript/01-A".into(),
+                scenes: vec![
+                    scene("01.md", "Before."),
+                    scene("02.md", raw),
+                    scene("03.md", raw),
+                ],
+            }],
+            ..Working::default()
+        };
+        let mut book = Book::new();
+        book.take_in(&there, true).unwrap();
+        let now = book.working();
+        for (a, b) in now.folders[0].scenes.iter().zip(&there.folders[0].scenes) {
+            assert_eq!(a.raw(), b.raw(), "{raw:?}");
+        }
+        assert_eq!(now.folders[0].scenes.len(), 3, "{raw:?}");
+    }
+}

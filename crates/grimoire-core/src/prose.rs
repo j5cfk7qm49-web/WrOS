@@ -233,6 +233,58 @@ fn pair_up(chars: &[char]) -> Vec<Marks> {
     all
 }
 
+/// Stars or underscores side by side, for a program with marks of its own.
+pub(crate) struct Pair {
+    pub at: usize,
+    pub c: char,
+    pub len: usize,
+    /// How many of them are only signs.
+    pub left: usize,
+    /// How many stretches end here.
+    pub closes: usize,
+    /// The stretches that begin here, the outer one first: is it bold, and
+    /// where and how long are the marks that end it?
+    pub opens: Vec<(bool, usize, usize)>,
+}
+
+/// The marks in `chars`, each with what it closes and opens.
+pub(crate) fn pairs(chars: &[char]) -> Vec<Pair> {
+    let mut out: Vec<Pair> = Vec::new();
+    // What is open: stars and underscores, italic and bold, each by its marks
+    // and its place there.
+    let mut open: [Vec<(usize, usize)>; 4] = Default::default();
+    for m in pair_up(chars) {
+        let sign = 2 * usize::from(m.c == '_');
+        for kind in [0, 1] {
+            for _ in 0..m.closed[kind] {
+                if let Some((at, n)) = open[sign + kind].pop() {
+                    out[at].opens[n].1 = m.at;
+                    out[at].opens[n].2 = m.len;
+                }
+            }
+        }
+        let mut opens = Vec::new();
+        for kind in [0, 1] {
+            for _ in 0..m.opened[kind] {
+                open[sign + kind].push((out.len(), opens.len()));
+                opens.push((kind == 1, usize::MAX, 0));
+            }
+        }
+        out.push(Pair {
+            at: m.at,
+            c: m.c,
+            len: m.len,
+            left: m.left,
+            closes: m.closed[0] + m.closed[1],
+            opens,
+        });
+    }
+    for p in &mut out {
+        p.opens.sort_by_key(|&(_, end, _)| std::cmp::Reverse(end));
+    }
+    out
+}
+
 /// Do two marks have a part of one word between them, the `real` of
 /// `un*real*ly`?
 fn is_part(chars: &[char], a: &Marks, b: &Marks) -> bool {

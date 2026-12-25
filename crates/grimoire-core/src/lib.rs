@@ -8,7 +8,7 @@
 //! either way.
 
 pub mod accounting;
-mod alike;
+pub mod alike;
 pub mod atomic;
 pub mod book_copy;
 pub mod challenges;
@@ -68,6 +68,7 @@ pub mod sync;
 pub mod timeline;
 pub mod titles;
 pub mod typeset;
+pub mod typst_text;
 
 pub mod tutorial;
 pub mod workflow;

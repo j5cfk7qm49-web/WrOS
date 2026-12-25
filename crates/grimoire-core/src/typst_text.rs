@@ -1,0 +1,887 @@
+//! The working text of a scene or note as Typst, and back.
+//!
+//! The book file holds ordinary Typst; the page, the exports and the checks
+//! work on lines with a few marks in them (`*italics*`, `%% notes %%`). This is
+//! the one place that knows both, and it is exact in both directions:
+//!
+//! - [`to_working`] of [`to_typst`] is the same text, letter for letter;
+//! - [`to_typst`] of [`to_working`] is the same Typst, letter for letter, as
+//!   long as Typst itself finds nothing wrong in it.
+//!
+//! That is checked as each paragraph is turned, not only in the tests. Working
+//! text with no exact Typst form is stored as `#md("…")`, and Typst with no
+//! exact working form is shown as a block of source:
+//!
+//! ````text
+//! ```typst
+//! #table(columns: 2)[a][b]
+//! ```
+//! ````
+//!
+//! A block that a writer fences like that, with something in it that has a
+//! working form, comes back in that form. One that Typst can't read yet, with
+//! a bracket still open, waits as `#md`.
+//!
+//! One line is one paragraph in working text; in Typst an empty line stands
+//! between two. So *n* line ends there are *n + 1* here.
+
+use crate::citations;
+use crate::prose;
+use std::fmt::Write as _;
+use typst_syntax::{SyntaxKind, SyntaxNode};
+
+/// A text turned into Typst, and what couldn't be said in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Turned {
+    pub typst: String,
+    /// Paragraphs kept as `#md("…")`: nothing is lost, but Typst doesn't see
+    /// what they mean.
+    pub kept: Vec<String>,
+}
+
+pub fn to_typst(text: &str) -> String {
+    turn(text).typst
+}
+
+/// [`to_typst`], with the paragraphs that had to be kept as they were.
+pub fn turn(text: &str) -> Turned {
+    let mut out = Turned::default();
+    let inner = text.trim_matches('\n');
+    if inner.is_empty() {
+        out.typst = text.to_string();
+        return out;
+    }
+    let lead = text.len() - text.trim_start_matches('\n').len();
+    out.typst.push_str(&text[..lead]);
+    let mut rest = inner;
+    while !rest.is_empty() {
+        let len = unit(rest);
+        let one = &rest[..len];
+        match fenced_source(one)
+            .map(str::to_string)
+            .or_else(|| paragraph(one))
+        {
+            Some(typst) => out.typst.push_str(&typst),
+            None => {
+                let _ = write!(out.typst, "#md({})", string(one));
+                out.kept.push(one.to_string());
+            }
+        }
+        rest = &rest[len..];
+        let ends = rest.len() - rest.trim_start_matches('\n').len();
+        if ends > 0 {
+            out.typst.push('\n');
+            out.typst.push_str(&rest[..ends]);
+        }
+        rest = &rest[ends..];
+    }
+    out.typst.push_str(&text[lead + inner.len()..]);
+    out
+}
+
+/// How much of `text` is one paragraph: a line, or the lines that belong
+/// together.
+fn unit(text: &str) -> usize {
+    let line_at = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
+    let first = line_at(0);
+    let ticks = fence(&text[..first]);
+    if ticks > 0 {
+        let mut at = first;
+        while at < text.len() {
+            let end = line_at(at + 1);
+            if text[at + 1..end] == text[..ticks] {
+                return end;
+            }
+            at = end;
+        }
+        // Never closed: a line like any other.
+        return first;
+    }
+    if text.starts_with('>') {
+        let mut at = first;
+        while text[at..].starts_with("\n>") {
+            at = line_at(at + 1);
+        }
+        return at;
+    }
+    let mut at = first;
+    while at < text.len() && breaks_on(&text[..at]) && !text[at + 1..].starts_with('\n') {
+        at = line_at(at + 1);
+    }
+    at
+}
+
+/// The number of backticks a fence line starts with, or none.
+fn fence(line: &str) -> usize {
+    let ticks = line.bytes().take_while(|&b| b == b'`').count();
+    if ticks >= 3 && !line[ticks..].contains('`') {
+        ticks
+    } else {
+        0
+    }
+}
+
+/// Does the text end in a backslash of its own: a new line in the same
+/// paragraph?
+fn breaks_on(text: &str) -> bool {
+    let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
+    slashes % 2 == 1 && slashes < text.len()
+}
+
+/// One paragraph of working text as Typst, if it comes back as it was.
+fn paragraph(text: &str) -> Option<String> {
+    let typst = say(text)?;
+    (hear(&typst).as_deref() == Some(text) && whole(&typst)).then_some(typst)
+}
+
+/// The Typst in a block of source, once Typst can read it. A line that begins
+/// a scene can't be one: the book file has those.
+fn fenced_source(text: &str) -> Option<&str> {
+    let ticks = fence(text.lines().next()?);
+    let inside = text
+        .get(ticks..)?
+        .strip_prefix("typst\n")?
+        .strip_suffix(&text[..ticks])?
+        .strip_suffix('\n')?;
+    let fits = ticks > 0
+        && !inside.is_empty()
+        && inside.trim() == inside
+        && !inside.contains("#scene(")
+        && !wrong(&typst_syntax::parse(inside));
+    fits.then_some(inside)
+}
+
+/// Something is wrong here, or a comment that never ends hides the rest.
+fn wrong(node: &SyntaxNode) -> bool {
+    node.diagnosis().errors || {
+        let open = |n: &SyntaxNode| {
+            n.kind() == SyntaxKind::BlockComment
+                && (n.leaf_text().len() < 4 || !n.leaf_text().ends_with("*/"))
+        };
+        let mut last = node;
+        while let Some(n) = last.children().next_back() {
+            last = n;
+        }
+        open(last)
+    }
+}
+
+/// Does Typst read this as one paragraph, with nothing wrong in it?
+fn whole(typst: &str) -> bool {
+    let root = typst_syntax::parse(typst);
+    !wrong(&root)
+        && !typst.starts_with(char::is_whitespace)
+        && !typst.ends_with(char::is_whitespace)
+        && root.children().all(|n| n.kind() != SyntaxKind::Parbreak)
+}
+
+fn say(text: &str) -> Option<String> {
+    let ticks = fence(text.lines().next()?);
+    if ticks > 0 && text.contains('\n') {
+        let mut lines = text.split('\n');
+        lines.next();
+        if lines.next_back()? != &text[..ticks] {
+            return None;
+        }
+        // Source goes in as itself, or waits until it's whole. A line like the
+        // ones that begin a scene in the book file never stands in a text.
+        let fits = !text[ticks..].starts_with("typst\n") && !text.contains("\n#scene(");
+        return fits.then(|| text.to_string());
+    }
+    if text.starts_with('>') {
+        return say_quote(text);
+    }
+    if prose::is_scene_break(text) {
+        return Some(format!("#scene-break({})", string(text)));
+    }
+    let hashes = text.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) && text[hashes..].starts_with(' ') {
+        let words = say_line(&text[hashes + 1..])?;
+        return Some(format!("{} {words}", "=".repeat(hashes)));
+    }
+    if let Some(rest) = text.strip_prefix("[^")
+        && let Some((label, words)) = rest.split_once("]: ")
+        && plain_label(label)
+    {
+        let words = say_line(words)?;
+        return Some(format!("#footnote-text({})[{words}]", string(label)));
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = if text.starts_with("- ") {
+        2
+    } else if (1..=6).contains(&digits) && text[digits..].starts_with(". ") {
+        digits + 2
+    } else {
+        0
+    };
+    if mark > 0 && !text[mark..].trim().is_empty() {
+        return Some(format!("{}{}", &text[..mark], say_line(&text[mark..])?));
+    }
+    say_line(text)
+}
+
+/// `> lines` that stand together: a poem, a letter.
+fn say_quote(text: &str) -> Option<String> {
+    let mut out = String::from("#quote(block: true)[\n");
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        let more = lines.peek().is_some();
+        if line == ">" {
+            if !more {
+                return None;
+            }
+            out.push_str("  \\\n");
+            continue;
+        }
+        let said = say_line(line.strip_prefix("> ")?)?;
+        let _ = writeln!(out, "  {said}{}", if more { " \\" } else { "" });
+    }
+    out.push(']');
+    Some(out)
+}
+
+/// A string in Typst's own quotes.
+fn string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if ends_a_line(c) => out.push_str(&hex(c)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A sign no text needs, or one that Typst would start a new line at.
+fn ends_a_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn hex(c: char) -> String {
+    format!("\\u{{{:x}}}", c as u32)
+}
+
+fn plain_label(label: &str) -> bool {
+    !label.is_empty()
+        && label
+            .chars()
+            .all(|c| !c.is_whitespace() && !matches!(c, '[' | ']' | '^'))
+}
+
+/// Something in a line that is one thing, whatever signs are in it.
+struct Atom {
+    start: usize,
+    end: usize,
+    typst: String,
+}
+
+/// Is all of `start..end` still outside the atoms found so far?
+fn free(found: &[Atom], start: usize, end: usize) -> bool {
+    found.iter().all(|a| end <= a.start || a.end <= start)
+}
+
+/// Notes, links, footnotes, citations and pictures, by their place in `line`.
+fn atoms(line: &str) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    for (start, end) in crate::notes::note_ranges(line) {
+        let closed = end - start >= 4 && line[start..end].ends_with("%%");
+        let (name, inside) = if closed {
+            ("note", &line[start + 2..end - 2])
+        } else {
+            ("open-note", &line[start + 2..end])
+        };
+        out.push(Atom {
+            start,
+            end,
+            typst: format!("#{name}[{}]", literal(inside)),
+        });
+    }
+    if line.contains("[@") || line.contains("[-@") {
+        for m in citations::markers(line) {
+            let (start, end) = (m.range.start, m.range.end);
+            let Ok(items) = m.items else { continue };
+            if !free(&out, start, end) {
+                continue;
+            }
+            let inside = &line[start + 1..end - 1];
+            let typst = native_cite(inside, &items, line[end..].chars().next())
+                .unwrap_or_else(|| format!("#cites({})", string(inside)));
+            out.push(Atom { start, end, typst });
+        }
+    }
+    let mut from = 0;
+    while let Some(start) = line[from..].find('[').map(|n| from + n) {
+        from = start + 1;
+        if escaped(line, start) || !free(&out, start, start + 1) {
+            continue;
+        }
+        if let Some(a) = bracketed(line, start)
+            && free(&out, a.start, a.end)
+        {
+            from = a.end;
+            out.push(a);
+        }
+    }
+    out.sort_by_key(|a| a.start);
+    out
+}
+
+/// One source, the way Typst cites it: `@key` or `@key[194]`.
+fn native_cite(inside: &str, items: &[citations::Cite], after: Option<char>) -> Option<String> {
+    let [one] = items else { return None };
+    match one.page {
+        Some(p) => (inside == format!("@{}, p. {p}", one.key))
+            .then(|| format!("@{}[{}]", one.key, literal(p))),
+        None => {
+            let runs_on = after.is_some_and(|c| c.is_alphanumeric() || "_-:.".contains(c));
+            (inside == format!("@{}", one.key) && !runs_on).then(|| inside.to_string())
+        }
+    }
+}
+
+/// What the bracket at `start` belongs to, if it's more than a bracket.
+fn bracketed(line: &str, start: usize) -> Option<Atom> {
+    let rest = &line[start..];
+    let picture = line[..start].ends_with('!') && !escaped(line, start - 1);
+    let atom = |start: usize, len: usize, typst: String| {
+        Some(Atom {
+            start,
+            end: start + len,
+            typst,
+        })
+    };
+    if let Some(inside) = rest.strip_prefix("[[") {
+        let inside = &inside[..inside.find("]]")?];
+        if inside.is_empty() || inside.contains(['[', ']']) || picture {
+            return None;
+        }
+        let typst = match inside.split_once('|') {
+            Some((to, words)) => format!("#to({}, {})", string(to), string(words)),
+            None => format!("#to({})", string(inside)),
+        };
+        return atom(start, inside.len() + 4, typst);
+    }
+    if let Some(label) = rest.strip_prefix("[^") {
+        let label = &label[..label.find(']')?];
+        return plain_label(label).then(|| {
+            atom(
+                start,
+                label.len() + 3,
+                format!("#footnote-mark({})", string(label)),
+            )
+        })?;
+    }
+    let words = &rest[1..1 + rest[1..].find("](")?];
+    let to = &rest[words.len() + 3..];
+    let to = &to[..to.find(')')?];
+    if words.contains(['[', ']', '*', '_', '\\', '%'])
+        || to.is_empty()
+        || to.contains(|c: char| c.is_whitespace() || "()<>\\".contains(c))
+    {
+        return None;
+    }
+    let len = words.len() + to.len() + 4;
+    if picture {
+        let typst = format!("#picture({}, {})", string(to), string(words));
+        atom(start - 1, len + 1, typst)
+    } else {
+        let typst = format!("#link({})[{}]", string(to), literal(words));
+        atom(start, len, typst)
+    }
+}
+
+fn escaped(line: &str, at: usize) -> bool {
+    line[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
+/// Words with no marks of ours in them, safe between two brackets.
+fn literal(words: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = words.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let next = chars.get(i + 1).copied();
+        let beside = next == Some('-') || (i > 0 && chars[i - 1] == '-');
+        if c == '-' && beside {
+            out.push_str("\\-");
+        } else {
+            sign(&mut out, c, next);
+        }
+    }
+    keep_ends(out)
+}
+
+/// Spaces at either end count, and Typst would drop them.
+fn keep_ends(said: String) -> String {
+    let space = |c: char| c.is_whitespace() && c != '\n';
+    let inner = said.trim_matches(space);
+    if inner.len() == said.len() {
+        return said;
+    }
+    let all_hex = |s: &str| s.chars().map(hex).collect::<String>();
+    if inner.is_empty() {
+        return all_hex(&said);
+    }
+    let start = said.len() - said.trim_start_matches(space).len();
+    let end = start + inner.len();
+    format!(
+        "{}{inner}{}",
+        all_hex(&said[..start]),
+        all_hex(&said[end..])
+    )
+}
+
+/// One letter as it's meant, before `next`.
+fn sign(out: &mut String, c: char, next: Option<char>) {
+    match c {
+        '\\' | '#' | '$' | '*' | '_' | '`' | '<' | '@' | '~' | '[' | ']' => {
+            out.push('\\');
+            out.push(c);
+        }
+        '/' if matches!(next, Some('/' | '*')) => out.push_str("\\/"),
+        '-' if next.is_some_and(|n| n.is_ascii_digit() || n == '?') => out.push_str("\\-"),
+        '\t' => out.push(c),
+        c if ends_a_line(c) => out.push_str(&hex(c)),
+        c => out.push(c),
+    }
+}
+
+/// A line being written, that knows when a call has just ended: Typst would
+/// take a bracket right after one for its own.
+#[derive(Default)]
+struct Line {
+    out: String,
+    called: bool,
+}
+
+impl Line {
+    fn put(&mut self, s: &str) {
+        if self.called && s.starts_with(['(', '[', '.', ';']) {
+            self.out.push(';');
+        }
+        self.called = false;
+        self.out.push_str(s);
+    }
+
+    fn call(&mut self, s: &str) {
+        self.put(s);
+        self.called = true;
+    }
+}
+
+/// A line, or lines with breaks of the writer's between them, as Typst.
+fn say_line(line: &str) -> Option<String> {
+    let atoms = atoms(line);
+    let starts: Vec<usize> = line.char_indices().map(|(i, _)| i).collect();
+    let index = |byte: usize| starts.partition_point(|&b| b < byte);
+    let whole: Vec<char> = line.chars().collect();
+    // The marks are looked for in the line without what's inside an atom.
+    let mut chars = whole.clone();
+    for a in &atoms {
+        for c in &mut chars[index(a.start)..index(a.end)] {
+            if matches!(c, '*' | '_' | '\\') {
+                *c = 'a';
+            }
+        }
+    }
+    let mut marks = prose::pairs(&chars).into_iter().peekable();
+    let mut atoms = atoms.into_iter().peekable();
+    let letter = |i: Option<usize>| {
+        i.and_then(|i| whole.get(i))
+            .is_some_and(|c| c.is_alphanumeric())
+    };
+    // Between two letters Typst reads neither mark.
+    let in_word = |at: usize, len: usize| letter(at.checked_sub(1)) && letter(Some(at + len));
+    let mut out = Line::default();
+    let mut open: Vec<&'static str> = Vec::new();
+    let mut i = 0;
+    while i < whole.len() {
+        if let Some(a) = atoms.next_if(|a| a.start == starts[i]) {
+            if a.typst.starts_with('@') {
+                // A source isn't a call: a `;` after it would be printed.
+                out.put(&a.typst);
+            } else {
+                out.call(&a.typst);
+            }
+            i = index(a.end);
+            continue;
+        }
+        if let Some(m) = marks.next_if(|m| m.at == i) {
+            for _ in 0..m.closes {
+                match open.pop()? {
+                    "]" => {
+                        out.called = false;
+                        out.call("]");
+                    }
+                    mark => out.put(mark),
+                }
+            }
+            for _ in 0..m.left {
+                out.put(if m.c == '*' { "\\*" } else { "\\_" });
+            }
+            for &(bold, end, len) in &m.opens {
+                let inside = in_word(m.at, m.len) || in_word(end, len);
+                let (start, close) = match (m.c, bold, inside) {
+                    ('*', false, false) => ("_", "_"),
+                    ('*', true, false) => ("*", "*"),
+                    ('*', false, true) => ("#text(style: \"italic\")[", "]"),
+                    ('*', true, true) => ("#text(weight: \"bold\")[", "]"),
+                    (_, false, _) => ("#emph[", "]"),
+                    (_, true, _) => ("#strong[", "]"),
+                };
+                out.put(start);
+                open.push(close);
+            }
+            i += m.len;
+            continue;
+        }
+        let (c, next) = (whole[i], whole.get(i + 1).copied());
+        if c == '\\' && next == Some('\n') {
+            out.put("\\\n");
+            i += 2;
+            let more: String = whole[i..].iter().collect();
+            if marker(&more) {
+                out.put("\\");
+                out.put(&whole[i].to_string());
+                i += 1;
+            }
+        } else if c == '\n' {
+            return None;
+        } else if c == '\\' && next.is_some_and(|n| n.is_ascii_punctuation()) {
+            out.put(&hex(next?));
+            i += 2;
+        } else if c == '-' && next == Some('-') {
+            let run = whole[i..].iter().take_while(|&&c| c == '-').count();
+            if run == 2 {
+                out.put("---");
+            } else {
+                out.call(&format!("#dash({run})"));
+            }
+            i += run;
+        } else {
+            if c == '.' && !next.is_some_and(|n| n.is_alphabetic() || n == '_') {
+                // Only a full stop, not the name of something.
+                out.called = false;
+            }
+            let mut one = String::new();
+            sign(&mut one, c, next);
+            out.put(&one);
+            i += 1;
+        }
+    }
+    if !open.is_empty() {
+        return None;
+    }
+    let mut out = out.out;
+    if marker(&out) {
+        out.insert(0, '\\');
+    }
+    Some(keep_ends(out))
+}
+
+/// Would Typst read this start of a line as a heading or an item of a list?
+fn marker(line: &str) -> bool {
+    let then = |t: &str| t.is_empty() || t.starts_with([' ', '\t', '\n']);
+    let t = line.trim_start_matches('=');
+    if t.len() < line.len() {
+        return then(t);
+    }
+    if let Some(t) = line.strip_prefix(['-', '+', '/']) {
+        return then(t);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && line[digits..].strip_prefix('.').is_some_and(then)
+}
+
+/// Typst as working text.
+pub fn to_working(typst: &str) -> String {
+    let inner = typst.trim_matches('\n');
+    if inner.is_empty() {
+        return typst.to_string();
+    }
+    let lead = typst.len() - typst.trim_start_matches('\n').len();
+    let (before, after) = (&typst[..lead], &typst[lead + inner.len()..]);
+    let mut out = before.to_string();
+    for (gap, piece) in pieces(inner) {
+        out.push_str(gap.strip_prefix('\n').unwrap_or_default());
+        out.push_str(&shown(piece));
+    }
+    out.push_str(after);
+    if to_typst(&out) == typst {
+        return out;
+    }
+    // A piece of it leans on another. All of it as source, then.
+    format!("{before}{}{after}", source(inner))
+}
+
+/// One paragraph of Typst as working text.
+fn shown(piece: &str) -> String {
+    hear(piece)
+        .filter(|text| !text.is_empty() && unit(text) == text.len() && turn(text).typst == piece)
+        .unwrap_or_else(|| source(piece))
+}
+
+/// A block of Typst source, with a fence that nothing in it closes.
+fn source(typst: &str) -> String {
+    let longest = typst.split(|c| c != '`').map(str::len).max();
+    let ticks = "`".repeat(longest.unwrap_or_default().max(2) + 1);
+    format!("{ticks}typst\n{typst}\n{ticks}")
+}
+
+/// The paragraphs of `typst`, each with the empty lines before it.
+fn pieces(typst: &str) -> Vec<(&str, &str)> {
+    let root: SyntaxNode = typst_syntax::parse(typst);
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    let (mut at, mut start, mut gap) = (0, 0, "");
+    for n in root.children() {
+        let end = at + n.len();
+        // Only line ends: spaces in there have to stay with something.
+        if n.kind() == SyntaxKind::Parbreak && typst[at..end].bytes().all(|b| b == b'\n') {
+            out.push((gap, &typst[start..at]));
+            gap = &typst[at..end];
+            start = end;
+        }
+        at = end;
+    }
+    out.push((gap, &typst[start..]));
+    out
+}
+
+/// What `typst` says, if it is one of the forms made here. The caller checks
+/// that it is said the same way.
+fn hear(typst: &str) -> Option<String> {
+    for call in ["#md(", "#scene-break("] {
+        if let Some(rest) = typst.strip_prefix(call) {
+            let (text, rest) = hear_string(rest)?;
+            return (rest == ")").then_some(text);
+        }
+    }
+    if typst.starts_with("```") {
+        return Some(typst.to_string());
+    }
+    if let Some(rest) = typst.strip_prefix("#quote(block: true)[\n") {
+        let mut out = Vec::new();
+        for line in rest.strip_suffix("\n]")?.split('\n') {
+            let line = line.strip_prefix("  ")?;
+            if line == "\\" {
+                out.push(">".to_string());
+                continue;
+            }
+            let line = line.strip_suffix(" \\").unwrap_or(line);
+            out.push(format!("> {}", hear_line(line)?));
+        }
+        return Some(out.join("\n"));
+    }
+    if let Some(rest) = typst.strip_prefix("#footnote-text(") {
+        let (label, rest) = hear_string(rest)?;
+        let words = rest.strip_prefix(")[")?.strip_suffix(']')?;
+        return Some(format!("[^{label}]: {}", hear_line(words)?));
+    }
+    let equals = typst.bytes().take_while(|&b| b == b'=').count();
+    if (1..=6).contains(&equals) && typst[equals..].starts_with(' ') {
+        let words = hear_line(&typst[equals + 1..])?;
+        return Some(format!("{} {words}", "#".repeat(equals)));
+    }
+    hear_line(typst)
+}
+
+fn hear_line(typst: &str) -> Option<String> {
+    let mut out = String::new();
+    let rest = hear_until(typst, Until::End, &mut out)?;
+    rest.is_empty().then_some(out)
+}
+
+/// A string and what follows it.
+fn hear_string(typst: &str) -> Option<(String, &str)> {
+    let mut rest = typst.strip_prefix('"')?;
+    let mut out = String::new();
+    loop {
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        if c == '"' {
+            return Some((out, rest));
+        }
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        match c {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'u' => {
+                let (said, more) = hear_hex(rest)?;
+                out.push(said);
+                rest = more;
+            }
+            '"' | '\\' => out.push(c),
+            _ => return None,
+        }
+    }
+}
+
+/// `{2a}`, after a `\u`.
+fn hear_hex(typst: &str) -> Option<(char, &str)> {
+    let hex = typst.strip_prefix('{')?;
+    let end = hex.find('}')?;
+    let said = char::from_u32(u32::from_str_radix(&hex[..end], 16).ok()?)?;
+    Some((said, &hex[end + 1..]))
+}
+
+/// Where a stretch of a line ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Until {
+    End,
+    Mark(char),
+    /// At its bracket, with only words before it: no marks, no calls.
+    Words,
+}
+
+/// Working text up to where this stretch ends, and what follows it.
+fn hear_until<'t>(typst: &'t str, until: Until, out: &mut String) -> Option<&'t str> {
+    let words = until == Until::Words;
+    let mut rest = typst;
+    loop {
+        let Some(c) = rest.chars().next() else {
+            return (until == Until::End).then_some(rest);
+        };
+        rest = &rest[c.len_utf8()..];
+        if until == Until::Mark(c) || (words && c == ']') {
+            return Some(rest);
+        }
+        match c {
+            '\\' => {
+                let n = rest.chars().next()?;
+                rest = &rest[n.len_utf8()..];
+                match n {
+                    'u' => {
+                        let (said, more) = hear_hex(rest)?;
+                        // A sign the writer said is only a sign.
+                        if said.is_ascii_punctuation() {
+                            out.push('\\');
+                        }
+                        out.push(said);
+                        rest = more;
+                    }
+                    '\n' => out.push_str("\\\n"),
+                    n if n.is_ascii_punctuation() || n.is_ascii_digit() => out.push(n),
+                    _ => return None,
+                }
+            }
+            '#' if !words => rest = hear_call(rest, out)?,
+            '@' if !words => rest = hear_cite(rest, out)?,
+            '_' | '*' if !words => {
+                let mark = if c == '_' { "*" } else { "**" };
+                out.push_str(mark);
+                rest = hear_until(rest, Until::Mark(c), out)?;
+                out.push_str(mark);
+            }
+            '-' if !words && rest.starts_with("--") => {
+                rest = &rest[2..];
+                out.push_str("--");
+            }
+            '#' | '@' | '_' | '*' | '$' | '`' | '<' | '~' | '[' | ']' | '\n' => return None,
+            c => out.push(c),
+        }
+    }
+}
+
+/// `@key` or `@key[194]`, after the `@`.
+fn hear_cite<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
+    let end = typst
+        .find(|c: char| !(c.is_alphanumeric() || "_-:.".contains(c)))
+        .unwrap_or(typst.len());
+    let key = typst[..end].trim_end_matches(['.', ':']);
+    if key.is_empty() {
+        return None;
+    }
+    let mut rest = &typst[key.len()..];
+    let _ = write!(out, "[@{key}");
+    if let Some(page) = rest.strip_prefix('[') {
+        out.push_str(", p. ");
+        rest = hear_until(page, Until::Words, out)?;
+    }
+    out.push(']');
+    Some(rest)
+}
+
+/// What follows a call, without the `;` that only ends it.
+fn called(rest: &str) -> &str {
+    match rest.strip_prefix(';') {
+        Some(more) if more.starts_with(['(', '[', '.', ';', '\\']) => more,
+        _ => rest,
+    }
+}
+
+/// One of our own calls, after its `#`.
+fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
+    let marked = [
+        ("emph[", "_"),
+        ("strong[", "__"),
+        ("text(style: \"italic\")[", "*"),
+        ("text(weight: \"bold\")[", "**"),
+    ];
+    for (name, mark) in marked {
+        if let Some(rest) = typst.strip_prefix(name) {
+            out.push_str(mark);
+            let rest = hear_until(rest, Until::Mark(']'), out)?;
+            out.push_str(mark);
+            return Some(called(rest));
+        }
+    }
+    let rest = if let Some(rest) = typst.strip_prefix("note[") {
+        out.push_str("%%");
+        let rest = hear_until(rest, Until::Words, out)?;
+        out.push_str("%%");
+        rest
+    } else if let Some(rest) = typst.strip_prefix("open-note[") {
+        out.push_str("%%");
+        hear_until(rest, Until::Words, out)?
+    } else if let Some(rest) = typst.strip_prefix("dash(") {
+        let end = rest.find(')')?;
+        let n: usize = rest[..end].parse().ok()?;
+        out.extend(std::iter::repeat_n('-', n.min(10_000)));
+        &rest[end + 1..]
+    } else if let Some(rest) = typst.strip_prefix("to(") {
+        let (to, mut rest) = hear_string(rest)?;
+        let _ = write!(out, "[[{to}");
+        if let Some(more) = rest.strip_prefix(", ") {
+            let (words, more) = hear_string(more)?;
+            let _ = write!(out, "|{words}");
+            rest = more;
+        }
+        out.push_str("]]");
+        rest.strip_prefix(')')?
+    } else if let Some(rest) = typst.strip_prefix("footnote-mark(") {
+        let (label, rest) = hear_string(rest)?;
+        let _ = write!(out, "[^{label}]");
+        rest.strip_prefix(')')?
+    } else if let Some(rest) = typst.strip_prefix("cites(") {
+        let (inside, rest) = hear_string(rest)?;
+        let _ = write!(out, "[{inside}]");
+        rest.strip_prefix(')')?
+    } else if let Some(rest) = typst.strip_prefix("picture(") {
+        let (to, rest) = hear_string(rest)?;
+        let (words, rest) = hear_string(rest.strip_prefix(", ")?)?;
+        let _ = write!(out, "![{words}]({to})");
+        rest.strip_prefix(')')?
+    } else if let Some(rest) = typst.strip_prefix("link(") {
+        let (to, rest) = hear_string(rest)?;
+        out.push('[');
+        let rest = hear_until(rest.strip_prefix(")[")?, Until::Words, out)?;
+        let _ = write!(out, "]({to})");
+        rest
+    } else {
+        return None;
+    };
+    Some(called(rest))
+}
+
+#[cfg(test)]
+#[path = "typst_text_tests.rs"]
+mod tests;

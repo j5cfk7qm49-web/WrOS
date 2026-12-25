@@ -1,0 +1,154 @@
+use super::*;
+use crate::working::tests::{files, project};
+
+fn own_data() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        let name = format!("wros-book-data-{}", std::process::id());
+        paths::set_data_dir(std::env::temp_dir().join(name));
+    });
+}
+
+fn go(old: &Path) -> Result<PathBuf> {
+    own_data();
+    convert(old, &AtomicBool::new(false), &mut |_| {})
+}
+
+fn beside(old: &Path) -> Vec<String> {
+    let dir = fs::read_dir(old.parent().unwrap()).unwrap().flatten();
+    let mut all: Vec<_> = dir
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn the_new_project_has_everything_and_the_old_one_only_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    fs::write(old.join(".grimoire/project-id"), "0123456789abcdef").unwrap();
+    fs::write(old.join("cover.png"), b"\x89PNG not text \xff").unwrap();
+    fs::create_dir_all(old.join(".grimoire/history/x")).unwrap();
+    fs::write(old.join(".grimoire/history/x/1.md"), "Before.").unwrap();
+    let mut before = files(&old);
+    let new = go(&old).unwrap();
+    assert_eq!(beside(&old), ["The Lamp", "The Lamp (new)"]);
+    let mut after = files(&old);
+    assert!(after.remove(NOTE).is_some());
+    assert_eq!(after, before);
+    // Its own identity: it never syncs into the old one's folder.
+    before.remove(".grimoire/project-id");
+    let there = files(&new);
+    for (at, bytes) in &before {
+        assert_eq!(there.get(at), Some(bytes), "{at}");
+    }
+    assert!(!there.contains_key(".grimoire/project-id"));
+    assert!(!is_old(&new) && is_old(&old));
+    Store::open(&new).unwrap();
+}
+
+#[test]
+fn a_project_is_moved_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let new = go(&old).unwrap();
+    assert_eq!(moved_to(&old), Some(new.clone()));
+    let e = go(&old).unwrap_err().to_string();
+    assert!(e.contains("moved already"), "{e}");
+    // Without the note, this computer still knows.
+    fs::remove_file(old.join(NOTE)).unwrap();
+    assert_eq!(moved_to(&old), Some(new.clone()));
+    assert!(go(&new).unwrap_err().to_string().contains("already"));
+    assert_eq!(beside(&old).len(), 2);
+}
+
+#[test]
+fn stopping_at_any_step_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    own_data();
+    let before = files(&old);
+    for at in [Step::Copying { files: 2 }, Step::Building, Step::Checking] {
+        let stop = AtomicBool::new(false);
+        let done = convert(&old, &stop, &mut |s| {
+            if s == at {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(done.is_err(), "{at:?}");
+        assert_eq!(beside(&old), ["The Lamp"], "{at:?}");
+        assert_eq!(files(&old), before);
+        assert_eq!(moved_to(&old), None);
+    }
+    go(&old).unwrap();
+}
+
+#[test]
+fn a_try_that_was_cut_off_is_cleared_by_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let left = hidden_for(&place_for(&old).unwrap());
+    fs::create_dir_all(left.join("manuscript")).unwrap();
+    go(&old).unwrap();
+    assert_eq!(beside(&old).len(), 2, "{:?}", beside(&old));
+}
+
+#[test]
+fn what_isnt_settled_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    own_data();
+    let named = |old: &Path| -> Vec<String> {
+        let p = Project::load(old).unwrap();
+        let all = unsettled(&p).unwrap();
+        all.into_iter().map(|u| u.what.replace('\\', "/")).collect()
+    };
+    assert!(named(&old).is_empty());
+    let harbour = old.join("manuscript/01-Part/01-Harbour");
+    fs::write(
+        harbour.join("01-Wren (from Drive, 2026-12-24 1010).md"),
+        "Theirs.",
+    )
+    .unwrap();
+    fs::write(old.join("notes/Old.md"), b"caf\xe9").unwrap();
+    fs::create_dir_all(old.join(".grimoire/recovery/manuscript/01-Part/01-Harbour")).unwrap();
+    fs::write(
+        old.join(".grimoire/recovery/manuscript/01-Part/01-Harbour/01-Wren.md"),
+        "Not saved yet.",
+    )
+    .unwrap();
+    fs::write(harbour.join(".grimoire-moving-0-1-02-Tide.md"), "Moving.").unwrap();
+    let all = named(&old);
+    for what in [
+        "01-Wren.md",
+        "from Drive",
+        "notes/Old.md",
+        ".grimoire-moving-0",
+    ] {
+        assert!(all.iter().any(|a| a.contains(what)), "{what}: {all:?}");
+    }
+}
+
+#[test]
+fn the_power_going_as_the_new_folder_appears_doesnt_make_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    own_data();
+    let new = place_for(&old).unwrap();
+    let trying = Moved {
+        old: old.clone(),
+        id: None,
+        new: new.clone(),
+        trying: true,
+    };
+    // Before it appeared: nothing happened, and it can be tried again.
+    remember(&trying).unwrap();
+    assert_eq!(moved_to(&old), None);
+    assert_eq!(go(&old).unwrap(), new);
+    // After it appeared, with no note and no last word in the list.
+    fs::remove_file(old.join(NOTE)).unwrap();
+    remember(&trying).unwrap();
+    assert_eq!(moved_to(&old), Some(new));
+    assert!(go(&old).is_err());
+}

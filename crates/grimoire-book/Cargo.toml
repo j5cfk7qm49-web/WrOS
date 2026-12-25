@@ -1,0 +1,23 @@
+[package]
+name = "grimoire-book"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+description = "One project in one file: its texts as Typst, with an ID for each paragraph"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+grimoire-core = { path = "../grimoire-core" }
+loro = { version = "=1.20.0", default-features = false }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+similar = "2"
+typst-syntax = "=0.15.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

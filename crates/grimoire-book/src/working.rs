@@ -1,0 +1,542 @@
+//! The project's folder: what it holds, and making it hold what the book says.
+//!
+//! Every folder under `manuscript/` with scenes in it is one chapter. Every
+//! other `.md` file (a character, a note, a dedication) is a page. Small files
+//! that aren't prose go along as they are. What can't be read as text, a link
+//! to somewhere else and a sync program's own copies stay in the folder and out
+//! of the book; [`Working::left`] names them.
+
+use crate::doc::{Kind, Scene, State, Taken, Text, chapter};
+use crate::{Book, fresh_id};
+use anyhow::{Context, Result};
+use grimoire_core::typst_text::{to_working, turn};
+use grimoire_core::{project, sync};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+/// One file of prose.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Page {
+    pub details: Scene,
+    /// Its words as Typst.
+    pub typst: String,
+}
+
+/// A folder of scenes, in the order of their names.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Folder {
+    pub place: String,
+    pub scenes: Vec<Page>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Working {
+    pub folders: Vec<Folder>,
+    /// By file, from the project's folder.
+    pub pages: BTreeMap<String, Page>,
+    pub files: BTreeMap<String, String>,
+    /// What isn't in the book, and why.
+    pub left: Vec<(String, String)>,
+}
+
+/// The folders of pages, beside `manuscript/`.
+const PAGES: [&str; 7] = [
+    "characters",
+    "places",
+    "front-matter",
+    "back-matter",
+    "notes",
+    "research",
+    "template-sheets",
+];
+
+/// The biggest file that goes along as it is.
+const SMALL: u64 = 1024 * 1024;
+
+/// Reads the folder again and again, and only the files that changed.
+#[derive(Default)]
+pub struct Reader {
+    known: HashMap<String, (sync::Stat, Page)>,
+}
+
+impl Page {
+    /// A file as it is on the disk.
+    pub fn of(file: &str, raw: &str) -> Page {
+        let ends = raw.matches('\n').count();
+        let crlf = ends > 0 && raw.matches("\r\n").count() == ends;
+        let raw = if crlf {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw.to_string()
+        };
+        let body = project::split_frontmatter(&raw).1;
+        let head = &raw[..raw.len() - body.len()];
+        Page {
+            details: Scene {
+                file: file.to_string(),
+                front: (!head.is_empty()).then(|| head.to_string()),
+                crlf,
+            },
+            typst: turn(&body).typst,
+        }
+    }
+
+    /// The file it is.
+    pub fn raw(&self) -> String {
+        let head = self.details.front.as_deref().unwrap_or_default();
+        let raw = format!("{head}{}", to_working(&self.typst));
+        if self.details.crlf {
+            raw.replace('\n', "\r\n")
+        } else {
+            raw
+        }
+    }
+}
+
+pub(crate) fn mark_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Reader {
+    /// What the project's folder holds now.
+    pub fn read(&mut self, root: &Path) -> Result<Working> {
+        let mut out = Working::default();
+        self.chapters(root, "manuscript", &mut out)?;
+        for dir in PAGES {
+            self.pages(root, dir, &mut out)?;
+        }
+        small_files(root, &mut out)?;
+        Ok(out)
+    }
+
+    fn chapters(&mut self, root: &Path, place: &str, out: &mut Working) -> Result<()> {
+        let mut scenes = Vec::new();
+        let mut inside = false;
+        for (name, dir) in names(root, place, out)? {
+            let at = format!("{place}/{name}");
+            if dir {
+                inside = true;
+                self.chapters(root, &at, out)?;
+            } else if name.ends_with(".md") {
+                scenes.extend(self.page(root, &at, &name, out)?);
+            }
+        }
+        if !scenes.is_empty() || !inside {
+            out.folders.push(Folder {
+                place: place.to_string(),
+                scenes,
+            });
+        }
+        Ok(())
+    }
+
+    fn pages(&mut self, root: &Path, place: &str, out: &mut Working) -> Result<()> {
+        for (name, dir) in names(root, place, out)? {
+            let at = format!("{place}/{name}");
+            if dir {
+                self.pages(root, &at, out)?;
+            } else if name.ends_with(".md")
+                && let Some(page) = self.page(root, &at, &name, out)?
+            {
+                out.pages.insert(at, page);
+            }
+        }
+        Ok(())
+    }
+
+    fn page(
+        &mut self,
+        root: &Path,
+        at: &str,
+        name: &str,
+        out: &mut Working,
+    ) -> Result<Option<Page>> {
+        let path = root.join(at);
+        if sync::is_conflict_copy(&path) {
+            out.left
+                .push((at.into(), "another version of a scene, not settled".into()));
+            return Ok(None);
+        }
+        let stat = sync::settled(sync::Stat::of(&path));
+        if let Some(stat) = stat
+            && let Some((_, page)) = self.known.get(at).filter(|k| k.0 == stat)
+        {
+            return Ok(Some(page.clone()));
+        }
+        let bytes = fs::read(&path).with_context(|| format!("reading {at}"))?;
+        let Ok(raw) = String::from_utf8(bytes) else {
+            out.left.push((at.into(), "not text in UTF-8".into()));
+            return Ok(None);
+        };
+        let page = Page::of(name, &raw);
+        if let Some(stat) = stat {
+            self.known.insert(at.into(), (stat, page.clone()));
+        }
+        Ok(Some(page))
+    }
+}
+
+/// The names in a folder, and whether each is a folder. Links are never
+/// followed: what they lead to isn't the project's.
+fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, bool)>> {
+    let list = match fs::read_dir(root.join(place)) {
+        Ok(list) => list,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {place}")),
+    };
+    let mut all = Vec::new();
+    for entry in list {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let why = "its name isn't text".to_string();
+            out.left.push((format!("{place}/{name}"), why));
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            out.left
+                .push((format!("{place}/{name}"), "a link to somewhere else".into()));
+            continue;
+        }
+        all.push((name, kind.is_dir()));
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// The files that aren't prose: what the project is called, its words, its
+/// story facts, pins and days.
+fn small_files(root: &Path, out: &mut Working) -> Result<()> {
+    fn walk(root: &Path, at: &str, out: &mut Working) -> Result<()> {
+        let path = root.join(at);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return Ok(());
+        };
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                if let Ok(name) = entry?.file_name().into_string() {
+                    walk(root, &format!("{at}/{name}"), out)?;
+                }
+            }
+            return Ok(());
+        }
+        let skip = |end: &str| at.ends_with(end);
+        if !meta.is_file() || skip(".lock") || skip(".tmp") || grimoire_core::atomic::is_temp(&path)
+        {
+            return Ok(());
+        }
+        if meta.len() > SMALL {
+            out.left.push((at.into(), "too big for the book".into()));
+            return Ok(());
+        }
+        match String::from_utf8(fs::read(&path)?) {
+            Ok(text) => {
+                out.files.insert(at.into(), text);
+            }
+            Err(_) => out.left.push((at.into(), "not text".into())),
+        }
+        Ok(())
+    }
+    for at in [
+        "project.toml",
+        "Project-Format.md",
+        "dictionary.txt",
+        ".grimoire/days.txt",
+        ".grimoire/progress.toml",
+        ".grimoire/writingdeck",
+    ] {
+        walk(root, at, out)?;
+    }
+    Ok(())
+}
+
+/// What a project's folder holds when the book says `state`.
+pub fn working(state: &State) -> Working {
+    let mut out = Working {
+        files: state.files.clone(),
+        ..Working::default()
+    };
+    let page = |id: &str, typst: &str| Page {
+        details: state.scenes.get(id).cloned().unwrap_or_else(|| Scene {
+            file: format!("99-Found-{id}.md"),
+            ..Scene::default()
+        }),
+        typst: typst.to_string(),
+    };
+    for (id, t) in state.texts.iter().filter(|(_, t)| !t.gone) {
+        match t.kind {
+            Kind::Page => {
+                out.pages.insert(t.place.clone(), page(id, t.page()));
+            }
+            Kind::Chapter => {
+                let (stray, scenes) = t.scenes();
+                let mut scenes: Vec<Page> = scenes.into_iter().map(|(id, w)| page(id, w)).collect();
+                if !stray.is_empty() {
+                    scenes.push(page(id, stray));
+                }
+                scenes.sort_by(|a, b| a.details.file.cmp(&b.details.file));
+                out.folders.push(Folder {
+                    place: t.place.clone(),
+                    scenes,
+                });
+            }
+        }
+    }
+    out.folders.sort_by(|a, b| a.place.cmp(&b.place));
+    out
+}
+
+impl Working {
+    /// Every file of it, by its place in the project's folder.
+    pub fn prose(&self) -> BTreeMap<String, &Page> {
+        let scenes = self.folders.iter().flat_map(|f| {
+            let place = |p: &Page| format!("{}/{}", f.place, p.details.file);
+            f.scenes.iter().map(move |p| (place(p), p))
+        });
+        scenes
+            .chain(self.pages.iter().map(|(at, p)| (at.clone(), p)))
+            .collect()
+    }
+
+    /// The words, in the order of the project: for telling whether two hold
+    /// the same ones.
+    pub fn words(&self) -> Vec<String> {
+        self.prose()
+            .values()
+            .flat_map(|p| {
+                to_working(&p.typst)
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+/// What the book knew, to find it again in the folder.
+struct Known {
+    /// Each scene: its ID, its file, its words, and the chapter it's in.
+    scenes: Vec<(String, String, String, String)>,
+    /// Each page: its ID, its file, its words.
+    pages: Vec<(String, String, String)>,
+    /// Each chapter: its ID and its folder.
+    chapters: Vec<(String, String)>,
+}
+
+impl Known {
+    fn of(state: &State) -> Known {
+        let mut out = Known {
+            scenes: Vec::new(),
+            pages: Vec::new(),
+            chapters: Vec::new(),
+        };
+        for (id, t) in state.texts.iter().filter(|(_, t)| !t.gone) {
+            if t.kind == Kind::Page {
+                let page = (id.clone(), t.place.clone(), t.page().to_string());
+                out.pages.push(page);
+                continue;
+            }
+            out.chapters.push((id.clone(), t.place.clone()));
+            for (scene, words) in t.scenes().1 {
+                let file = state.scenes.get(scene).map_or("", |s| s.file.as_str());
+                let place = format!("{}/{file}", t.place);
+                let scene = (scene.to_string(), place, words.to_string(), id.clone());
+                out.scenes.push(scene);
+            }
+        }
+        out
+    }
+
+    /// The ID of every scene in the folder: one that moved or was renamed
+    /// keeps its own.
+    fn find_scenes(&self, now: &Working) -> Vec<Vec<String>> {
+        let old: Vec<(&str, &str)> = self.scenes.iter().map(|s| (&*s.1, &*s.2)).collect();
+        let places: Vec<String> = now
+            .folders
+            .iter()
+            .flat_map(|f| {
+                f.scenes
+                    .iter()
+                    .map(move |p| format!("{}/{}", f.place, p.details.file))
+            })
+            .collect();
+        let words = now.folders.iter().flat_map(|f| &f.scenes);
+        let new: Vec<(&str, &str)> = places
+            .iter()
+            .zip(words)
+            .map(|(at, p)| (at.as_str(), p.typst.as_str()))
+            .collect();
+        let mut ids = pair(&old, &new)
+            .into_iter()
+            .map(|m| m.map_or_else(fresh_id, |o| self.scenes[o].0.clone()));
+        now.folders
+            .iter()
+            .map(|f| ids.by_ref().take(f.scenes.len()).collect())
+            .collect()
+    }
+
+    fn find_pages(&self, now: &Working) -> Vec<String> {
+        let old: Vec<(&str, &str)> = self.pages.iter().map(|p| (&*p.1, &*p.2)).collect();
+        let new: Vec<(&str, &str)> = now.pages.iter().map(|(at, p)| (&**at, &*p.typst)).collect();
+        pair(&old, &new)
+            .into_iter()
+            .map(|m| m.map_or_else(fresh_id, |o| self.pages[o].0.clone()))
+            .collect()
+    }
+
+    /// A folder is the chapter that most of its scenes were in.
+    fn find_chapters(&self, now: &Working, scenes: &[Vec<String>]) -> Vec<String> {
+        let home: HashMap<&str, &str> = self.scenes.iter().map(|s| (&*s.0, &*s.3)).collect();
+        // How many scenes, in the same place, which folder, which chapter.
+        let mut votes: Vec<(usize, bool, usize, &str)> = Vec::new();
+        for (f, folder) in now.folders.iter().enumerate() {
+            let mut count: HashMap<&str, usize> = HashMap::new();
+            for s in &scenes[f] {
+                if let Some(id) = home.get(s.as_str()) {
+                    *count.entry(id).or_default() += 1;
+                }
+            }
+            for (id, place) in &self.chapters {
+                let same = *place == folder.place;
+                let n = count.get(id.as_str()).copied().unwrap_or_default();
+                if n > 0 || same {
+                    votes.push((n, same, f, id));
+                }
+            }
+        }
+        votes.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+        let mut out = vec![String::new(); now.folders.len()];
+        let mut used: HashSet<&str> = HashSet::new();
+        for (_, _, f, id) in votes {
+            if out[f].is_empty() && used.insert(id) {
+                out[f] = id.to_string();
+            }
+        }
+        for id in out.iter_mut().filter(|id| id.is_empty()) {
+            *id = fresh_id();
+        }
+        out
+    }
+}
+
+/// Which of `old` each of `new` is, by place and words: the same in both, then
+/// the same words elsewhere, then the same place, then most of the words.
+fn pair(old: &[(&str, &str)], new: &[(&str, &str)]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = vec![None; new.len()];
+    let mut used = vec![false; old.len()];
+    let mut by_place: HashMap<&str, usize> = HashMap::new();
+    let mut by_words: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (o, (place, words)) in old.iter().enumerate() {
+        by_place.insert(place, o);
+        if !words.trim().is_empty() {
+            by_words.entry(words).or_default().push(o);
+        }
+    }
+    for turn in 0..4 {
+        for (n, (place, words)) in new.iter().enumerate() {
+            if out[n].is_some() {
+                continue;
+            }
+            let there = by_place.get(place).copied().filter(|&o| !used[o]);
+            let found = match turn {
+                0 => there.filter(|&o| old[o].1 == *words),
+                1 => by_words
+                    .get(words)
+                    .and_then(|all| all.iter().copied().find(|&o| !used[o])),
+                2 => there,
+                _ => (0..old.len())
+                    .find(|&o| !used[o] && grimoire_core::alike::same_scene(old[o].1, words)),
+            };
+            if let Some(o) = found {
+                out[n] = Some(o);
+                used[o] = true;
+            }
+        }
+    }
+    out
+}
+
+impl Book {
+    /// What the project's folder should hold.
+    pub fn working(&self) -> Working {
+        working(&self.state())
+    }
+
+    /// Take in what the project's folder says now. With `files`, the small
+    /// files too: they change at every turn, and the book remembers each one.
+    pub fn take_in(&mut self, now: &Working, files: bool) -> Result<Taken> {
+        let was = self.state();
+        let known = Known::of(&was);
+        let scenes = known.find_scenes(now);
+        let chapters = known.find_chapters(now, &scenes);
+        let pages = known.find_pages(now);
+        let mut want: Vec<(String, String)> = Vec::new();
+        let mut changed: HashSet<String> = HashSet::new();
+        for ((folder, id), scenes) in now.folders.iter().zip(&chapters).zip(&scenes) {
+            let mut new = self.place(id, Kind::Chapter, &folder.place, false)?;
+            for (page, scene) in folder.scenes.iter().zip(scenes) {
+                new |= self.describe(scene, &page.details)?;
+            }
+            let parts = scenes.iter().zip(&folder.scenes);
+            want.push((
+                id.clone(),
+                chapter(parts.map(|(id, p)| (id.as_str(), p.typst.as_str()))),
+            ));
+            if new {
+                changed.insert(id.clone());
+            }
+        }
+        for ((place, page), id) in now.pages.iter().zip(&pages) {
+            let moved = self.place(id, Kind::Page, place, false)?;
+            if self.describe(id, &page.details)? || moved {
+                changed.insert(id.clone());
+            }
+            want.push((id.clone(), format!("\n\n{}", page.typst)));
+        }
+        let here: HashSet<&String> = chapters.iter().chain(&pages).collect();
+        let gone: Vec<(&String, &Text)> = was
+            .texts
+            .iter()
+            .filter(|(id, t)| !t.gone && !here.contains(id))
+            .collect();
+        for (id, t) in gone {
+            self.place(id, t.kind, &t.place, true)?;
+            changed.insert(id.clone());
+            // Its words may stand in another text now.
+            want.push((id.clone(), String::new()));
+        }
+        // A scene in another chapter than before, whatever became of its words.
+        let mut moves = HashSet::new();
+        for (scenes, id) in scenes.iter().zip(&chapters) {
+            for scene in scenes {
+                let home = known.scenes.iter().find(|s| s.0 == *scene);
+                if let Some(from) = home.map(|s| &s.3).filter(|from| *from != id) {
+                    moves.insert((from.clone(), id.clone()));
+                }
+            }
+        }
+        changed.extend(self.write_texts(&want, moves)?);
+        if files {
+            for name in was.files.keys().chain(now.files.keys()) {
+                self.file(name, now.files.get(name).map(String::as_str))?;
+            }
+        }
+        self.doc.commit();
+        let mut texts: Vec<String> = changed.into_iter().collect();
+        texts.sort();
+        Ok(Taken { texts })
+    }
+}
+
+#[cfg(test)]
+#[path = "working_tests.rs"]
+pub(crate) mod tests;

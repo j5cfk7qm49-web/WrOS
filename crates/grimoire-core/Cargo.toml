@@ -38,6 +38,8 @@ quick-xml = { version = "=0.41.0", default-features = false }
 # Opt-in local grammar service; includes Harper's bundled POS/chunker models.
 # No engine initialization or manuscript transmission in ordinary spelling.
 harper-core = { version = "=3.2.0", default-features = false, features = ["concurrent"] }
+# The book file is Typst: where its paragraphs end, and whether it is whole.
+typst-syntax = "=0.15.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 
 # Pin the bundled model/runtime contract as well as its public adapter.

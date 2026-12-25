@@ -967,7 +967,7 @@ pub(crate) fn swap_by_hand(
 
 /// Make the rename itself durable, where the platform allows: a crash just
 /// after saving then can't bring the old version back.
-pub(crate) fn sync_parent(path: &Path) {
+pub fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {
