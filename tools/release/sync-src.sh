@@ -10,7 +10,8 @@
 # file beside it (FOLDER.wros-copy) says which folder that was, by inode and time made: a file inside
 # would change what Nix builds. A copy with git history in it is someone's work by now (qualify.sh's
 # `git init` leaves none).
-folder_id() { stat -c '%i %W' "$1"; }
+# To the nanosecond (%w, not %W): Linux can give a new folder the inode of one just deleted.
+folder_id() { TZ=UTC stat -c '%i %w' "$1"; }
 note_folder() { folder_id "$1" > "${1%/}.wros-copy"; }
 has_history() {
   local git=$1/.git
