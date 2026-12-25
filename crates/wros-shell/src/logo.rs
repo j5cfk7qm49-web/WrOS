@@ -130,8 +130,8 @@ pub fn large_tile(tile: u16, column: u16, row: u16) -> char {
 pub const TILE_BAR: char = '━';
 
 /// The sign-in tile row (#193): four coloured outline tiles (W, r, O, S: `tile_colours`) in one
-/// row, each with its bar below it, large where that fits. The inside of each tile stays the panel background (no solid
-/// fill); the first `done` bars take their tile's colour.
+/// row, each with its bar below it, large where that fits. The inside of each tile stays the panel
+/// background (no solid fill); the first `done` bars take their tile's colour.
 pub struct TileLogo<'a> {
     pub theme: &'a Theme,
     pub colours: [Color; 4],
