@@ -56,6 +56,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Makes the paragraph at the cursor a heading, a quotation or a list, or sets it in the middle or on the right.",
             "writing",
         ),
+        Action::Side(crate::palette::Side::WritingView) => (
+            "Other ways to look at the scene: its source, another scene beside it, a second document.",
+            "writing",
+        ),
+        Action::Source => (
+            "The scene as Typst, the language that makes the printed page. What you change there changes on the page.",
+            "writing",
+        ),
         Action::Side(crate::palette::Side::Revision) => (
             "Notes and TKs, footnotes, names, continuity, milestones and the revision dashboard.",
             "writing",

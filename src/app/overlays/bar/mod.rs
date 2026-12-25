@@ -296,25 +296,20 @@ impl App {
                         key(Shortcut::Pins, ""),
                         Action::TogglePins,
                     ));
-                    if writing {
-                        rows.push(BarRow::new(
-                            "Open a scene beside…",
-                            "v",
-                            Action::BesidePicker,
-                        ));
-                    }
-                    rows.extend([
-                        BarRow::new(
-                            if self.views.secondary_visible {
-                                "Hide the second pane"
-                            } else {
-                                "Show the second pane"
-                            },
-                            key(Shortcut::Secondary, ""),
-                            Action::ToggleSecondary,
-                        ),
-                        BarRow::new("Choose second document…", "", Action::SecondaryPicker),
-                    ]);
+                    rows.push(BarRow::new(
+                        if self.views.secondary_visible {
+                            "Hide the second pane"
+                        } else {
+                            "Show the second pane"
+                        },
+                        key(Shortcut::Secondary, ""),
+                        Action::ToggleSecondary,
+                    ));
+                    rows.push(BarRow::new(
+                        Side::WritingView.label(),
+                        "›",
+                        Action::Side(Side::WritingView),
+                    ));
                 }
                 rows.extend([
                     BarRow::new("Themes…", "F9", Action::Themes),
@@ -530,6 +525,13 @@ impl App {
                         .dim_unless(writing, WRITE_FIRST)
                 })
                 .collect(),
+            Side::WritingView => vec![
+                BarRow::new("Source of this scene", "", Action::Source)
+                    .dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Open a scene beside…", "v", Action::BesidePicker)
+                    .dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Choose second document…", "", Action::SecondaryPicker),
+            ],
             Side::Revision => {
                 let mut rows = vec![BarRow::new(
                     "Notes and TKs…",
@@ -673,7 +675,7 @@ impl App {
     /// Open a menu with one of its side groups open beside it.
     pub fn open_side(&mut self, side: Side) {
         let title = match side {
-            Side::OpenView | Side::ArrangeViews | Side::Desks => Title::View,
+            Side::OpenView | Side::ArrangeViews | Side::Desks | Side::WritingView => Title::View,
             Side::ThisProject => Title::Book,
             Side::Format => Title::Edit,
             Side::Revision | Side::Notes | Side::Practice => Title::Tools,

@@ -1047,6 +1047,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.sync_tick();
         app.tick_today();
         app.tick_pins();
+        app.source_tick();
         app.tick_speller();
         app.tick_checks();
         app.tick_lexicon();
@@ -1346,7 +1347,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
         }
         if matches!(
             app.overlay,
-            Overlay::ProjectSources(_) | Overlay::PaperDetails { .. }
+            Overlay::ProjectSources(_) | Overlay::PaperDetails { .. } | Overlay::Source
         ) {
             app.paste(text);
             return false;
@@ -1679,6 +1680,14 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         _ => k,
     };
+    if app.overlay == Overlay::Source
+        && !matches!(k.code, KeyCode::F(_))
+        && !(k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('q'))
+    {
+        *confirm_quit = false;
+        app.on_source_key(k);
+        return false;
+    }
     let desk_open = app.desk_accepts_input();
     if app.overlay == Overlay::None && desk_open {
         let command = k.modifiers == KeyModifiers::CONTROL

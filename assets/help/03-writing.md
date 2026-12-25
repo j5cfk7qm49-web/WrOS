@@ -46,6 +46,12 @@ A citation, a footnote number and a picture each count as one thing. `Backspace`
 
 The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. Your text is the same either way.
 
+## The source
+
+*View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own.
+
+If Typst can't read something, its line number is marked and the last row says what's wrong. That part stays on the page as it's written until you put it right, and the rest of the scene isn't touched. You can also use the source for what the page has no button for, such as a table. `Esc` goes back to the page.
+
 ## Undo
 
 `Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back.

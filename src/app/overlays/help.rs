@@ -126,6 +126,7 @@ impl App {
             Overlay::Pins | Overlay::PinCategory { .. } => "pins",
             Overlay::Marks { .. } => "notes",
             Overlay::Footnotes { .. } | Overlay::FootnoteReader(_) => "notes",
+            Overlay::Source => "writing",
             Overlay::Sprint { .. } | Overlay::Progress | Overlay::Goals { .. } => "sprints",
             Overlay::Reading | Overlay::Voices { .. } => "revision",
             Overlay::Details { .. } => "outline",

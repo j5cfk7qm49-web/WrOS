@@ -67,8 +67,11 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Show the outline** / **Hide the outline**: the outline column, without entering focus mode. It has no key of its own unless you give it one in Settings › Look and keyboard › Keyboard.
 - **Show the pins sidebar** / **Hide the pins sidebar**. See *Pins*.
 - **Hide Outline beside Write** closes the project notes pane.
-- **Open a scene beside…** (`v`).
-- **Show the second pane** / **Hide the second pane** (`F11`) and **Choose second document…**: a second document you can edit beside the first.
+- **Show the second pane** / **Hide the second pane** (`F11`): a second document you can edit beside the first.
+- **Writing view ›** opens beside the menu:
+  - **Source of this scene**: the scene as Typst, the language that makes the printed page. See *Writing*.
+  - **Open a scene beside…** (`v`).
+  - **Choose second document…**: which document the second pane shows.
 - **Themes…** (`F9`) and **Workspaces…**.
 
 ## Project

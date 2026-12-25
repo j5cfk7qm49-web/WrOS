@@ -69,6 +69,7 @@ pub mod sync;
 pub mod timeline;
 pub mod titles;
 pub mod typeset;
+pub mod typst_shades;
 pub mod typst_text;
 
 pub mod tutorial;

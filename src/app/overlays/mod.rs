@@ -42,6 +42,7 @@ mod reading;
 mod recover;
 mod session_list;
 mod shelf;
+mod source_view;
 mod sources;
 mod spelling;
 mod versions;
@@ -60,6 +61,7 @@ pub(crate) use help::lay_out as help_lay_out;
 #[cfg(test)]
 pub(crate) use menu::about_row;
 pub(in crate::app) use readers::HowMuch;
+pub(in crate::app) use source_view::Source;
 pub use sources::SourceDialog;
 pub(super) use sources::catalogue_row;
 #[cfg(all(test, target_os = "linux"))]
@@ -165,6 +167,7 @@ impl App {
             Overlay::Widget { kind, sel } => self.on_widget_key(kind, sel, key),
             Overlay::ProjectSources(_) => self.on_project_sources_key(key),
             Overlay::PaperDetails { .. } => self.on_paper_details_key(key),
+            Overlay::Source => self.on_source_plain_key(key),
             Overlay::Deck(_) => self.on_deck_key(key),
             Overlay::Spark { .. } => self.on_spark_key(key),
             Overlay::Checks { .. } => self.on_checks_key(key),
@@ -393,6 +396,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Marks { query, sel, rows } => marks::draw_marks(f, area, query, *sel, rows, t),
         Overlay::Footnotes { .. } => footnotes::draw_footnotes(f, app, area, t),
         Overlay::FootnoteReader(_) => footnote_reader::draw(f, app, area, t),
+        Overlay::Source => source_view::draw(f, app, area, t),
         Overlay::Sprint {
             words,
             minutes,

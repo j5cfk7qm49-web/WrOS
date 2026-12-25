@@ -432,6 +432,49 @@ impl Editor {
     pub fn set_text(&mut self, text: &str) {
         self.set_text_as(text, Origin::Programmatic);
     }
+    /// Take on a text that is being typed somewhere else (the source of this
+    /// scene). Only what differs counts as typed, a word is one step to undo
+    /// as it is here, and the cursor goes to where it was typed.
+    pub fn follow(&mut self, text: &str) {
+        let old = self.text();
+        if old == text {
+            return;
+        }
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum()
+        };
+        let front = same(&mut old.chars().zip(text.chars()));
+        let back = same(&mut old[front..].chars().rev().zip(text[front..].chars().rev()));
+        let (out, new) = (
+            &old[front..old.len() - back],
+            &text[front..text.len() - back],
+        );
+        let kind = if out.contains('
+') || new.contains('
+') || new.chars().count() > 2 {
+            Edit::Whole
+        } else if new.is_empty() {
+            Edit::Delete
+        } else if new == " " {
+            Edit::Space
+        } else {
+            Edit::Letter
+        };
+        let place = |text: &str| {
+            let line = text.matches('
+').count();
+            (line, text.rsplit('
+').next().map_or(0, |l| l.chars().count()))
+        };
+        self.remember(kind);
+        self.measure_range(place(&old[..front]), place(&old[..old.len() - back]), new, Origin::Typing);
+        self.lines = text.split('
+').map(str::to_string).collect();
+        (self.cy, self.cx) = place(&text[..text.len() - back]);
+        self.settle();
+        self.anchor = None;
+    }
+
     /// Explicit whole-source restoration is distinct from typing or pasting.
     pub fn set_text_as(&mut self, text: &str, origin: Origin) {
         self.remember(Edit::Whole);
@@ -1492,6 +1535,36 @@ mod tests {
         e.cy = 2;
         e.cx = 3;
         assert_eq!(e.selected_text().as_deref(), Some("ne\ntwo\nthr"));
+    }
+
+    #[test]
+    fn following_a_text_typed_elsewhere_undoes_by_the_word() {
+        let mut e = ed("one
+two");
+        for text in ["one
+two ", "one
+two b", "one
+two by", "one
+two by "] {
+            e.follow(text);
+        }
+        assert_eq!((e.cy, e.cx), (1, 7));
+        e.follow("one
+zwo by ");
+        assert_eq!((e.cy, e.cx), (1, 1));
+        e.follow("one
+
+zwo by ");
+        assert!(e.undo() && e.text() == "one
+zwo by ");
+        assert!(e.undo() && e.text() == "one
+two ");
+        assert!(e.undo() && e.text() == "one
+two");
+        assert!(!e.undo());
+        e.follow("one
+two");
+        assert!(!e.undo(), "nothing changed");
     }
 
     #[test]

@@ -158,3 +158,87 @@ fn a_citation_reads_as_one_and_goes_as_one() {
     d.key(KeyCode::Backspace);
     assert_eq!(d.app.editor.text(), "It rained .");
 }
+
+#[test]
+fn the_source_is_the_same_text_with_the_same_undo() {
+    let mut d = page("page-source", "# One
+
+She *was* tired.
+- Yes.
+");
+    d.app.editor.place(2, 0);
+    d.app.run_action(palette::Action::Source);
+    d.draw();
+    for shown in ["= One", "She _was_ tired.", "\- Yes.", "What you change here"] {
+        assert!(d.shows(shown), "{shown}:
+{}", d.rows().join("
+"));
+    }
+    // The cursor stands in the paragraph it was in.
+    d.key(KeyCode::End);
+    for c in " Very.".chars() {
+        d.key(KeyCode::Char(c));
+    }
+    assert_eq!(
+        d.app.editor.text(),
+        "# One
+
+She *was* tired. Very.
+- Yes."
+    );
+    d.ctrl('z');
+    d.draw();
+    assert!(d.shows("She _was_ tired."));
+    assert!(!d.app.editor.text().contains("Very"));
+    d.ctrl('y');
+    assert!(d.app.editor.text().contains("tired. Very."));
+
+    // Half a call can't be read. It is kept as it is and named, and the rest
+    // of the scene stays what it was.
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Enter);
+    for c in "#align(center)[Low".chars() {
+        d.key(KeyCode::Char(c));
+    }
+    d.draw();
+    assert!(d.shows("Line 6:"), "{}", d.rows().join("
+"));
+    // The page waits for the rest, though not for long.
+    assert!(!d.app.editor.text().contains("Low"));
+    d.app.page_follows_source();
+    assert!(d.app.editor.text().contains("```typst
+#align(center)[Low"));
+    assert!(d.app.editor.text().starts_with("# One
+
+She *was* tired. Very."));
+    d.key(KeyCode::Char(']'));
+    d.draw();
+    assert!(d.shows("What you change here"));
+    assert!(d.app.editor.text().contains("{.center} Low"));
+
+    d.key(KeyCode::Esc);
+    d.draw();
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(!d.shows("#align"));
+    let open = d.app.open.unwrap();
+    assert_eq!(d.app.project.nodes[open].body, d.app.editor.text());
+}
+
+#[test]
+fn a_click_and_a_paste_work_in_the_source() {
+    let mut d = page("page-source-click", "One.
+
+Two.
+");
+    d.app.run_action(palette::Action::Source);
+    d.draw();
+    let rows = d.rows();
+    let y = rows.iter().position(|r| r.contains("Two.")).unwrap();
+    let x = rows[y].chars().collect::<Vec<_>>();
+    let x = (0..x.len()).find(|&i| x[i..].starts_with(&['T', 'w', 'o'])).unwrap();
+    d.app.on_click(x as u16 + 3, y as u16);
+    d.app.paste(" and *a half*");
+    assert_eq!(d.app.editor.text(), "One.
+
+Two and **a half**.");
+}

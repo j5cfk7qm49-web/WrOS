@@ -135,6 +135,8 @@ pub enum Action {
     Beside(std::path::PathBuf),
     LineWidth,
     Typewriter,
+    /// The scene as Typst.
+    Source,
     /// Formatting shows while typing, or its signs do.
     Formatting,
     PomodoroChime,
@@ -273,6 +275,7 @@ pub enum Side {
     Desks,
     ThisProject,
     Format,
+    WritingView,
     Revision,
     Notes,
     /// Labelled "Progress" (rc23): the progress tools, Story Spark and the challenges.
@@ -281,12 +284,13 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 8] = [
+    pub const ALL: [Side; 9] = [
         Side::OpenView,
         Side::ArrangeViews,
         Side::Desks,
         Side::ThisProject,
         Side::Format,
+        Side::WritingView,
         Side::Revision,
         Side::Notes,
         Side::Practice,
@@ -299,6 +303,7 @@ impl Side {
             Side::Desks => "Desks",
             Side::ThisProject => "This project",
             Side::Format => "Format",
+            Side::WritingView => "Writing view",
             Side::Revision => "Revision",
             Side::Notes => "Notes",
             Side::Practice => "Progress",
@@ -596,6 +601,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "",
             Action::AuthorDetails,
         ),
+        Entry::new("Source of this scene", "", Action::Source),
         Entry::new("Writing sessions", "", Action::Sessions),
         Entry::new("Save this session now", "", Action::SaveSession),
         Entry::new("Update project map", "", Action::ProjectMap),

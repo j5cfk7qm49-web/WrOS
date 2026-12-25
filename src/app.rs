@@ -436,6 +436,8 @@ pub struct App {
     /// mode keeps the line being written mid-screen. From settings.toml.
     pub line_width: usize,
     pub typewriter: bool,
+    /// The scene as Typst, while its box is open.
+    pub(crate) source: Option<overlays::Source>,
     /// Formatting shows while typing. Without it, its signs do.
     pub formatting: bool,
     cite_names: page::CiteNames,
@@ -1031,6 +1033,8 @@ pub enum Overlay {
     },
     /// Moving to the new format, and the plain copies changed outside.
     NewFormat(overlays::new_format::NewFormat),
+    /// The scene as Typst (`App::source`).
+    Source,
     /// Destination folder prompt for Export WrOS library….
     ExportWrosLibrary {
         buf: String,
@@ -1317,6 +1321,7 @@ impl App {
             strip_hits: Vec::new(),
             line_width: setup.settings.line_width,
             typewriter: setup.settings.typewriter,
+            source: None,
             formatting: setup.settings.formatting,
             cite_names: Default::default(),
             pomodoro_chime: setup.settings.pomodoro_chime,
@@ -1537,6 +1542,7 @@ impl App {
 
     /// Push editor contents back into the open node.
     pub fn flush(&mut self) {
+        self.page_follows_source();
         self.capture_productivity();
         self.flush_active_editor();
         if let Some(other) = &self.views.other
@@ -2526,6 +2532,11 @@ impl App {
             self.paste(&text);
             return;
         }
+        if self.overlay == Overlay::Source {
+            let text = self.clipboard_text();
+            self.paste_source(&text);
+            return;
+        }
         if matches!(
             self.overlay,
             Overlay::Footnotes { .. } | Overlay::FootnoteReader(_) | Overlay::Help { .. }
@@ -2757,6 +2768,10 @@ impl App {
         }
         if matches!(self.overlay, Overlay::ProjectSources(_)) {
             self.paste_project_sources(text);
+            return;
+        }
+        if self.overlay == Overlay::Source {
+            self.paste_source(text);
             return;
         }
         if matches!(
@@ -3018,6 +3033,7 @@ impl App {
             | Action::Italic
             | Action::Bold
             | Action::Format(_)
+            | Action::Source
             | Action::InsertFootnote
             | Action::FindInScene
             | Action::FootnoteAtCaret
@@ -3223,6 +3239,7 @@ impl App {
             Action::LineWidth => self.cycle_line_width(),
             Action::Typewriter => self.toggle_typewriter(),
             Action::Formatting => self.toggle_formatting(),
+            Action::Source => self.open_source(),
             Action::PomodoroChime => {
                 self.pomodoro_chime = !self.pomodoro_chime;
                 Self::save_setting(|s| s.pomodoro_chime = self.pomodoro_chime);
@@ -6464,6 +6481,9 @@ impl App {
                 return;
             }
         }
+        if self.overlay == Overlay::Source && self.source_pointer(x, y, false) {
+            return;
+        }
         if self.pin_click(x, y) {
             return;
         }
@@ -6639,6 +6659,10 @@ impl App {
     /// Extend the editor selection while the left button is held — or, in the
     /// tree, track where a dragged row would land.
     pub fn on_drag(&mut self, x: u16, y: u16) {
+        if self.overlay == Overlay::Source {
+            self.source_pointer(x, y, true);
+            return;
+        }
         if self.desk_accepts_input() && self.overlay == Overlay::None {
             return;
         }

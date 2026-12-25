@@ -8,7 +8,11 @@
   files.
 - **Headings, lists, quotations and alignment** are in *Edit › Format ›* and `Ctrl-K`. `Shift-Enter`
   goes on in a new line of the same paragraph. RC36 opens these, but prints the signs for alignment
-  and for a new line as they are in the file.
+  and for a new line as they are in the file. Word, EPUB, paperback, Markdown and MLA exports all
+  have them. In an MLA paper each line is a paragraph now, as on the page.
+- **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
+  same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
+  second document…* moved into that group too.
 - **The corkboard is new.** It has the whole screen, room for three lines about what happens on each
   card, and a bar for the scene's word target. The names of who tells each scene are along the top:
   click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
