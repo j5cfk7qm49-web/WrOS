@@ -132,6 +132,7 @@ impl Clone for Editor {
             mutations: self.mutations.clone(),
             instance: Self::next_instance(),
             revision: self.revision,
+            big: self.big,
         }
     }
 }
