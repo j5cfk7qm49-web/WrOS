@@ -16,3 +16,4 @@ libpam0g-dev libsystemd-dev libwayland-dev libwayland-bin wordnet-base.
 | 2 | claude/rc37-storage-design | 9f89ef5 | yes | clippy fails: 3 errors | 3784 / 15 / 14 | 3 clippy errors, 1 test (test_isolation); fix on duet/fix-rc37-storage-design |
 | 3 | claude/rc37-desk | 1a4110c | yes | clippy fails: 4 errors | 3806 / 16 / 14 | 1 new clippy error (desk.rs:511), carried ones; intermittent convert test (race in convert::remember); fix on duet/fix-rc37-desk |
 | 4 | claude/rc37-desk-views | bff045e | yes | clippy fails: 8 errors | 3837 / 15 / 14 | 4 new lints in layout/tabs.rs, layout/screens.rs, desk_views_ui_tests.rs |
+| 5 | claude/rc37-boxes | 225cb8c | yes | clippy fails: 14 new errors | 3928 / 15 / 14 | sessions.rs expect misplaced, hint.rs expect() x3, 10 dead items in overlays/kit.rs and shelf.rs |
