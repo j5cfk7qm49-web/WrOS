@@ -303,6 +303,122 @@ fn whats_kept_as_it_was_is_named() {
     let t = turn("```typst\n#table([\n```\nFine.");
     assert_eq!(t.kept.len(), 1);
     assert!(t.typst.ends_with("\n\nFine."));
-    let t = turn("```typst\n/* later\n```\nFine.");
-    assert_eq!(t.kept.len(), 1);
+    for open in ["/* later", "/* a /* b */", "/*/**/", "/*/"] {
+        let t = turn(&format!("```typst\n{open}\n```\nFine."));
+        assert_eq!(t.kept.len(), 1, "{open}");
+    }
+    let t = turn("```typst\n/* a /* b */ c */\n```\nFine.");
+    assert!(t.kept.is_empty());
+}
+
+/// A paragraph that Typst can't read becomes a block, and no other one does.
+#[test]
+fn only_the_paragraph_that_cant_be_read_becomes_a_block() {
+    let broken = "#align(center)[Low";
+    let block = "```typst\n#align(center)[Low\n```";
+    for (typst, text) in [
+        // The bracket is never closed, so what comes after is part of it.
+        (
+            format!("{broken}\n\nShe _was_ tired.\n\nYes."),
+            "```typst\n#align(center)[Low\n\nShe _was_ tired.\n\nYes.\n```".to_string(),
+        ),
+        (
+            format!("= One\n\nShe _was_ tired.\n\n\n{broken}\n\n\\- Yes.\n"),
+            "# One\nShe *was* tired.\n\n```typst\n#align(center)[Low\n\n\\- Yes.\n```\n"
+                .to_string(),
+        ),
+        (
+            format!("She _was_ tired.\n\n{broken}\n"),
+            format!("She *was* tired.\n{block}\n"),
+        ),
+        // A star is over with its paragraph: first, in the middle, last, two.
+        (
+            "*wor\n\nShe _was_ tired.".to_string(),
+            "```typst\n*wor\n```\nShe *was* tired.".to_string(),
+        ),
+        (
+            "\nOne.\n\n_wor\n\n\nShe _was_ tired.".to_string(),
+            "\nOne.\n```typst\n_wor\n```\n\nShe *was* tired.".to_string(),
+        ),
+        (
+            "She _was_ tired.\n\n*wor".to_string(),
+            "She *was* tired.\n```typst\n*wor\n```".to_string(),
+        ),
+        (
+            "*wor\n\nShe _was_ tired.\n\n_lo\n\nYes.".to_string(),
+            "```typst\n*wor\n```\nShe *was* tired.\n```typst\n_lo\n```\nYes.".to_string(),
+        ),
+    ] {
+        let said = to_working(&typst);
+        assert_eq!(said, text, "{typst:?}");
+        // As Typst the block waits as it is, and comes back as it is.
+        let kept = turn(&said);
+        assert!(!wrong(&typst_syntax::parse(&kept.typst)), "{typst:?}");
+        assert_eq!(kept.kept.len(), said.matches("```typst\n").count());
+        assert_eq!(to_working(&kept.typst), said, "{typst:?}");
+    }
+}
+
+/// Every letter of Typst that can't be read is still there, in blocks.
+#[test]
+fn no_letter_of_broken_typst_is_lost() {
+    let bits = [
+        "Rain",
+        " ",
+        "\n",
+        "\n\n",
+        "_a_",
+        "*b*",
+        "_",
+        "*",
+        "[",
+        "]",
+        "(",
+        "$",
+        "\"",
+        "/*",
+        "*/",
+        "```",
+        "#",
+        "#x",
+        "#align(center)[",
+        "= H",
+        "- i",
+        "\\",
+        "@key",
+        "#md(\"a\")",
+        "é",
+    ];
+    many(20_000, |_, d| {
+        let n = 1 + d.below(10);
+        let typst: String = (0..n).map(|_| *d.pick(&bits)).collect();
+        if !wrong(&typst_syntax::parse(&typst)) {
+            return;
+        }
+        let said = to_working(&typst);
+        let kept = turn(&said).typst;
+        assert!(!wrong(&typst_syntax::parse(&kept)), "{typst:?} {kept:?}");
+        assert_eq!(to_working(&kept), said, "{typst:?}");
+        // The blocks opened again are the source that went in.
+        let mut opened = kept;
+        while let Some(at) = opened.find("#md(") {
+            let (text, rest) = hear_string(&opened[at + 4..]).unwrap();
+            let Some(rest) = rest.strip_prefix(')') else {
+                break;
+            };
+            let ticks = fence(text.lines().next().unwrap());
+            let inside = (text.get(ticks..))
+                .and_then(|t| t.strip_prefix("typst\n"))
+                .and_then(|t| t.strip_suffix(&text[..ticks]))
+                .and_then(|t| t.strip_suffix('\n'));
+            let Some(inside) = inside else {
+                return; // It was a note of its own before.
+            };
+            if inside.contains("#md(") {
+                return;
+            }
+            opened = format!("{}{inside}{rest}", &opened[..at]);
+        }
+        assert_eq!(opened, typst, "{said:?}");
+    });
 }

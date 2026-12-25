@@ -361,3 +361,30 @@ fn any_file_comes_back_as_it_was() {
         assert_eq!(now.folders[0].scenes.len(), 3, "{raw:?}");
     }
 }
+
+/// Source that can't be read yet waits in the scene and in the book, and the
+/// words around it stay ordinary words.
+#[test]
+fn source_that_cant_be_read_stays_one_block_in_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let page = |typst: &str| Page {
+        details: Scene::default(),
+        typst: typst.to_string(),
+    };
+    let raw = page("She _was_ tired.\n\n*wor\n\nYes.\n").raw();
+    assert_eq!(raw, "She *was* tired.\n```typst\n*wor\n```\nYes.\n");
+    let book = taken(&root);
+    let at = book.working().prose().keys().next().unwrap().clone();
+    fs::write(root.join(&at), &raw).unwrap();
+    let book = taken(&root);
+    let now = book.working();
+    let page = now.prose()[&at];
+    assert_eq!(page.raw(), raw);
+    assert!(
+        page.typst.starts_with("She _was_ tired.\n\n#md("),
+        "{}",
+        page.typst
+    );
+    assert!(page.typst.ends_with(")\n\nYes.\n"));
+}
