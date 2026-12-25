@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The note in the old project's folder.
 const NOTE: &str = ".grimoire/moved-to-new-format.json";
@@ -216,7 +217,11 @@ fn leave_note(moved: &Moved) -> Result<()> {
     atomic::write(&moved.old.join(NOTE), &serde_json::to_vec_pretty(moved)?)
 }
 
+/// Two that are moved at the same moment both get into the list.
+static LISTING: Mutex<()> = Mutex::new(());
+
 fn remember(moved: &Moved) -> Result<()> {
+    let _one = LISTING.lock().unwrap_or_else(PoisonError::into_inner);
     let (path, mut all) = list()?;
     all.retain(|m| m.happened() && m.new != moved.new);
     all.push(moved.clone());
