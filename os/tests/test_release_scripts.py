@@ -247,6 +247,21 @@ class ReleaseScripts(Scripts):
                 self.assertFalse(inside.exists())
                 self.assertNotIn('rsync', self.ran())
 
+    def test_a_release_and_the_build_tree_are_never_in_one_another(self):
+        """Filling the build tree for the next release would delete the last one."""
+        lock = (self.tree('source') / 'flake.lock').as_posix()
+        for what, out, work, said in (('a release in the tree', 'tree/release', 'tree', 'are in one another'),
+                                      ('the tree in a release', 'release', 'release/tree', 'are in one another'),
+                                      ('both the same', 'tree', 'tree', 'are in one another'),
+                                      ('a release in the source', 'source/release', 'tree', 'is inside the source')):
+            with self.subTest(what):
+                done = self.bash(RELEASE / 'release-build.sh', out, '/nix/store/base', cwd=self.root, WROS_GIT='git',
+                                 WROS_SRC=(self.root / 'source').as_posix(), WROS_LOCK=lock, WROS_CLIENTS=lock,
+                                 WROS_BUILD_TREE=(self.root / work).as_posix(), WROS_BASELINES='/x')
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(said, done.stderr)
+                self.assertEqual(self.ran(), [])
+
     def test_a_copy_that_fails_is_not_reported_as_the_source(self):
         script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; sync_src'
         copy = self.root / 'copy'
@@ -938,9 +953,10 @@ esac''')
 
     def qualify(self, **env):
         return self.bash(self.scripts / 'qualify.sh', RC='37', TREES=self.root.as_posix(),
-                         WROS_WORK=(self.root / 'work').as_posix(), WROS_BUILD_TREE=(self.root / 'copy').as_posix(),
+                         WROS_WORK=(self.root / 'work').as_posix(),
                          WROS_LOCK=self.lock.as_posix(), WROS_GIT='git', WROS_CLIENTS=self.lock.as_posix(),
-                         WROS_BASELINES=(self.root / 'baselines').as_posix(), **{'LAPTOP': '36', 'ONLY': 'good', **env})
+                         WROS_BASELINES=(self.root / 'baselines').as_posix(), **{'LAPTOP': '36', 'ONLY': 'good',
+                                                         'WROS_BUILD_TREE': (self.root / 'copy').as_posix(), **env})
 
     def assertStopped(self, done, *reason):
         self.assertNotEqual(done.returncode, 0, done.stdout)
@@ -1017,6 +1033,11 @@ esac''')
 
     def test_checks_that_cannot_be_listed_stop_the_release(self):
         self.assertStopped(self.qualify(ONLY='', EVAL_FAILS='1'), 'could not list the checks')
+
+    def test_a_release_in_the_build_tree_stops_before_the_tree_is_emptied(self):
+        done = self.qualify(WROS_BUILD_TREE=(self.root / 'work/rc37-release').as_posix())
+        self.assertStopped(done, 'are in one another')
+        self.assertNotIn('nix:build', self.ran())
 
     def test_an_earlier_pass_is_not_taken_for_this_one(self):
         self.summary.parent.mkdir()

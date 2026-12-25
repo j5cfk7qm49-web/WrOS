@@ -61,6 +61,12 @@ folder_ok() {  # FOLDER [KIND]
 outside_source() {
   if is_in "$1" "$src"; then echo "$1 is inside the source, $src: name another folder" >&2; return 1; fi
 }
+# Emptying the build tree must never take a release with it, nor the other way round.
+apart() {  # RELEASE TREE
+  if is_in "$1" "$2" || is_in "$2" "$1"; then
+    echo "the release's folder $1 and the build tree $2 are in one another: name another folder" >&2; return 1
+  fi
+}
 # It empties the folder rather than making it again, so a link to one on another disk stays a link.
 empty_folder() {  # FOLDER [KIND]
   folder_ok "$@" && mkdir -p "$1" && find -H "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && note_folder "$@"

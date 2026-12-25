@@ -15,7 +15,8 @@ out=$1; baseline="$2"
 src=$WROS_SRC
 work=$WROS_BUILD_TREE
 . "$here/sync-src.sh"
-folder_ok "$out" results || exit 1  # before the long build, not after it
+folder_ok "$out" results && apart "$out" "$work" || exit 1  # before the long build, not after it
+[ -n "${WROS_REV:-}" ] || outside_source "$out" || exit 1  # a commit doesn't have it, a worktree would
 rm -f "$out/qualified.sha256"  # what passed before no longer counts
 # A copy of its own: the system, the bundle and the ISO each read the file, and a change in between
 # would give them different clients.

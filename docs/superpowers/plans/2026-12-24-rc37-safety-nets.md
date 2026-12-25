@@ -68,7 +68,7 @@ def test_a_newer_merge_waits_for_the_running_one(self):
 ```
 
 - [ ] **Step 2:** Run `python3 os/tests/test_vm_workflow.py -v`. Expected: FAIL.
-- [ ] **Step 3: Change the workflow.** Push trigger `branches: [development]`; `DEFAULT_CHECKS` is `CORE`; `cancel-in-progress: false`. The plan step expands `all` and refuses names missing from `flake.nix`. The warm job builds the drivers from the plan step's output instead of repeating the list.
+- [ ] **Step 3: Change the workflow.** Push trigger `branches: [development]`; `DEFAULT_CHECKS` is `CORE`; `cancel-in-progress: false`. Of the merges waiting for a running test only the newest is tested, which is enough: it contains the others. The plan step expands `all` and refuses names missing from `flake.nix`. The warm job builds the drivers from the plan step's output instead of repeating the list.
 - [ ] **Step 4:** Run the test again. Expected: 4 tests, OK. Then `nix build .#checks.x86_64-linux.python-suite`.
 - [ ] **Step 5: Update the three documents.** The core set runs on each merge, `all` at the end of each slice and before release, and `gh workflow run nix-vm.yml --ref <branch> -f checks="..."` replaces `ci/vm-*`. A failed run stops the next merge until it is fixed or shown to be flaky. Show the owner the `ROADMAP.md` line first.
 - [ ] **Step 6:** Commit `Run the core VM tests after every merge (#285)`. After merging, confirm that the run on `development` has seven VM jobs, and record its total time in #285.
