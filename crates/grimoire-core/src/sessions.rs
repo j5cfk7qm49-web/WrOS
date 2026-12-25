@@ -1733,10 +1733,6 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    #[expect(
-        clippy::print_stderr,
-        reason = "this test fixture explains a skip when git is unavailable"
-    )]
     /// A session remembers where a scene was then. Coming back to it, it's
     /// found wherever it has gone since, or known to be gone.
     #[test]
@@ -1769,6 +1765,10 @@ pub(crate) mod tests {
         cleanup(&[&d]);
     }
 
+    #[expect(
+        clippy::print_stderr,
+        reason = "this test fixture explains a skip when git is unavailable"
+    )]
     fn book(tag: &str) -> Option<PathBuf> {
         if !git_available() {
             eprintln!("skipping {tag}: git isn't installed");

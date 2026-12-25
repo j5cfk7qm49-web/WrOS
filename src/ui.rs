@@ -1603,7 +1603,7 @@ fn draw_big(
                 let here = row.edges.partition_point(|&e| e < app.editor.cx);
                 let x = along[here.min(along.len() - 1)];
                 let [r, g, b] = match t.accent {
-                    Color::Rgb(r, g, b) => [r, g, b],
+                    ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
                     _ => [220; 3],
                 };
                 pictures.push(wros_wayland::image::Placement::tint(

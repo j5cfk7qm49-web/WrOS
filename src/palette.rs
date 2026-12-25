@@ -7,7 +7,6 @@ use grimoire_core::project::Kind;
 /// Everything the palette can do. Scenes and notes are opened by path.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    OutlineBeside,
     /// One of the Outline's placement rows, while the Outline has the keys.
     Outline(crate::app::outline::OutlineAction),
     /// One of the Outline's connection, schema and query rows.

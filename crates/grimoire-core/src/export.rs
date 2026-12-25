@@ -3650,7 +3650,7 @@ mod tests {
                       [^note]: first\n    continued\n";
         let expected = "First line.\n\nSecond line.[^note]\n\n```text\nalpha\nbeta\n```\n\n\
                         [^note]: first\n    continued";
-        assert_eq!(md_paragraphs(source), expected);
+        assert_eq!(md_paragraphs(source, &Pictures::default()), expected);
     }
 
     #[test]
@@ -3867,7 +3867,7 @@ mod tests {
         let ordinary = "Ordinary *prose*.\nAnother paragraph.";
         assert_eq!(
             renderer.scene(ordinary, hyphen).unwrap(),
-            html_blocks(ordinary)
+            html_blocks(ordinary, &Pictures::default())
         );
         for source in [
             format!("Claim[^a].\n\n[^a]: {}", "x".repeat(64 * 1024 + 1)),
@@ -4494,7 +4494,7 @@ mod tests {
     fn a_line_that_starts_with_spaces_is_no_box_of_code_in_markdown() {
         let body = "\tShe ran.\n    She fell.\n\u{2003}She slept.\n    > Come home.";
         assert_eq!(
-            md_paragraphs(body),
+            md_paragraphs(body, &Pictures::default()),
             "She ran.\n\nShe fell.\n\nShe slept.\n\n> Come home."
         );
     }
