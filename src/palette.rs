@@ -143,6 +143,8 @@ pub enum Action {
     Help,
     HelpTopic(&'static str),
     About,
+    /// The page a new writer meets first.
+    Welcome,
     Donate,
     License,
     Open(std::path::PathBuf),
@@ -678,6 +680,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Menu", "Esc", Action::Menu),
         Entry::new("Help", "F1", Action::Help),
         Entry::new("About WrOS", "", Action::About),
+        Entry::new("Welcome page", "", Action::Welcome),
         Entry::new("Lock", "", Action::Lock),
         Entry::new("Sleep", "", Action::Sleep),
         Entry::new("Restart the computer", "", Action::Restart),

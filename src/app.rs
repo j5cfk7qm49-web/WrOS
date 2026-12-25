@@ -750,6 +750,10 @@ pub enum Overlay {
         shape: project::Template,
         part: usize,
     },
+    /// The page a new writer meets first, over a desk that's ready.
+    Welcome {
+        sel: usize,
+    },
     /// Words each week, the pace lately, and when the book's goal comes.
     Progress,
     /// A scene's (or note's) details: status, POV, synopsis, target, in
@@ -3216,6 +3220,7 @@ impl App {
             }
             Action::Help => self.open_help(None),
             Action::About => self.open_about(),
+            Action::Welcome => self.open_welcome(),
             Action::Donate => self.overlay = Overlay::Donate,
             Action::License => self.open_help(Some("license")),
             Action::HelpTopic(id) => self.open_help(Some(id)),

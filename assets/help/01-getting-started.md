@@ -4,6 +4,10 @@ WrOS is a writing desk for one project at a time. The project is a folder of pla
 
 Projects you start by name go in `~/Documents/Grimoire`. *Project › This project › Where this project is kept…* shows the current folder. From there you can open it or save a ZIP copy.
 
+## The first time
+
+WrOS opens on a page with a few ways to begin: start writing in the project that's already there, start one of your own, bring in work you have, open another project, or take the tour. `↑` `↓` choose, `Enter` goes, and so does a click. You don't have to pick one. Any other key puts the page away and does what it always does. To see it again, choose *Welcome page* in `Ctrl-K`.
+
 ## The desk
 
 - **The outline**, on the left, headed by the project's title: parts, chapters and scenes, then the notebook (Characters, Places, Notes, Research) and the rest of the project's sections.

@@ -415,7 +415,10 @@ fn main() -> Result<()> {
         }
         other => other,
     };
+    // The very first start makes a project, and says hello.
+    let had_one = is_project(&default_root());
     let (root, opening_msg) = resolve_project(first)?;
+    let first_start = !had_one && root == default_root();
     let opening_msg = from_copy.or(opening_msg);
     remember(&root);
 
@@ -428,6 +431,9 @@ fn main() -> Result<()> {
     }
     if !stranded.is_empty() {
         app.msg = App::stranded_note(&stranded);
+    }
+    if first_start {
+        app.open_welcome();
     }
 
     let mut terminal =
@@ -1468,6 +1474,7 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         return false;
     }
+    app.welcome_steps_aside(&k);
     // A tap of Super on its own (the native session reports it): Find anything,
     // under the lit menu bar. A second tap closes it.
     // Only where Ctrl-K would open it, so a brushed Super never throws away a

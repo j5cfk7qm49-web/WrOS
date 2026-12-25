@@ -45,6 +45,7 @@ mod shelf;
 mod sources;
 mod spelling;
 mod versions;
+mod welcome;
 mod widgets;
 
 pub use bar::BarHit;
@@ -230,6 +231,7 @@ impl App {
             Overlay::Merge { .. } => self.on_merge_key(key),
             Overlay::Help { .. } => self.on_help_key(key),
             Overlay::About => self.on_about_key(key),
+            Overlay::Welcome { .. } => self.on_welcome_key(key),
             Overlay::Donate => self.on_donate_key(key),
         }
     }
@@ -324,6 +326,7 @@ impl Overlay {
                     | Self::SessionDiff { .. }
                     | Self::Export { .. }
                     | Self::NewBook { .. }
+                    | Self::Welcome { .. }
                     | Self::Look { .. }
                     | Self::Paperback { .. }
                     | Self::Ebook { .. }
@@ -340,7 +343,8 @@ impl Overlay {
                 changes: Some((_, _, sel)),
                 ..
             } => Some(sel),
-            Self::Cork { sel, .. }
+            Self::Welcome { sel }
+            | Self::Cork { sel, .. }
             | Self::Goals { sel, .. }
             | Self::Details { sel, .. }
             | Self::Export { sel, .. }
@@ -443,6 +447,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Custom { .. } => looks::draw_custom(f, app, area, t),
         Overlay::Help { .. } => help::draw_help(f, app, area, t),
         Overlay::About => about::draw_about(f, app, area, t),
+        Overlay::Welcome { sel } => welcome::draw_welcome(f, app, *sel, area, t),
         Overlay::Donate => about::draw_donate(f, app, area, t),
     }
 }

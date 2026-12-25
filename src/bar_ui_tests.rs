@@ -344,6 +344,8 @@ fn nothing_in_ctrl_k_is_missing_from_the_bar() {
                     | A::Spellcheck | A::SpellingLanguage | A::Icons | A::LineWidth
                     | A::Typewriter | A::Voices | A::ManuscriptLook | A::AuthorDetails
                     | A::PaperbackLook | A::EbookDetails
+                    // The first start's page. The menu stays as it was.
+                    | A::Welcome
                     // Reached through File › Export Commonplace….
                     | A::ExportBrainMarkdown | A::ExportWrosLibrary
             )

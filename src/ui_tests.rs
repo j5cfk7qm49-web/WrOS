@@ -28,6 +28,7 @@ mod new_book;
 mod pdf_review;
 mod readers;
 mod sessions;
+mod welcome;
 
 struct Desk {
     app: App,

@@ -379,6 +379,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Everything WrOS does, in plain words. Type to search it.",
             "getting-started",
         ),
+        Action::Welcome => (
+            "The page WrOS opened with the first time: a few ways to begin.",
+            "getting-started",
+        ),
         Action::About => (
             "Which version this is, and who made it: Catfinity Studios, makers of Catfinity.",
             "getting-started",

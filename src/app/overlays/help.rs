@@ -136,7 +136,11 @@ impl App {
             }
             Overlay::Find { .. } | Overlay::FindBook { .. } => "find",
             Overlay::Create { .. } | Overlay::Rename { .. } | Overlay::Confirm { .. } => "outline",
-            Overlay::Help { .. } | Overlay::Palette { .. } | Overlay::About | Overlay::Donate => {
+            Overlay::Welcome { .. }
+            | Overlay::Help { .. }
+            | Overlay::Palette { .. }
+            | Overlay::About
+            | Overlay::Donate => {
                 "getting-started"
             }
             Overlay::None if self.desk_view.is_box() => match self.desk_view {
