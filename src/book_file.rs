@@ -311,6 +311,80 @@ mod tests {
         assert!(!kept.is_empty(), "the old words are in the scene's history");
     }
 
+    fn hear(book: &mut BookFile, what: &str) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < until {
+            if let Some(said) = book.tick(Instant::now())
+                && said.contains(what)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("never said: {what}");
+    }
+
+    /// A project that's open, with a plain copy somebody changed.
+    fn with_changed_copy(dir: &Path) -> (PathBuf, BookFile) {
+        let root = project(dir);
+        fs::write(root.join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+        let copy = fs::read_to_string(root.join(COPY)).unwrap();
+        fs::write(root.join(COPY), copy.replace("went out", "burned")).unwrap();
+        let mut book = BookFile::start(&root).unwrap();
+        hear(&mut book, "changed outside");
+        (root, book)
+    }
+
+    #[test]
+    fn taking_in_a_copy_leaves_the_small_files_as_they_are_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, mut book) = with_changed_copy(dir.path());
+        // Changed or made since the project was opened.
+        let settings = "title = \"The Lamp\"\nauthor = \"Q. Quillon\"\n";
+        fs::write(root.join("project.toml"), settings).unwrap();
+        fs::write(root.join("dictionary.txt"), "Quillon\n").unwrap();
+        let edited = book.copies[0].clone();
+        book.settle(edited, true);
+        hear(&mut book, "Took in");
+        book.finish(Duration::from_secs(60));
+        let now = |at: &str| fs::read_to_string(root.join(at)).unwrap_or_default();
+        assert!(now(SCENE).contains("burned"));
+        assert_eq!(now("project.toml"), settings);
+        assert_eq!(now("dictionary.txt"), "Quillon\n");
+    }
+
+    #[test]
+    fn an_answer_that_another_window_stopped_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, mut book) = with_changed_copy(dir.path());
+        // The folder goes away for a moment, and the thread lets go of the file.
+        let away = root.join("manuscript-away");
+        fs::rename(root.join("manuscript"), &away).unwrap();
+        let now = Instant::now();
+        book.saved(now);
+        let said = book.tick(now + SETTLE).unwrap_or_default();
+        if !said.contains("is behind") {
+            hear(&mut book, "is behind");
+        }
+        fs::rename(&away, root.join("manuscript")).unwrap();
+        let other_window = open(&root).unwrap();
+        let edited = book.copies[0].clone();
+        book.settle(edited.clone(), true);
+        assert!(book.copies.is_empty());
+        let until = Instant::now() + Duration::from_secs(30);
+        while book.copies.is_empty() {
+            assert!(Instant::now() < until, "the answer was lost silently");
+            book.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(book.copies, [edited.clone()]);
+        drop(other_window);
+        book.settle(edited, true);
+        hear(&mut book, "Took in");
+        let scene = fs::read_to_string(root.join(SCENE)).unwrap();
+        assert!(scene.contains("burned"));
+    }
+
     #[test]
     fn an_old_project_has_none() {
         let dir = tempfile::tempdir().unwrap();
