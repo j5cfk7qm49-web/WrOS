@@ -519,6 +519,10 @@ esac''')
         trusted.write_text('# the old one\nEFGH\nAB CD\n', encoding='utf-8', newline='\n')
         own.write_text('# mine\nABCD\n', encoding='utf-8', newline='\n')
         self.assertSigned(self.sign())
+        # As laptops read their list (load_pinned_signers).
+        trusted.write_text('EFGH # the old one\n\tabcd\t# this one\n', encoding='utf-8', newline='\n')
+        own.write_text('ABCD # mine\n', encoding='utf-8', newline='\n')
+        self.assertSigned(self.sign())
 
     def test_a_file_changed_after_the_check_is_not_what_gets_signed(self):
         self.assertSigned(self.sign(MEANWHILE='echo swapped > "$TREES/build/unsigned/closure-manifest.json"'))

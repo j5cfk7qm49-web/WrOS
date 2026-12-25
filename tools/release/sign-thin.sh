@@ -71,7 +71,8 @@ grep -q "'$gnupg/bin/gpgv'" "$work/src/os/scripts/wros-update-engine.py"
 src="$work/src"
 keys=$WROS_KEYS
 version=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$in/unsigned/closure-manifest.json")
-signers() { sed '/^#/d' "$1" | tr -d ' \r'; }
+# As laptops read theirs: a comment can follow a fingerprint, and small letters count as capitals.
+signers() { sed 's/#.*//' "$1" | tr -d ' \t\r' | tr a-f A-F; }
 fingerprint=$(signers "$keys/update-signers" | tr -d '\n')
 log=$work/sign.log
 { [ -n "$fingerprint" ] && signers "$src/os/config/update-trust/update-signers" | grep -xF -- "$fingerprint" > /dev/null; } \
