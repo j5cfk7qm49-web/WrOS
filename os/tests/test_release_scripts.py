@@ -29,6 +29,11 @@ SETTINGS = {
 }
 
 
+# What a person sets for one run of a script. A test sets its own.
+ASKED = {'ALSO', 'ALSO_PRESENT', 'CHECK', 'DST', 'EXTRA', 'HOLDS', 'LAPTOP', 'MODES', 'NAME', 'NEW', 'NIX_EXTRA', 'ONLY',
+         'RC', 'REV', 'SKIP', 'SRC', 'TARGET', 'VGA', 'WITH_ISO'}
+
+
 class Scripts(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='wros-release-')
@@ -44,7 +49,7 @@ class Scripts(unittest.TestCase):
         self.path = os.pathsep.join([str(self.root / 'shims'), os.environ['PATH']])
 
     def bash(self, *args, cwd=None, **env):
-        base = {k: v for k, v in os.environ.items() if not k.startswith(('WROS_', 'XDG_'))}
+        base = {k: v for k, v in os.environ.items() if not k.startswith(('WROS_', 'XDG_')) and k not in ASKED}
         return subprocess.run([BASH, *map(str, args)], capture_output=True, text=True, encoding='utf-8', cwd=cwd,
                               env={**base, 'HOME': self.home.as_posix(), 'PATH': self.path,
                                    'NOTED': self.noted.as_posix(), **env})
@@ -246,6 +251,30 @@ class ReleaseScripts(Scripts):
                 self.assertIn('is inside the source', done.stderr)
                 self.assertFalse(inside.exists())
                 self.assertNotIn('rsync', self.ran())
+
+    @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
+    def test_what_a_laptop_has_is_read_before_the_build_changes_it(self):
+        """`next` leads to the last system until the new one is built, and then to the new one."""
+        (self.root / 'shims/rm').unlink()
+        lock = (self.tree('source') / 'flake.lock').as_posix()
+        for name in ('laptop', 'older', 'top/etc/wros', 'bundle', 'baselines'):
+            (self.root / name).mkdir(parents=True)
+        (self.root / 'top/etc/wros/google-client.json').write_text('{}', encoding='utf-8')
+        (self.root / 'top/etc/wros/version').write_text('0.1.0~rc37\n', encoding='utf-8')
+        (self.root / 'baselines/next').symlink_to(self.root / 'laptop')
+        self.shim('git', 'case "$*" in *archive*) tar -c -C "$TREES/source" . ;; esac')
+        self.shim('nix', 'case "$*" in *toplevel*) ln -sfn "$TREES/top" "$TREES/baselines/next"; echo "$TREES/top" ;; '
+                         '*) echo "$TREES/bundle" ;; esac')
+        self.shim('nix-shell', 'case "$*" in *"jq -r"*) echo "$TREES/top" ;; esac')
+        self.shim('nix-store', 'shift; for one; do realpath "$one"; done')
+        done = self.bash(RELEASE / 'release-build.sh', 'out', 'baselines/next', cwd=self.root, WROS_GIT='git',
+                         TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_CLIENTS=lock,
+                         WROS_BUILD_TREE=(self.root / 'copy').as_posix(), ALSO_PRESENT='older',
+                         WROS_BASELINES=(self.root / 'baselines').as_posix())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        laptop, older = ((self.root / name).resolve().as_posix() for name in ('laptop', 'older'))
+        self.assertEqual((self.root / 'out/baseline-paths.txt').read_text(encoding='utf-8').split(), [laptop, older])
+        self.assertEqual((self.root / 'out/baseline-toplevel.txt').read_text(encoding='utf-8').strip(), laptop)
 
     def test_a_release_and_the_build_tree_are_never_in_one_another(self):
         """Filling the build tree for the next release would delete the last one."""

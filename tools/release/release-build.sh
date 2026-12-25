@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS WROS_BASELINES
 one_at_a_time
 # From the caller's folder: this script moves to the build folder, which the next build empties.
-out=$1; baseline="$2"
+out=$1; baseline=$(realpath -m -- "$2")
 [[ $out == /* ]] || out=$PWD/$out
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC
@@ -24,6 +24,12 @@ clients=$(mktemp)
 trap 'rm -f "$clients"' EXIT
 trap 'exit 130' HUP INT TERM
 cat "$WROS_CLIENTS" > "$clients"
+# ALSO_PRESENT: more toplevels every laptop taking this bundle still holds (the engine keeps the
+# previous generation too). Their paths are left out like the baseline's: the engine skips a
+# missing archive whose store path is already present (allow_skipped_present). rc30: rc29 laptops
+# came from rc28, and rc28's prose runtime is rc30's again (53 MB not resent).
+# Read now: the baseline may be `next`, which soon leads to the new system.
+present=$(nix-store -qR "$baseline" ${ALSO_PRESENT:-} | sort -u)
 sync_src || exit 1
 cd "$work"
 cp "$WROS_LOCK" flake.lock
@@ -64,11 +70,7 @@ if [ "${WITH_ISO:-0}" = 1 ]; then
   lap iso
 fi
 cp -r "$bundle" "$out/unsigned"; chmod -R u+w "$out/unsigned"
-# ALSO_PRESENT: more toplevels every laptop taking this bundle still holds (the engine keeps the
-# previous generation too). Their paths are left out like the baseline's: the engine skips a
-# missing archive whose store path is already present (allow_skipped_present). rc30: rc29 laptops
-# came from rc28, and rc28's prose runtime is rc30's again (53 MB not resent).
-nix-store -qR "$baseline" ${ALSO_PRESENT:-} | sort -u > "$out/baseline-paths.txt"
+echo "$present" > "$out/baseline-paths.txt"
 echo "$baseline" > "$out/baseline-toplevel.txt"
 echo "$top" > "$out/toplevel.txt"
 du -sh "$out/unsigned"

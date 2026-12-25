@@ -80,6 +80,8 @@ class VmWorkflow(unittest.TestCase):
 
     def test_a_newer_merge_waits_for_the_running_one(self):
         self.assertIn('cancel-in-progress: false', WORKFLOW)
+        # Only runs in one group wait for each other: all merges share one, and a run by hand has its own.
+        self.assertIn("group: nix-vm-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}\n", WORKFLOW)
 
     def test_the_drivers_built_first_are_the_planned_ones(self):
         self.assertIn('NAMES: ${{ steps.plan.outputs.names }}',
