@@ -10,6 +10,7 @@ use grimoire_core::export::{ExportOptions, Scope};
 use grimoire_core::export_print::Trim;
 use grimoire_core::project::EbookMeta;
 use grimoire_core::{export, export_print, made, manuscript, pdf};
+use ratatui::crossterm::event::KeyCode;
 
 const FORMATS: usize = 5;
 const PDF: usize = 1;

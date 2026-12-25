@@ -2,6 +2,7 @@
 
 use super::*;
 use grimoire_core::cork;
+use grimoire_core::create::New;
 
 /// Two acts. In Act One, two chapters with one name and one with no scenes;
 /// Act Two has nothing in it yet.

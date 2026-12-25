@@ -52,7 +52,7 @@ impl DayTotals {
 }
 
 impl App {
-    pub(super) fn daily_progress(&self) -> DayCounts {
+    pub(crate) fn daily_progress(&self) -> DayCounts {
         match self.baseline.without_footnotes {
             Some(baseline) if !self.productivity.config.include_footnotes => counts(
                 DayTotals::project_without_footnotes(&self.project),

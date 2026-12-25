@@ -5618,15 +5618,15 @@ impl App {
         to: &Option<String>,
     ) -> Result<()> {
         let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
-            bail!("it isn't there any more");
+            anyhow::bail!("it isn't there any more");
         };
         if &self.project.nodes[i].front != from {
-            bail!("it was changed somewhere else since");
+            anyhow::bail!("it was changed somewhere else since");
         }
         self.apply_frontmatter_and_reindex(i, to.clone());
         self.mark_changed(i);
         if !self.commit_saves() {
-            bail!("it couldn't be saved");
+            anyhow::bail!("it couldn't be saved");
         }
         Ok(())
     }

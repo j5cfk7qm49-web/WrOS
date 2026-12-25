@@ -4,6 +4,7 @@
 use super::*;
 use crate::app::Then;
 use crate::app::click::Hit;
+use crate::text::count;
 use grimoire_core::project::split_frontmatter;
 use grimoire_core::sessions::{Change, ChangeKind, Session};
 use ratatui::crossterm::event::KeyCode;
