@@ -292,7 +292,9 @@ impl Overlay {
     /// Does it belong to the whole desk? Then it opens over all of it, and not
     /// inside the view with the keyboard, which may be narrow.
     pub(crate) fn over_the_desk(&self) -> bool {
-        matches!(
+        // A quote is taken from the page behind it, so that box stays with the page.
+        matches!(self, Self::ProjectSources(dialog) if !dialog.is_quote())
+            || matches!(
             self,
             Self::Bar { open: true, .. }
                 | Self::Widget { .. }

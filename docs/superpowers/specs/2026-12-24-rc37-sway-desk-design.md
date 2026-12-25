@@ -104,7 +104,7 @@ back, so does its arrangement. The keyboard goes to a view that shows.
 
 Find anything, catalogue search and the music player are drawn on an overlay surface in the middle of the screen with the
 keyboard, as wide as they'd be on the whole screen. Confirmations stay in the view that asked, and still stop every other
-window. Ctrl-Alt-P shows and hides Music.
+window. (The RC36 design also had Ctrl-Alt-P for Music. The owner hasn't approved that key, so it isn't there.)
 
 ## What must not break
 
