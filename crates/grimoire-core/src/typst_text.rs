@@ -274,10 +274,27 @@ fn plain_label(label: &str) -> bool {
 }
 
 /// Something in a line that is one thing, whatever signs are in it.
-struct Atom {
-    start: usize,
-    end: usize,
+pub(crate) struct Atom {
+    pub start: usize,
+    pub end: usize,
     typst: String,
+    pub what: What,
+}
+
+/// What an [`Atom`] is, for the page that shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum What {
+    /// A note to yourself, with both its fences.
+    Note,
+    /// One that never ends in this line.
+    OpenNote,
+    Cite,
+    Footnote,
+    Picture,
+    /// `[words](place)`.
+    Link,
+    /// `[[name]]` or `[[name|words]]`.
+    Name,
 }
 
 /// Is all of `start..end` still outside the atoms found so far?
@@ -286,7 +303,7 @@ fn free(found: &[Atom], start: usize, end: usize) -> bool {
 }
 
 /// Notes, links, footnotes, citations and pictures, by their place in `line`.
-fn atoms(line: &str) -> Vec<Atom> {
+pub(crate) fn atoms(line: &str) -> Vec<Atom> {
     let mut out: Vec<Atom> = Vec::new();
     for (start, end) in crate::notes::note_ranges(line) {
         let closed = end - start >= 4 && line[start..end].ends_with("%%");
@@ -299,6 +316,7 @@ fn atoms(line: &str) -> Vec<Atom> {
             start,
             end,
             typst: format!("#{name}[{}]", literal(inside)),
+            what: if closed { What::Note } else { What::OpenNote },
         });
     }
     if line.contains("[@") || line.contains("[-@") {
@@ -311,7 +329,12 @@ fn atoms(line: &str) -> Vec<Atom> {
             let inside = &line[start + 1..end - 1];
             let typst = native_cite(inside, &items, line[end..].chars().next())
                 .unwrap_or_else(|| format!("#cites({})", string(inside)));
-            out.push(Atom { start, end, typst });
+            out.push(Atom {
+                start,
+                end,
+                typst,
+                what: What::Cite,
+            });
         }
     }
     let mut from = 0;
@@ -348,11 +371,12 @@ fn native_cite(inside: &str, items: &[citations::Cite], after: Option<char>) -> 
 fn bracketed(line: &str, start: usize) -> Option<Atom> {
     let rest = &line[start..];
     let picture = line[..start].ends_with('!') && !escaped(line, start - 1);
-    let atom = |start: usize, len: usize, typst: String| {
+    let atom = |start: usize, len: usize, typst: String, what: What| {
         Some(Atom {
             start,
             end: start + len,
             typst,
+            what,
         })
     };
     if let Some(inside) = rest.strip_prefix("[[") {
@@ -364,7 +388,7 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
             Some((to, words)) => format!("#to({}, {})", string(to), string(words)),
             None => format!("#to({})", string(inside)),
         };
-        return atom(start, inside.len() + 4, typst);
+        return atom(start, inside.len() + 4, typst, What::Name);
     }
     if let Some(label) = rest.strip_prefix("[^") {
         let label = &label[..label.find(']')?];
@@ -373,6 +397,7 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
                 start,
                 label.len() + 3,
                 format!("#footnote-mark({})", string(label)),
+                What::Footnote,
             )
         })?;
     }
@@ -388,10 +413,10 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
     let len = words.len() + to.len() + 4;
     if picture {
         let typst = format!("#picture({}, {})", string(to), string(words));
-        atom(start - 1, len + 1, typst)
+        atom(start - 1, len + 1, typst, What::Picture)
     } else {
         let typst = format!("#link({})[{}]", string(to), literal(words));
-        atom(start, len, typst)
+        atom(start, len, typst, What::Link)
     }
 }
 

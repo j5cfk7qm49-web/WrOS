@@ -1636,6 +1636,7 @@ fn expanding_paired_write_completes_focus_practice_and_centres_the_cursor() {
             line,
             start: 0,
             end: 6,
+            pad: 0,
         })
         .collect();
     desk.app.follow_caret(&rows);

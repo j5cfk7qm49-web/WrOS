@@ -1,0 +1,912 @@
+//! The page in clean text: the marks are out of sight, and the cursor, the
+//! wrap and every change go by what is seen. [`crate::clean`] knows one line;
+//! this knows the whole text.
+
+use super::{Edit, Editor, VisRow};
+use crate::clean::{self, Block, Line, Look, Side};
+use crate::letters;
+use crate::measure::Origin;
+use std::time::Instant;
+
+/// A row's place in the text: its cells, and the columns each takes.
+struct Row {
+    line: Line,
+    first: usize,
+    last: usize,
+    wide: Vec<usize>,
+}
+
+/// Is a line inside a fence of three backticks, or the fence itself? What
+/// stands there is source, and shown as it is.
+fn fenced(lines: &[String], y: usize) -> bool {
+    if !lines.iter().any(|l| l.starts_with("```")) {
+        return false;
+    }
+    let mut at = 0;
+    while at <= y {
+        let line = &lines[at];
+        let ticks = line.bytes().take_while(|&b| b == b'`').count();
+        if ticks >= 3 && !line[ticks..].contains('`') {
+            let end = (at + 1..lines.len()).find(|&n| lines[n] == line[..ticks]);
+            if let Some(end) = end {
+                if y <= end {
+                    return true;
+                }
+                at = end;
+            }
+        }
+        at += 1;
+    }
+    false
+}
+
+impl Editor {
+    /// Line `y` the way the page shows it.
+    pub fn face(&self, y: usize) -> Line {
+        let Some(text) = self.lines.get(y) else {
+            return Line::as_typed("");
+        };
+        if self.clean && !fenced(&self.lines, y) {
+            Line::read(text)
+        } else {
+            Line::as_typed(text)
+        }
+    }
+
+    /// What is shown for a thing in line `y` that isn't a letter.
+    pub fn said(&self, y: usize, cell: &clean::Cell) -> Option<String> {
+        if !cell.kind.whole() {
+            return None;
+        }
+        let chars: Vec<char> = self.lines[y].chars().collect();
+        clean::shown(cell, &chars, &|key| self.names.get(key).cloned())
+    }
+
+    /// The columns each cell of a line takes.
+    fn cell_widths(&self, y: usize, line: &Line) -> Vec<usize> {
+        let mut wide = letters::widths(&line.letters());
+        for (w, cell) in wide.iter_mut().zip(&line.cells) {
+            if let Some(said) = self.said(y, cell) {
+                *w = letters::widths(&said.chars().collect::<Vec<_>>())
+                    .iter()
+                    .sum();
+            }
+        }
+        wide
+    }
+
+    pub(super) fn wrap_clean(&self, y: usize, width: usize, rows: &mut Vec<VisRow>) {
+        let line = self.face(y);
+        let wide = self.cell_widths(y, &line);
+        let shown = line.letters();
+        let sign: Vec<char> = line.block.shown().chars().collect();
+        let hang: usize = letters::widths(&sign).iter().sum();
+        // On a very narrow page the words matter more than where they begin.
+        let hang = if hang * 3 > width { 0 } else { hang };
+        let room = width - hang;
+        let len = self.line_len(y);
+        let mut first = 0;
+        let mut start = 0;
+        loop {
+            let (mut w, mut last, mut good) = (0, first, None);
+            while last < shown.len() && w + wide[last] <= room {
+                w += wide[last];
+                last += 1;
+                if last < shown.len() && letters::may_break(&shown, last) {
+                    good = Some(last);
+                }
+            }
+            if last < shown.len() {
+                last = good.unwrap_or(last.max(letters::after(&shown, first)));
+            }
+            let done = last >= shown.len();
+            let mut used: usize = wide[first..last].iter().sum();
+            if !done && shown[last - 1] == ' ' {
+                used -= 1;
+            }
+            let spare = room.saturating_sub(used);
+            let end = if done { len } else { line.cells[last - 1].to };
+            rows.push(VisRow {
+                line: y,
+                start,
+                end,
+                pad: hang
+                    + match line.side {
+                        Side::Left => 0,
+                        Side::Centre => spare / 2,
+                        Side::Right => spare,
+                    },
+            });
+            if done {
+                break;
+            }
+            (first, start) = (last, end);
+        }
+    }
+
+    fn row(&self, r: &VisRow) -> Row {
+        let line = self.face(r.line);
+        let wide = self.cell_widths(r.line, &line);
+        let first = line.cells.partition_point(|c| c.from < r.start);
+        let last = line.slot(r.end).max(first);
+        Row {
+            line,
+            first,
+            last,
+            wide,
+        }
+    }
+
+    /// The column of the cursor in its row.
+    pub(super) fn column_clean(&self, r: &VisRow) -> usize {
+        let row = self.row(r);
+        let upto = row.line.slot(self.cx).clamp(row.first, row.last);
+        r.pad + row.wide[row.first..upto].iter().sum::<usize>()
+    }
+
+    pub(super) fn go_to_clean(&mut self, rows: &[VisRow], i: usize, col: usize) {
+        let r = rows[i];
+        let row = self.row(&r);
+        let shown = row.line.letters();
+        let col = col.saturating_sub(r.pad);
+        let mut w = 0;
+        let mut k = row.first;
+        while k < row.last {
+            let next = letters::after(&shown, k).min(row.last);
+            w += row.wide[k..next].iter().sum::<usize>();
+            if w > col {
+                break;
+            }
+            k = next;
+        }
+        self.settle();
+        self.cy = r.line;
+        self.cx = if k == row.last && k > row.first && self.wraps_on(rows, i) {
+            if shown[k - 1] == ' ' {
+                row.line.place(k - 1)
+            } else {
+                self.at_end = true;
+                r.end
+            }
+        } else {
+            row.line.place(k)
+        };
+    }
+
+    /// The first place in a line where the cursor may stand.
+    pub(super) fn line_start(&self, y: usize) -> usize {
+        if self.clean { self.face(y).place(0) } else { 0 }
+    }
+
+    pub(super) fn step_clean(&mut self, on: bool) {
+        match self.face(self.cy).step(self.cx, on) {
+            Some(x) => self.cx = x,
+            None if on && self.cy + 1 < self.lines.len() => {
+                self.cy += 1;
+                self.cx = self.line_start(self.cy);
+            }
+            None if !on && self.cy > 0 => {
+                self.cy -= 1;
+                self.cx = self.face(self.cy).end();
+            }
+            None => {}
+        }
+        self.settle();
+    }
+
+    pub(super) fn word_clean(&mut self, on: bool) {
+        let line = self.face(self.cy);
+        let shown = line.letters();
+        let whole = |k: usize| line.cells[k].kind.whole();
+        let gap = |k: usize| !whole(k) && !letters::in_word(&shown, k);
+        let mut k = line.slot(self.cx);
+        if on {
+            if k >= shown.len() {
+                return self.step_clean(true);
+            }
+            while k < shown.len() && gap(k) {
+                k += 1;
+            }
+            if k < shown.len() && whole(k) {
+                k += 1;
+            } else {
+                while k < shown.len() && letters::in_word(&shown, k) {
+                    k += 1;
+                }
+            }
+        } else {
+            if k == 0 {
+                return self.step_clean(false);
+            }
+            while k > 0 && gap(k - 1) {
+                k -= 1;
+            }
+            if k > 0 && whole(k - 1) {
+                k -= 1;
+            } else {
+                while k > 0 && letters::in_word(&shown, k - 1) {
+                    k -= 1;
+                }
+            }
+        }
+        self.cx = line.place(k);
+        self.settle();
+    }
+
+    /// What the next letter typed will look like: italic, bold.
+    pub fn look(&self) -> Look {
+        self.look
+            .unwrap_or_else(|| self.face(self.cy).look_at(self.cx))
+    }
+
+    fn take(&mut self, now: clean::Changed) {
+        self.lines[self.cy] = now.line;
+        self.cx = now.x;
+        self.edited();
+        self.look = now.look;
+    }
+
+    /// False where a line is shown as it is, and the plain way is right.
+    pub(super) fn insert_clean(&mut self, ch: char) -> bool {
+        if !self.clean || fenced(&self.lines, self.cy) {
+            return false;
+        }
+        let look = self.look();
+        self.remember(if ch.is_whitespace() {
+            Edit::Space
+        } else {
+            Edit::Letter
+        });
+        let here = (self.cy, self.cx);
+        self.measure_range(here, here, &ch.to_string(), Origin::Typing);
+        let now = clean::insert(&self.lines[self.cy], self.cx, &ch.to_string(), look);
+        self.take(now);
+        true
+    }
+
+    /// Enter: a new paragraph. A list or a poem goes on, and Enter on an empty
+    /// line of one ends it.
+    pub(super) fn newline_clean(&mut self) -> bool {
+        if !self.clean || fenced(&self.lines, self.cy) {
+            return false;
+        }
+        let line = self.face(self.cy);
+        let look = self.look();
+        let listed = matches!(line.block, Block::Quote | Block::Bullet | Block::Number(_));
+        self.remember(Edit::Whole);
+        if listed && line.cells.is_empty() {
+            self.lines[self.cy] = line.side.sign().to_string();
+            self.cx = self.line_len(self.cy);
+            self.edited();
+            return true;
+        }
+        let here = (self.cy, self.cx);
+        self.measure_range(here, here, "\n", Origin::Typing);
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        let at_start = line.slot(self.cx) == 0;
+        let at_end = line.slot(self.cx) == line.cells.len();
+        let (one, block) = match line.block {
+            // An empty line above a heading isn't one, and neither is what
+            // comes after it.
+            Block::Heading(_) if at_start && !at_end => (line.side.sign().to_string(), line.block),
+            Block::Heading(_) if at_end => (one, Block::Text),
+            Block::Number(n) => (one, Block::Number(n + 1)),
+            block => (one, block),
+        };
+        let two = format!("{}{}{two}", line.side.sign(), block.sign());
+        self.lines[self.cy] = one;
+        self.lines.insert(self.cy + 1, two);
+        self.cy += 1;
+        self.count_on(self.cy);
+        self.cx = self.line_start(self.cy);
+        self.edited();
+        let said = self.face(self.cy).look_at(self.cx);
+        self.look = (said != look).then_some(look);
+        true
+    }
+
+    /// The numbers of a list go up by one from line `y` on.
+    fn count_on(&mut self, y: usize) {
+        let Block::Number(mut n) = Line::read(&self.lines[y]).block else {
+            return;
+        };
+        for y in y + 1..self.lines.len() {
+            let line = Line::read(&self.lines[y]);
+            let Block::Number(was) = line.block else {
+                break;
+            };
+            n += 1;
+            if was != n {
+                self.lines[y] =
+                    clean::become_block(&self.lines[y], line.side, Block::Number(n)).0;
+            }
+        }
+    }
+
+    /// Shift+Enter: a new line in the same paragraph.
+    pub fn line_break(&mut self) {
+        let line = Line::read(&self.lines[self.cy]);
+        if line.block == Block::Quote || line.slot(self.cx) == 0 {
+            // Each line of a poem is a line already.
+            return self.newline();
+        }
+        if fenced(&self.lines, self.cy) {
+            return self.newline();
+        }
+        self.remember(Edit::Whole);
+        let here = (self.cy, self.cx);
+        self.measure_range(here, here, "\n", Origin::Typing);
+        let look = self.look();
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        // A sign at the start of a line means something, and here it's a word.
+        let two = if Block::of(&two).1 > 0 || two.starts_with('{') {
+            format!("\\{two}")
+        } else {
+            two
+        };
+        self.lines[self.cy] = format!("{one}\\");
+        self.lines.insert(self.cy + 1, two);
+        self.cy += 1;
+        self.cx = self.line_start(self.cy);
+        self.edited();
+        if self.clean {
+            let said = self.face(self.cy).look_at(self.cx);
+            self.look = (said != look).then_some(look);
+        }
+    }
+
+    pub(super) fn backspace_clean(&mut self) -> bool {
+        if !self.clean || fenced(&self.lines, self.cy) {
+            return false;
+        }
+        let line = self.face(self.cy);
+        let k = line.slot(self.cx);
+        if k == 0 {
+            // First what the paragraph is, then the paragraph itself.
+            if line.block != Block::Text || line.side != Side::Left {
+                let side = if line.block == Block::Text {
+                    Side::Left
+                } else {
+                    line.side
+                };
+                self.remember(Edit::Whole);
+                self.lines[self.cy] =
+                    clean::become_block(&self.lines[self.cy], side, Block::Text).0;
+                self.cx = self.line_start(self.cy);
+                self.edited();
+            } else if self.cy > 0 {
+                self.cy -= 1;
+                self.cx = self.line_len(self.cy);
+                self.join_next();
+            }
+            return true;
+        }
+        if line.cells[k - 1].kind.whole() {
+            let to = line.place(k);
+            self.select((self.cy, line.cells[k - 1].from), (self.cy, to));
+            return true;
+        }
+        let from = letters::rubbed_out(&line.letters(), k);
+        self.rub_out(line.cells[from].from, line.cells[k - 1].to);
+        true
+    }
+
+    pub(super) fn delete_clean(&mut self) -> bool {
+        if !self.clean || fenced(&self.lines, self.cy) {
+            return false;
+        }
+        let line = self.face(self.cy);
+        let k = line.slot(self.cx);
+        if k == line.cells.len() {
+            if self.cy + 1 < self.lines.len() {
+                self.join_next();
+            }
+            return true;
+        }
+        if line.cells[k].kind.whole() {
+            self.select((self.cy, self.cx), (self.cy, line.cells[k].to));
+            return true;
+        }
+        let to = letters::after(&line.letters(), k);
+        self.rub_out(line.cells[k].from, line.cells[to - 1].to);
+        true
+    }
+
+    fn rub_out(&mut self, from: usize, to: usize) {
+        self.remember(Edit::Delete);
+        self.measure_range((self.cy, from), (self.cy, to), "", Origin::Typing);
+        let now = clean::delete(&self.lines[self.cy], from, to);
+        self.take(now);
+    }
+
+    /// This paragraph and the next one, as one.
+    fn join_next(&mut self) {
+        self.remember(Edit::Delete);
+        let end = (self.cy, self.line_len(self.cy));
+        self.measure_range(end, (self.cy + 1, 0), "", Origin::Typing);
+        let next = self.lines.remove(self.cy + 1);
+        let now = clean::join(&self.lines[self.cy], &next);
+        self.take(now);
+    }
+
+    /// The text without what is selected; undo and the count are the caller's.
+    pub(super) fn cut_clean(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
+        if !self.clean || (from.0..=to.0).any(|y| fenced(&self.lines, y)) {
+            return false;
+        }
+        let first = clean::delete(&self.lines[from.0], from.1, usize::MAX);
+        let mut now = if from.0 == to.0 {
+            clean::delete(&self.lines[from.0], from.1, to.1)
+        } else {
+            let last = clean::delete(&self.lines[to.0], 0, to.1);
+            let keeps = self.face(from.0).slot(from.1) > 0;
+            // A paragraph that goes altogether takes what it was with it.
+            let line = Line::read(&first.line);
+            let left = if keeps {
+                first.line.clone()
+            } else {
+                line.side.sign().to_string()
+            };
+            clean::join(&left, &last.line)
+        };
+        now.look = first.look.or(now.look);
+        let same = Line::read(&now.line).look_at(now.x);
+        now.look = now.look.filter(|look| *look != same);
+        self.lines.splice(from.0..=to.0, [String::new()]);
+        self.cy = from.0;
+        self.take(now);
+        true
+    }
+
+    /// Several paragraphs put in at the cursor. The marks on both sides stay
+    /// whole.
+    pub(super) fn put_lines_clean(&mut self, parts: &[&str]) -> bool {
+        if !self.clean || parts.len() < 2 || fenced(&self.lines, self.cy) {
+            return false;
+        }
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
+        let last = lines.len() - 1;
+        let x = lines[last].chars().count();
+        lines[0].insert_str(0, &one);
+        lines[last].push_str(&two);
+        self.lines.splice(self.cy..=self.cy, lines);
+        self.cy += last;
+        self.cx = x;
+        self.edited();
+        self.hist.last = Some((Edit::Whole, Instant::now()));
+        true
+    }
+
+    /// What is selected, with its marks whole.
+    pub(super) fn copy_clean(&self, from: (usize, usize), to: (usize, usize)) -> Option<String> {
+        if !self.clean {
+            return None;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for y in from.0..=to.0 {
+            let mut line = self.lines[y].clone();
+            if !fenced(&self.lines, y) {
+                if y == to.0 && to.1 < self.line_len(y) {
+                    line = clean::split(&line, to.1).0;
+                }
+                if y == from.0 && self.face(y).slot(from.1) > 0 {
+                    line = clean::split(&line, from.1).1;
+                }
+            }
+            out.push(line);
+        }
+        Some(out.join("\n"))
+    }
+
+    /// Italics or bold for what is selected or for the word at the cursor, or
+    /// off again. Beside no word, and at the end of words that have it, it's
+    /// for what is typed next.
+    pub(super) fn toggle_look(&mut self, which: usize) -> bool {
+        let (from, to) = match self.selection() {
+            Some(s) => s,
+            None => {
+                let line = self.face(self.cy);
+                let shown = line.letters();
+                let k = line.slot(self.cx);
+                let word = |k: usize| k < shown.len() && letters::in_word(&shown, k);
+                let (before, after) = (k > 0 && word(k - 1), word(k));
+                let mut look = self.look();
+                if !(before && after) && (look[which] || !(before || after)) {
+                    look[which] = !look[which];
+                    self.look = Some(look);
+                    return true;
+                }
+                let (mut a, mut b) = (k, k);
+                while a > 0 && word(a - 1) {
+                    a -= 1;
+                }
+                while word(b) {
+                    b += 1;
+                }
+                let place = |k: usize| (self.cy, k);
+                (
+                    place(line.cells[a].from),
+                    place(line.cells[b - 1].to),
+                )
+            }
+        };
+        let mut found = Vec::new();
+        for y in from.0..=to.0 {
+            if fenced(&self.lines, y) {
+                continue;
+            }
+            let line = self.face(y);
+            let a = if y == from.0 { from.1 } else { 0 };
+            let b = if y == to.0 { to.1 } else { usize::MAX };
+            let mut cells = line.between(a, b);
+            let space = |k: usize| line.cells[k].c.is_whitespace();
+            while !cells.is_empty() && space(cells.start) {
+                cells.start += 1;
+            }
+            while !cells.is_empty() && space(cells.end - 1) {
+                cells.end -= 1;
+            }
+            if !cells.is_empty() {
+                let has = clean::all_look(&line, cells.clone(), which);
+                found.push((y, cells, has));
+            }
+        }
+        if found.is_empty() {
+            return false;
+        }
+        let on = !found.iter().all(|f| f.2);
+        self.remember(Edit::Whole);
+        let (mut a, mut b) = (None, (0, 0));
+        for (y, cells, _) in found {
+            let (line, x0, x1) = clean::style(&self.lines[y], cells, which, on);
+            self.lines[y] = line;
+            a.get_or_insert((y, x0));
+            b = (y, x1);
+        }
+        self.hist.last = Some((Edit::Whole, Instant::now()));
+        self.select(a.unwrap_or(b), b);
+        true
+    }
+
+    /// The paragraphs that are selected, or the one the cursor is in.
+    fn chosen(&self) -> std::ops::RangeInclusive<usize> {
+        match self.selection() {
+            // A selection that ends before the first letter of a line doesn't
+            // reach into it.
+            Some(((a, _), (b, 0))) if b > a => a..=b - 1,
+            Some(((a, _), (b, _))) => a..=b,
+            None => self.cy..=self.cy,
+        }
+    }
+
+    /// What the paragraph at the cursor is.
+    pub fn paragraph(&self) -> (Side, Block) {
+        let line = Line::read(&self.lines[self.cy]);
+        (line.side, line.block)
+    }
+
+    /// Make the paragraphs at the cursor something else: a heading, a
+    /// quotation, a list, set to a side. Asking for what they are already
+    /// makes them ordinary again.
+    pub fn set_paragraph(&mut self, side: Option<Side>, block: Option<Block>) -> bool {
+        let rows = self.chosen();
+        if rows.clone().any(|y| fenced(&self.lines, y)) {
+            return false;
+        }
+        let kind = |b: Block| match b {
+            Block::Number(_) => Block::Number(0),
+            b => b,
+        };
+        let faces: Vec<Line> = rows.clone().map(|y| Line::read(&self.lines[y])).collect();
+        let side = side.map(|s| {
+            let has = faces.iter().all(|l| l.side == s);
+            if has { Side::Left } else { s }
+        });
+        let block = block.map(|b| {
+            let has = faces.iter().all(|l| kind(l.block) == kind(b));
+            if has { Block::Text } else { b }
+        });
+        self.remember(Edit::Whole);
+        let keep = self.selection().map(|_| self.anchor).unwrap_or_default();
+        let mut n = 0;
+        for (y, line) in rows.clone().zip(&faces) {
+            let to = match block.unwrap_or(line.block) {
+                Block::Number(_) if block.is_some() => {
+                    n += 1;
+                    Block::Number(n)
+                }
+                b => b,
+            };
+            let (text, moved) =
+                clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
+            self.lines[y] = text;
+            if y == self.cy {
+                self.cx = self.cx.saturating_add_signed(moved);
+            }
+            if let Some(a) = keep.filter(|a| a.0 == y) {
+                self.anchor = Some((y, a.1.saturating_add_signed(moved)));
+            }
+        }
+        self.cx = self.cx.min(self.line_len(self.cy));
+        let anchor = self.anchor;
+        self.settle();
+        self.anchor = anchor.filter(|_| keep.is_some());
+        self.hist.last = Some((Edit::Whole, Instant::now()));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clean::{BOLD, ITALIC};
+
+    fn page(text: &str) -> Editor {
+        let mut e = Editor::from_text(text);
+        e.clean = true;
+        e
+    }
+
+    fn write(e: &mut Editor, words: &str) {
+        for c in words.chars() {
+            e.insert(c);
+        }
+    }
+
+    /// What is on screen, row by row.
+    fn screen(e: &Editor, width: usize) -> Vec<String> {
+        e.layout(width)
+            .iter()
+            .map(|r| {
+                let row = e.row(r);
+                let mut out = " ".repeat(r.pad);
+                for cell in &row.line.cells[row.first..row.last] {
+                    match e.said(r.line, cell) {
+                        Some(s) => out.push_str(&s),
+                        None => out.push(cell.c),
+                    }
+                }
+                out.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_wraps_by_what_is_seen() {
+        let e = page("She *was* **very** tired");
+        assert_eq!(screen(&e, 12), ["She was very", "tired"]);
+        let e = page("> one two three\n{.right} end\n{.center} abc");
+        assert_eq!(screen(&e, 9), ["  one two", "  three", "      end", "   abc"]);
+        let mut e = page("As said [@rao, p. 42] once");
+        e.names = std::sync::Arc::new([("rao".to_string(), "Rao".to_string())].into());
+        assert_eq!(screen(&e, 40), ["As said (Rao 42) once"]);
+    }
+
+    #[test]
+    fn the_cursor_and_the_mouse_go_by_what_is_seen() {
+        let mut e = page("She *was* **very** tired of it");
+        let rows = e.layout(12);
+        e.click(&rows, 0, 5);
+        assert_eq!((e.cx, e.cursor_vis(&rows)), (6, (0, 5)));
+        e.right();
+        e.right();
+        assert_eq!(e.cursor_vis(&rows), (0, 7));
+        e.right();
+        assert_eq!(e.cursor_vis(&rows), (0, 8), "over both marks and the space");
+        e.down(&rows);
+        assert_eq!(e.cursor_vis(&rows), (1, 8));
+        e.home(&rows);
+        assert_eq!(e.cursor_vis(&rows), (1, 0));
+        e.up(&rows);
+        e.home(&rows);
+        e.word_right();
+        e.word_right();
+        assert_eq!(e.cursor_vis(&rows), (0, 7));
+        // Every place by the arrows, and each one a column further.
+        let mut e = page("a *b* [^1] %%n%% **c**");
+        let rows = e.layout(80);
+        let mut last = 0;
+        for _ in 0..30 {
+            e.right();
+            let (_, col) = e.cursor_vis(&rows);
+            assert!(col == last || col == last + 1, "{col} after {last}");
+            last = col;
+        }
+        assert_eq!(last, 9);
+    }
+
+    #[test]
+    fn enter_and_backspace_keep_the_marks_whole() {
+        let mut e = page("She *was very* tired");
+        e.place(0, 9);
+        e.newline();
+        assert_eq!(e.text(), "She *was* \n*very* tired");
+        write(&mut e, "so ");
+        assert_eq!(e.lines[1], "*so very* tired");
+        for _ in 0..3 {
+            e.backspace();
+        }
+        e.backspace();
+        assert_eq!(e.text(), "She *was very* tired");
+        assert!(e.undo());
+    }
+
+    #[test]
+    fn lists_and_poems_go_on_and_end() {
+        let mut e = page("• milk");
+        e.scene_end();
+        e.newline();
+        write(&mut e, "eggs");
+        e.newline();
+        assert_eq!(e.text(), "• milk\n• eggs\n• ");
+        e.newline();
+        assert_eq!(e.text(), "• milk\n• eggs\n");
+        let mut e = page("1. a\n2. b\n3. c");
+        e.place(0, 4);
+        e.newline();
+        write(&mut e, "x");
+        assert_eq!(e.text(), "1. a\n2. x\n3. b\n4. c");
+        let mut e = page("# One");
+        e.scene_end();
+        e.newline();
+        write(&mut e, "It rained.");
+        assert_eq!(e.text(), "# One\nIt rained.");
+        // Backspace at the start takes the sign first, then joins.
+        e.place(0, 2);
+        e.backspace();
+        assert_eq!(e.text(), "One\nIt rained.");
+    }
+
+    #[test]
+    fn a_line_can_break_inside_a_paragraph() {
+        for clean in [true, false] {
+            let mut e = page("one two");
+            e.clean = clean;
+            e.place(0, 3);
+            e.line_break();
+            assert_eq!(e.text(), "one\\\n two");
+            e.backspace();
+            if clean {
+                assert_eq!(e.text(), "one two");
+            }
+        }
+    }
+
+    #[test]
+    fn italics_for_what_is_typed_next() {
+        let mut e = page("She ");
+        e.scene_end();
+        assert!(e.toggle_wrap("*"));
+        write(&mut e, "was");
+        assert_eq!((e.text().as_str(), e.look()), ("She *was*", [true, false]));
+        assert!(e.toggle_wrap("*"));
+        write(&mut e, " here");
+        assert_eq!(e.text(), "She *was* here");
+        // The word just typed, the way it always was.
+        assert!(e.toggle_wrap("**"));
+        assert_eq!(e.text(), "She *was* **here**");
+        assert_eq!(e.selected_text().as_deref(), Some("**here**"));
+    }
+
+    #[test]
+    fn a_look_reaches_over_paragraphs() {
+        let mut e = page("one two\n\nthree four");
+        e.select((0, 4), (2, 5));
+        assert!(e.toggle_wrap("**"));
+        assert_eq!(e.text(), "one **two**\n\n**three** four");
+        assert!(clean::all_look(&e.face(0), 4..7, BOLD));
+        assert!(!clean::all_look(&e.face(0), 4..7, ITALIC));
+        assert!(e.toggle_wrap("**"));
+        assert_eq!(e.text(), "one two\n\nthree four");
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "one two\n\nthree four");
+    }
+
+    #[test]
+    fn deleting_and_copying_over_the_edge_of_italics() {
+        let mut e = page("One *two three* four\nfive **six** seven");
+        e.select((0, 9), (1, 9));
+        assert_eq!(e.selected_text().as_deref(), Some("*three* four\nfive **si**"));
+        assert!(e.delete_selection());
+        assert_eq!(e.lines.len(), 1);
+        assert_eq!(e.face(0).letters().iter().collect::<String>(), "One two x seven");
+        assert!(e.undo());
+        assert_eq!(e.text(), "One *two three* four\nfive **six** seven");
+    }
+
+    #[test]
+    fn a_citation_is_selected_first_and_then_goes() {
+        let mut e = page("As said [@rao, p. 42].");
+        e.place(0, 21);
+        e.backspace();
+        assert_eq!(e.selected_text().as_deref(), Some("[@rao, p. 42]"));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "As said .");
+    }
+
+    #[test]
+    fn paragraphs_become_what_they_are_asked_to() {
+        let mut e = page("one\ntwo\nthree");
+        e.select((0, 1), (2, 2));
+        assert!(e.set_paragraph(None, Some(Block::Number(1))));
+        assert_eq!(e.text(), "1. one\n2. two\n3. three");
+        assert_eq!(e.selection(), Some(((0, 4), (2, 5))));
+        assert!(e.set_paragraph(None, Some(Block::Number(1))));
+        assert_eq!(e.text(), "one\ntwo\nthree");
+        e.place(1, 2);
+        assert!(e.set_paragraph(Some(Side::Centre), Some(Block::Heading(2))));
+        assert_eq!(e.lines[1], "{.center} ## two");
+        assert_eq!(e.paragraph(), (Side::Centre, Block::Heading(2)));
+        assert!(e.set_paragraph(Some(Side::Centre), None));
+        assert_eq!(e.lines[1], "## two");
+    }
+
+    #[test]
+    fn source_is_shown_as_it_is() {
+        let text = "a *b*\n```typst\n#table[*x*]\n```\n*c*";
+        let e = page(text);
+        assert_eq!(e.face(2).cells.len(), 11);
+        assert_eq!(e.face(0).cells.len(), 3);
+        assert_eq!(e.face(4).cells.len(), 1);
+        let e = page("```\nnever closed *x*");
+        assert_eq!(e.face(1).cells.len(), 14);
+    }
+
+    /// Hours of made-up writing: the text never loses its place, and Undo
+    /// always finds the way back to the start.
+    #[test]
+    fn a_long_session_of_every_kind_of_change() {
+        crate::dice::many(60, |seed, dice| {
+            let start = "One *two* three\n> a **line**\n• item [^1]\n\nEnd %%note%% here";
+            let mut e = page(start);
+            for step in 0..200 {
+                let width = 5 + dice.below(40);
+                let rows = e.layout(width);
+                match dice.below(16) {
+                    0..=4 => e.insert(*dice.pick(&['a', ' ', 'é', '.', '*', '中'])),
+                    5 => e.newline(),
+                    6 => e.line_break(),
+                    7 => e.backspace(),
+                    8 => e.delete(),
+                    9 => {
+                        e.toggle_wrap(dice.pick(&["*", "**"]));
+                    }
+                    10 => {
+                        let (r, c) = (dice.below(rows.len()), dice.below(width));
+                        e.click(&rows, r, c);
+                    }
+                    11 => {
+                        let (r, c) = (dice.below(rows.len()), dice.below(width));
+                        e.drag(&rows, r, c);
+                    }
+                    12 => {
+                        e.delete_selection();
+                    }
+                    13 => {
+                        let kinds = [Block::Quote, Block::Bullet, Block::Heading(2)];
+                        e.set_paragraph(None, Some(*dice.pick(&kinds)));
+                    }
+                    14 => {
+                        e.undo();
+                    }
+                    _ => {
+                        if dice.often(50) {
+                            e.left();
+                        } else {
+                            e.word_right();
+                        }
+                    }
+                }
+                assert!(e.cy < e.lines.len(), "seed {seed}, step {step}");
+                assert!(e.cx <= e.line_len(e.cy), "seed {seed}, step {step}");
+                let rows = e.layout(width);
+                let (r, c) = e.cursor_vis(&rows);
+                assert!(r < rows.len() && c <= width + 2, "seed {seed}, step {step}");
+            }
+            while e.undo() {}
+            assert_eq!(e.text(), start, "seed {seed}");
+        });
+    }
+}

@@ -1,0 +1,1093 @@
+//! A line of working text the way the page shows it: the letters, how each
+//! looks, and none of the marks that say so.
+//!
+//! The text keeps its marks (`*italics*`, `%% notes %%`, `> `). Here they are
+//! read into [`Cell`]s, one for each thing the cursor can stand beside, and
+//! every change is worked out on the cells: which letters should be there
+//! afterwards, in which look. The line that comes back is the one that reads as
+//! exactly that. The plain change is tried first, so most of the time nothing
+//! but the letters typed has changed.
+
+use crate::letters;
+use crate::prose::{self, Run};
+use crate::typst_text::{self, What};
+use std::ops::Range;
+
+/// Italic, bold.
+pub type Look = [bool; 2];
+pub const PLAIN: Look = [false; 2];
+pub const ITALIC: usize = 0;
+pub const BOLD: usize = 1;
+
+/// What a paragraph is, by the sign it begins with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Block {
+    #[default]
+    Text,
+    /// `# `, `## `, … six levels at most.
+    Heading(u8),
+    /// `> `: a letter, a poem, a quotation.
+    Quote,
+    /// `• `. A hyphen is the start of a line somebody says as often as not,
+    /// so it stays a hyphen.
+    Bullet,
+    /// `1. `, with its number.
+    Number(u32),
+}
+
+/// Which side a paragraph keeps to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+const CENTRE: &str = "{.center} ";
+const RIGHT: &str = "{.right} ";
+pub const BULLET: &str = "• ";
+
+impl Side {
+    /// The side a line is set to, and the rest of it.
+    pub fn of(line: &str) -> (Side, &str) {
+        if let Some(rest) = line.strip_prefix(CENTRE) {
+            (Side::Centre, rest)
+        } else if let Some(rest) = line.strip_prefix(RIGHT) {
+            (Side::Right, rest)
+        } else {
+            (Side::Left, line)
+        }
+    }
+
+    pub fn sign(self) -> &'static str {
+        match self {
+            Side::Left => "",
+            Side::Centre => CENTRE,
+            Side::Right => RIGHT,
+        }
+    }
+}
+
+impl Block {
+    /// What a line is, and the bytes of the sign that says so.
+    pub fn of(line: &str) -> (Block, usize) {
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+            return (Block::Heading(hashes as u8), hashes + 1);
+        }
+        if line.starts_with("> ") {
+            return (Block::Quote, 2);
+        }
+        if line == ">" {
+            return (Block::Quote, 1);
+        }
+        if line.starts_with(BULLET) {
+            return (Block::Bullet, BULLET.len());
+        }
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if (1..=4).contains(&digits)
+            && line[digits..].starts_with(". ")
+            && let Ok(n) = line[..digits].parse()
+        {
+            return (Block::Number(n), digits + 2);
+        }
+        (Block::Text, 0)
+    }
+
+    pub fn sign(self) -> String {
+        match self {
+            Block::Text => String::new(),
+            Block::Heading(n) => format!("{} ", "#".repeat(usize::from(n.clamp(1, 6)))),
+            Block::Quote => "> ".into(),
+            Block::Bullet => BULLET.into(),
+            Block::Number(n) => format!("{n}. "),
+        }
+    }
+
+    /// The sign as the page shows it.
+    pub fn shown(self) -> String {
+        match self {
+            Block::Text | Block::Heading(_) => String::new(),
+            Block::Quote => "│ ".into(),
+            Block::Bullet | Block::Number(_) => self.sign(),
+        }
+    }
+}
+
+/// What a cell stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Word,
+    Note,
+    Link,
+    Cite,
+    Footnote,
+    Picture,
+}
+
+impl Kind {
+    /// One thing, however many signs it takes to write.
+    pub fn whole(self) -> bool {
+        matches!(self, Kind::Cite | Kind::Footnote | Kind::Picture)
+    }
+}
+
+/// One thing the page shows: a letter, or a citation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell {
+    /// Its chars in the line, with the backslash that may stand before it.
+    pub from: usize,
+    pub to: usize,
+    pub c: char,
+    pub look: Look,
+    pub kind: Kind,
+    /// Which of the line's wraps it is in.
+    wrap: Option<usize>,
+}
+
+/// Signs around some words that belong to them: a note's fences, a link's
+/// brackets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wrap {
+    from: usize,
+    open: usize,
+    close: usize,
+    to: usize,
+    look: Look,
+}
+
+/// A line, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub side: Side,
+    pub block: Block,
+    /// How many chars the signs of both take.
+    pub front: usize,
+    pub cells: Vec<Cell>,
+    /// A backslash ends it: the paragraph goes on in the next line.
+    pub goes_on: bool,
+    len: usize,
+    wraps: Vec<Wrap>,
+    /// After each mark, what the letters look like from there.
+    looks: Vec<(usize, Look)>,
+}
+
+/// Is there nothing in a line that the page shows another way?
+pub fn plain(line: &str) -> bool {
+    !line.contains(['*', '_', '[', '%', '\\']) && Side::of(line).0 == Side::Left && {
+        Block::of(line).1 == 0
+    }
+}
+
+impl Line {
+    /// `text` with nothing hidden and nothing styled.
+    pub fn as_typed(text: &str) -> Line {
+        let cells: Vec<Cell> = text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| Cell {
+                from: i,
+                to: i + 1,
+                c,
+                look: PLAIN,
+                kind: Kind::Word,
+                wrap: None,
+            })
+            .collect();
+        Line {
+            side: Side::Left,
+            block: Block::Text,
+            front: 0,
+            len: cells.len(),
+            cells,
+            goes_on: false,
+            wraps: Vec::new(),
+            looks: Vec::new(),
+        }
+    }
+
+    pub fn read(text: &str) -> Line {
+        let mut line = Line::as_typed(text);
+        if plain(text) || prose::is_scene_break(text) {
+            return line;
+        }
+        let (side, rest) = Side::of(text);
+        let (block, sign) = Block::of(rest);
+        let front = side.sign().len() + sign;
+        let body = &text[front..];
+        line.side = side;
+        line.block = block;
+        line.front = text[..front].chars().count();
+        line.cells.clear();
+
+        let starts: Vec<usize> = body.char_indices().map(|(i, _)| i).collect();
+        let index = |byte: usize| starts.partition_point(|&b| b < byte);
+        let chars: Vec<char> = body.chars().collect();
+        let slashes = chars.iter().rev().take_while(|&&c| c == '\\').count();
+        line.goes_on = slashes % 2 == 1 && slashes < chars.len();
+        let end = chars.len() - usize::from(line.goes_on);
+
+        // Marks are looked for in the line without what is one thing.
+        let pieces = typst_text::atoms(body);
+        let mut bare = chars.clone();
+        for p in &pieces {
+            for c in &mut bare[index(p.start)..index(p.end)] {
+                if matches!(c, '*' | '_' | '\\') {
+                    *c = 'a';
+                }
+            }
+        }
+        let mut marks = prose::pairs(&bare).into_iter().peekable();
+        let mut pieces = pieces.into_iter().peekable();
+        let base = line.front;
+        let at = |i: usize| i + base;
+        // What is open: true for bold.
+        let mut open: Vec<bool> = Vec::new();
+        let look_of = |open: &[bool]| [open.contains(&false), open.contains(&true)];
+        let mut i = 0;
+        while i < end {
+            let now = look_of(&open);
+            let cell = |from: usize, to: usize, c: char, kind: Kind, wrap: Option<usize>| Cell {
+                from: at(from),
+                to: at(to),
+                c,
+                look: now,
+                kind,
+                wrap,
+            };
+            if let Some(p) = pieces.next_if(|p| index(p.start) == i) {
+                let (from, to) = (i, index(p.end));
+                let find = |c: char| chars[from..to].iter().position(|&d| d == c);
+                let (before, after, kind) = match p.what {
+                    What::Cite => (0, 0, Kind::Cite),
+                    What::Footnote => (0, 0, Kind::Footnote),
+                    What::Picture => (0, 0, Kind::Picture),
+                    What::OpenNote => (0, 0, Kind::Note),
+                    What::Note => (2, 2, Kind::Note),
+                    What::Name => (find('|').map_or(2, |b| b + 1), 2, Kind::Link),
+                    What::Link => (1, to - from - find(']').unwrap_or(1), Kind::Link),
+                };
+                // A note with nothing in it is its fences, or nobody would
+                // find it.
+                let empty = to - from <= before + after;
+                if kind.whole() {
+                    line.cells.push(cell(from, to, '\u{fffc}', kind, None));
+                } else {
+                    let (before, after) = if empty { (0, 0) } else { (before, after) };
+                    let wrap = (before > 0).then_some(line.wraps.len());
+                    if before > 0 {
+                        line.wraps.push(Wrap {
+                            from: at(from),
+                            open: at(from + before),
+                            close: at(to - after),
+                            to: at(to),
+                            look: now,
+                        });
+                    }
+                    for (n, &c) in chars
+                        .iter()
+                        .enumerate()
+                        .take(to - after)
+                        .skip(from + before)
+                    {
+                        line.cells.push(cell(n, n + 1, c, kind, wrap));
+                    }
+                }
+                i = to;
+                continue;
+            }
+            if let Some(m) = marks.next_if(|m| m.at == i) {
+                for _ in 0..m.closes {
+                    open.pop();
+                }
+                let signs = i + m.shut;
+                let now = look_of(&open);
+                if m.closes > 0 {
+                    line.looks.push((at(signs), now));
+                }
+                for n in signs..signs + m.left {
+                    line.cells.push(Cell {
+                        from: at(n),
+                        to: at(n + 1),
+                        c: m.c,
+                        look: now,
+                        kind: Kind::Word,
+                        wrap: None,
+                    });
+                }
+                open.extend(m.opens.iter().map(|&(bold, _, _)| bold));
+                i += m.len;
+                if !m.opens.is_empty() {
+                    line.looks.push((at(i), look_of(&open)));
+                }
+                continue;
+            }
+            let escaped =
+                chars[i] == '\\' && i + 1 < end && chars[i + 1].is_ascii_punctuation();
+            let to = i + 1 + usize::from(escaped);
+            line.cells
+                .push(cell(i, to, chars[to - 1], Kind::Word, None));
+            i = to;
+        }
+        line
+    }
+
+    /// The letters, with one sign for each thing that isn't one.
+    pub fn letters(&self) -> Vec<char> {
+        self.cells.iter().map(|c| c.c).collect()
+    }
+
+    /// The place after the last thing in the line, outside every mark.
+    pub fn end(&self) -> usize {
+        self.len - usize::from(self.goes_on)
+    }
+
+    /// How many cells stand before char `x`.
+    pub fn slot(&self, x: usize) -> usize {
+        self.cells.partition_point(|c| c.to <= x)
+    }
+
+    /// Where the cursor stands with `k` cells before it. It belongs to the
+    /// letter before it, except at the start; and at the end it is outside.
+    pub fn place(&self, k: usize) -> usize {
+        let k = k.min(self.cells.len());
+        if k == self.cells.len() {
+            return self.end();
+        }
+        if k == 0 {
+            let first = &self.cells[0];
+            return first.wrap.map_or(first.from, |w| self.wraps[w].from);
+        }
+        let last = &self.cells[k - 1];
+        match last.wrap {
+            // Beside a note, not in it: what comes after it is prose.
+            Some(w) if self.cells[k].wrap != Some(w) => self.wraps[w].to,
+            _ => last.to,
+        }
+    }
+
+    /// The places at the two ends of the words of a note or a link, where
+    /// more can be written in it.
+    fn inner(&self) -> impl Iterator<Item = usize> + '_ {
+        self.wraps.iter().flat_map(|w| [w.open, w.close])
+    }
+
+    /// The place the cursor goes to from `x`, on or back. None: out of the
+    /// line.
+    pub fn step(&self, x: usize, on: bool) -> Option<usize> {
+        let shown = self.letters();
+        let k = self.slot(x);
+        let to = if on {
+            (k < shown.len()).then(|| self.place(letters::after(&shown, k)))
+        } else {
+            (k > 0).then(|| self.place(letters::before(&shown, k)))
+        };
+        let near = if on {
+            self.inner()
+                .filter(|&p| p > x && to.is_none_or(|to| p < to))
+                .min()
+        } else {
+            self.inner()
+                .filter(|&p| p < x && to.is_none_or(|to| p > to))
+                .max()
+        };
+        // Out of a note that nothing comes after, or before.
+        let edge = || {
+            let w = &self.wraps[self.wrap_at(x)?];
+            if on {
+                (x < w.to && k == shown.len()).then_some(w.to)
+            } else {
+                (x > w.from && k == 0).then_some(w.from)
+            }
+        };
+        near.or(to).or_else(edge)
+    }
+
+    /// The nearest place to `x` where the cursor may stand.
+    pub fn stand(&self, x: usize) -> usize {
+        if self.inner().any(|p| p == x) {
+            return x;
+        }
+        self.place(self.slot(x))
+    }
+
+    fn wrap_at(&self, x: usize) -> Option<usize> {
+        self.wraps.iter().position(|w| w.open <= x && x <= w.close)
+    }
+
+    /// What a letter typed at `x` would look like.
+    pub fn look_at(&self, x: usize) -> Look {
+        let n = self.looks.partition_point(|&(at, _)| at <= x);
+        n.checked_sub(1).map_or(PLAIN, |n| self.looks[n].1)
+    }
+
+    /// The cells between two places.
+    pub fn between(&self, a: usize, b: usize) -> Range<usize> {
+        let from = self.cells.partition_point(|c| c.from < a);
+        let to = self.slot(b);
+        from..to.max(from)
+    }
+
+    pub fn signs(&self) -> String {
+        format!("{}{}", self.side.sign(), self.block.sign())
+    }
+}
+
+/// A line after a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub line: String,
+    /// Where the cursor is.
+    pub x: usize,
+    /// What is typed next looks like this, if the place itself says
+    /// otherwise.
+    pub look: Option<Look>,
+}
+
+impl Changed {
+    fn at(line: String, x: usize, look: Look) -> Changed {
+        let same = Line::read(&line).look_at(x) == look;
+        Changed {
+            line,
+            x,
+            look: (!same).then_some(look),
+        }
+    }
+}
+
+/// Do two rows of cells say the same? Nobody sees a space in italics.
+fn same(a: &[Cell], b: &[Cell]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.c == b.c && a.kind == b.kind && (a.look == b.look || !a.c.is_alphanumeric())
+        })
+}
+
+/// Some cells of a line that was read, in the order they're to stand in.
+struct Part<'a> {
+    of: &'a Line,
+    chars: &'a [char],
+    cells: &'a [Cell],
+}
+
+fn raw(chars: &[char], from: usize, to: usize) -> String {
+    chars[from..to].iter().collect()
+}
+
+/// A line that reads as these cells, one part after the other.
+fn build(front: &str, parts: &[Part<'_>]) -> String {
+    // What is one thing goes through as one odd sign, and comes back as it
+    // was written.
+    const FIRST: u32 = 0xf_0000;
+    fn hold(held: &mut Vec<String>, raw: String) -> String {
+        let sign = char::from_u32(FIRST + held.len() as u32).unwrap_or('\u{fffd}');
+        held.push(raw);
+        sign.to_string()
+    }
+    let mut held: Vec<String> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut put = |text: String, [italic, bold]: Look| match runs.last_mut() {
+        Some(r) if r.italic == italic && r.bold == bold => r.text.push_str(&text),
+        _ => runs.push(Run { text, italic, bold }),
+    };
+    for part in parts {
+        let mut i = 0;
+        while i < part.cells.len() {
+            let cell = &part.cells[i];
+            if let Some(w) = cell.wrap {
+                let end = (i..part.cells.len())
+                    .find(|&n| part.cells[n].wrap != Some(w))
+                    .unwrap_or(part.cells.len());
+                let wrap = &part.of.wraps[w];
+                let words: String = part.cells[i..end].iter().map(|c| c.c).collect();
+                let said = raw(part.chars, wrap.from, wrap.open)
+                    + &words
+                    + &raw(part.chars, wrap.close, wrap.to);
+                put(hold(&mut held, said), wrap.look);
+                i = end;
+                continue;
+            }
+            let next = part.cells.get(i + 1).map(|n| n.c);
+            let text = if cell.kind.whole() || cell.to - cell.from > 1 {
+                hold(&mut held, raw(part.chars, cell.from, cell.to))
+            } else if cell.c == '\\' && next.is_some_and(|n| !n.is_alphanumeric() && n != ' ') {
+                hold(&mut held, "\\\\".into())
+            } else {
+                cell.c.to_string()
+            };
+            put(text, cell.look);
+            i += 1;
+        }
+    }
+    let mut out = String::from(front);
+    for c in prose::written(&runs).chars() {
+        let n = (c as u32).checked_sub(FIRST).map(|n| n as usize);
+        match n.and_then(|n| held.get(n)) {
+            Some(raw) => out.push_str(raw),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// Signs that make marks. Typed by hand they do what they always did.
+fn makes_marks(c: char) -> bool {
+    matches!(c, '*' | '_' | '%' | '[' | ']' | '\\' | '{' | '}' | '`')
+}
+
+/// `typed` put in at `x`, in `look`.
+pub fn insert(text: &str, x: usize, typed: &str, look: Look) -> Changed {
+    let line = Line::read(text);
+    let chars: Vec<char> = text.chars().collect();
+    let x = x.min(chars.len());
+    let n = typed.chars().count();
+    let spliced = raw(&chars, 0, x) + typed + &raw(&chars, x, chars.len());
+    let after = Line::read(&spliced);
+    // As the marks around it have it.
+    let simply = || Changed::at(spliced.clone(), x + n, after.look_at(x + n));
+    if typed.chars().any(makes_marks) || x < line.front || line.wrap_at(x).is_some() {
+        return simply();
+    }
+    let k = line.slot(x);
+    let fresh: Vec<Cell> = typed
+        .chars()
+        .map(|c| Cell {
+            from: 0,
+            to: 1,
+            c,
+            look,
+            kind: Kind::Word,
+            wrap: None,
+        })
+        .collect();
+    let want: Vec<Cell> = [&line.cells[..k], &fresh, &line.cells[k..]].concat();
+    if same(&after.cells, &want) {
+        return Changed::at(spliced, x + n, look);
+    }
+    let mut made = build(
+        &raw(&chars, 0, line.front),
+        &[Part {
+            of: &line,
+            chars: &chars,
+            cells: &want,
+        }],
+    );
+    if line.goes_on {
+        made.push('\\');
+    }
+    let read = Line::read(&made);
+    if n > 0 && same(&read.cells, &want) {
+        return Changed::at(made, read.cells[k + n - 1].to, look);
+    }
+    // No line says it. The marks show themselves until one does.
+    simply()
+}
+
+/// The line without what stands between two places.
+pub fn delete(text: &str, a: usize, b: usize) -> Changed {
+    let line = Line::read(text);
+    let gone = line.between(a, b);
+    let x = line.stand(a);
+    if gone.is_empty() {
+        return Changed::at(text.to_string(), x, line.look_at(x));
+    }
+    let first = &line.cells[gone.start];
+    // Words typed over others look like them.
+    let look = if first.kind == Kind::Word {
+        first.look
+    } else {
+        line.look_at(x)
+    };
+    let want = [&line.cells[..gone.start], &line.cells[gone.end..]].concat();
+    // Their own letters, and the fences of a note with nothing left in it.
+    let mut drop: Vec<(usize, usize)> = line.cells[gone.clone()]
+        .iter()
+        .map(|c| (c.from, c.to))
+        .collect();
+    for (w, wrap) in line.wraps.iter().enumerate() {
+        if !want.iter().any(|c| c.wrap == Some(w)) {
+            drop.push((wrap.from, wrap.open));
+            drop.push((wrap.close, wrap.to));
+        }
+    }
+    let dropped = |i: usize| drop.iter().any(|&(from, to)| from <= i && i < to);
+    let simple: String = text
+        .chars()
+        .enumerate()
+        .filter(|&(i, _)| !dropped(i))
+        .map(|(_, c)| c)
+        .collect();
+    if same(&Line::read(&simple).cells, &want) {
+        let x = (0..first.from).filter(|&i| !dropped(i)).count();
+        return Changed::at(simple, x, look);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut made = build(
+        &raw(&chars, 0, line.front),
+        &[Part {
+            of: &line,
+            chars: &chars,
+            cells: &want,
+        }],
+    );
+    if line.goes_on && !want.is_empty() {
+        made.push('\\');
+    }
+    let x = Line::read(&made).place(gone.start);
+    Changed::at(made, x, look)
+}
+
+/// The two lines that `text` makes when it's parted at `x`, and the look that
+/// goes on in the second. That one has no sign in front of it: it's for the
+/// one who asked to say what it is.
+pub fn split(text: &str, x: usize) -> (String, String, Look) {
+    let line = Line::read(text);
+    let chars: Vec<char> = text.chars().collect();
+    let x = x.clamp(line.front, chars.len());
+    let look = line.look_at(x);
+    let (left, right) = line.cells.split_at(line.slot(x));
+    let (one, two) = (raw(&chars, 0, x), raw(&chars, x, chars.len()));
+    let fits = |s: &str, want: &[Cell]| {
+        let read = Line::read(s);
+        same(&read.cells, want)
+    };
+    if line.wrap_at(x).is_none() && fits(&one, left) && fits(&two, right) {
+        return (one, two, look);
+    }
+    let part = |front: &str, cells: &[Cell]| {
+        build(
+            front,
+            &[Part {
+                of: &line,
+                chars: &chars,
+                cells,
+            }],
+        )
+    };
+    let mut two = part("", right);
+    if line.goes_on && !right.is_empty() {
+        two.push('\\');
+    }
+    (part(&line.signs(), left), two, look)
+}
+
+/// Two lines as one, and the place where they meet.
+pub fn join(a: &str, b: &str) -> Changed {
+    let (one, two) = (Line::read(a), Line::read(b));
+    if one.cells.is_empty() || two.cells.is_empty() {
+        // Whichever has words says what the paragraph is.
+        let (line, read) = if two.cells.is_empty() {
+            (a, one)
+        } else {
+            (b, two)
+        };
+        let x = if read.cells.is_empty() || line == a {
+            read.end()
+        } else {
+            read.place(0)
+        };
+        let line: String = line.chars().take(read.end()).collect();
+        return Changed::at(line, x, read.look_at(x));
+    }
+    let k = one.cells.len();
+    let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let head = raw(&left, 0, one.end());
+    let simple = head.clone() + &raw(&right, two.front, right.len());
+    let want = [&one.cells[..], &two.cells[..]].concat();
+    let look = one.cells[k - 1].look;
+    if same(&Line::read(&simple).cells, &want) {
+        return Changed::at(simple, head.chars().count(), look);
+    }
+    let mut made = build(
+        &one.signs(),
+        &[
+            Part {
+                of: &one,
+                chars: &left,
+                cells: &one.cells,
+            },
+            Part {
+                of: &two,
+                chars: &right,
+                cells: &two.cells,
+            },
+        ],
+    );
+    if two.goes_on {
+        made.push('\\');
+    }
+    let x = Line::read(&made).place(k);
+    Changed::at(made, x, look)
+}
+
+/// Does everything in these cells look like this already?
+pub fn all_look(line: &Line, cells: Range<usize>, which: usize) -> bool {
+    let mut words = line.cells[cells]
+        .iter()
+        .filter(|c| c.kind == Kind::Word && c.c.is_alphanumeric())
+        .peekable();
+    words.peek().is_some() && words.all(|c| c.look[which])
+}
+
+/// These cells in italics or in bold, or not any more. The line, and where
+/// they are now.
+pub fn style(text: &str, cells: Range<usize>, which: usize, on: bool) -> (String, usize, usize) {
+    let mut line = Line::read(text);
+    let as_it_was = (
+        text.to_string(),
+        line.place(cells.start),
+        line.place(cells.end),
+    );
+    if cells.is_empty() {
+        return as_it_was;
+    }
+    let mut want = line.cells.clone();
+    for c in &mut want[cells.clone()] {
+        c.look[which] = on;
+        if let Some(w) = c.wrap {
+            line.wraps[w].look[which] = on;
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut made = build(
+        &raw(&chars, 0, line.front),
+        &[Part {
+            of: &line,
+            chars: &chars,
+            cells: &want,
+        }],
+    );
+    if line.goes_on {
+        made.push('\\');
+    }
+    let read = Line::read(&made);
+    if read.letters() != line.letters() {
+        return as_it_was;
+    }
+    let (from, to) = (read.cells[cells.start].from, read.cells[cells.end - 1].to);
+    (made, from, to)
+}
+
+/// `text` as another kind of paragraph, and how far its words moved.
+pub fn become_block(text: &str, side: Side, block: Block) -> (String, isize) {
+    let line = Line::read(text);
+    let words: String = text.chars().skip(line.front).collect();
+    let front = format!("{}{}", side.sign(), block.sign());
+    let moved = front.chars().count() as isize - line.front as isize;
+    (format!("{front}{words}"), moved)
+}
+
+/// What the page shows for a thing that isn't a letter. `chars` is the line,
+/// `names` what a source is called.
+pub fn shown(cell: &Cell, chars: &[char], names: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let said: String = chars.get(cell.from..cell.to)?.iter().collect();
+    match cell.kind {
+        Kind::Footnote => Some(
+            said.trim_start_matches("[^")
+                .trim_end_matches(']')
+                .to_string(),
+        ),
+        Kind::Picture => {
+            let words = said.trim_start_matches("![").split(']').next();
+            let words = words.filter(|w| !w.is_empty()).unwrap_or("picture");
+            Some(format!("▣ {words}"))
+        }
+        Kind::Cite => Some(cite(&said, names)),
+        _ => None,
+    }
+}
+
+/// `(Rao 42; Lee)`, the way a reader will meet it, more or less.
+fn cite(raw: &str, names: &dyn Fn(&str) -> Option<String>) -> String {
+    let Some(Ok(items)) = crate::citations::markers(raw)
+        .into_iter()
+        .next()
+        .map(|m| m.items)
+    else {
+        return raw.to_string();
+    };
+    let said: Vec<String> = items
+        .iter()
+        .map(|c| {
+            let name = names(c.key).unwrap_or_else(|| c.key.to_string());
+            match (c.suppress_author, c.page) {
+                (true, Some(p)) => p.to_string(),
+                (false, Some(p)) => format!("{name} {p}"),
+                _ => name,
+            }
+        })
+        .collect();
+    format!("({})", said.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(s: &str) -> String {
+        Line::read(s)
+            .cells
+            .iter()
+            .map(|c| if c.kind.whole() { '¤' } else { c.c })
+            .collect()
+    }
+
+    fn looks(s: &str) -> String {
+        Line::read(s)
+            .cells
+            .iter()
+            .map(|c| match c.look {
+                [false, false] => '.',
+                [true, false] => 'i',
+                [false, true] => 'b',
+                [true, true] => 'B',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn marks_are_out_of_sight_and_do_what_they_say() {
+        for (text, shows, look) in [
+            ("She *was* here.", "She was here.", "....iii......"),
+            ("**No.** Not", "No. Not", "bbb...."),
+            ("***All***", "All", "BBB"),
+            ("*a **b** c*", "a b c", "iiBii"),
+            ("2 * 3 * 4", "2 * 3 * 4", "........."),
+            ("f**k that", "f**k that", "........."),
+            (r"a \* star", "a * star", "........"),
+            ("un*real*ly", "unreally", "..iiii.."),
+            ("a %%fix this%% b", "a fix this b", "............"),
+            ("see [[Wren|her]] now", "see her now", "..........."),
+            ("read [this](http://a.b) now", "read this now", "............."),
+            ("as said [@rao, p. 42].", "as said ¤.", ".........."),
+            ("missed it[^1] all", "missed it¤ all", ".............."),
+            ("![the weir](weir.png)", "¤", "."),
+            ("## The *lot*", "The lot", "....iii"),
+            ("> She sang", "She sang", "........"),
+            ("• milk", "milk", "...."),
+            ("12. eggs", "eggs", "...."),
+            ("{.center} # One", "One", "..."),
+            ("- Who's there?", "- Who's there?", ".............."),
+            ("one line\\", "one line", "........"),
+        ] {
+            assert_eq!(seen(text), shows, "{text}");
+            assert_eq!(looks(text), look, "{text}");
+        }
+        assert!(Line::read("one line\\").goes_on);
+        assert!(!Line::read("two\\\\").goes_on);
+        // A break between scenes, and a note with nothing in it, show.
+        assert_eq!(seen("* * *"), "* * *");
+        assert_eq!(seen("a %%%% b"), "a %%%% b");
+    }
+
+    /// Every place the cursor can go to with the arrow keys, there and back.
+    #[test]
+    fn the_cursor_steps_over_what_isnt_seen() {
+        let walk = |s: &str| {
+            let line = Line::read(s);
+            let mut on = vec![line.place(0)];
+            while let Some(x) = line.step(on[on.len() - 1], true) {
+                on.push(x);
+            }
+            let mut back = vec![line.end()];
+            while let Some(x) = line.step(back[back.len() - 1], false) {
+                back.push(x);
+            }
+            back.reverse();
+            assert_eq!(on, back, "{s}");
+            on
+        };
+        assert_eq!(walk("a *b* c"), [0, 1, 2, 4, 6, 7]);
+        assert_eq!(walk("*b*"), [1, 3]);
+        assert_eq!(walk("# Hi"), [2, 3, 4]);
+        // Two places at each end of a note: in it, and beside it.
+        assert_eq!(walk("a%%n%%b"), [0, 1, 3, 4, 6, 7]);
+        assert_eq!(walk("%%n%%"), [0, 2, 3, 5]);
+        assert_eq!(walk("x[^1]y"), [0, 1, 5, 6]);
+    }
+
+    /// What typing `typed` at `|` gives, the cursor shown the same way.
+    fn typed(at: &str, typed: &str) -> String {
+        let x = at.chars().position(|c| c == '|').unwrap();
+        let mut now = Changed {
+            line: at.replace('|', ""),
+            x,
+            look: None,
+        };
+        for c in typed.chars() {
+            let look = now
+                .look
+                .unwrap_or_else(|| Line::read(&now.line).look_at(now.x));
+            now = insert(&now.line, now.x, &c.to_string(), look);
+        }
+        let mut chars: Vec<char> = now.line.chars().collect();
+        chars.insert(now.x, '|');
+        chars.into_iter().collect()
+    }
+
+    #[test]
+    fn typing_goes_on_in_the_same_look() {
+        assert_eq!(typed("*foo|*", "bar"), "*foobar|*");
+        assert_eq!(typed("*foo|* now", " bar"), "*foo bar|* now");
+        assert_eq!(typed("*foo*|", " bar"), "*foo* bar|");
+        assert_eq!(typed("a|", "bc"), "abc|");
+        assert_eq!(typed("**No|** way", ", no"), "**No, no|** way");
+    }
+
+    #[test]
+    fn marks_typed_by_hand_still_work() {
+        assert_eq!(typed("|", "She *was* here"), "She *was* here|");
+        assert_eq!(typed("|", "**No.** Not"), "**No.** Not|");
+        assert_eq!(typed("|", "2 * 3"), "2 * 3|");
+        assert_eq!(typed("|", "a %%fix%% b"), "a %%fix%% b|");
+    }
+
+    #[test]
+    fn a_new_look_begins_and_ends_where_it_is_asked_for() {
+        let mut now = insert("She ", 4, "w", [true, false]);
+        for c in "as".chars() {
+            let look = now
+                .look
+                .unwrap_or_else(|| Line::read(&now.line).look_at(now.x));
+            now = insert(&now.line, now.x, &c.to_string(), look);
+        }
+        assert_eq!(now.line, "She *was*");
+        assert_eq!(now.look, None);
+        let now = insert(&now.line, now.x, " ", PLAIN);
+        let now = insert(&now.line, now.x, "h", now.look.unwrap_or(PLAIN));
+        assert_eq!(now.line, "She *was* h");
+    }
+
+    #[test]
+    fn deleting_never_leaves_a_mark_behind() {
+        let cut = |s: &str| {
+            let a = s.chars().position(|c| c == '<').unwrap();
+            let b = s.chars().position(|c| c == '>').unwrap() - 1;
+            delete(&s.replace(['<', '>'], ""), a, b).line
+        };
+        for (from, left) in [
+            ("a <*b*> c", "a  c"),
+            ("a *<b>* c", "a  c"),
+            ("a <*b c>d* e", "a *d* e"),
+            ("a %%<note>%% b", "a  b"),
+            ("a %%no<te%% b>c", "a %%no%%c"),
+            ("it<[^1]> was", "it was"),
+            (r"a <\*>b", "a b"),
+            ("**<bold>**", ""),
+        ] {
+            assert_eq!(cut(from), left, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_line_parts_and_joins_with_its_marks_whole() {
+        let (a, b, look) = split("She *was very* tired", 8);
+        assert_eq!((a.as_str(), b.as_str()), ("She *was*", " *very* tired"));
+        assert_eq!(look, [true, false]);
+        assert_eq!(
+            join("She *was* ", "*very* tired").line,
+            "She *was* *very* tired"
+        );
+        assert_eq!(join("one\\", "two").line, "onetwo");
+        assert_eq!(join("", "# Two").line, "# Two");
+        assert_eq!(join("One", "# Two").line, "OneTwo");
+        let (a, b, _) = split("a %%one two%% b", 8);
+        assert_eq!((a.as_str(), b.as_str()), ("a %%one %%", "%%two%% b"));
+        let (a, b, _) = split("• milk and eggs", 6);
+        assert_eq!((a.as_str(), b.as_str()), ("• milk", " and eggs"));
+    }
+
+    #[test]
+    fn words_change_their_look() {
+        let now = |s: &str, cells: Range<usize>, which, on| style(s, cells, which, on).0;
+        assert_eq!(now("She was here", 4..7, ITALIC, true), "She *was* here");
+        assert_eq!(now("She *was* here", 4..7, ITALIC, false), "She was here");
+        assert_eq!(
+            now("*She was here*", 4..7, ITALIC, false),
+            "*She* was *here*"
+        );
+        let both = now("She *was* here", 4..7, BOLD, true);
+        assert_eq!(looks(&both), "....BBB.....", "{both}");
+        let line = Line::read("*She* was");
+        assert!(all_look(&line, 0..3, ITALIC) && !all_look(&line, 0..6, ITALIC));
+        let (text, from, to) = style("She was here", 4..7, BOLD, true);
+        let words: String = text.chars().skip(from).take(to - from).collect();
+        assert_eq!(words, "was");
+    }
+
+    /// Whatever is done to it, a line keeps every letter it should and gets no
+    /// others: thousands of small changes to made-up lines.
+    #[test]
+    fn no_change_loses_or_adds_a_letter() {
+        let mut dice = crate::dice::Dice::new(0x5eed);
+        let bits = [
+            "a",
+            "b",
+            " ",
+            " ",
+            "word",
+            "*",
+            "**",
+            "_",
+            "*x*",
+            "**y z**",
+            "%%n%%",
+            "[^1]",
+            "[@k, p. 3]",
+            "\\*",
+            ".",
+            ",",
+            "“",
+            "[[Wren]]",
+            "é",
+            "中",
+        ];
+        for round in 0..4000 {
+            let mut text = String::new();
+            if round % 5 == 0 {
+                text.push_str(dice.pick(&["# ", "> ", "• ", "3. ", "{.right} "]));
+            }
+            for _ in 0..dice.below(9) {
+                text.push_str(dice.pick(&bits));
+            }
+            if prose::is_scene_break(&text) {
+                continue;
+            }
+            let line = Line::read(&text);
+            let n = line.cells.len();
+            let shown = line.letters();
+            for w in line.cells.windows(2) {
+                assert!(w[0].to <= w[1].from, "{text}");
+            }
+            let (i, j) = (dice.below(n + 1), dice.below(n + 1));
+            let (i, j) = (i.min(j), i.max(j));
+            let gone = line.between(line.place(i), line.place(j));
+            let mut left = shown.clone();
+            left.drain(gone);
+            let after = delete(&text, line.place(i), line.place(j));
+            // What is left can be a break between scenes by itself.
+            if !prose::is_scene_break(&after.line) {
+                assert_eq!(
+                    Line::read(&after.line).letters(),
+                    left,
+                    "{text:?} without {i}..{j}: {after:?}"
+                );
+            }
+            let (a, b, _) = split(&text, line.place(i));
+            if !prose::is_scene_break(&a) && !prose::is_scene_break(&b) {
+                let mut both = Line::read(&a).letters();
+                both.extend(Line::read(&b).letters());
+                assert_eq!(both, shown, "{text:?} at {i}: {a:?} {b:?}");
+            }
+            if n > 0 {
+                let (styled, _, _) = style(&text, i..j, round % 2, round % 3 == 0);
+                assert_eq!(
+                    Line::read(&styled).letters(),
+                    shown,
+                    "{text:?} {i}..{j}: {styled:?}"
+                );
+            }
+        }
+    }
+}

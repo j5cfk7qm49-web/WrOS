@@ -5,9 +5,14 @@
 //! visual — pressing Down inside a wrapped paragraph moves one screen row, not
 //! one paragraph, which is the only behaviour that feels right for prose.
 
+use crate::clean::Look;
 use crate::letters;
 use crate::measure::{self, Counts, Mutation, Origin};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod shown;
 
 /// Typing pauses longer than this start a new undo step.
 const PAUSE: Duration = Duration::from_millis(1200);
@@ -48,11 +53,13 @@ pub struct History {
 }
 
 /// One visual row: a char range within a logical line.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct VisRow {
     pub line: usize,
     pub start: usize,
     pub end: usize,
+    /// Empty columns before it: the sign of a list, or the middle of the page.
+    pub pad: usize,
 }
 
 pub struct Editor {
@@ -72,6 +79,12 @@ pub struct Editor {
     /// Where a drag started, as (line, char). Selection runs from here to the
     /// cursor, in whichever order they happen to be.
     anchor: Option<(usize, usize)>,
+    /// Keep the marks out of sight (see [`crate::clean`]).
+    pub clean: bool,
+    /// What the sources are called, for the citations.
+    pub names: Arc<HashMap<String, String>>,
+    /// How the next letter looks, when its place says otherwise.
+    look: Option<Look>,
     hist: History,
     measuring: bool,
     mutations: Vec<Mutation>,
@@ -107,6 +120,9 @@ impl Clone for Editor {
             goal: self.goal,
             at_end: self.at_end,
             anchor: self.anchor,
+            clean: self.clean,
+            names: self.names.clone(),
+            look: self.look,
             hist: self.hist.clone(),
             measuring: self.measuring,
             mutations: self.mutations.clone(),
@@ -135,6 +151,9 @@ impl Editor {
             goal: None,
             at_end: false,
             anchor: None,
+            clean: false,
+            names: Arc::default(),
+            look: None,
             hist: History::default(),
             measuring: false,
             mutations: Vec::new(),
@@ -511,6 +530,7 @@ impl Editor {
     fn settle(&mut self) {
         self.goal = None;
         self.at_end = false;
+        self.look = None;
     }
 
     /// The text changed at the cursor, so nothing is selected any more: a
@@ -537,6 +557,10 @@ impl Editor {
         };
         self.remember(Edit::Whole);
         self.measure_range((l0, c0), (l1, c1), "", Origin::Typing);
+        if self.cut_clean((l0, c0), (l1, c1)) {
+            self.hist.last = Some((Edit::Letter, Instant::now()));
+            return true;
+        }
         let head: String = self.lines[l0].chars().take(c0).collect();
         let tail: String = self.lines[l1].chars().skip(c1).collect();
         self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
@@ -612,6 +636,9 @@ impl Editor {
     /// One paragraph at a time. The words stay selected, so pressing it
     /// again undoes it. False if there was nothing to mark.
     pub fn toggle_wrap(&mut self, mark: &str) -> bool {
+        if self.clean {
+            return self.toggle_look(mark.len() - 1);
+        }
         let (line, a, b) = match self.selection() {
             Some(((l0, c0), (l1, c1))) if l0 == l1 && c0 < c1 => (l0, c0, c1),
             Some(_) => return false,
@@ -713,13 +740,15 @@ impl Editor {
         self.remember(Edit::Whole);
         let normalized = clean_insert(text, origin);
         self.measure_range((l0, c0), (l1, c1), &normalized, origin);
-        let head: String = self.lines[l0].chars().take(c0).collect();
-        let tail: String = self.lines[l1].chars().skip(c1).collect();
-        self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
-        self.cy = l0;
-        self.cx = c0;
-        self.anchor = None;
-        self.settle();
+        if !self.cut_clean((l0, c0), (l1, c1)) {
+            let head: String = self.lines[l0].chars().take(c0).collect();
+            let tail: String = self.lines[l1].chars().skip(c1).collect();
+            self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
+            self.cy = l0;
+            self.cx = c0;
+            self.anchor = None;
+            self.settle();
+        }
 
         if !normalized.is_empty() {
             self.insert_raw(&normalized);
@@ -729,6 +758,9 @@ impl Editor {
 
     /// Already normalized, with undo captured by the caller.
     fn insert_raw(&mut self, text: &str) {
+        if self.put_lines_clean(&text.split('\n').collect::<Vec<_>>()) {
+            return;
+        }
         let chars = self.line_chars(self.cy);
         let at = self.cx.min(chars.len());
         let head: String = chars[..at].iter().collect();
@@ -762,6 +794,10 @@ impl Editor {
         let width = width.max(1);
         let mut rows = Vec::with_capacity(self.lines.len());
         for (line, text) in self.lines.iter().enumerate() {
+            if self.clean && !crate::clean::plain(text) {
+                self.wrap_clean(line, width, &mut rows);
+                continue;
+            }
             let chars: Vec<char> = text.chars().collect();
             let columns = letters::widths(&chars);
             let mut start = 0;
@@ -781,7 +817,12 @@ impl Editor {
                     // and a row holds one letter at least.
                     end = good_break.unwrap_or(end.max(letters::after(&chars, start)));
                 }
-                rows.push(VisRow { line, start, end });
+                rows.push(VisRow {
+                    line,
+                    start,
+                    end,
+                    pad: 0,
+                });
                 start = end;
                 if start >= chars.len() {
                     break;
@@ -810,6 +851,9 @@ impl Editor {
             i -= 1;
         }
         let r = rows[i];
+        if self.clean {
+            return (i, self.column_clean(&r));
+        }
         let columns = letters::widths(&self.line_chars(r.line));
         let upto = self.cx.min(columns.len()).max(r.start);
         (i, columns[r.start..upto].iter().sum())
@@ -819,6 +863,9 @@ impl Editor {
     /// the end of a row that wraps, that is after its last word: the place
     /// after the space is the start of the next row.
     fn go_to(&mut self, rows: &[VisRow], i: usize, col: usize) {
+        if self.clean {
+            return self.go_to_clean(rows, i, col);
+        }
         let r = rows[i];
         let chars = self.line_chars(r.line);
         let columns = letters::widths(&chars);
@@ -851,6 +898,9 @@ impl Editor {
             c if c.is_control() && c != '\t' => return,
             _ => {}
         }
+        if self.insert_clean(ch) {
+            return;
+        }
         self.remember(if ch.is_whitespace() {
             Edit::Space
         } else {
@@ -871,6 +921,9 @@ impl Editor {
     }
 
     pub fn newline(&mut self) {
+        if self.newline_clean() {
+            return;
+        }
         self.remember(Edit::Whole);
         self.measure_range((self.cy, self.cx), (self.cy, self.cx), "\n", Origin::Typing);
         let chars = self.line_chars(self.cy);
@@ -885,7 +938,7 @@ impl Editor {
     }
 
     pub fn backspace(&mut self) {
-        if self.cx == 0 && self.cy == 0 {
+        if self.backspace_clean() || (self.cx == 0 && self.cy == 0) {
             return;
         }
         self.remember(Edit::Delete);
@@ -911,6 +964,9 @@ impl Editor {
     }
 
     pub fn delete(&mut self) {
+        if self.delete_clean() {
+            return;
+        }
         let len = self.line_len(self.cy);
         if self.cx >= len && self.cy + 1 >= self.lines.len() {
             return;
@@ -937,6 +993,9 @@ impl Editor {
     // ---- movement ---------------------------------------------------------
 
     pub fn left(&mut self) {
+        if self.clean {
+            return self.step_clean(false);
+        }
         if self.cx > 0 {
             self.cx = letters::before(&self.line_chars(self.cy), self.cx);
         } else if self.cy > 0 {
@@ -947,6 +1006,9 @@ impl Editor {
     }
 
     pub fn right(&mut self) {
+        if self.clean {
+            return self.step_clean(true);
+        }
         let chars = self.line_chars(self.cy);
         if self.cx < chars.len() {
             self.cx = letters::after(&chars, self.cx);
@@ -959,6 +1021,9 @@ impl Editor {
 
     /// Back to the start of this word, or the one before.
     pub fn word_left(&mut self) {
+        if self.clean {
+            return self.word_clean(false);
+        }
         if self.cx == 0 {
             self.left();
             return;
@@ -977,6 +1042,9 @@ impl Editor {
 
     /// On to the end of this word, or the next.
     pub fn word_right(&mut self) {
+        if self.clean {
+            return self.word_clean(true);
+        }
         let chars = self.line_chars(self.cy);
         if self.cx >= chars.len() {
             self.right();
@@ -1020,7 +1088,7 @@ impl Editor {
     /// The very top of the scene, or the very end. A selection being made
     /// with Shift stays.
     pub fn scene_start(&mut self) {
-        (self.cy, self.cx) = (0, 0);
+        (self.cy, self.cx) = (0, self.line_start(0));
         self.settle();
     }
 
@@ -1032,10 +1100,10 @@ impl Editor {
 
     /// The start of this paragraph, or the one before.
     pub fn paragraph_up(&mut self) {
-        if self.cx == 0 && self.cy > 0 {
+        if self.cx <= self.line_start(self.cy) && self.cy > 0 {
             self.cy -= 1;
         }
-        self.cx = 0;
+        self.cx = self.line_start(self.cy);
         self.settle();
     }
 
@@ -1043,7 +1111,7 @@ impl Editor {
     pub fn paragraph_down(&mut self) {
         if self.cy + 1 < self.lines.len() {
             self.cy += 1;
-            self.cx = 0;
+            self.cx = self.line_start(self.cy);
         } else {
             self.cx = self.line_len(self.cy);
         }
@@ -1076,7 +1144,10 @@ impl Editor {
 
     pub fn home(&mut self, rows: &[VisRow]) {
         let (r, _) = self.cursor_vis(rows);
-        self.cx = rows[r].start;
+        self.cx = match rows[r].start {
+            0 => self.line_start(rows[r].line),
+            start => start,
+        };
         self.settle();
     }
 
@@ -1153,6 +1224,9 @@ impl Editor {
 
     pub fn selected_text(&self) -> Option<String> {
         let ((l0, c0), (l1, c1)) = self.selection()?;
+        if let Some(text) = self.copy_clean((l0, c0), (l1, c1)) {
+            return Some(text);
+        }
         let take = |line: usize, from: usize, to: usize| -> String {
             self.lines[line]
                 .chars()
@@ -1431,6 +1505,7 @@ mod tests {
             line: 0,
             start: 4,
             end: 8,
+            pad: 0,
         };
         assert_eq!(e.row_selection(mid), Some((4, 8)));
         // The first row is only selected from char 2.
@@ -1438,6 +1513,7 @@ mod tests {
             line: 0,
             start: 0,
             end: 4,
+            pad: 0,
         };
         assert_eq!(e.row_selection(first), Some((2, 4)));
         // A row past the selection end is untouched.
@@ -1445,6 +1521,7 @@ mod tests {
             line: 0,
             start: 10,
             end: 12,
+            pad: 0,
         };
         assert_eq!(e.row_selection(last), None);
     }

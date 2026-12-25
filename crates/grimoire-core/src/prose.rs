@@ -242,6 +242,8 @@ pub(crate) struct Pair {
     pub left: usize,
     /// How many stretches end here.
     pub closes: usize,
+    /// How many of the marks, the first ones, those take.
+    pub shut: usize,
     /// The stretches that begin here, the outer one first: is it bold, and
     /// where and how long are the marks that end it?
     pub opens: Vec<(bool, usize, usize)>,
@@ -276,6 +278,7 @@ pub(crate) fn pairs(chars: &[char]) -> Vec<Pair> {
             len: m.len,
             left: m.left,
             closes: m.closed[0] + m.closed[1],
+            shut: m.closed[0] + 2 * m.closed[1],
             opens,
         });
     }

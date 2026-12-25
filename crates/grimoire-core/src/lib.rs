@@ -13,6 +13,7 @@ pub mod atomic;
 pub mod book_copy;
 pub mod challenges;
 pub mod citations;
+pub mod clean;
 pub mod cloud;
 pub mod codex;
 pub mod cork;
