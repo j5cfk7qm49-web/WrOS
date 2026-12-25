@@ -296,8 +296,12 @@ pkgs.testers.runNixOSTest {
                 pixels[start:start + 48 * 3] = bytes(48 * 3)
             ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
                    (70, 70, 84), (214, 173, 96), (75, 63, 44)}
-            colours = set(zip(pixels[::3], pixels[1::3], pixels[2::3]))
-            assert len(colours) > 1 and colours <= ink, f"unexpected lock scanout colours: {colours}"
+            # The logo's four tiles, in the header's 17 rows of 16 pixels and nowhere else.
+            tiles = {(74, 118, 248), (74, 248, 99), (248, 186, 74), (248, 74, 132)}
+            form = 17 * 16 * width * 3
+            for part, allowed in ((pixels[:form], ink | tiles), (pixels[form:], ink)):
+                colours = set(zip(part[::3], part[1::3], part[2::3]))
+                assert len(colours) > 1 and colours <= allowed, f"unexpected lock scanout colours: {colours - allowed}"
 
     with subtest("Sign out and restore Write above Outline at 60:40 with Outline focused"):
         disk = build_encrypted_disk(
