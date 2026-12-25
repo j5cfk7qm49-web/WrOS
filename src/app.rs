@@ -3279,7 +3279,7 @@ impl App {
             Action::Typewriter => self.toggle_typewriter(),
             Action::Formatting => self.toggle_formatting(),
             Action::Headings => self.next_headings(),
-            Action::OutlineBeside => self.toggle_outline_beside(),
+            Action::TreeBeside => self.toggle_tree_beside(),
             Action::Source => self.open_source(),
             Action::Page => self.toggle_page(),
             Action::PageBeside => self.toggle_page_beside(),
@@ -6963,7 +6963,7 @@ impl App {
                         "only when you go to it"
                     }
                 ),
-                Action::OutlineBeside,
+                Action::TreeBeside,
             ),
             (
                 format!(

@@ -11,7 +11,7 @@ use ratatui::widgets::Paragraph;
 
 impl App {
     /// *Settings › Writing › Editor › Outline while writing*.
-    pub(crate) fn toggle_outline_beside(&mut self) {
+    pub(crate) fn toggle_tree_beside(&mut self) {
         self.outline_beside = !self.outline_beside;
         let on = self.outline_beside;
         Self::save_setting(|s| s.outline_beside = on);

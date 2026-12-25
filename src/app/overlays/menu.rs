@@ -406,7 +406,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Headings while you type: bold, twice as large, or in the book's font. The text console has bold ones.",
             "writing",
         ),
-        Action::OutlineBeside => (
+        Action::TreeBeside => (
             "Keeps the outline beside the page while you write, or gives the chapter the screen until you press Tab.",
             "writing",
         ),

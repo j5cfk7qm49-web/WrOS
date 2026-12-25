@@ -245,7 +245,7 @@ fn the_chapter_can_have_the_screen_to_itself() {
 ",
     );
     assert!(!d.app.rect_tree.is_empty());
-    d.app.run_action(palette::Action::OutlineBeside);
+    d.app.run_action(palette::Action::TreeBeside);
     d.draw();
     assert!(d.app.rect_tree.is_empty(), "the outline is away");
     let title = d.app.project.meta.title.clone();

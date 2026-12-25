@@ -39,7 +39,7 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                     Action::Typewriter,
                     Action::Formatting,
                     Action::Headings,
-                    Action::OutlineBeside,
+                    Action::TreeBeside,
                     Action::PomodoroChime,
                 ],
             );

@@ -146,7 +146,7 @@ pub enum Action {
     /// How headings look while typing.
     Headings,
     /// The outline beside the page, or the chapter alone.
-    OutlineBeside,
+    TreeBeside,
     PomodoroChime,
     /// An older book keeps its writing history in `.git` inside it: move it
     /// to this machine's data folder, where no sync client can damage it.
@@ -333,7 +333,7 @@ impl Action {
                 | Action::Typewriter
                 | Action::Formatting
                 | Action::Headings
-                | Action::OutlineBeside
+                | Action::TreeBeside
                 | Action::PomodoroChime
         )
     }
@@ -473,7 +473,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
                 "Keep the outline beside the page"
             },
             "",
-            Action::OutlineBeside,
+            Action::TreeBeside,
         ),
         Entry::new("Undo", &format!("{m}Z"), Action::Undo),
         Entry::new("Redo", &format!("{m}Y"), Action::Redo),
