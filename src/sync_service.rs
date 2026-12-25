@@ -87,14 +87,6 @@ pub fn script() -> Option<PathBuf> {
     }
 }
 
-pub fn spawn(
-    request: Request,
-    script: PathBuf,
-    env: Vec<(&'static str, PathBuf)>,
-) -> Result<Job<Reply>, String> {
-    spawn_after(move || request, script, env)
-}
-
 pub(crate) fn spawn_after(
     request: impl FnOnce() -> Request + Send + 'static,
     script: PathBuf,

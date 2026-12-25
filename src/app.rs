@@ -5945,6 +5945,10 @@ impl App {
             self.deck.shell.notices.push(&gone);
             self.msg = gone;
         }
+        // Whatever changed the outline changed the folder.
+        if let Some(book) = &mut self.book_file {
+            book.saved(Instant::now());
+        }
         self.ensure_document_claims()
     }
 
