@@ -7,6 +7,7 @@
 use super::*;
 use crate::clean::{self, Cell, Kind as Thing, Line};
 use crate::footnotes::{analyze_footnotes, normalize};
+use crate::pictures;
 use std::collections::{HashMap, HashSet};
 
 /// How much of a line is under its letters, in ems.
@@ -46,6 +47,16 @@ pub struct Chapter {
     pub scenes: Vec<usize>,
     /// Set like a typewriter's page.
     pub typewriter: bool,
+    /// The pictures on it, by the names [`Held`] gave them.
+    pub pictures: Vec<String>,
+}
+
+/// A picture that can be put on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// What the Typst source calls it.
+    pub name: String,
+    pub facts: pictures::Facts,
 }
 
 /// The scene that is open: what it says now, and the line the cursor is in.
@@ -55,11 +66,13 @@ pub struct Open<'a> {
     pub line: usize,
 }
 
-/// The chapter the open scene is in, as it will print.
+/// The chapter the open scene is in, as it will print. `held` finds the picture
+/// a scene names. One it doesn't find shows as its words.
 pub fn chapter(
     p: &Project,
     open: &Open,
     names: &dyn Fn(&str) -> Option<String>,
+    held: &dyn Fn(&str) -> Option<Held>,
 ) -> Option<Chapter> {
     let node = p.nodes.get(open.scene)?;
     let folder = p
@@ -92,10 +105,21 @@ pub fn chapter(
         look: &look,
         typeset: !mla && !look.classic,
         names,
+        held,
+        figure: None,
     };
     w.paper(p, mla, folder);
     if mla {
         w.mla_front(p);
+        // MLA numbers its figures through the whole paper.
+        let before = (crate::revision::scenes_in_order(p).into_iter())
+            .take_while(|s| !scenes.contains(s))
+            .map(|s| &p.nodes[s])
+            .filter(|n| n.in_manuscript && n.compile)
+            .flat_map(|n| n.body.lines())
+            .filter(|l| w.picture(l).is_some())
+            .count();
+        w.figure = Some(before);
     } else if let Some(f) = folder {
         w.heading(p, f);
     }
@@ -154,6 +178,9 @@ struct Writer<'a> {
     look: &'a Look,
     typeset: bool,
     names: &'a dyn Fn(&str) -> Option<String>,
+    held: &'a dyn Fn(&str) -> Option<Held>,
+    /// How many figures there are so far, where they have numbers.
+    figure: Option<usize>,
 }
 
 /// The notes of a scene, and the lines they're written in.
@@ -221,6 +248,7 @@ impl Writer<'_> {
              #let right(it) = block(width: 100%, align(std.right, it))\n\
              #let quoted(it) = block(width: 100%, inset: (x: 0.5in), par(it))\n\
              #let item(dot, it) = block(width: 100%, inset: (left: 0.5in), par(hanging-indent: 0.25in, box(width: 0.25in, dot) + it))\n\
+             #let shown(file, w, h, it) = block(width: 100%, breakable: false, align(center, block(image(file, width: w, height: h)) + block(par(it))))
              #let locked(it) = block(width: 100%, above: 6pt, below: 6pt, inset: 8pt, fill: luma(240), stroke: (thickness: 0.6pt, paint: luma(120), dash: \"dashed\"), text(font: \"DejaVu Sans Mono\", size: 9pt, top-edge: 0.9em, it))\n",
             typst_string(&head),
             pt(self.look.width),
@@ -308,6 +336,11 @@ impl Writer<'_> {
                 y += 1;
                 continue;
             }
+            if let Some((found, held)) = self.picture(text) {
+                self.shown((scene, y), text, found, &held);
+                y += 1;
+                continue;
+            }
             let mut line = Line::read(text);
             let mut open = match (line.side, line.block) {
                 (clean::Side::Centre, _) => "#centred[".to_string(),
@@ -324,6 +357,7 @@ impl Writer<'_> {
                 self.out.typst.push_str(&std::mem::take(&mut open));
                 self.line(scene, y, &lines[y], &line, lines, &notes, &mut told);
                 let next = lines.get(y + 1).filter(|n| !n.trim().is_empty());
+                let next = next.filter(|n| self.picture(n).is_none());
                 if !line.goes_on || next.is_none() || notes.lines.contains(&(y + 1)) {
                     break;
                 }
@@ -334,6 +368,55 @@ impl Writer<'_> {
             self.out.typst.push_str("]\n");
             y += 1;
         }
+    }
+
+    /// The picture that has this line to itself.
+    fn picture<'l>(&self, line: &'l str) -> Option<(Alone<'l>, Held)> {
+        let found = alone(Side::of(line).1)?;
+        Some((found, (self.held)(found.file)?))
+    }
+
+    /// A picture with its words under it. They stand for the whole line: the
+    /// cursor is before it or after it.
+    fn shown(&mut self, (scene, y): (usize, usize), line: &str, found: Alone, held: &Held) {
+        let (width, height) = self.look.picture_room();
+        let (w, h) = held.facts.fit(width, height);
+        let name = typst_string(&format!("/{}", held.name));
+        let _ = write!(self.out.typst, "#shown({name}, {w:.2}pt, {h:.2}pt)[");
+        if !self.out.pictures.contains(&held.name) {
+            self.out.pictures.push(held.name.clone());
+        }
+        if let Some(n) = &mut self.figure {
+            *n += 1;
+            let _ = write!(self.out.typst, "#\"Fig. {n}. \"");
+        }
+        let words = found.words.trim();
+        let words = if self.typeset {
+            typeset::line(words, self.look.hyphen)
+        } else {
+            Cow::Borrowed(words)
+        };
+        let words = if words.is_empty() {
+            Cow::Owned(NOTHING.to_string())
+        } else {
+            words
+        };
+        let whole = Line::read(line);
+        let whole = whole.cells.first().map(|cell| (cell.from, cell.to));
+        let (from, to) = whole.unwrap_or((0, line.chars().count()));
+        let letters = (words.char_indices())
+            .map(|(byte, c)| Letter {
+                byte: byte as u32,
+                c,
+                from,
+                to,
+            })
+            .collect();
+        self.piece(scene, y, PLAIN_TEXT, letters);
+        self.out.typst.push_str(
+            "]
+",
+        );
     }
 
     fn locked(&mut self, scene: usize, y: usize, lines: &[String]) {
@@ -632,7 +715,20 @@ mod tests {
             line,
         };
         let name = |key: &str| (key == "rao").then(|| "(Rao 42)".to_string());
-        chapter(p, &open, &name).unwrap()
+        let held = |file: &str| {
+            let facts = pictures::Facts {
+                kind: pictures::Kind::Png,
+                width: 300,
+                height: 150,
+                turn: 0,
+            };
+            let there = file == "pictures/mill.png";
+            there.then(|| Held {
+                name: "a1.png".into(),
+                facts,
+            })
+        };
+        chapter(p, &open, &name, &held).unwrap()
     }
 
     fn words(piece: &Piece) -> String {
@@ -681,6 +777,54 @@ mod tests {
         assert_eq!(dash.to - dash.from, 2);
         let dots = c.pieces[3].letters.last().unwrap();
         assert_eq!((dots.to - dots.from, dots.to), (3, 37));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_picture_stands_there_with_its_words_and_one_that_is_gone_in_words() {
+        let (root, p) = book("pictures", &["x"]);
+        let text = "See:
+![The \"old\" mill](pictures/mill.png)
+->![](pictures/mill.png)
+
+![Gone](pictures/gone.png)
+";
+        let c = laid(&p, 0, text, 0);
+        holds(&c);
+        assert_eq!(c.pictures, ["a1.png"]);
+        // 300 dots at 150 an inch are two inches.
+        let shown = "#shown(\"/a1.png\", 144.00pt, 72.00pt)[#\"The “old” mill\"]
+";
+        assert!(c.typst.contains(shown), "{}", c.typst);
+        let all: Vec<String> = c.pieces.iter().map(words).collect();
+        let nothing = NOTHING.to_string();
+        assert_eq!(all, ["See:", "The “old” mill", &nothing, "▣ Gone"]);
+        // The words are the whole line: the cursor is before it or after it.
+        let line = text.lines().nth(1).unwrap().chars().count();
+        assert!((c.pieces[1].letters.iter()).all(|l| (l.from, l.to) == (0, line)));
+        let side = c.pieces[2].letters[0];
+        assert_eq!((side.from, side.to), (2, "->![](pictures/mill.png)".len()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_paper_numbers_its_figures_from_the_start() {
+        let root = std::env::temp_dir().join(format!("grimoire-leaf-fig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let made = crate::project::Template::Essay.scaffold(&root, Some("Mills"));
+        made.unwrap();
+        let mill = "![A mill](pictures/mill.png)
+";
+        std::fs::write(root.join("manuscript/01-Introduction.md"), mill).unwrap();
+        let p = Project::load(&root).unwrap();
+        assert!(p.meta.is_essay());
+        let c = laid(&p, 1, mill, 0);
+        assert!(
+            c.typst.contains("[#\"Fig. 2. \"#\"A mill\"]"),
+            "{}",
+            c.typst
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

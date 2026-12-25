@@ -192,13 +192,24 @@ pub struct Picture {
     pub bytes: Vec<u8>,
 }
 
-impl Picture {
+impl Facts {
     /// Its size on paper in points: 150 dots to the inch, and never more than
     /// `width` and `height`.
     pub fn fit(&self, width: f64, height: f64) -> (f64, f64) {
-        let (w, h) = (f64::from(self.facts.width), f64::from(self.facts.height));
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
         let scale = (72.0 / 150.0_f64).min(width / w).min(height / h);
         (w * scale, h * scale)
+    }
+
+    pub fn dots(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+impl Picture {
+    /// [`Facts::fit`].
+    pub fn fit(&self, width: f64, height: f64) -> (f64, f64) {
+        self.facts.fit(width, height)
     }
 }
 
@@ -237,7 +248,7 @@ pub fn read(at: &Path) -> Result<Picture> {
     let Some(facts) = facts(&bytes) else {
         bail!("{name} isn't a JPEG or a PNG");
     };
-    if u64::from(facts.width) * u64::from(facts.height) > MAX_DOTS {
+    if facts.dots() > MAX_DOTS {
         bail!("{name} has too many dots. Save a smaller copy of it");
     }
     Ok(Picture { facts, bytes })

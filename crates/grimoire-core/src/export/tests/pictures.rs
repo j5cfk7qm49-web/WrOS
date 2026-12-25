@@ -103,7 +103,10 @@ fn a_picture_reaches_every_format() {
             .collect();
         assert_eq!(docx.len(), 2, "the manuscript and the paperback");
         for path in docx {
-            word(&unzip_bytes(&fs::read(path).unwrap()), &path.display().to_string());
+            word(
+                &unzip_bytes(&fs::read(path).unwrap()),
+                &path.display().to_string(),
+            );
         }
 
         let files = unzip_bytes(&made(&out, "epub"));

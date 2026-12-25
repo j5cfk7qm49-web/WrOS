@@ -8,10 +8,11 @@ mod protocol;
 
 use crate::worker_pipe::Pipe;
 use protocol::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ pub use protocol::Letter;
 const DEADLINE: Duration = Duration::from_secs(30);
 /// Typst keeps what it worked out before. Past this much, start afresh.
 const ENOUGH_KIB: u32 = 600 * 1024;
+/// The pictures one helper is given, together. Past this much, start afresh.
+const MAX_GIVEN: usize = 120 * 1024 * 1024;
 
 /// A page's size in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,6 +63,8 @@ pub enum Ask {
     LayOut {
         turn: u64,
         typst: String,
+        /// The pictures it names, and their files.
+        pictures: Vec<(String, PathBuf)>,
     },
     Draw {
         turn: u64,
@@ -226,6 +231,13 @@ impl Helper {
         read_laid(&bytes).ok_or_else(|| Trouble::from(io::Error::from(io::ErrorKind::InvalidData)))
     }
 
+    fn give(&mut self, name: &str, picture: &[u8]) -> Result<(), Trouble> {
+        let words = [name.len() as u32, picture.len() as u32, 0, 0, 0];
+        let both = [name.as_bytes(), picture].concat();
+        self.ask(words, PICTURE, &both, 0)?;
+        Ok(())
+    }
+
     fn draw(&mut self, cut: Cut) -> Result<Option<Vec<u8>>, Trouble> {
         if [cut.width, cut.height]
             .iter()
@@ -292,6 +304,9 @@ impl Press {
                 Printer {
                     helper: None,
                     typst: String::new(),
+                    pictures: Vec::new(),
+                    given: HashSet::new(),
+                    weight: 0,
                     fresh: false,
                     paper,
                 }
@@ -314,6 +329,10 @@ struct Printer {
     helper: Option<Helper>,
     /// The chapter it was last asked for, and whether the helper has it.
     typst: String,
+    pictures: Vec<(String, PathBuf)>,
+    /// The pictures the helper has, and their bytes together.
+    given: HashSet<String>,
+    weight: usize,
     fresh: bool,
     paper: Paper,
 }
@@ -326,8 +345,12 @@ impl Printer {
             for ask in std::iter::once(first).chain(inbox.try_iter()) {
                 match ask {
                     Ask::Letters { font, scale } => letters = Some((font, scale)),
-                    Ask::LayOut { turn, typst } => {
-                        chapter = Some((turn, typst));
+                    Ask::LayOut {
+                        turn,
+                        typst,
+                        pictures,
+                    } => {
+                        chapter = Some((turn, typst, pictures));
                         draw = None;
                     }
                     Ask::Draw { turn, cuts } => draw = Some((turn, cuts)),
@@ -341,8 +364,9 @@ impl Printer {
                 }
             }
             let told = match (chapter, draw) {
-                (Some((turn, typst)), None) => {
+                (Some((turn, typst, pictures)), None) => {
                     self.typst = typst;
+                    self.pictures = pictures;
                     self.fresh = false;
                     match self.lay_out() {
                         Ok(laid) => Told::Laid(turn, laid),
@@ -373,7 +397,11 @@ impl Printer {
         }
         let mut helper = match self.helper.take() {
             Some(helper) => helper,
-            None => Helper::start()?,
+            None => {
+                self.given.clear();
+                self.weight = 0;
+                Helper::start()?
+            }
         };
         let result = work(&mut helper);
         if matches!(result, Err(Trouble::Gone(_))) {
@@ -384,7 +412,35 @@ impl Printer {
         result
     }
 
+    /// Give the helper the pictures of the chapter that it doesn't have.
+    fn give_pictures(&mut self) -> Result<(), Trouble> {
+        // A helper that has to start afresh does it first, or it would start
+        // without them.
+        self.with(|_| Ok(()))?;
+        let new = |p: &Printer| -> Vec<(String, PathBuf)> {
+            let all = p.pictures.iter();
+            all.filter(|(name, _)| !p.given.contains(name))
+                .cloned()
+                .collect()
+        };
+        let mut wanted = new(self);
+        if self.weight > MAX_GIVEN && !wanted.is_empty() {
+            self.helper = None;
+            self.with(|_| Ok(()))?;
+            wanted = new(self);
+        }
+        for (name, at) in wanted {
+            let picture = grimoire_core::pictures::read(&at)
+                .map_err(|why| Trouble::Unreadable(format!("{why:#}")))?;
+            self.with(|h| h.give(&name, &picture.bytes))?;
+            self.weight += picture.bytes.len();
+            self.given.insert(name);
+        }
+        Ok(())
+    }
+
     fn lay_out(&mut self) -> Result<Laid, Trouble> {
+        self.give_pictures()?;
         let typst = std::mem::take(&mut self.typst);
         let laid = self.with(|h| h.lay_out(&typst));
         self.typst = typst;

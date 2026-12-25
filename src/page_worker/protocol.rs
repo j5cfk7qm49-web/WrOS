@@ -7,6 +7,9 @@ pub const VERSION: u32 = 1;
 pub const LAY_OUT: u32 = 1;
 /// Part of a page. The answer is its pixels, RGBA.
 pub const DRAW: u32 = 2;
+/// A picture for the chapters to come: how long its name is, how long its file
+/// is, then both. The answer is empty.
+pub const PICTURE: u32 = 3;
 
 /// Everything went well, or: Typst can't read the chapter (the answer is why),
 /// or: what was asked for isn't there.
@@ -15,6 +18,8 @@ pub const UNREADABLE: u32 = 1;
 pub const REFUSED: u32 = 2;
 
 pub const MAX_SOURCE: usize = 8 * 1024 * 1024;
+pub const MAX_NAME: usize = 64;
+pub const MAX_PICTURE: usize = 20 * 1024 * 1024;
 pub const MAX_PAGES: usize = 4096;
 pub const MAX_LETTERS: usize = 1_500_000;
 pub const MAX_SAYS: usize = 1024;

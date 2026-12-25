@@ -257,3 +257,41 @@ Low tide.",
 
 /// Pictures share one small budget.
 static PAGE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn a_picture_is_on_the_page_and_one_that_is_gone_is_said_in_words() {
+    const RED: &[u8] = include_bytes!("../tests/fixtures/red-30x20.png");
+    let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = Leaf::open("page-view-picture", 120, 40);
+    let folder = l.d.app.project.root.join("pictures");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("red.png"), RED).unwrap();
+    for text in [
+        "![The mill](pictures/red.png)",
+        "![Gone](pictures/gone.png)",
+    ] {
+        l.d.app.editor.place(0, 0);
+        l.d.key(KeyCode::Enter);
+        l.d.app.editor.place(0, 0);
+        l.d.app.paste(text);
+    }
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    let red = |l: &Leaf| {
+        let tiles = l.pictures.iter().filter_map(|p| p.bitmap());
+        tiles
+            .flat_map(|b| {
+                let (width, height) = b.size();
+                (0..width * height).filter_map(move |i| b.pixel(i % width, i / width))
+            })
+            .filter(|p| p[0] > 120 && p[1] < 80 && p[2] < 80)
+            .count()
+    };
+    assert!(red(&l) > 100, "{}", l.d.app.msg);
+    // The file goes: the page says so with the next key, and is still a page.
+    fs::remove_file(folder.join("red.png")).unwrap();
+    l.d.app.editor.place(4, 0);
+    l.d.key(KeyCode::Char('x'));
+    l.settle();
+    assert_eq!(red(&l), 0);
+}

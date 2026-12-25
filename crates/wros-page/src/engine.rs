@@ -1,7 +1,8 @@
 //! Typst: a chapter in, where every letter stands and pictures of its pages out.
-//! It has no files, no packages and no clock.
+//! It has no packages, no clock, and no files but the pictures it was given.
 
 use crate::protocol::{Letter, MAX_LETTERS, MAX_PAGES, MAX_PIXELS, MAX_SIDE};
+use std::collections::HashMap;
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::layout::{Frame, FrameItem, Point, Transform};
@@ -21,6 +22,7 @@ struct Desk {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
     chapter: Source,
+    pictures: HashMap<String, Bytes>,
 }
 
 impl World for Desk {
@@ -40,8 +42,10 @@ impl World for Desk {
             Err(FileError::AccessDenied)
         }
     }
-    fn file(&self, _: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        let name = id.get().vpath().get_without_slash();
+        let picture = self.pictures.get(name).cloned();
+        picture.ok_or(FileError::AccessDenied)
     }
     fn font(&self, index: usize) -> Option<Font> {
         self.fonts.get(index).cloned()
@@ -103,10 +107,16 @@ impl Engine {
                 book: LazyHash::new(FontBook::from_fonts(&fonts)),
                 fonts,
                 chapter: Source::detached(String::new()),
+                pictures: HashMap::new(),
             },
             laid: None,
             drawn: None,
         }
+    }
+
+    /// A picture that chapters may show from now on.
+    pub fn take_picture(&mut self, name: String, bytes: Vec<u8>) {
+        self.desk.pictures.insert(name, Bytes::new(bytes));
     }
 
     /// Lay the chapter out. If Typst can't read it, say why, and keep the

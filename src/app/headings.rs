@@ -62,6 +62,7 @@ impl BigLetters {
                 press.ask(Ask::LayOut {
                     turn: 0,
                     typst: String::new(),
+                    pictures: Vec::new(),
                 });
             }
             return;

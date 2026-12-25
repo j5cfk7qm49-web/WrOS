@@ -80,3 +80,39 @@ fn what_cannot_be_read_says_why_and_the_pages_stay() {
     assert!(engine.draw(cut).is_some());
     assert_eq!(engine.lay_out(CHAPTER).unwrap().pages.len(), 2);
 }
+
+#[test]
+fn a_picture_it_was_given_is_drawn_and_no_other() {
+    const RED: &[u8] = include_bytes!("../../../tests/fixtures/red-30x20.png");
+    let page = "#set page(width: 100pt, height: 100pt, margin: 0pt)
+";
+    let with = |name: &str| {
+        format!(
+            "{page}#image(\"/{name}\", width: 60pt, height: 40pt)
+"
+        )
+    };
+    let mut engine = Engine::new(Vec::new());
+    assert!(engine.lay_out(&with("a.png")).is_err());
+    engine.take_picture("a.png".into(), RED.to_vec());
+    engine.lay_out(&with("a.png")).unwrap();
+    let cut = Cut {
+        page: 0,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+    };
+    let drawn = engine.draw(cut).unwrap();
+    let at = |x: usize, y: usize| &drawn[(y * 100 + x) * 4..][..3];
+    assert!(
+        at(30, 20)[0] > 150 && at(30, 20)[1] < 80,
+        "{:?}",
+        at(30, 20)
+    );
+    assert_eq!(at(80, 80), [255, 255, 255]);
+    assert!(engine.lay_out(&with("b.png")).is_err());
+    engine.take_picture("c.png".into(), b"not a picture".to_vec());
+    assert!(engine.lay_out(&with("c.png")).is_err());
+}

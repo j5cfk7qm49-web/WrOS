@@ -2,8 +2,8 @@
 
 use crate::engine::{Cut, Engine};
 use crate::protocol::{
-    Ask, DRAW, FINE, LAY_OUT, MAX_SAYS, MAX_SOURCE, REFUSED, UNREADABLE, VERSION, read_words,
-    write_words,
+    Ask, DRAW, FINE, LAY_OUT, MAX_NAME, MAX_PICTURE, MAX_SAYS, MAX_SOURCE, PICTURE, REFUSED,
+    UNREADABLE, VERSION, read_words, write_words,
 };
 use crate::sandbox;
 use std::fs::File;
@@ -88,6 +88,19 @@ fn serve(pipe: &mut File, engine: &mut Engine, memory: &File) -> io::Result<()> 
                     Some(pixels) => (FINE, pixels),
                     None => (REFUSED, Vec::new()),
                 }
+            }
+            PICTURE => {
+                let (name, len) = (a as usize, b as usize);
+                if name > MAX_NAME || len > MAX_PICTURE {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let mut both = vec![0; name + len];
+                pipe.read_exact(&mut both)?;
+                let bytes = both.split_off(name);
+                let name = String::from_utf8(both)
+                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+                engine.take_picture(name, bytes);
+                (FINE, Vec::new())
             }
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };

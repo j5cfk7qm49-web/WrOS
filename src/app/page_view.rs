@@ -8,10 +8,12 @@ use super::*;
 use crate::display::FramePictures;
 use crate::page_worker::places::{At, Band, Places};
 use crate::page_worker::{Ask, Cut, Laid, Letters, PageSize, Paper, Press, Told};
-use grimoire_core::export::page::{self as leaf, Chapter};
+use grimoire_core::export::page::{self as leaf, Chapter, Held};
+use grimoire_core::pictures;
 use ratatui::Frame;
 use ratatui::style::Style;
 use ratatui::widgets::{Paragraph, Wrap};
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use wros_wayland::image::{Bitmap, Placement};
 
@@ -28,6 +30,41 @@ const PAPER: Paper = ([238, 239, 230], [24, 28, 24]);
 const CARET: [u8; 4] = [40, 120, 70, 255];
 const SELECTED: [u8; 4] = [90, 190, 130, 90];
 const LOCKED: &str = "this can't be changed on the page · Enter opens it in Source";
+
+/// A picture with more dots than this, or a chapter with more, shows as words:
+/// a small laptop has no room for them.
+const PICTURE_DOTS: u64 = 24_000_000;
+const CHAPTER_DOTS: u64 = 40_000_000;
+
+/// When a file was changed and how long it is.
+type Stamp = (Option<std::time::SystemTime>, u64);
+
+/// What the files of the pictures say, as long as nobody changes them.
+#[derive(Default)]
+struct Album(HashMap<String, (Stamp, Option<Held>)>);
+
+impl Album {
+    /// The picture a scene names, and where it is.
+    fn find(&mut self, root: &Path, file: &str) -> Option<(Held, PathBuf)> {
+        let at = pictures::place(root, file)?;
+        let about = std::fs::metadata(&at).ok()?;
+        let stamp = (about.modified().ok(), about.len());
+        let known = self.0.get(file).filter(|k| k.0 == stamp);
+        let held = match known {
+            Some((_, held)) => held.clone(),
+            None => {
+                let facts = pictures::read(&at).ok().map(|p| p.facts);
+                let held = facts.filter(|f| f.dots() <= PICTURE_DOTS).map(|facts| {
+                    let name = format!("{:016x}.{}", hash_of((file, stamp)), facts.kind.ext());
+                    Held { name, facts }
+                });
+                self.0.insert(file.to_string(), (stamp, held.clone()));
+                held
+            }
+        };
+        Some((held?, at))
+    }
+}
 
 /// A strip of a page.
 struct Part {
@@ -125,6 +162,7 @@ pub(crate) struct PageView {
     says: Option<String>,
     /// The words the last page failed for.
     failed: Option<u64>,
+    album: Album,
     /// Where in its cell the pointer is, in pixels.
     pub(crate) in_cell: Option<(u16, u16)>,
 }
@@ -464,15 +502,37 @@ impl App {
             return;
         }
         let names = Arc::clone(&self.editor.names);
+        let root = self.project.root.clone();
+        let album = RefCell::new(std::mem::take(&mut self.page_view.album));
+        // Those that are on this page, and their dots together.
+        let used = RefCell::new((HashMap::new(), 0));
+        let held = |file: &str| {
+            let (held, at) = album.borrow_mut().find(&root, file)?;
+            let mut used = used.borrow_mut();
+            if !used.0.contains_key(&held.name) {
+                if used.1 + held.facts.dots() > CHAPTER_DOTS {
+                    return None;
+                }
+                used.1 += held.facts.dots();
+                used.0.insert(held.name.clone(), at);
+            }
+            Some(held)
+        };
         let now = leaf::Open {
             scene: open,
             lines: &self.editor.lines,
             line,
         };
-        let chapter = leaf::chapter(&self.project, &now, &|key| names.get(key).cloned());
+        let name = |key: &str| names.get(key).cloned();
+        let chapter = leaf::chapter(&self.project, &now, &name, &held);
+        self.page_view.album = album.into_inner();
         let Some(chapter) = chapter else {
             return;
         };
+        let (mut files, _) = used.into_inner();
+        let pictures = (chapter.pictures.iter())
+            .filter_map(|name| files.remove_entry(name))
+            .collect();
         let typewriter = chapter.typewriter;
         let typst = chapter.typst.clone();
         let sheets = Sheets {
@@ -502,7 +562,11 @@ impl App {
         }
         view.turn += 1;
         let turn = view.turn;
-        view.ask(Ask::LayOut { turn, typst });
+        view.ask(Ask::LayOut {
+            turn,
+            typst,
+            pictures,
+        });
         view.asked = Some((turn, sheets));
     }
 
