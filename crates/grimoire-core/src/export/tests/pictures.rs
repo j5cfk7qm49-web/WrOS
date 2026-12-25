@@ -1,0 +1,188 @@
+//! A picture on a line of its own, in every format.
+use super::*;
+use crate::pictures::samples;
+
+const PLAIN: &str = "Before.\n\n![The \"old\" mill](pictures/mill.png)\n\n\
+                     ->![](pictures/turned.jpg)\n\nIn ![a](pictures/mill.png) line.\n";
+
+/// The scene, and the same one with a footnote, which other code writes.
+fn both() -> [(&'static str, String); 2] {
+    let noted = format!("{PLAIN}\nNoted[^a].\n\n[^a]: A note.\n");
+    [("pictures", PLAIN.to_string()), ("pictures-noted", noted)]
+}
+
+fn with_pictures(tag: &str, text: &str) -> PathBuf {
+    let d = flat_book(tag, &[("Chapter-One", text)]);
+    fs::create_dir_all(d.join("pictures")).unwrap();
+    // 4 inches wide at 150 dots an inch, and one held on its side.
+    fs::write(d.join("pictures/mill.png"), samples::png(600, 300)).unwrap();
+    fs::write(d.join("pictures/turned.jpg"), samples::jpeg(300, 150, 6)).unwrap();
+    d
+}
+
+fn bytes_of<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
+    let found = files.iter().find(|(n, _)| n == name);
+    &found.unwrap_or_else(|| panic!("{name} is missing")).1
+}
+
+fn made(out: &Exported, ext: &str) -> Vec<u8> {
+    let named = |f: &&PathBuf| f.extension().is_some_and(|e| e == ext);
+    fs::read(out.files.iter().find(named).unwrap()).unwrap()
+}
+
+/// The words of a scene without footnotes; only those may hold a picture in
+/// the middle of a sentence.
+fn scene(tag: &str, text: &str) -> String {
+    match tag {
+        "pictures-noted" => text.replace("In ![a](pictures/mill.png) line.\n", ""),
+        _ => text.to_string(),
+    }
+}
+
+#[test]
+fn a_picture_reaches_every_format() {
+    for (tag, text) in both() {
+        let d = with_pictures(tag, &scene(tag, &text));
+        let p = Project::load(&d).unwrap();
+        let mut opts = all_options();
+        opts.paperback = true;
+        opts.paperback_pdf = false;
+        let out = export(&p, &opts).unwrap();
+
+        let word = |files: &[(String, Vec<u8>)], what: &str| {
+            assert_eq!(
+                bytes_of(files, "word/media/picture-1.png"),
+                samples::png(600, 300),
+                "{tag} {what}"
+            );
+            assert_eq!(
+                bytes_of(files, "word/media/picture-2.jpg"),
+                samples::jpeg(300, 150, 6),
+                "{tag} {what}"
+            );
+            for part in [
+                "word/document.xml",
+                "word/_rels/document.xml.rels",
+                "[Content_Types].xml",
+                "word/styles.xml",
+            ] {
+                xml_doc(text_of(files, part)).unwrap_or_else(|e| panic!("{tag} {part}: {e}"));
+            }
+            let rels = text_of(files, "word/_rels/document.xml.rels");
+            assert!(rels.contains("Target=\"media/picture-1.png\""), "{rels}");
+            assert!(rels.contains("Target=\"media/picture-2.jpg\""), "{rels}");
+            let kinds = text_of(files, "[Content_Types].xml");
+            assert_eq!(kinds.matches("image/png").count(), 1, "{kinds}");
+            assert_eq!(kinds.matches("image/jpeg").count(), 1, "{kinds}");
+            let xml = text_of(files, "word/document.xml");
+            // 600 dots at 150 an inch: 4 inches, 914400 units each.
+            assert!(
+                xml.contains("<wp:extent cx=\"3657600\" cy=\"1828800\"/>"),
+                "{tag} {what}: {xml}"
+            );
+            // Held on its side: 1 by 2 inches, turned a quarter.
+            assert!(
+                xml.contains("<wp:extent cx=\"914400\" cy=\"1828800\"/>")
+                    && xml.contains("rot=\"5400000\"")
+                    && xml.contains("<a:ext cx=\"1828800\" cy=\"914400\"/>"),
+                "{tag} {what}: {xml}"
+            );
+            let styles: Vec<_> = docx_paragraphs(xml);
+            let at = styles.iter().position(|(s, _)| s == "Picture").unwrap();
+            assert_eq!(
+                styles[at + 1],
+                ("Caption".into(), "The “old” mill".into()),
+                "{tag} {what}"
+            );
+            assert_eq!(styles[at + 2].0, "Picture", "no words, no line for them");
+            let sheet = text_of(files, "word/styles.xml");
+            assert!(sheet.contains("w:styleId=\"Picture\"") && sheet.contains("\"Caption\""));
+        };
+        let docx: Vec<&PathBuf> = (out.files.iter())
+            .filter(|f| f.extension().is_some_and(|e| e == "docx"))
+            .collect();
+        assert_eq!(docx.len(), 2, "the manuscript and the paperback");
+        for path in docx {
+            word(&unzip_bytes(&fs::read(path).unwrap()), &path.display().to_string());
+        }
+
+        let files = unzip_bytes(&made(&out, "epub"));
+        assert_eq!(
+            bytes_of(&files, "OEBPS/images/picture-1.png"),
+            samples::png(600, 300)
+        );
+        let list = text_of(&files, "OEBPS/content.opf");
+        assert!(
+            list.contains("href=\"images/picture-1.png\"") && list.contains("image/jpeg"),
+            "{list}"
+        );
+        let page = (files.iter())
+            .filter(|(name, _)| name.ends_with(".xhtml"))
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+            .find(|page| page.contains("Before."))
+            .unwrap();
+        xml_doc(&page).unwrap();
+        assert!(
+            page.contains("alt=\"The “old” mill\"")
+                && page.contains("<span class=\"caption\">The “old” mill</span>"),
+            "{page}"
+        );
+
+        let md = String::from_utf8(made(&out, "md")).unwrap();
+        assert!(md.contains("](../pictures/mill.png)"), "{md}");
+        assert!(md.contains("![](../pictures/turned.jpg)"), "{md}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[test]
+fn a_picture_that_is_gone_or_broken_stops_the_export() {
+    let d = with_pictures("pictures-gone", PLAIN);
+    fs::write(d.join("pictures/turned.jpg"), "not a picture").unwrap();
+    let p = Project::load(&d).unwrap();
+    let why = |p: &Project| format!("{:#}", export(p, &all_options()).unwrap_err());
+    assert!(why(&p).contains("turned.jpg"), "{}", why(&p));
+    assert!(why(&p).contains("Nothing was written"), "{}", why(&p));
+    fs::remove_file(d.join("pictures/turned.jpg")).unwrap();
+    assert!(why(&p).contains("turned.jpg"), "{}", why(&p));
+    let there = d.join("exports");
+    assert!(!there.exists() || fs::read_dir(&there).unwrap().next().is_none());
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_picture_from_the_web_stays_as_it_was_typed() {
+    let text = "Before.\n\n![A mill](https://example.invalid/mill.png)\n";
+    let d = flat_book("pictures-web", &[("Chapter-One", text)]);
+    let p = Project::load(&d).unwrap();
+    let out = export(&p, &all_options()).unwrap();
+    let files = unzip_bytes(&made(&out, "docx"));
+    assert!(!files.iter().any(|(name, _)| name.contains("media/")));
+    assert!(text_of(&files, "word/document.xml").contains("https://example.invalid/mill.png"));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn typst_prints_the_picture() {
+    if !crate::pdf::has_typst() {
+        return;
+    }
+    let d = with_pictures("pictures-pdf", PLAIN);
+    let p = Project::load(&d).unwrap();
+    let mut opts = all_options();
+    opts.pdf = true;
+    opts.paperback = true;
+    let out = export(&p, &opts).unwrap();
+    assert!(out.pdf_error.is_none(), "{:?}", out.notes);
+    let pdfs: Vec<Vec<u8>> = (out.files.iter())
+        .filter(|f| f.extension().is_some_and(|e| e == "pdf"))
+        .map(|f| fs::read(f).unwrap())
+        .collect();
+    assert!(!pdfs.is_empty(), "{:?} {:?}", out.files, out.notes);
+    for pdf in pdfs {
+        let shown = pdf.windows(14).filter(|w| w == b"/Subtype/Image");
+        let spaced = pdf.windows(15).filter(|w| w == b"/Subtype /Image");
+        assert!(shown.count() + spaced.count() >= 1, "no picture in the PDF");
+    }
+    fs::remove_dir_all(&d).unwrap();
+}

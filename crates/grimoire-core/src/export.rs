@@ -3268,6 +3268,8 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    mod pictures;
+
     use super::*;
     use crate::dice::{Dice, many};
     use std::fs;
