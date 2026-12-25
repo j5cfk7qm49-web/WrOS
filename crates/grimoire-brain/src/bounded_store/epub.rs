@@ -15,13 +15,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::publication::{
-    Inode, backup_path, exchange_entries, filing_details, fingerprint, names, optional_dir,
-    sync_after_swap, valid_component,
+    Inode, Rules, backup_path, filing_details, fingerprint, names, optional_dir, valid_component,
 };
 #[cfg(test)]
-use super::publication::{
-    AFTER_REPLACEMENT_STAGED, BEFORE_BACKUP_SWAP, FAIL_SYNC_AFTER_SWAP, TestHook, run_test_hook,
-};
+use super::publication::{TestHook, run_test_hook};
 use super::*;
 use crate::library::{
     EPUB_FILING_FIELD, MediaKind,
@@ -36,6 +33,15 @@ const DETACH_PREFIX: &str = ".wros-detach.";
 const MAX_NAME_BYTES: usize = 255;
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "An EPUB path is occupied by an unrelated file";
+
+const RULES: Rules = Rules {
+    intent: INTENT,
+    damaged: DAMAGED,
+    occupied: OCCUPIED,
+    folders: &["Books"],
+    noun: "EPUB",
+    missing_files: "Missing EPUB folder",
+};
 
 #[derive(Clone)]
 pub enum EpubDestination {
@@ -1120,36 +1126,28 @@ fn parent<'a, 'p>(
     path: &'p str,
     create: bool,
 ) -> Result<Option<(Directory<'a>, &'p str)>> {
-    let Some((folders, name)) = path.rsplit_once('/') else {
-        return Err("Invalid stored EPUB path".into());
-    };
-    if !valid_component(name) {
-        return Err("Invalid stored EPUB name".into());
-    }
-    let parts: Vec<_> = folders.split('/').collect();
-    if !matches!(parts.as_slice(), ["files"] | ["Books", _])
-        || !parts.iter().all(|part| valid_component(part))
-    {
-        return Err("Invalid stored EPUB folder".into());
-    }
-    if parts[0] == "files"
-        && (name.len() != 64 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return Err("Invalid EPUB fingerprint path".into());
-    }
-    let mut directory = None;
-    for part in parts {
-        let at = directory.as_ref().unwrap_or(root);
-        directory = if create {
-            Some(at.child(OsStr::new(part), true)?)
-        } else {
-            optional_dir(at, part)?
-        };
-        if directory.is_none() {
-            return Ok(None);
-        }
-    }
-    Ok(directory.map(|at| (at, name)))
+    RULES.parent(root, path, create)
+}
+
+fn name_holds(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<Option<bool>> {
+    RULES.name_holds(root, path, inode)
+}
+
+fn is_unrelated(error: &(dyn std::error::Error + Send + Sync)) -> bool {
+    RULES.is_unrelated(error)
+}
+
+fn verify_backup(
+    root: &Directory<'_>,
+    hash: &str,
+    media: &Media,
+    replacement: Option<&File>,
+) -> Result<Option<File>> {
+    RULES.verify_backup(root, hash, media, replacement, verify_path)
+}
+
+fn clear_intent(root: &Directory<'_>) -> Result<()> {
+    RULES.clear_intent(root)
 }
 
 fn verify_path(root: &Directory<'_>, path: &str, media: &Media) -> Result<Option<File>> {
@@ -1185,19 +1183,6 @@ fn verified_inode(
 }
 
 // None means absent. A symlink is an occupant, never a path to follow.
-fn name_holds(root: &Directory<'_>, path: &str, inode: &Inode) -> Result<Option<bool>> {
-    let Some((folder, name)) = parent(root, path, false)? else {
-        return Ok(None);
-    };
-    match fs::symlink_metadata(folder.fd_path().join(name)) {
-        Ok(meta) => Ok(Some(
-            meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number,
-        )),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     Ok(verified_inode(root, path, media, inode)?.is_some())
 }
@@ -1221,100 +1206,6 @@ fn holds_inode_file(
 /// Like `matches_inode`, but a different file at the path is "not ours", not an error.
 fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     Ok(holds_inode_file(root, path, media, inode)?.is_some())
-}
-
-fn is_unrelated(error: &(dyn std::error::Error + Send + Sync)) -> bool {
-    let text = error.to_string();
-    text == OCCUPIED || text == Directory::DIFFERS
-}
-
-/// Verify the backup entry under the held publication guard. A damaged entry is
-/// preserved in `.wros-damaged-epub` and atomically replaced with the verified
-/// original so `files/<sha256>` is never absent.
-fn verify_backup(
-    root: &Directory<'_>,
-    hash: &str,
-    media: &Media,
-    replacement: Option<&File>,
-) -> Result<Option<File>> {
-    let path = backup_path(hash);
-    // Validate the fingerprint before using it in a staging name.
-    let _ = parent(root, &path, false)?;
-    if let Some(kept) = optional_dir(root, DAMAGED)? {
-        super::retry_repair_link(root, &kept, hash)?;
-    }
-    match verify_path(root, &path, media) {
-        Err(error) if error.to_string() == Directory::DIFFERS => {
-            let Some(replacement) = replacement else {
-                return Err(error);
-            };
-            // Backup inventories refuse any name in `files/` that is not a
-            // fingerprint, so the damaged copy and staging name live in their
-            // own folder while `files/<sha256>` is atomically replaced.
-            let (folder, name) = parent(root, &path, false)?.ok_or("Missing EPUB folder")?;
-            let damaged = folder.open_file(OsStr::new(name))?;
-            let damaged_inode = Inode::of(&damaged)?;
-            let kept = root.child(OsStr::new(DAMAGED), true)?;
-            let mut number = 0_u32;
-            loop {
-                let aside = format!("{name}.{number}");
-                match kept.link(&damaged, &aside) {
-                    Ok(()) => break,
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            let staged_name = format!(".{name}.replace.pending");
-            kept.link(replacement, &staged_name)?;
-            #[cfg(test)]
-            run_test_hook(&AFTER_REPLACEMENT_STAGED);
-            let remove_staged = || super::remove_repair_link(&kept, &staged_name);
-            // A failed recheck must not leave the hidden staging link behind.
-            let current = match folder
-                .open_file(OsStr::new(name))
-                .and_then(|current| Inode::of(&current))
-            {
-                Ok(current) => current,
-                Err(error) => {
-                    remove_staged()?;
-                    return Err(error.into());
-                }
-            };
-            if current != damaged_inode {
-                remove_staged()?;
-                return Err(OCCUPIED.into());
-            }
-            #[cfg(test)]
-            run_test_hook(&BEFORE_BACKUP_SWAP);
-            if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
-                remove_staged()?;
-                return Err(error.into());
-            }
-            // The staged name now holds whatever `files/<sha256>` held at the
-            // swap. Anything other than the damaged copy already kept aside was
-            // written by someone else in the meantime: keep it too. Only then is
-            // the staged name ours to remove, and only then are the folders
-            // synced, so a failing sync can't cost the displaced file its bytes.
-            let displaced = kept.open_file(OsStr::new(&staged_name))?;
-            if Inode::of(&displaced)? != damaged_inode {
-                let mut number = 0_u32;
-                loop {
-                    let aside = format!("{name}.{number}");
-                    match kept.link(&displaced, &aside) {
-                        Ok(()) => break,
-                        Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-            }
-            sync_after_swap(&folder, 0)?;
-            sync_after_swap(&kept, 1)?;
-            remove_staged()?;
-            kept.file.sync_all()?;
-            verify_path(root, &path, media)
-        }
-        other => other,
-    }
 }
 
 #[cfg(test)]
@@ -1581,15 +1472,6 @@ fn save_intent(root: &Directory<'_>, intent: &Intent, replace: bool) -> Result<(
     Ok(())
 }
 
-fn clear_intent(root: &Directory<'_>) -> Result<()> {
-    match fs::remove_file(root.fd_path().join(INTENT)) {
-        Ok(()) => root.file.sync_all()?,
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1597,6 +1479,9 @@ mod tests {
 
     use crate::library::epub::stage_local;
 
+    use super::super::publication::{
+        AFTER_REPLACEMENT_STAGED, BEFORE_BACKUP_SWAP, FAIL_SYNC_AFTER_SWAP,
+    };
     use super::*;
 
     fn fixture(root: &Path) -> PathBuf {
