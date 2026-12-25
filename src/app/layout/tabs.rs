@@ -258,14 +258,6 @@ impl State {
         layout.tabs(view).filter(|_| there && layout.contains(view))
     }
 
-    /// Is it open, but behind another tab?
-    #[cfg(target_os = "linux")]
-    pub(crate) fn behind(&self, view: DeskView) -> bool {
-        self.saved
-            .as_ref()
-            .is_some_and(|layout| layout.holds(view) && !layout.contains(view))
-    }
-
     /// The one row that changes how the split with the keyboard is shown.
     pub(super) fn show_choice(&self) -> Option<Command> {
         let layout = self.saved.as_ref()?;

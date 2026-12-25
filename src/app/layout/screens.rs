@@ -127,7 +127,7 @@ impl Layout {
 
     /// Take the view with the keyboard to the next of these screens. `on` is where the
     /// views are when the arrangement doesn't say.
-    pub(super) fn to_next_screen(
+    pub(super) fn take_to_next_screen(
         &mut self,
         screens: &[String],
         on: &str,
@@ -189,14 +189,14 @@ impl State {
         names(self.active_setup()).len() > 1
     }
 
-    pub(super) fn to_next_screen(&mut self, current: DeskView) -> Option<&'static str> {
+    pub(super) fn take_to_next_screen(&mut self, current: DeskView) -> Option<&'static str> {
         let mut layout = match &self.saved {
             Some(layout) if layout.holds(current) => layout.clone(),
             _ => Layout::one(current),
         };
         layout.go_to(current);
         debug_assert!(layout.leaf_count() <= MAX_LEAVES);
-        match layout.to_next_screen(&names(self.active_setup()), &self.on) {
+        match layout.take_to_next_screen(&names(self.active_setup()), &self.on) {
             Ok(true) => {
                 self.mode = if layout.is_multi() {
                     super::Mode::Pair

@@ -1311,7 +1311,7 @@ impl State {
             return Some(CANNOT_CLOSE_LAST);
         }
         match command {
-            Command::ToScreen => return self.to_next_screen(current),
+            Command::ToScreen => return self.take_to_next_screen(current),
             Command::OpenBeside(other) => {
                 return self.open_adjacent(current, other, Orientation::Horizontal);
             }
