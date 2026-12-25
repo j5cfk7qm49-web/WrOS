@@ -744,11 +744,13 @@ mod tests {
     #[test]
     fn a_page_wraps_by_what_is_seen() {
         let e = page("She *was* **very** tired");
-        assert_eq!(screen(&e, 12), ["She was very", "tired"]);
+        // The space at the end of a row has its column, for the cursor.
+        assert_eq!(screen(&e, 13), ["She was very", "tired"]);
+        assert_eq!(screen(&e, 12), ["She was", "very tired"]);
         let e = page("> one two three\n{.right} end\n{.center} abc");
         assert_eq!(
-            screen(&e, 9),
-            ["  one two", "  three", "      end", "   abc"]
+            screen(&e, 10),
+            ["  one two", "  three", "       end", "   abc"]
         );
         let mut e = page("As said [@rao, p. 42] once");
         e.names = std::sync::Arc::new([("rao".to_string(), "Rao".to_string())].into());
@@ -807,7 +809,7 @@ mod tests {
     #[test]
     fn the_cursor_and_the_mouse_go_by_what_is_seen() {
         let mut e = page("She *was* **very** tired of it");
-        let rows = e.layout(12);
+        let rows = e.layout(13);
         e.click(&rows, 0, 5);
         assert_eq!((e.cx, e.cursor_vis(&rows)), (6, (0, 5)));
         e.right();

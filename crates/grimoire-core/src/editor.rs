@@ -1583,6 +1583,7 @@ mod tests {
         assert_eq!((e.cy, e.cx), (1, 1));
         e.follow("one\n\nzwo by ");
         assert!(e.undo() && e.text() == "one\nzwo by ");
+        assert!(e.undo() && e.text() == "one\ntwo by ");
         assert!(e.undo() && e.text() == "one\ntwo ");
         assert!(e.undo() && e.text() == "one\ntwo");
         assert!(!e.undo());

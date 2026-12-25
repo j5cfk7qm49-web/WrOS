@@ -714,7 +714,7 @@ mod tests {
             lines: &lines,
             line,
         };
-        let name = |key: &str| (key == "rao").then(|| "(Rao 42)".to_string());
+        let name = |key: &str| (key == "rao").then(|| "Rao 42".to_string());
         let held = |file: &str| {
             let facts = pictures::Facts {
                 kind: pictures::Kind::Png,
@@ -776,7 +776,7 @@ mod tests {
         let dash = c.pieces[3].letters.iter().find(|l| l.c == '—').unwrap();
         assert_eq!(dash.to - dash.from, 2);
         let dots = c.pieces[3].letters.last().unwrap();
-        assert_eq!((dots.to - dots.from, dots.to), (3, 37));
+        assert_eq!((dots.to - dots.from, dots.to), (3, 35));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -785,7 +785,7 @@ mod tests {
         let (root, p) = book("pictures", &["x"]);
         let text = "See:
 ![The \"old\" mill](pictures/mill.png)
-->![](pictures/mill.png)
+{.right} ![](pictures/mill.png)
 
 ![Gone](pictures/gone.png)
 ";
@@ -803,7 +803,7 @@ mod tests {
         let line = text.lines().nth(1).unwrap().chars().count();
         assert!((c.pieces[1].letters.iter()).all(|l| (l.from, l.to) == (0, line)));
         let side = c.pieces[2].letters[0];
-        assert_eq!((side.from, side.to), (2, "->![](pictures/mill.png)".len()));
+        assert_eq!((side.from, side.to), (9, "{.right} ![](pictures/mill.png)".len()));
         let _ = std::fs::remove_dir_all(root);
     }
 

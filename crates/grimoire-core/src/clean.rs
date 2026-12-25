@@ -394,25 +394,20 @@ impl Line {
         } else {
             (k > 0).then(|| self.place(letters::before(&shown, k)))
         };
+        // Out of a note comes the place beside it, before what comes next.
+        let out = self.wrap_at(x).map(|w| &self.wraps[w]);
         let near = if on {
             self.inner()
+                .chain(out.map(|w| w.to))
                 .filter(|&p| p > x && to.is_none_or(|to| p < to))
                 .min()
         } else {
             self.inner()
+                .chain(out.map(|w| w.from))
                 .filter(|&p| p < x && to.is_none_or(|to| p > to))
                 .max()
         };
-        // Out of a note that nothing comes after, or before.
-        let edge = || {
-            let w = &self.wraps[self.wrap_at(x)?];
-            if on {
-                (x < w.to && k == shown.len()).then_some(w.to)
-            } else {
-                (x > w.from && k == 0).then_some(w.from)
-            }
-        };
-        near.or(to).or_else(edge)
+        near.or(to)
     }
 
     /// The nearest place to `x` where the cursor may stand.
@@ -683,6 +678,27 @@ pub fn split(text: &str, x: usize) -> (String, String, Look) {
     (part(&line.signs(), left), two, look)
 }
 
+/// Where italics end one line and begin the next, they go on over the spaces
+/// between. What Enter parted, Backspace makes whole again. True: they do.
+fn bridge(left: &mut [Cell], right: &mut [Cell]) -> bool {
+    let word = |c: &&Cell| c.c != ' ' || c.kind != Kind::Word;
+    let (Some(a), Some(b)) = (left.iter().rfind(word), right.iter().find(word)) else {
+        return false;
+    };
+    let look = a.look;
+    if look == PLAIN || look != b.look || a.kind != Kind::Word || b.kind != Kind::Word {
+        return false;
+    }
+    let spaces = |c: &&mut Cell| c.c == ' ' && c.kind == Kind::Word;
+    for c in left.iter_mut().rev().take_while(spaces) {
+        c.look = look;
+    }
+    for c in right.iter_mut().take_while(spaces) {
+        c.look = look;
+    }
+    true
+}
+
 /// Two lines as one, and the place where they meet.
 pub fn join(a: &str, b: &str) -> Changed {
     let (one, two) = (Line::read(a), Line::read(b));
@@ -703,11 +719,13 @@ pub fn join(a: &str, b: &str) -> Changed {
     }
     let k = one.cells.len();
     let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (mut one, mut two) = (one, two);
+    let mended = bridge(&mut one.cells, &mut two.cells);
     let head = raw(&left, 0, one.end());
     let simple = head.clone() + &raw(&right, two.front, right.len());
     let want = [&one.cells[..], &two.cells[..]].concat();
     let look = one.cells[k - 1].look;
-    if same(&Line::read(&simple).cells, &want) {
+    if !mended && same(&Line::read(&simple).cells, &want) {
         return Changed::at(simple, head.chars().count(), look);
     }
     let mut made = build(

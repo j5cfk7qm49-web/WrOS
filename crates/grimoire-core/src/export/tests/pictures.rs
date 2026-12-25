@@ -3,7 +3,7 @@ use super::*;
 use crate::pictures::samples;
 
 const PLAIN: &str = "Before.\n\n![The \"old\" mill](pictures/mill.png)\n\n\
-                     ->![](pictures/turned.jpg)\n\nIn ![a](pictures/mill.png) line.\n";
+                     {.right} ![](pictures/turned.jpg)\n\nIn ![a](pictures/mill.png) line.\n";
 
 /// The scene, and the same one with a footnote, which other code writes.
 fn both() -> [(&'static str, String); 2] {

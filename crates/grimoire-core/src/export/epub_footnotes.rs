@@ -117,7 +117,6 @@ impl Footnotes {
                 }
                 Event::End(TagEnd::Item) => {
                     item = (None, String::new());
-                    first = true;
                 }
                 Event::Start(Tag::Heading { .. }) => {
                     first = true;

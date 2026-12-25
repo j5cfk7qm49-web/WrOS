@@ -1536,6 +1536,13 @@ fn signs(text: &str) -> (Side, Option<&str>, &str) {
     }
 }
 
+/// Is a line the sign of a side, and no words? It says nothing.
+fn side_alone(line: &str) -> bool {
+    [Side::Centre, Side::Right]
+        .iter()
+        .any(|side| line == side.sign().trim_end())
+}
+
 /// The first paragraph of `text`, and what comes after it. That is a line,
 /// and the next one too where a backslash ends it.
 fn paragraph(text: &str) -> (&str, &str) {
@@ -1566,7 +1573,7 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
         let (l, after) = paragraph(rest);
         rest = after.strip_prefix('\n').unwrap_or(after);
         let (side, mark, words) = signs(l);
-        let block = if l.is_empty() {
+        let block = if l.is_empty() || side_alone(l) {
             gap = true;
             continue;
         } else if let Some(found) = alone(words) {
@@ -3370,8 +3377,13 @@ mod tests {
                     .to_string();
                 let text = p
                     .descendants()
-                    .filter(|n| n.has_tag_name((W, "t")))
-                    .filter_map(|n| n.text())
+                    .filter_map(|n| match n.tag_name().name() {
+                        "t" => n.text(),
+                        "tab" if n.parent().is_some_and(|r| r.has_tag_name((W, "r"))) => {
+                            Some("\t")
+                        }
+                        _ => None,
+                    })
                     .collect();
                 (style, text)
             })
@@ -3829,7 +3841,7 @@ mod tests {
             ("uncited", "Original.\n\n[^a]: Uncited."),
             ("nested", "Claim[^a].\n\n[^a]: See[^b].\n\n[^b]: Nested."),
             ("empty", "Claim[^a].\n\n[^a]: %% private %%"),
-            ("list", "Claim[^a].\n\n[^a]: Note.\n\n- A list"),
+            ("list", "Claim[^a].\n\n[^a]: Note.\n\n    - A list"),
             ("html", "Claim[^a]. <span>raw</span>\n\n[^a]: Note."),
             ("image", "Claim[^a]. ![alt](missing.png)\n\n[^a]: Note."),
             (
@@ -4320,11 +4332,11 @@ mod tests {
             let all = |words: &str| -> Vec<(String, String)> {
                 [
                     ("Normal", "Bring:"),
-                    ("ListItem", "•A lamp"),
-                    ("ListItem", "•The key"),
+                    ("ListItem", "•\tA lamp"),
+                    ("ListItem", "•\tThe key"),
                     ("Normal", "Then:"),
-                    ("ListItem", "1.Knock"),
-                    ("ListItem", "2.Wait"),
+                    ("ListItem", "1.\tKnock"),
+                    ("ListItem", "2.\tWait"),
                     ("Centered", "THE END?"),
                     ("RightAligned", "4 May"),
                     ("Normal", "- Hello, she said."),
@@ -4371,7 +4383,7 @@ mod tests {
                      <p class=\"item\">1. Knock</p><p class=\"item\">2. Wait</p>\
                      <p class=\"center\">THE END?</p><p class=\"right\">4 May</p>\
                      <p class=\"first\">- Hello, she said.</p><p>Low <br/>tide.</p>\
-                     <p>1984. That was the year.</p>"
+                     <p>1984. That was the year.</p><p>A stray one.</p>"
                 ),
                 "{tag}: {flat}"
             );
@@ -4428,7 +4440,7 @@ mod tests {
             the harbour master and not for all the salt in the archive.";
         let source = format!(
             "{LONG}\n\n## A letter\n\n> Dear *Ida*,\n>\n> Come \"home\".\n\n{SIGNS}\n\n* * *\n\n\
-             A path: C:\\\\salt and #hash $5 [x] @her <tag>.\n\n\
+             A path: C:\\\\salt and #hash $5 [x] @her \\<tag>.\n\n\
              [^a]: Not *the* Ida.\n\n    Another one.\n"
         );
         let d = flat_book(

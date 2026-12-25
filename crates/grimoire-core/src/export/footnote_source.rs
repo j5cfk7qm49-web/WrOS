@@ -1,5 +1,5 @@
 //! Bounded, public-source footnote parsing shared by native publishing adapters.
-use super::{Side, signs};
+use super::{Side, side_alone, signs};
 use crate::notes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -53,6 +53,30 @@ impl Lists {
     }
 }
 
+/// `text` without the signs that say nothing: a backslash with no line after
+/// it, and a side with no words. A scene without footnotes leaves them out too.
+fn tidy(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut fence = false;
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    for (i, &line) in lines.iter().enumerate() {
+        let said = line.trim_end();
+        fence ^= said.starts_with("```");
+        let slashes = said.bytes().rev().take_while(|&b| b == b'\\').count();
+        let last = lines.get(i + 1).is_none_or(|next| next.trim().is_empty());
+        out.push(if fence {
+            line
+        } else if side_alone(said) {
+            ""
+        } else if last && slashes % 2 == 1 && slashes < said.len() {
+            &said[..said.len() - 1]
+        } else {
+            line
+        });
+    }
+    out.join("\n")
+}
+
 pub(super) fn with_scene<T>(
     source: &str,
     render: impl for<'a> FnOnce(&[Event<'a>], &HashMap<String, Vec<Event<'a>>>) -> Result<T>,
@@ -64,7 +88,7 @@ pub(super) fn with_scene<T>(
         source.len() <= 2 * 1024 * 1024 && source.matches("[^").count() <= 8192,
         "footnoted scene exceeds 2 MiB or 8192 markers; choose Markdown only"
     );
-    let public = notes::strip_notes(source);
+    let public = tidy(&notes::strip_notes(source));
     let analysis = crate::footnotes::analyze_footnotes(&public);
     if analysis.references.is_empty() && analysis.definitions.is_empty() {
         return Ok(None);

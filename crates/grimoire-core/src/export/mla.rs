@@ -860,7 +860,7 @@ mod tests {
                 ("Normal", "After it."),
                 ("ListItem", "•\tBoots"),
                 ("RightAligned", "4 May"),
-                ("Normal", "Two/lines."),
+                ("Normal", "Two /lines."),
                 ("Normal", "- Hello, she said."),
             ]
             .map(|(style, words)| (style, words.to_string()))
