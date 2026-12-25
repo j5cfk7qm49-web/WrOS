@@ -14,6 +14,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_WORK WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_BASELINES WROS_CLIENTS
+one_at_a_time
 : "${RC:?RC=31}" "${LAPTOP:?LAPTOP=30 (the release laptops run)}"
 export WROS_SRC=${SRC:-$WROS_WORK/rc$RC}
 name=${NAME:-rc${RC}q}

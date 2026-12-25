@@ -14,10 +14,8 @@ export NIX_CONFIG="experimental-features = nix-command flakes"
 export CARGO_NET_OFFLINE=true
 src=${SRC:?SRC=the worktree to check}
 dst=${DST:-$HOME/check-$(basename "$src")}
-# shellcheck disable=SC2034  # read by build_folder_ok
-work=$dst
-. "$here/sync-src.sh"; build_folder_ok || exit 1
-mkdir -p "$dst"; note_copy
+. "$here/sync-src.sh"; folder_ok "$dst" || exit 1
+mkdir -p "$dst"; note_folder "$dst"
 rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
     --exclude __pycache__ "$src/" "$dst/"
 cd "$dst"

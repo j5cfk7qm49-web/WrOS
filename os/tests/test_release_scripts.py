@@ -18,7 +18,7 @@ SETTINGS = {
     'build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT'),
     'release-build.sh': ('WROS_SRC', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_CLIENTS'),
     'qualify.sh': ('WROS_WORK', 'WROS_BUILD_TREE', 'WROS_LOCK', 'WROS_GIT', 'WROS_BASELINES', 'WROS_CLIENTS'),
-    'sign-thin.sh': ('WROS_BUILD_TREE', 'WROS_KEYS'),
+    'sign-thin.sh': ('WROS_BUILD_TREE', 'WROS_KEYS', 'WROS_GIT'),
     'channel-check.sh': ('WROS_TAGS_REPO', 'WROS_GIT', 'WROS_BASELINES'),
     'rufus-stick.sh': ('WROS_BUILD_TREE',),
     'iso-boot-check.sh': ('WROS_BUILD_TREE',),
@@ -37,6 +37,7 @@ class Scripts(unittest.TestCase):
         (self.root / 'shims').mkdir()
         for name in WATCHED:
             self.shim(name, f'echo {name} >> "$NOTED"')
+        self.shim('flock', '[ -z "${BUSY:-}" ]')  # Git for Windows has none
         self.path = os.pathsep.join([str(self.root / 'shims'), os.environ['PATH']])
 
     def bash(self, *args, cwd=None, **env):
@@ -61,7 +62,7 @@ class Scripts(unittest.TestCase):
         return folder
 
     def mark(self, folder):
-        done = self.bash('-c', f'. "{(RELEASE / "sync-src.sh").as_posix()}"; work=$1; note_copy', 'bash', folder.as_posix())
+        done = self.bash('-c', f'. "{(RELEASE / "sync-src.sh").as_posix()}"; note_folder "$1"', 'bash', folder.as_posix())
         self.assertEqual((done.returncode, done.stderr), (0, ''))
         return folder
 
@@ -126,14 +127,14 @@ class ReleaseScripts(Scripts):
             'a copy that stopped halfway': self.mark(folder('half', 'os/VERSION')),
             'a new folder': self.root / 'not there yet',
         }
-        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; build_folder_ok'
+        script = f'. "{(RELEASE / "sync-src.sh").as_posix()}"; src=/nowhere work=$1; folder_ok "$work"'
         for what, path in refused.items():
             with self.subTest(what):
                 done = self.bash('-c', script, 'bash', path.as_posix())
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn('is not a copy WrOS made', done.stderr)
+                self.assertIn('is not a folder these scripts filled', done.stderr)
                 for rev in ('', 'HEAD'):
-                    full = script.replace('build_folder_ok', 'sync_src')
+                    full = script.replace('folder_ok "$work"', 'sync_src')
                     self.assertNotEqual(self.bash('-c', full, 'bash', path.as_posix(), WROS_REV=rev).returncode, 0)
                 self.assertEqual(self.ran(), [])
         for what, path in allowed.items():
@@ -177,7 +178,7 @@ class ReleaseScripts(Scripts):
                 (folder / 'draft.txt').write_text('mine', encoding='utf-8')
                 done = self.bash(RELEASE / 'check.sh', 'gates', SRC=source.as_posix(), **env)
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn('is not a copy WrOS made', done.stderr)
+                self.assertIn('is not a folder these scripts filled', done.stderr)
                 self.assertEqual(self.ran(), [])
                 (folder / 'draft.txt').unlink()
                 self.assertEqual(self.bash(RELEASE / 'check.sh', 'gates', SRC=source.as_posix(), **env).returncode, 0)
@@ -225,35 +226,95 @@ class ReleaseScripts(Scripts):
         self.shim('nix-shell', 'case "$*" in *"jq -r"*) echo "$TREES/top" ;; esac')
         self.shim('nix-store', 'echo /nix/store/x')
         lock = (self.root / 'source/flake.lock').as_posix()
-        done = self.bash(RELEASE / 'release-build.sh', 'out here/build', '/nix/store/base', cwd=self.root,
-                         TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_GIT='git',
-                         WROS_CLIENTS=lock, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
-        self.assertFalse((self.root / 'copy/out here').exists())
 
-    def test_only_a_build_that_passed_is_signed(self):
+        def build(out):
+            return self.bash(RELEASE / 'release-build.sh', out, '/nix/store/base', cwd=self.root,
+                             TREES=self.root.as_posix(), WROS_SRC='/x', WROS_REV='1', WROS_LOCK=lock, WROS_GIT='git',
+                             WROS_CLIENTS=lock, WROS_BUILD_TREE=(self.root / 'copy').as_posix())
+        for run in ('new', 'again'):
+            with self.subTest(run):
+                done = build('out here/build')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertTrue((self.root / 'out here/build/unsigned/closure-manifest.json').is_file())
+                self.assertFalse((self.root / 'copy/out here').exists())
+        # A folder with anything else in it is refused before the long build, not after it.
+        (self.root / 'letters').mkdir()
+        (self.root / 'letters/draft.txt').write_text('mine', encoding='utf-8')
+        self.shim('nix', 'echo nix >> "$NOTED"')
+        done = build('letters')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('is not a folder these scripts filled', done.stderr)
+        self.assertEqual(self.ran(), [])
+        self.assertTrue((self.root / 'letters/draft.txt').is_file())
+
+    def test_only_the_named_commit_s_passed_build_is_signed(self):
         out = self.root / 'build'
         (out / 'unsigned').mkdir(parents=True)
         bundle = out / 'unsigned/closure-manifest.json'
-        bundle.write_text('{}', encoding='utf-8')
+        self.shim('git', 'shift 2; case $1 in rev-parse) rev=${@: -1}; [ "$rev" != gone^{commit} ] || exit 1; '
+                         'echo "full-${rev%%^*}" ;; archive) echo "tools:$3" >> "$NOTED"; exit 1 ;; esac')
 
-        def sign():
-            return self.bash(RELEASE / 'sign-thin.sh', out.as_posix(), '/x', WROS_BUILD_TREE='/x', WROS_KEYS='/x')
-        done = sign()
-        self.assertIn('is not what qualify.sh passed', done.stderr)
-        self.assertEqual(self.ran(), [])
-        digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
-        (out / 'qualified.sha256').write_text(f'{digest}  ./unsigned/closure-manifest.json\n', encoding='utf-8', newline='\n')
-        (out / 'qualified.txt').write_text('commit 1\nchecks: only good\n', encoding='utf-8', newline='\n')
-        done = sign()
-        self.assertNotIn('is not what qualify.sh passed', done.stderr)
-        self.assertIn('checks: only good', done.stdout)
-        self.assertIn('nix', self.ran())
-        self.noted.unlink()
+        def passed():
+            bundle.write_text('{}', encoding='utf-8')
+            (out / 'qualified.txt').write_text('commit full-1\nchecks: only good\n', encoding='utf-8', newline='\n')
+            (out / 'qualified.sha256').write_text(''.join(
+                f'{hashlib.sha256((out / name).read_bytes()).hexdigest()}  ./{name}\n'
+                for name in ('qualified.txt', 'unsigned/closure-manifest.json')), encoding='utf-8', newline='\n')
+
+        def sign(commit='1', **env):
+            self.noted.unlink(missing_ok=True)
+            done = self.bash(RELEASE / 'sign-thin.sh', out.as_posix(), '/x', *([commit] if commit else []),
+                             WROS_BUILD_TREE='/x', WROS_KEYS='/x', WROS_GIT='git', **env)
+            self.assertNotEqual(done.returncode, 0)  # its git gives it no tools here
+            return done
+
+        def refused(why, *args, **env):
+            self.assertIn(why, sign(*args, **env).stderr)
+            self.assertEqual(self.ran(), [])
+        bundle.write_text('{}', encoding='utf-8')
+        refused('is not what qualify.sh passed')
+        passed()
+        self.assertIn('checks: only good', sign().stdout)
+        self.assertIn('tools:full-1', self.ran())
+        refused('is commit full-1, not full-2', '2')
+        refused('no commit gone', 'gone')
+        refused('usage:', '')
+        refused('another release script is running', BUSY='1')
         bundle.write_text('{"rebuilt": 1}', encoding='utf-8')
-        self.assertIn('is not what qualify.sh passed', sign().stderr)
-        self.assertEqual(self.ran(), [])
+        refused('is not what qualify.sh passed')
+        passed()
+        (out / 'qualified.sha256').write_text(
+            (out / 'qualified.sha256').read_text(encoding='utf-8').splitlines()[1] + '\n', encoding='utf-8', newline='\n')
+        (out / 'qualified.txt').unlink()
+        refused('is not what qualify.sh passed')
+
+    def test_nothing_as_large_as_the_limit_is_hosted(self):
+        """docs/RELEASE_CHECKLIST.md: smaller than 95,000,000 bytes. `find` rounds sizes given in M."""
+        line = next(line for line in (RELEASE / 'sign-thin.sh').read_text(encoding='utf-8').splitlines()
+                    if line.startswith('big='))
+        hosted = self.root / 'nixos-updates'
+        hosted.mkdir()
+        for size, found in ((94_999_999, False), (95_000_000, True), (96_000_000, True)):
+            with self.subTest(size):
+                with open(hosted / 'package.nar.xz', 'wb') as file:
+                    file.truncate(size)
+                done = self.bash('-c', f'check=$1; {line}; echo "$big"', 'bash', self.root.as_posix())
+                self.assertEqual('package.nar.xz' in done.stdout, found)
+
+    def test_one_release_script_runs_at_a_time(self):
+        """They share the build tree, the USB stick image and the release's folder."""
+        settings = {name: '/x' for names in SETTINGS.values() for name in names}
+        for name, args in (('build.sh', ('n', 'x')), ('release-build.sh', ('out', '/x')),
+                           ('iso-checks.sh', ('/x', 'out')), ('qualify.sh', ())):
+            with self.subTest(name):
+                done = self.bash(RELEASE / name, *args, cwd=self.root, BUSY='1', RC='37', LAPTOP='36', **settings)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('another release script is running', done.stderr)
+                self.assertEqual(self.ran(), [])
+        # A script started by another one works under that one's lock.
+        script = f'. "{(RELEASE / "settings.sh").as_posix()}"; one_at_a_time; BUSY=1; export BUSY; bash -c \'. "$1"; one_at_a_time; echo in\' bash "$1"'
+        done = self.bash('-c', script, 'bash', (RELEASE / 'settings.sh').as_posix())
+        self.assertEqual((done.returncode, done.stdout), (0, 'in\n'), done.stderr)
 
     def test_steps_shows_the_driver_s_lines(self):
         logs = self.home / 'build-n'
@@ -447,6 +508,12 @@ esac''')
         self.noted.unlink()
         self.assertNotEqual(run(STICK='1'), 0)
         self.assertEqual(self.ran(), [])
+        shutil.rmtree(self.root / 'out')
+        (self.root / 'out').mkdir()
+        (self.root / 'out/draft.txt').write_text('mine', encoding='utf-8')
+        self.assertNotEqual(run(), 0)
+        self.assertEqual(self.ran(), [])
+        self.assertTrue((self.root / 'out/draft.txt').is_file())
 
 
 if __name__ == '__main__':

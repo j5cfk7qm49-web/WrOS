@@ -36,8 +36,14 @@ a real laptop.
 [Coverage](../.github/workflows/coverage.yml) measures which lines the Rust workspace
 tests and the Python suite reach, on every push to `development`. It informs and never
 blocks a merge. The run's page shows the summary, and its artifacts keep the reports for
-90 days. After moving or merging tests, build the reports before and after, then compare
-them to see whether any file has fewer lines reached:
+90 days. When moving or merging tests, build the reports before the change:
+
+```sh
+nix build .#coverage-rust --out-link old-rust
+nix build .#coverage-python --out-link old-python
+```
+
+Build them again after it, and compare them to see whether any file has fewer lines reached:
 
 ```sh
 nix build .#coverage-rust --out-link cov-rust

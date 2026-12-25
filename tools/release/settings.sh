@@ -21,3 +21,12 @@ repo_git() {
   case $WROS_GIT in *.exe) folder=$(wslpath -w "$folder") ;; esac
   "$WROS_GIT" -C "$folder" "$@"
 }
+
+# The release scripts share the build tree, the USB stick image and the release's folder, so a second
+# one stops here. A script that another one started works under that one's lock.
+one_at_a_time() {
+  [ -z "${WROS_RELEASE_LOCKED:-}" ] || return 0
+  exec 8> "$HOME/.wros-release.lock"
+  flock -n 8 || { echo "another release script is running" >&2; exit 1; }
+  export WROS_RELEASE_LOCKED=1
+}

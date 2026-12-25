@@ -6,6 +6,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT WROS_CLIENTS
+one_at_a_time
 # From the caller's folder: this script moves to the build folder, which the next build empties.
 out=$(realpath -m -- "$1"); baseline="$2"
 # shellcheck disable=SC2034  # read by sync_src
@@ -13,7 +14,9 @@ src=$WROS_SRC
 work=$WROS_BUILD_TREE
 clients=$WROS_CLIENTS
 test -r "$clients"
-. "$here/sync-src.sh"; sync_src || exit 1
+. "$here/sync-src.sh"
+folder_ok "$out" || exit 1  # before the long build, not after it
+sync_src || exit 1
 cd "$work"
 cp "$WROS_LOCK" flake.lock
 export NIX_CONFIG="experimental-features = nix-command flakes"
@@ -37,7 +40,7 @@ echo "bundle: $bundle"
 lap bundle
 btop=$(nix-shell -p jq --run "jq -r .toplevel '$bundle/closure-manifest.json'")
 [ "$btop" = "$top" ] || { echo "bundle toplevel $btop is not the release system $top" >&2; exit 1; }
-rm -rf "$out"; mkdir -p "$out"
+empty_folder "$out" || exit 1
 if [ "${WITH_ISO:-0}" = 1 ]; then
   # The ISO installs this same system, clients included.
   isodir=$(nix build --impure .#wros-iso --no-link --print-out-paths -L --cores 6 -j 2 2> "$logs/iso.log")

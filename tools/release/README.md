@@ -50,9 +50,9 @@ before you push.
      version laptops run. With `WITH_ISO=1` it also builds the ISO and checks that it boots
      (`iso-checks.sh`: a stick as Rufus writes it and a SATA CD, both under UEFI).
    - Step times go to `~/build-rc37q/steps.txt`.
-2. **Sign:** `bash sign-thin.sh OUT SRC` signs the bundle offline. `OUT` is `rc37-release/build`
-   and `SRC` is the source tree. It signs only the files that passed step 1, and shows
-   their commit and which checks ran.
+2. **Sign:** `bash sign-thin.sh OUT SRC COMMIT` signs the bundle offline. `OUT` is
+   `rc37-release/build`, `SRC` is the worktree and `COMMIT` is the one you mean to release. It
+   signs only the files that passed step 1 for that commit, and shows which checks ran.
 3. **Check the update:** `NEW=37 LAPTOP=36 HOLDS="35" bash channel-check.sh OUT/signed`
    - The laptop's own version of the updater fetches and verifies the update.
    - Run it once for every version a laptop may run.
@@ -70,3 +70,6 @@ The [release checklist](../../docs/RELEASE_CHECKLIST.md) has the rest of the pro
 `build.sh`, `release-build.sh`, `sync-src.sh`, `iso-checks.sh`, `iso-boot-check.sh` and
 `rufus-stick.sh` are what these call. `steps.sh`, `space.sh` and `nix-cleanup.sh` show step times,
 show what the store uses, and free space.
+
+Only one release script runs at a time, because they share the build tree and the stick image. They
+replace a folder only if it is new, empty or one they filled.

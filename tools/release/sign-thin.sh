@@ -3,18 +3,25 @@
 # update as a THIN delta from the baseline in baseline-toplevel.txt (packages cache.nixos.org
 # serves are left out; laptops fetch them from there), check it as the Pages workflow will, and
 # archive it as wros-nixos-updates-thin.tar (the name release-updates.yml looks for first).
-# usage: sign-thin.sh OUT SRC
+# usage: sign-thin.sh OUT SRC COMMIT
 #   OUT: what qualify.sh built and passed (unsigned/, baseline-paths.txt, baseline-toplevel.txt,
 #        qualified.sha256). A later build, or a changed file, is refused.
-#   SRC: the release's source tree (for tools/, the engines and the pinned signer)
+#   SRC: the release's worktree
+#   COMMIT: the commit you mean to sign. OUT must be its build, and its own tools/, engines and
+#        pinned signer are used, whatever SRC has checked out.
 # Output: OUT/{signed/,wros-nixos-updates-thin.tar,.sha256,sign.log}. Nothing is published.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-. "$here/settings.sh" WROS_BUILD_TREE WROS_KEYS
+. "$here/settings.sh" WROS_BUILD_TREE WROS_KEYS WROS_GIT
+one_at_a_time
+[ $# = 3 ] || { echo "usage: sign-thin.sh OUT SRC COMMIT" >&2; exit 2; }
 out="$1"; src="$2"
-(cd "$out" && sha256sum --quiet -c qualified.sha256) >&2 \
+commit=$(repo_git "$src" rev-parse --verify "$3^{commit}") || { echo "no commit $3 in $src" >&2; exit 1; }
+(cd "$out" && sha256sum --quiet -c qualified.sha256 && [ -r qualified.txt ]) >&2 \
   || { echo "$out is not what qualify.sh passed: qualify it again before signing" >&2; exit 1; }
-[ ! -r "$out/qualified.txt" ] || { echo "signing:"; cat "$out/qualified.txt"; }
+built=$(sed -n 's/^commit //p' "$out/qualified.txt")
+[ "$built" = "$commit" ] || { echo "$out is commit $built, not $commit" >&2; exit 1; }
+echo "signing:"; cat "$out/qualified.txt"
 export NIX_CONFIG="experimental-features = nix-command flakes"
 pin=(--inputs-from "$WROS_BUILD_TREE")
 py=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#python3^out")/bin/python3
@@ -23,7 +30,7 @@ test -x "$py" && test -x "$gnupg/bin/gpg" && test -x "$gnupg/bin/gpgv"
 work=$(mktemp -d); check=$(mktemp -d)
 trap 'rm -rf "$work" "$check"' EXIT
 mkdir -p "$work/src"
-cp -r "$src/tools" "$src/os" "$src/nixos" "$work/src/"
+repo_git "$src" archive --format=tar "$commit" tools os nixos | tar -x -C "$work/src"
 grep -q "^GPG = 'gpg'$" "$work/src/tools/build-nixos-update-bundle.py"
 sed -i "s#^GPG = 'gpg'\$#GPG = '$gnupg/bin/gpg'#" "$work/src/tools/build-nixos-update-bundle.py"
 for engine in "$work/src/os/scripts/wros-update-engine.py" "$work/src/nixos/scripts/wros-update-engine.py"; do
@@ -50,7 +57,8 @@ tar -C "$out/signed" -cf "$out/$tarball" .
   || { tail -5 "$log" >&2; exit 1; }
 echo "largest files:" >> "$log"
 find "$check/nixos-updates" -type f -printf '%s %P\n' | sort -n -r | sed -n '1,5p' >> "$log"
-big=$(find "$check/nixos-updates" -type f -size +99M)
+# RELEASE_CHECKLIST.md: every hosted file is smaller than 95,000,000 bytes.
+big=$(find "$check/nixos-updates" -type f -size +94999999c)
 du -sh "$check/nixos-updates" >> "$log"
 [ -z "$big" ] || { echo "too large for Pages: $big" >&2; exit 1; }
 (cd "$out" && sha256sum "$tarball" > "$tarball.sha256")
