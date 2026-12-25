@@ -330,6 +330,11 @@ pub struct App {
     last_attempt: Option<Instant>,
     /// Scenes whose pre-session text is already in history.
     pre_snapshotted: HashSet<PathBuf>,
+    /// Scenes as they were before the session's first change, still waiting
+    /// for room in the history.
+    unkept: HashMap<PathBuf, String>,
+    /// Why earlier versions can't be kept right now, if they can't.
+    no_history: Option<String>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
     /// What was at each path when the writer was asked about deleting it for good.
@@ -1226,6 +1231,8 @@ impl App {
             save_state: SaveState::Clean,
             last_attempt: None,
             pre_snapshotted: HashSet::new(),
+            unkept: HashMap::new(),
+            no_history: None,
             undo_stash: HashMap::new(),
             asked_about: HashMap::new(),
             tree_undo: Vec::new(),
@@ -1635,6 +1642,9 @@ impl App {
                 1 => "saved".into(),
                 n => format!("saved {n} scenes"),
             };
+            if pending > 0 && self.no_history.is_some() {
+                self.say_no_history();
+            }
             if !self.journal.warning.is_empty() {
                 self.msg.push_str(&format!("; {}", self.journal.warning));
             }
@@ -1643,6 +1653,36 @@ impl App {
                     .push_str(&format!("; {}", self.productivity.warning));
             }
         }
+    }
+
+    /// The words are safe on disk, but there's no going back to an earlier
+    /// version of them: a writer should know that.
+    fn say_no_history(&mut self) {
+        let why = self.no_history.as_deref().unwrap_or("no room for them");
+        self.msg = format!("saved, but earlier versions can't be kept just now ({why})");
+    }
+
+    /// Keep the scene as it was before this session first changed it, so "how
+    /// it was this morning" is never lost. When it can't be kept yet, the text
+    /// waits here: the save that follows writes over the only other copy.
+    fn keep_from_before(&mut self, i: usize) -> Result<()> {
+        let path = self.project.nodes[i].path.clone();
+        if self.pre_snapshotted.contains(&path) {
+            return Ok(());
+        }
+        let before = match self.unkept.remove(&path) {
+            Some(before) => before,
+            None => match fs::read_to_string(&path) {
+                Ok(before) => before,
+                Err(_) => return Ok(()),
+            },
+        };
+        if let Err(e) = history::snapshot(&self.project.root, &path, &before, None) {
+            self.unkept.insert(path, before);
+            return Err(e);
+        }
+        self.pre_snapshotted.insert(path);
+        Ok(())
     }
 
     /// Write every changed scene, keeping history as it goes. On a failure
@@ -1670,14 +1710,15 @@ impl App {
             self.unsaved_since = None;
             return true;
         }
-        // The version from before this session first touched a scene always
-        // goes into history, so "how it was this morning" is never lost.
+        // A history that can't be written is no reason to hold back the words.
+        // The timeline has them too, when it works.
+        let plain_history = self.timeline.as_ref().is_none_or(|t| !t.last_record_ok());
+        let mut no_history = None;
         for &i in &dirty {
-            let path = self.project.nodes[i].path.clone();
-            if self.pre_snapshotted.insert(path.clone())
-                && let Ok(old) = fs::read_to_string(&path)
+            if let Err(e) = self.keep_from_before(i)
+                && plain_history
             {
-                let _ = history::snapshot(&root, &path, &old, None);
+                no_history = Some(project::short_reason(&e));
             }
         }
         let report = self.project.save_dirty();
@@ -1703,15 +1744,14 @@ impl App {
             .saved
             .iter()
             .any(|&i| !self.project.nodes[i].in_manuscript);
-        let plain_history = self.timeline.as_ref().is_none_or(|t| !t.last_record_ok());
         let mut fallback_snapshot = false;
         for &i in &report.saved {
             let n = &self.project.nodes[i];
             if plain_history {
-                fallback_snapshot |= matches!(
-                    history::snapshot(&root, &n.path, &n.file_text(), Some(history::GAP)),
-                    Ok(true)
-                );
+                match history::snapshot(&root, &n.path, &n.file_text(), Some(history::GAP)) {
+                    Ok(kept) => fallback_snapshot |= kept,
+                    Err(e) => no_history = Some(project::short_reason(&e)),
+                }
             }
             recovery::clear(&root, &n.path);
         }
@@ -1751,6 +1791,15 @@ impl App {
             }
             self.unsaved_since = None;
             self.save_resume(false);
+            let news = no_history.is_some() && self.no_history.is_none();
+            // A scene that was changed elsewhere is said first. This can wait
+            // for the next save.
+            if !news || report.parked.is_empty() && report.gone.is_empty() {
+                self.no_history = no_history;
+                if news {
+                    self.say_no_history();
+                }
+            }
             return true;
         }
         let mut kept = true;
@@ -3322,7 +3371,7 @@ impl App {
         ) {
             Ok((total, _)) if total > 0 => {
                 let m = self.mod_label();
-                self.msg = format!("replaced that one · {m}Z takes it back");
+                self.say_replaced(1, format!("replaced that one · {m}Z takes it back"));
             }
             Ok(_) => {
                 self.msg = "that match has changed since the search · search again".into();
@@ -3472,15 +3521,44 @@ impl App {
         ) {
             Ok((total, scenes)) => {
                 let m = self.mod_label();
-                self.msg = format!(
-                    "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
-                    if scenes == 1 { "" } else { "s" }
+                self.say_replaced(
+                    scenes,
+                    format!(
+                        "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
+                        if scenes == 1 { "" } else { "s" }
+                    ),
                 );
             }
             Err(e) => {
                 self.msg = format!("replace cancelled: {e}");
             }
         }
+    }
+
+    /// Say what a replace did, once its scenes were saved: `done` when they
+    /// all were, else which one wasn't, and why.
+    fn say_replaced(&mut self, scenes: usize, done: String) {
+        let Some(TreeStep::Replaced { scenes, .. }) = self.tree_undo.last().filter(|_| scenes > 0)
+        else {
+            self.msg = done;
+            return;
+        };
+        let unsaved: Vec<&str> = scenes
+            .iter()
+            .filter_map(|(path, _, after)| {
+                let n = self.project.nodes.iter().find(|n| &n.path == path)?;
+                (n.dirty || &n.body != after).then_some(n.title.as_str())
+            })
+            .collect();
+        self.msg = match unsaved.first() {
+            None => done,
+            Some(first) => format!(
+                "{} saved, {} not saved or in a conflict copy ({first}) · {}",
+                scenes.len() - unsaved.len(),
+                unsaved.len(),
+                self.msg
+            ),
+        };
     }
 
     fn replace_book_sources(
@@ -4821,18 +4899,21 @@ impl App {
     }
 
     /// Correct a name everywhere; false when the replacement was cancelled.
-    fn fix_name(&mut self, variant: &str, name: &str) -> bool {
+    pub(crate) fn fix_name(&mut self, variant: &str, name: &str) -> bool {
         match self.replace_book_sources(
             format!("fix “{variant}” to “{name}”"),
             true,
             None,
             |editor| editor.replace_name(variant, name),
         ) {
-            Ok((total, _)) => {
+            Ok((total, scenes)) => {
                 let m = self.mod_label();
-                self.msg = format!(
-                    "{variant} → {name} in {total} place{} · {m}Z takes it back",
-                    if total == 1 { "" } else { "s" }
+                self.say_replaced(
+                    scenes,
+                    format!(
+                        "{variant} → {name} in {total} place{} · {m}Z takes it back",
+                        if total == 1 { "" } else { "s" }
+                    ),
                 );
                 true
             }
@@ -5504,6 +5585,10 @@ impl App {
         self.pre_snapshotted = std::mem::take(&mut self.pre_snapshotted)
             .into_iter()
             .map(|p| moved(&p).unwrap_or(p))
+            .collect();
+        self.unkept = std::mem::take(&mut self.unkept)
+            .into_iter()
+            .map(|(p, text)| (moved(&p).unwrap_or(p), text))
             .collect();
         // Every node follows, not just the open one: a scene with unsaved
         // words is found again by its new path when the tree is re-read.

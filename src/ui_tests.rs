@@ -16,6 +16,7 @@ use std::fs;
 
 #[cfg(target_os = "linux")]
 mod epub_capture;
+mod keeping;
 #[cfg(target_os = "linux")]
 mod pdf;
 #[cfg(target_os = "linux")]
