@@ -120,11 +120,17 @@ pub const TILE_GLYPHS: [[char; 2]; 4] = [
     ['\u{E126}', '\u{E127}'],
 ];
 
-/// The horizontal bar drawn under each tile in [`TileLogo`].
+/// One cell of a large tile (`wros_graphics::unifont::LARGE_TILES`), W, r, O, S being 0 to 3. The
+/// last of its four rows is the bar.
+pub fn large_tile(tile: u16, column: u16, row: u16) -> char {
+    char::from_u32(0xE200 + u32::from(tile * 24 + row * 6 + column)).unwrap_or(' ')
+}
+
+/// The horizontal bar drawn under each small tile in [`TileLogo`].
 pub const TILE_BAR: char = '━';
 
 /// The sign-in tile row (#193): four coloured outline tiles (W, r, O, S: `tile_colours`) in one
-/// row, each with its bar below it. The inside of each tile stays the panel background (no solid
+/// row, each with its bar below it, large where that fits. The inside of each tile stays the panel background (no solid
 /// fill); the first `done` bars take their tile's colour.
 pub struct TileLogo<'a> {
     pub theme: &'a Theme,
@@ -137,11 +143,41 @@ impl TileLogo<'_> {
     pub const WIDTH: u16 = 11;
     /// One row of outline tiles and one row of bars below them.
     pub const HEIGHT: u16 = 2;
+    /// Columns and rows of the large one.
+    pub const LARGE: (u16, u16) = (24, 4);
+
+    fn bar(&self, tile: usize) -> Color {
+        if tile < self.done {
+            self.colours[tile]
+        } else {
+            self.theme.border
+        }
+    }
 }
 
 impl Widget for TileLogo<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let (width, height) = Self::LARGE;
+        if area.width >= width && area.height >= height {
+            let left = area.x + (area.width - width) / 2;
+            let top = area.y + (area.height - height) / 2;
+            for (tile, x) in (0..4).zip((left..).step_by(6)) {
+                for (column, row) in (0..6).flat_map(|column| (0..4).map(move |row| (column, row)))
+                {
+                    let i = usize::from(tile);
+                    let colour = if row == 3 {
+                        self.bar(i)
+                    } else {
+                        self.colours[i]
+                    };
+                    buf[(x + column, top + row)]
+                        .set_char(large_tile(tile, column, row))
+                        .set_style(Style::default().fg(colour));
+                }
+            }
             return;
         }
         let height = area.height.min(Self::HEIGHT);
@@ -154,12 +190,7 @@ impl Widget for TileLogo<'_> {
                 buf[(x, top)].set_char(pair[0]).set_style(tile_style);
                 buf[(x + 1, top)].set_char(pair[1]).set_style(tile_style);
                 if height >= 2 {
-                    let bar_colour = if i < self.done {
-                        self.colours[i]
-                    } else {
-                        self.theme.border
-                    };
-                    let bar_style = Style::default().fg(bar_colour);
+                    let bar_style = Style::default().fg(self.bar(i));
                     buf[(x, top + 1)].set_char(TILE_BAR).set_style(bar_style);
                     buf[(x + 1, top + 1)]
                         .set_char(TILE_BAR)
@@ -178,14 +209,9 @@ impl Widget for TileLogo<'_> {
                 .set_char(ch)
                 .set_style(Style::default().fg(self.colours[i]));
             if height >= 2 {
-                let bar_colour = if i < self.done {
-                    self.colours[i]
-                } else {
-                    self.theme.border
-                };
                 buf[(x, top + 1)]
                     .set_char(TILE_BAR)
-                    .set_style(Style::default().fg(bar_colour));
+                    .set_style(Style::default().fg(self.bar(i)));
             }
         }
     }
@@ -300,7 +326,7 @@ mod tests {
             (TileLogo::WIDTH, 9),
             (TileLogo::WIDTH, TileLogo::HEIGHT),
             (80, 2),
-            (120, 17),
+            (23, 17),
         ] {
             let area = Rect::new(0, 0, width, height);
             let mut buf = Buffer::empty(area);
@@ -389,6 +415,44 @@ mod tests {
             assert_eq!(buf[(w + to_u16(i), 0)].bg, Color::Reset);
             assert_eq!(buf[(w + to_u16(i), 1)].symbol(), TILE_BAR.to_string());
             assert_eq!(buf[(w + to_u16(i), 1)].fg, colour);
+        }
+    }
+
+    #[test]
+    fn the_tile_logo_is_large_where_that_fits() {
+        let theme = default_theme();
+        let colours = [1, 2, 3, 4].map(|n| Color::Rgb(n, n, n));
+        for (width, height) in [(24, 4), (80, 10), (170, 17)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            TileLogo {
+                theme: &theme,
+                colours,
+                done: 3,
+            }
+            .render(area, &mut buf);
+            let (left, top) = ((width - 24) / 2, (height - 4) / 2);
+            for tile in 0..4 {
+                for row in 0..4 {
+                    for column in 0..6 {
+                        let cell = &buf[(left + tile * 6 + column, top + row)];
+                        assert_eq!(cell.symbol(), large_tile(tile, column, row).to_string());
+                        let unlit_bar = row == 3 && tile == 3;
+                        let colour = if unlit_bar {
+                            theme.border
+                        } else {
+                            colours[usize::from(tile)]
+                        };
+                        assert_eq!((cell.fg, cell.bg), (colour, Color::Reset));
+                    }
+                }
+            }
+            let drawn = buf
+                .content
+                .iter()
+                .filter(|cell| cell.symbol() != " ")
+                .count();
+            assert_eq!(drawn, 24 * 4, "nothing else at {width}x{height}");
         }
     }
 

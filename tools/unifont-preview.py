@@ -94,6 +94,16 @@ def load_glyphs():
         for base in (0xE120, 0xE130):
             glyphs[chr(base + 2 * n)] = bytes(row >> 8 for row in slot)
             glyphs[chr(base + 2 * n + 1)] = bytes(row & 0xFF for row in slot)
+        # The sign-in logo's large tiles: three times the size, 6 cells by 4, over a bar.
+        for cell in range(24 if n < 4 else 0):
+            rows = []
+            for y in range(cell // 6 * 16, cell // 6 * 16 + 16):
+                bits = 0
+                for x in range(cell % 6 * 8, cell % 6 * 8 + 8):
+                    tile = 3 <= x < 45 and 3 <= y < 45 and slot[y // 3] & (0x8000 >> (x // 3))
+                    bits = bits << 1 | bool(tile or (6 <= x < 42 and 55 <= y < 61))
+                rows.append(bits)
+            glyphs[chr(0xE200 + 24 * n + cell)] = bytes(rows)
     return glyphs
 
 

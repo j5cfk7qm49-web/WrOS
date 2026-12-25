@@ -446,10 +446,16 @@ impl ChapterLayout {
 
 fn needs_blank_line_between(prev: &Block, next: &Block) -> bool {
     // Keep consecutive items of a list compact; separate all other blocks with a blank row.
-    !matches!(
-        (&prev.kind, &next.kind),
-        (BlockKind::ListItem { .. }, BlockKind::ListItem { .. })
-    )
+    let item = |block: &Block| {
+        matches!(
+            block.kind,
+            BlockKind::ListItem {
+                continued: false,
+                ..
+            }
+        )
+    };
+    !(item(prev) && item(next))
 }
 
 /// A width-specific index of row counts, with sparse wrap checkpoints inside
@@ -932,6 +938,7 @@ impl<'a> LayoutBuilder<'a> {
                 ordered,
                 number,
                 depth,
+                continued,
                 runs,
             } => {
                 let base_indent = (depth.min(&6) * 2).min(self.measure.saturating_sub(4));
@@ -945,6 +952,23 @@ impl<'a> LayoutBuilder<'a> {
                     .iter()
                     .find_map(|run| run.text.graphemes(true).next())
                     .map_or(1, grapheme_cell_width);
+                if *continued {
+                    let indent = if base_indent + marker_w + first_width > self.measure {
+                        base_indent
+                    } else {
+                        (base_indent + marker_w).min(self.measure.saturating_sub(2))
+                    };
+                    return self.emit_wrapped_runs(
+                        block_index,
+                        &block.anchor,
+                        runs,
+                        indent,
+                        indent,
+                        None,
+                        SpanStyle::default(),
+                        0,
+                    );
+                }
                 let prefix = if base_indent + marker_w + first_width > self.measure {
                     let run = Run {
                         anchor: block.anchor.clone(),
@@ -1996,6 +2020,7 @@ mod tests {
                 ordered: true,
                 number: Some(10_000_000_000_000_000_000),
                 depth: 0,
+                continued: false,
                 runs: vec![plain_run(&[1, 2, 1], "Tide")],
             },
         }]);
@@ -2507,6 +2532,7 @@ mod tests {
                     ordered: true,
                     number: Some(1),
                     depth: 0,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1], "Outer item")],
                 },
             },
@@ -2516,6 +2542,7 @@ mod tests {
                     ordered: false,
                     number: None,
                     depth: 1,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1, 1, 1], "Nested bullet")],
                 },
             },

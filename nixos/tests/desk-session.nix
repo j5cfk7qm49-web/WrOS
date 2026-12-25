@@ -558,6 +558,42 @@ pkgs.testers.runNixOSTest {
             find_action("Scene One")
             type_draft("Resumed draft")
             saved("Resumed draft")
+
+            # Sleep can be refused. It stays locked and on, with the writing session behind it (#298).
+            def refused_sleep():
+                desk.succeed("systemd-run --unit=test-no-sleep systemd-inhibit --what=sleep --mode=block sleep infinity")
+                desk.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -w sleep | grep -w block")
+                power_row(1)
+                cursor = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+                desk.send_key("ret")
+                desk.wait_until_succeeds(
+                    f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'sleep was refused'", timeout=30,
+                )
+                wait_for_lock_form(desk.succeed(LOCKER + " -o").strip())
+                desk.succeed("systemctl stop test-no-sleep")
+                return cursor
+
+            app = writer_pids()
+            refused_sleep()
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            wait_ocr("didn.t sleep")
+            assert writer_pids() == app
+
+            # Shut, it sleeps as soon as it can. Then there's nothing to say.
+            cursor = refused_sleep()
+            desk.succeed(f"touch {release}")
+            lid(closed=True)
+            desk.wait_until_succeeds(
+                f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=75,
+            )
+            lid(closed=False)
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            assert writer_pids() == app
+            find_action("Scene One")
+            type_draft("Slept in the end")
+            saved("Slept in the end")
         finally:
             desk.succeed(f"touch {release}; rm -f {override}; systemctl daemon-reload")
   '';

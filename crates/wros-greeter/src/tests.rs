@@ -321,18 +321,19 @@ fn the_password_mark_does_not_show_its_length() {
 }
 
 #[test]
-fn the_login_keeps_the_tile_row_above_the_whole_form_and_falls_back_on_console() {
+fn the_login_and_lock_screens_have_the_large_tiles_and_fall_back_on_console() {
     use ratatui::style::Color;
-    use wros_shell::{
-        logo::{TILE_BAR, TILE_GLYPHS},
-        tile_colours::tile_colours,
-    };
-    let form = Form::new(vec![], true);
-    let palette = wros_shell::grimoire_theme::default_theme();
-    let expected_colours = tile_colours(&palette).map(|[r, g, b]| Color::Rgb(r, g, b));
+    use wros_shell::{logo::large_tile, tile_colours::tile_colours};
     #[cfg(target_os = "linux")]
-    assert_eq!(TILE_GLYPHS, wros_graphics::unifont::TILES);
-    let bar_pair = format!("{TILE_BAR}{TILE_BAR}");
+    assert_eq!(
+        u32::from(large_tile(0, 0, 0)),
+        wros_graphics::unifont::LARGE_TILES
+    );
+    let form = Form::new(vec![], true);
+    let locked = Form::locked("writer");
+    let palette = wros_shell::grimoire_theme::default_theme();
+    let colours = tile_colours(&palette).map(|[r, g, b]| Color::Rgb(r, g, b));
+    let time = wros_shell::clock::Time::new(23, 45);
     for (width, height) in [
         (80, 24),
         (80, 25),
@@ -341,33 +342,55 @@ fn the_login_keeps_the_tile_row_above_the_whole_form_and_falls_back_on_console()
         (128, 48),
         (170, 48),
     ] {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| render(frame, &Conversation::default(), &form))
-            .unwrap();
-        let shown = screen(&terminal);
-        let first_tile: String = TILE_GLYPHS[0].into_iter().collect();
-        let logo = shown
-            .find(&first_tile)
-            .expect("the outline tile row above the form");
-        assert!(logo < shown.find("Local account").unwrap());
-        assert!(
-            shown.contains(&bar_pair),
-            "full bars at {width} by {height}"
-        );
-        assert!(shown.contains("Password") && shown.contains("Console session"));
-        let buf = terminal.backend().buffer();
-        for (i, pair) in TILE_GLYPHS.into_iter().enumerate() {
-            let pos = (0..buf.area.height)
-                .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
-                .find(|&(x, y)| buf[(x, y)].symbol() == pair[0].to_string())
-                .expect("tile glyph present");
-            assert_eq!(buf[pos].fg, expected_colours[i]);
-            assert_eq!(buf[pos].bg, Color::Reset);
-            assert_eq!(buf[(pos.0, pos.1 + 1)].symbol(), TILE_BAR.to_string());
-            assert_eq!(buf[(pos.0, pos.1 + 1)].fg, expected_colours[i]);
-            assert_eq!(buf[(pos.0, pos.1 + 1)].bg, Color::Reset);
+        let mut places = vec![];
+        for (lock, time) in [(false, None), (false, time), (true, time)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    if lock {
+                        render_lock(frame, &locked, &palette, time, "");
+                    } else {
+                        render_themed_with_clock(
+                            frame,
+                            &Conversation::default(),
+                            &form,
+                            &palette,
+                            time,
+                        );
+                    }
+                })
+                .unwrap();
+            let shown = screen(&terminal);
+            assert!(shown.contains("Password"));
+            assert_eq!(shown.contains("23:45"), time.is_some());
+            let buf = terminal.backend().buffer();
+            let find = |tile| {
+                (0..height)
+                    .flat_map(|y| (0..width).map(move |x| (x, y)))
+                    .find(|&at| buf[at].symbol() == large_tile(tile, 0, 0).to_string())
+                    .unwrap_or_else(|| panic!("tile {tile} at {width} by {height}, locked: {lock}"))
+            };
+            let first = find(0);
+            for tile in 0..4 {
+                let (x, y) = find(tile);
+                assert_eq!((x, y), (first.0 + tile * 6, first.1));
+                for row in 0..4 {
+                    let cell = &buf[(x + 5, y + row)];
+                    assert_eq!(cell.symbol(), large_tile(tile, 5, row).to_string());
+                    assert_eq!(
+                        (cell.fg, cell.bg),
+                        (colours[usize::from(tile)], Color::Reset)
+                    );
+                }
+            }
+            if time.is_some() {
+                places.push(first);
+            }
         }
+        assert_eq!(
+            places[0], places[1],
+            "locking doesn't move the logo at {width} by {height}"
+        );
     }
     // Text console keeps the plain ASCII logo fallback.
     let console = palette.for_console();
@@ -390,12 +413,10 @@ fn the_login_keeps_the_tile_row_above_the_whole_form_and_falls_back_on_console()
 
 #[test]
 fn the_large_login_clock_leaves_the_whole_password_form_visible() {
-    use wros_shell::logo::{TILE_BAR, TILE_GLYPHS};
     let mut form = Form::new(vec![], true);
     type_text(&mut form, "writer");
     press(&mut form, KeyCode::Enter);
     type_text(&mut form, "disposable-test-secret");
-    let first_tile: String = TILE_GLYPHS[0].into_iter().collect();
     for (width, height) in [
         (80, 24),
         (80, 25),
@@ -426,8 +447,6 @@ fn the_large_login_clock_leaves_the_whole_password_form_visible() {
         );
         assert!(shown.contains("Enter: sign in") && shown.contains("[hidden]"));
         assert!(!shown.contains("disposable-test-secret"));
-        assert!(shown.find(&first_tile).unwrap() < shown.find("Local account").unwrap());
-        assert!(shown.contains(TILE_BAR));
     }
 }
 

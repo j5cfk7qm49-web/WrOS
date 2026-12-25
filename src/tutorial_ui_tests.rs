@@ -184,7 +184,7 @@ fn lock_lesson_completes_when_the_writer_unlocks() {
         Route::Panel(crate::app::shell::Panel::Power)
     );
     assert!(!done(&desk, 45));
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(
         desk.app.deck.shell.notices.latest(),
         Some("Writing session unlocked.")

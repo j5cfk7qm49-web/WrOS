@@ -408,8 +408,7 @@ pub fn render_themed_with_clock(
     time: Option<wros_shell::clock::Time>,
 ) {
     let theme = palette.into();
-    // Sign-in (#193): start-up is done, so all four tile bars are full.
-    let body = render_header(frame, palette, time, Some(4));
+    let body = render_header(frame, palette, time);
     let title = "WrOS · Sign in";
     if matches!(conversation.phase, Phase::Prompt(_) | Phase::Retry) {
         let rows = vec![conversation.prompt.clone(), conversation.shown_input()];
@@ -453,7 +452,7 @@ pub fn render_lock(
     time: Option<wros_shell::clock::Time>,
     notice: &str,
 ) {
-    let body = render_header(frame, palette, time, None);
+    let body = render_header(frame, palette, time);
     let body = wros_shell::render_panel(
         frame,
         body,
@@ -476,7 +475,6 @@ fn render_header(
     frame: &mut ratatui::Frame,
     palette: &wros_shell::grimoire_theme::Theme,
     time: Option<wros_shell::clock::Time>,
-    done: Option<usize>,
 ) -> ratatui::layout::Rect {
     use ratatui::layout::{Constraint, Layout, Rect};
     use ratatui::style::Color;
@@ -487,17 +485,18 @@ fn render_header(
     };
     let theme = palette.into();
     // The tile row needs a true-colour theme; the console's named colours keep the plain logo.
-    let tile_row = done.is_some() && matches!(palette.moon, Color::Rgb(..));
-    let draw_logo = |frame: &mut ratatui::Frame, area: Rect| match done {
-        Some(done) if tile_row => frame.render_widget(
-            TileLogo {
+    let tile_row = matches!(palette.moon, Color::Rgb(..));
+    let draw_logo = |frame: &mut ratatui::Frame, area: Rect| {
+        if tile_row {
+            let logo = TileLogo {
                 theme: palette,
                 colours: tile_colours(palette).map(|[r, g, b]| Color::Rgb(r, g, b)),
-                done,
-            },
-            area,
-        ),
-        _ => frame.render_widget(Logo { theme: palette }, area),
+                done: 4, // start-up is done, so every bar is full
+            };
+            frame.render_widget(logo, area);
+        } else {
+            frame.render_widget(Logo { theme: palette }, area);
+        }
     };
     // Leave the complete Lemurs form visible even on a 24-line screen.
     let area = frame.area();
@@ -506,22 +505,28 @@ fn render_header(
         height: available,
         ..area
     });
+    // The large tiles, unless only the small ones leave room for the clock.
+    let with_clock = |tiles: u16| area.width >= tiles + 3 + Clock::WIDTH;
+    let clock_fits = time.is_some() && available >= Clock::HEIGHT && with_clock(TileLogo::WIDTH);
+    let tiles = if clock_fits && !with_clock(TileLogo::LARGE.0) {
+        TileLogo::WIDTH
+    } else {
+        TileLogo::LARGE.0
+    };
     if tile_row {
-        if time.is_some()
-            && area.width >= TileLogo::WIDTH + 3 + Clock::WIDTH
-            && available >= Clock::HEIGHT
-        {
-            height = height.max(Clock::HEIGHT);
-        } else if available >= TileLogo::HEIGHT {
-            height = height.max(TileLogo::HEIGHT);
-        }
+        let least = if clock_fits {
+            Clock::HEIGHT
+        } else {
+            TileLogo::LARGE.1
+        };
+        height = height.max(least.min(available));
     }
     let [logo, body] =
         Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
     // The clock shares the header with the logo rather than taking rows from
     // the password form. Narrow screens retain the complete original form.
     let logo_width = if tile_row {
-        TileLogo::WIDTH
+        tiles
     } else {
         match height {
             h if h == wros_shell::logo::FULL.1 => wros_shell::logo::FULL.0,

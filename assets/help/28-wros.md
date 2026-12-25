@@ -190,6 +190,10 @@ If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to
 sleep after a minute. At another screen with the lid closed, you can lock and
 unlock it as usual and it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+
+If the laptop doesn't sleep when it should, it stays on and locked, and WrOS says
+so after you unlock it. While the lid is shut or the battery is nearly empty,
+WrOS asks for sleep again every half minute.
 None of this goes for the plain-text console. Locked, it stays awake until you
 unlock it.
 
@@ -227,7 +231,7 @@ few seconds and sleeps when it's done. Unlock before that and it stays awake.
 The plain-text console waits unlocked instead, and gives up after ten minutes.
 If you lock it meanwhile, WrOS only looks again once you unlock, and the ten
 minutes go on counting. It can still go to sleep after that. `Esc` cancels it.
-If sleep can't happen, you stay in Settings, which says why. If the laptop won't sleep once it's locked, it stays locked.
+If sleep can't happen, you stay in Settings, which says why. If the laptop won't sleep once it's locked, it stays locked, and WrOS says so after you unlock it.
 On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.

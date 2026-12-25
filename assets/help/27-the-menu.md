@@ -18,7 +18,8 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
   cancels that until WrOS starts to lock, a moment before the lock screen shows. From then on,
   unlocking does. The plain-text console
   waits unlocked instead, for ten minutes at most: see *WrOS*. If sleep isn't possible, you stay in
-  Settings and it says why. A laptop that won't sleep once it's locked stays locked.
+  Settings and it says why. A laptop that won't sleep once it's locked stays locked, and
+  WrOS says so after you unlock it.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File

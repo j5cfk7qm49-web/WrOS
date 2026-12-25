@@ -73,6 +73,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             glyphs.insert(base + tile, left.clone());
             glyphs.insert(base + tile + 1, right.clone());
         }
+        // The sign-in and lock screens' logo (#193): the four letters' tiles, three times the size, from
+        // E200. Each is 6 cells by 4, row by row: the square with 3 pixels clear around it, then its bar.
+        if symbol.is_ascii() {
+            for (cell, at) in (0..24usize).zip(0xE200 + 12 * tile..) {
+                let ink = |x: usize, y: usize| {
+                    let square = (3..45).contains(&x) && (3..45).contains(&y) && {
+                        let (x, y) = (x / 3, y / 3);
+                        let half = if x < 8 { &left } else { &right };
+                        half[y] & (0x80 >> (x % 8)) != 0
+                    };
+                    square || (6..42).contains(&x) && (55..61).contains(&y)
+                };
+                let row = |y| {
+                    (0..8).fold(0, |bits, x| {
+                        bits << 1 | u8::from(ink(cell % 6 * 8 + x, cell / 6 * 16 + y))
+                    })
+                };
+                glyphs.insert(at, (0..16).map(row).collect());
+            }
+        }
     }
 
     #[cfg(feature = "writing-bar")]

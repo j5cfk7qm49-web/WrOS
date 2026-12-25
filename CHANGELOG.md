@@ -54,6 +54,21 @@
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
   cause.
 
+- **WrOS says when the laptop didn't sleep** (#298). It stays on and locked, with your writing
+  behind the lock, and you see a line about it after you unlock. While the lid is shut or the
+  battery is nearly empty, it asks for sleep again every half minute. Before, a refused sleep
+  closed the writing session, and one that failed later wasn't tried again.
+
+- **Closing a terminal finishes the last Drive sync** (#296). If you run WrOS in a terminal window
+  and close it, your words are saved and the last sync carries on in the background, for ten
+  minutes at most. Before, that sync was skipped until the next time you opened the project.
+
+- **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
+  Small screens keep the small row beside the clock.
+
+- **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
+  (#234), and a PDF that was edited after it was made shows its newest title and author (#246).
+
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
 - EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.
