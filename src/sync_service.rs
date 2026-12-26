@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "operation", rename_all = "kebab-case")]
@@ -71,6 +71,7 @@ struct Response<T> {
     error: Option<String>,
 }
 
+const STOPPED: &str = "Sync stopped; files not yet done are unchanged and sync again next time.";
 const UNAVAILABLE: &str = "Sync unavailable; install the WrOS Google Drive integration.";
 // The helper takes the same operation lock for file sync and timeline calls.
 static HELPER: Mutex<()> = Mutex::new(());
@@ -87,13 +88,18 @@ pub fn script() -> Option<PathBuf> {
     }
 }
 
+/// Run the helper once `request` says what to ask of it. It may wait for other
+/// work, for as long as it isn't told to stop.
 pub(crate) fn spawn_after(
-    request: impl FnOnce() -> Request + Send + 'static,
+    request: impl FnOnce(&AtomicBool) -> Request + Send + 'static,
     script: PathBuf,
     env: Vec<(&'static str, PathBuf)>,
 ) -> Result<Job<Reply>, String> {
     spawn_work("wros-sync", move |cancelled, progress| {
-        let request = request();
+        let request = request(cancelled);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         let _helper = crate::installed_session()
             .then(|| HELPER.lock().unwrap_or_else(|error| error.into_inner()));
         run(&request, &script, &env, cancelled, Some(progress))
@@ -141,10 +147,7 @@ fn run<T: DeserializeOwned>(
         env,
         cancelled,
         progress,
-        &Terms::usual(
-            UNAVAILABLE,
-            "Sync stopped; files not yet done are unchanged and sync again next time.",
-        ),
+        &Terms::usual(UNAVAILABLE, STOPPED),
     )?;
     let response: Response<T> =
         serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.to_owned())?;

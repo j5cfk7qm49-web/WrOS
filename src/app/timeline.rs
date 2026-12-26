@@ -392,7 +392,8 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
     }
 
     fn rebuild_damaged(&mut self) -> Result<()> {
-        if super::backup::sync_enabled(&self.root) {
+        // Words that were forgotten here may still be on Drive. They stay there.
+        if super::backup::sync_enabled(&self.root) && !forget::drive_has_the_past(&self.root) {
             rebuild_from_drive(&self.root, &mut self.uploader)
         } else {
             timeline::rebuild(&self.root, &[])?;
