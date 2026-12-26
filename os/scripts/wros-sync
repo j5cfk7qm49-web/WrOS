@@ -45,6 +45,8 @@ RENAME_NOREPLACE, RENAME_EXCHANGE = 1, 2  # linux/fs.h
 REMOTE = 'wros-google:'
 LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
+COPY = 'WrOS-Copy'  # complete copies of projects and of Brain (crates/grimoire-copy)
+PART = '.part-'
 MARKER = '.wros-sync.json'
 # WrOS leaves this in an old project that moved to the new format (grimoire-book's convert.rs).
 MOVED = '.grimoire/moved-to-new-format.json'
@@ -337,6 +339,25 @@ class Offline(Exception):
     pass
 
 
+class CopyTrouble(Exception):
+    """Why a complete copy couldn't be made or brought back. The app has words for each kind."""
+
+    def __init__(self, kind, why):
+        super().__init__(why)
+        self.kind = kind
+
+
+def copy_name(name):
+    """A place in the folder of the complete copies. What starts with .part- isn't whole yet."""
+    require(safe_relative(name) and not name.rsplit('/', 1)[-1].startswith(PART), 'Invalid name for a copy.')
+    return REMOTE + f'{COPY}/{name}'
+
+
+def time_for(size):
+    """Seconds a file may take: a home line sends 100 kB a second, or better."""
+    return 900 + (size or 0) // 100_000
+
+
 class NoRoom(ValueError):
     """There is no room for the copy of a large file that sending it takes."""
 
@@ -369,11 +390,11 @@ class Service:
 
     # ------------------------------------------------------------- rclone
 
-    def rclone(self, *arguments, data=None, check=True):
+    def rclone(self, *arguments, data=None, check=True, timeout=900):
         # rclone's own backoff rides out Google's brief rate limits (its default low-level retries).
         result = subprocess.run(['/usr/bin/rclone', '--retries', '3', '--low-level-retries', '10', *arguments],
                                 env=self.env, input=data, stdin=None if data is not None else subprocess.DEVNULL,
-                                capture_output=True, timeout=900)
+                                capture_output=True, timeout=timeout)
         if check and result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
             self.require_authorized(text)
@@ -633,6 +654,130 @@ class Service:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         return {'bundles': fetched}
+
+    # -------------------------------------------------------------- forget
+
+    def forget(self, project):
+        """The writer forgot this project's past: clear what WrOS keeps of it for sync, on Drive for
+        good. The project's files there stay, and so does what is in Drive's bin."""
+        root = Path(project).resolve(strict=True)
+        identity = self.identity(root)
+        if identity is None:
+            return {'cleared': False}
+        folder = identity['drive_folder']
+        require(self.config.is_file() and not self.config.is_symlink(), 'Connect Google Drive first.')
+        require(self.marker(folder) == identity['project_id'],
+                f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
+        history = REMOTE + f'{HISTORY}/{folder}'
+        gone = self.rclone('purge', history, '--drive-use-trash=false', check=False)
+        if gone.returncode not in (0, 3):  # 3: directory not found
+            self.require_authorized(gone.stderr.decode('utf-8', 'replace').lower())
+            # Not every kind of drive says 3 when there was nothing to clear.
+            if self.rclone('lsf', history, check=False).returncode != 3:
+                raise Offline('The old versions on Google Drive could not be cleared yet.')
+        # Without the agreed text a later conflict shows both versions whole.
+        for home in self.state.glob(f"{identity['project_id']}*"):
+            for name in ('base', 'merge-base'):
+                if (home / name).is_dir() and not home.is_symlink():
+                    shutil.rmtree(home / name)
+        return {'cleared': True}
+
+    # ----------------------------------------------------- complete copies
+
+    def copy_rclone(self, *arguments, size=0):
+        """Its answer, or None if what it was asked about isn't there."""
+        if not self.config.is_file() or self.config.is_symlink():
+            raise CopyTrouble('signed-out', 'Connect Google Drive first.')
+        try:
+            result = self.rclone(*arguments, check=False, timeout=time_for(size))
+        except subprocess.TimeoutExpired:
+            raise CopyTrouble('offline', 'Google Drive took too long to answer.') from None
+        except OSError as error:
+            raise CopyTrouble('here', f'The program that reaches Google Drive did not start: {error}') from None
+        if result.returncode == 0:
+            return result
+        text = result.stderr.decode('utf-8', 'replace').lower()
+        says = lambda *words: any(word in text for word in words)
+        if says('storagequotaexceeded', 'storage quota has been exceeded'):
+            raise CopyTrouble('full', 'Google Drive is full.')
+        if says('limitexceeded', 'rate_limit_exceeded', 'limit exceeded', 'quota exceeded', 'too many requests'):
+            raise CopyTrouble('limited', 'Google Drive takes no more just now.')
+        if says('invalid_grant', 'unauthorized', 'expired or revoked', 'section in config file'):
+            raise CopyTrouble('signed-out', 'Google Drive needs you to sign in again.')
+        if says('no space left on device'):
+            raise CopyTrouble('here', 'There is not enough free space on this laptop.')
+        if result.returncode in (3, 4):  # no such folder, no such file
+            return None
+        raise CopyTrouble('offline', 'Google Drive could not be reached.')
+
+    def copy_list(self, name):
+        at = copy_name(name)
+        result = self.copy_rclone('lsjson', '-R', '--files-only', '--no-mimetype', '--no-modtime',
+                                  '--hash', '--hash-type=sha256', at)
+        files = []
+        for row in json.loads(result.stdout or b'[]') if result else []:
+            path, size = row.get('Path'), row.get('Size')
+            if not safe_relative(path) or not isinstance(size, int) or size < 0:
+                continue  # WrOS never made it: a Google Doc has no size
+            last = path.rsplit('/', 1)[-1]
+            if last.startswith(PART):
+                self.copy_leftover(f'{at}/{path}', last)
+                continue
+            files.append({'name': path, 'size': size,
+                          'sha256': (row.get('Hashes') or {}).get('sha256')})
+        return {'files': files}
+
+    def copy_leftover(self, at, last):
+        """What an upload that was cut off left there. Another laptop's may still be coming in."""
+        made = last.removeprefix(PART).partition('-')[0]
+        if made.isdecimal() and int(made) < time.time() - 24 * 3600:
+            with suppress(CopyTrouble):
+                self.copy_erase(at)
+
+    def copy_erase(self, at):
+        # For good: words that the writer forgot mustn't stay in Drive's bin.
+        self.copy_rclone('deletefile', at, '--drive-use-trash=false')
+
+    def copy_put(self, path, name, size, sha256):
+        final = copy_name(name)
+        require(isinstance(path, str) and os.path.isabs(path), 'Choose a file to copy.')
+        try:
+            md5, now = digests(path)
+            right = now == sha256 and os.stat(path).st_size == size
+        except OSError as error:
+            raise CopyTrouble('here', f'{path} can not be read: {error}') from None
+        if not right:
+            raise CopyTrouble('here', f'{path} changed while it was being copied.')
+        part = f"{final.rpartition('/')[0]}/{PART}{int(time.time())}-{secrets.token_hex(8)}"
+        self.copy_rclone('copyto', path, part, size=size)
+        # What arrived is what counts: the file can have changed meanwhile.
+        result = self.copy_rclone('lsjson', '--stat', '--no-mimetype', '--no-modtime', '--hash', part)
+        row = json.loads(result.stdout) if result else {}
+        sums = {kind.lower(): value for kind, value in (row.get('Hashes') or {}).items() if value}
+        known = [sums[kind] == good for kind, good in (('sha256', sha256), ('md5', md5)) if kind in sums]
+        if row.get('Size') != size or not known or not all(known):
+            with suppress(CopyTrouble):
+                self.copy_erase(part)
+            raise CopyTrouble('offline', 'A file did not arrive whole on Google Drive.')
+        # Whatever is there under this name goes for good, too.
+        self.copy_rclone('moveto', part, final, '--ignore-times', '--drive-use-trash=false')
+        return {}
+
+    def copy_get(self, name, path, size=0):
+        at = copy_name(name)
+        require(isinstance(path, str) and os.path.isabs(path) and not os.path.lexists(path),
+                'Choose a new file for what comes from Google Drive.')
+        room = shutil.disk_usage(os.path.dirname(path)).free - FREE_AFTER
+        if room < (size or 0) or room <= 0:
+            raise CopyTrouble('here', 'There is not enough free space on this laptop.')
+        found = self.copy_rclone('copyto', at, path, '--max-transfer', f'{room}b', '--cutoff-mode', 'hard', size=size)
+        if found is None or not os.path.isfile(path):
+            raise CopyTrouble('missing', 'It is not on Google Drive any more.')
+        return {}
+
+    def copy_delete(self, name):
+        self.copy_erase(copy_name(name))
+        return {}
 
     # ------------------------------------------------------------- one run
 
@@ -1350,6 +1495,30 @@ class Service:
         raise ValueError(f'unknown sync action {action}')
 
 
+def copies(service, request):
+    """The complete copies have a lock of their own: a book of photographs takes hours to send, and
+    the readable sync mustn't wait for it. What went wrong is part of the answer."""
+    op, name = request.get('op'), request.get('name')
+    lock = os.open(service.state / 'copy.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if op == 'copy-list':
+            return service.copy_list(name)
+        if op == 'copy-put':
+            return service.copy_put(request.get('path'), name, request.get('size'), request.get('sha256'))
+        if op == 'copy-get':
+            return service.copy_get(name, request.get('path'), request.get('size'))
+        if op == 'copy-delete':
+            return service.copy_delete(name)
+        raise ValueError('Unknown sync operation.')
+    except CopyTrouble as error:
+        return {'trouble': error.kind, 'why': str(error)}
+    except BlockingIOError:
+        return {'trouble': 'here', 'why': 'Another copy is still running.'}
+    finally:
+        os.close(lock)
+
+
 def main():
     require(os.geteuid() != 0, 'Run sync as your normal writing account, never root.')
     def interrupted(signum, frame):
@@ -1360,6 +1529,9 @@ def main():
     backup_state = Path(os.environ.get('WROS_BACKUP_STATE_DIR', str(data_home / 'grimoire/wros/backup')))
     state = Path(os.environ.get('WROS_SYNC_STATE_DIR', str(data_home / 'grimoire/wros/sync')))
     service = Service(state, backup_state)
+    if str(request.get('op')).startswith('copy-'):
+        print(json.dumps({'ok': True, 'data': copies(service, request)}), flush=True)
+        return
     lock = os.open(state / 'operation.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1379,6 +1551,8 @@ def main():
                                              request.get('name'))
         elif op == 'timeline-fetch':
             result = service.timeline_fetch(project, request.get('into'))
+        elif op == 'forget':
+            result = service.forget(project)
         else:
             raise ValueError('Unknown sync operation.')
         print(json.dumps({'ok': True, 'data': result}), flush=True)
