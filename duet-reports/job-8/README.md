@@ -1,5 +1,18 @@
 DUET REPORT 8
 
+# Job 8, part B: what came of it (#283)
+
+Draft pull request [#311](https://github.com/j5cfk7qm49-web/WrOS/pull/311), to stay a draft until RC37 is out. Part A's report follows below.
+
+- **The owner accepted the three picks** in "Questions for the owner": one screen size, with all four kept for the installer's password screen; the tests stay in Python; one real restart for each kind of saved file that matters.
+- 151 of the 342 covered lines are gone, and all 56 tests are still there. The files start the app in 66 places instead of 75. The tests take 196 seconds here instead of 443.
+- **Compared with `coverage.yml`'s method:** the same 11,629 lines of Python. For the app, which that method leaves out, I counted lines in the running program. Of the 557 lines that only the old tests reached, the Rust tests reach 555. The other two are the message for a missing system program, which the old tests reached only in some runs.
+- All 890 tests of the Python suite pass, on `development` and on the branch.
+
+**Corrections to part A.** Counting lines showed steps that it called covered and that no Rust test runs in the app. They are back: copy and paste through the system's tools in the dictionary, a new scene from a saved idea in Spark, Tab in the prose review list, `f` and an older revision's text in revision notes, refusing a mute when a newer version wrote the settings, and the handoff shown when a project opens. Escape on the installer's password question stays as well: the Rust test calls the function and never presses the key.
+
+**For whoever merges:** `docs/` wasn't on the job's list, and these pages still say that some of the tests run at four sizes or restart the app: `TESTING`, `WORKSPACES`, `WORKFLOW`, `STORY_IDENTITIES`, `UNIFIED_SHELL`, `MANUSCRIPT_FOOTNOTES`, `PASSAGE_RESTORE`, `PINS`, `JOURNAL`, `STORY_SPARK`, `WRITING_CHECKS`, `POWER_SAFETY`, `FEATURE_MATRIX`. `claude/rc37-boxes` and `claude/rc37-editor` change two words in `test_manuscript_footnote_pty.py`; take theirs.
+
 # Job 8, part A: what the Python terminal tests check, and which Rust test checks the same (#283)
 
 Read at `development` 193fce3. This is a report only. No test, source file or document was changed. Part B waits until pull request 301 is merged.
@@ -88,6 +101,8 @@ A line is counted once, whatever it holds. The 4 lines that only stop a test whe
 6. Keep `input`, `rc7`, `installer`, `backup`, `local_session_privacy`, and the command tests now in `argon_writing`, `lexicon`, `checks` and `spark`.
 
 ## Questions for the owner
+
+Answered on 26 December: "picks are good".
 
 1. **Four sizes with a real process?** Most of these tests run at four screen sizes, and the Rust tests already draw at those four. Options: (a) keep four, (b) one size for the real process, (c) the smallest and the largest. I'd pick (b), except for the installer, where the long password burst should keep four.
 2. **Where should real-process tests live?** Options: (a) stay in Python, (b) move to `tests/driven.rs` as #283 suggests, (c) both. I'd pick (a) for now, because `tests/driven.rs` works through a driver, while these tests send the real bytes. Moving is a second step.
