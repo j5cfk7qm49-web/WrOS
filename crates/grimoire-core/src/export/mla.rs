@@ -599,6 +599,7 @@ impl Paper<'_> {
 #show footnote.entry: set par(leading:1em, spacing:1em)
 "#
         );
+        s.push_str(noted::HELPERS);
         for (i, (_, value)) in self.details.fields().into_iter().enumerate() {
             if i != 1 {
                 s.push_str(&format!(
@@ -628,14 +629,21 @@ impl Paper<'_> {
     }
 
     fn typst_paragraph(&self, p: &Paragraph, out: &mut String) {
+        let noted = (p.items.iter()).any(|item| matches!(item, Inline::Footnote(_)));
+        if noted {
+            out.push_str("#alone[");
+        }
         out.push_str(match p.style {
             "Normal" => "#par(first-line-indent:(amount:0.5in, all:true))[",
             "Centered" | "Caption" => "#align(center)[#par[",
             // It stays on the page of its words.
             "Picture" => "#block(sticky:true, width:100%)[#align(center)[",
             "RightAligned" => "#align(right)[#par[",
-            "ListItem" => "#pad(left:0.5in)[#par(hanging-indent:0.25in)[",
-            "Quote" => "#pad(left:0.5in)[#par[",
+            // Set in by its lines: a block could leave a note on another page.
+            "ListItem" => {
+                "#par(first-line-indent:(amount:0.5in, all:true), hanging-indent:0.75in)["
+            }
+            "Quote" => "#par(first-line-indent:(amount:0.5in, all:true), hanging-indent:0.5in)[",
             _ => "#par[",
         });
         let mut items = &p.items[..];
@@ -649,10 +657,10 @@ impl Paper<'_> {
             items = words;
         }
         self.typst_items(items, out);
-        if matches!(
-            p.style,
-            "Centered" | "Caption" | "Picture" | "RightAligned" | "ListItem" | "Quote"
-        ) {
+        if matches!(p.style, "Centered" | "Caption" | "Picture" | "RightAligned") {
+            out.push(']');
+        }
+        if noted {
             out.push(']');
         }
         out.push_str("]\n\n");

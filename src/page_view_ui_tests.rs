@@ -360,3 +360,60 @@ fn a_picture_goes_in_from_the_menu_and_shows_in_the_text() {
     assert_eq!(red(&l), 0);
     assert_eq!(l.d.app.editor.text().trim_end(), BODY.trim_end());
 }
+
+/// Typst leaves a note behind when the line with its number moves on, if that
+/// line is in a block or is kept together with the ones after it.
+#[test]
+fn a_note_starts_on_the_page_of_its_number() {
+    use crate::page_worker::places::{At, Places};
+    use crate::page_worker::{Ask, Press, Told};
+    use grimoire_core::export::page;
+    const WORDS: &str = "The retained source explains the archival context and preserves its original account for later review. ";
+    let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = Leaf::open("page-view-notes", 120, 40);
+    let open = l.d.app.open.unwrap();
+    let press = Press::start(([255; 3], [0; 3])).unwrap();
+    let mut wrong = Vec::new();
+    for kind in ["", "> ", "- ", "{.center} ", "{.right} ", "### "] {
+        for (before, long) in (0..10).flat_map(|b| [0, 3, 12].map(|n| (b, n))) {
+            let mut parts = vec![WORDS.repeat(3); before];
+            parts.push(format!("{kind}{WORDS}Seen[^one] and on."));
+            parts.extend(vec![WORDS.repeat(3); 3]);
+            parts.push(format!("[^one]: Said. {}", WORDS.repeat(1 + long * 3)));
+            let text = parts.join("\n\n");
+            l.d.app.project.nodes[open].body.clone_from(&text);
+            let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+            let at = page::Open {
+                scene: open,
+                lines: &lines,
+                line: 0,
+            };
+            let chapter = page::chapter(&l.d.app.project, &at, &|_| None, &|_| None).unwrap();
+            press.ask(Ask::LayOut {
+                turn: 1,
+                typst: chapter.typst.clone(),
+                pictures: Vec::new(),
+            });
+            let laid = match press.told.recv_timeout(Duration::from_secs(90)).unwrap() {
+                Told::Laid(_, laid) => laid,
+                Told::Unreadable(_, why) | Told::Gone(why) => panic!("{why}"),
+                _ => panic!("not a page"),
+            };
+            let places = Places::new(&chapter, &laid.letters);
+            let page = |line: usize, words: &str| {
+                let col = lines[line].find(words).unwrap() + 1;
+                let at = At {
+                    scene: open,
+                    line,
+                    col,
+                };
+                places.caret(at).expect("it is on a page").page
+            };
+            let (number, note) = (page(before * 2, "Seen"), page(lines.len() - 1, "Said"));
+            if number != note {
+                wrong.push((kind, before, long, number, note));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are apart: {wrong:?}", wrong.len());
+}
