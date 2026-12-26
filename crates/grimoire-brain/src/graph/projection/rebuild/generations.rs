@@ -38,6 +38,10 @@ use crate::graph::projection::{SqliteProjection, SqliteRead};
 use super::RebuildError;
 use super::journal::read_checked;
 
+mod cache_dir;
+
+use cache_dir::{CacheDirs, Folder, generation_filename, generation_number, staging_filename};
+
 const ACTIVE_MANIFEST: &str = "ACTIVE";
 const GENERATIONS_DIR: &str = "generations";
 const STAGING_DIR: &str = "staging";
@@ -116,6 +120,9 @@ pub enum CacheHealth {
         expected: u32,
         actual: u32,
     },
+    /// `ACTIVE` and its generation file are intact, but the backend has no
+    /// data loaded for that generation, so the cache must be rebuilt.
+    NeedsRebuild(String),
 }
 
 /// Disk-space safety thresholds checked before staging, during growth, and
@@ -373,12 +380,9 @@ impl GenerationBackend for ReferenceBackend {
             .projections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let projection = guard.get(&generation).ok_or_else(|| {
-            RebuildError::CacheCorrupt(format!(
-                "reference projection for generation {} is not loaded",
-                generation.0
-            ))
-        })?;
+        let projection = guard
+            .get(&generation)
+            .ok_or_else(|| not_loaded(generation))?;
         Ok(projection.open_read()?)
     }
 
@@ -398,13 +402,16 @@ impl GenerationBackend for ReferenceBackend {
             .projections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(projection) = guard.get(&generation) {
-            let read = projection.open_read()?;
-            if read.stamp().revision != expected.revision() {
-                return Err(RebuildError::CacheCorrupt(
-                    "active reference stamp does not match manifest".into(),
-                ));
-            }
+        // The marker alone holds no facts: a backend without this
+        // generation's data can't serve it, so the cache needs a rebuild.
+        let projection = guard
+            .get(&generation)
+            .ok_or_else(|| not_loaded(generation))?;
+        let read = projection.open_read()?;
+        if read.stamp().revision != expected.revision() {
+            return Err(RebuildError::CacheCorrupt(
+                "active reference stamp does not match manifest".into(),
+            ));
         }
         Ok(())
     }
@@ -416,6 +423,13 @@ impl GenerationBackend for ReferenceBackend {
             .remove(&generation);
         let _ = fs::remove_file(path);
     }
+}
+
+fn not_loaded(generation: GenerationId) -> RebuildError {
+    RebuildError::NeedsRebuild(format!(
+        "reference projection for generation {} is not loaded",
+        generation.0
+    ))
 }
 
 /// Production SQLite backend using Session 6's [`SqliteProjection`] unmodified.
@@ -532,12 +546,11 @@ impl GenerationBackend for SqliteBackend {
         }
         drop(conn);
 
-        // Open through Session 6's `SqliteProjection::open_read` so the
-        // returned `SqliteRead` uses Session 6's exact read-only WAL snapshot
-        // transaction and stamp validation.
-        let initial = read_sqlite_revision_hint(path)?;
-        let projection = SqliteProjection::open(path, initial)?;
-        Ok(projection.open_read()?)
+        // A published generation is only ever read: open the same read-only
+        // WAL snapshot `SqliteProjection::open_read` uses, without the writer
+        // connection (and its schema set-up transaction) that `open` takes.
+        // The caller checks the stamp against `ACTIVE`.
+        Ok(SqliteRead::open_published(path)?)
     }
 
     fn verify_active_file(
@@ -559,32 +572,6 @@ impl GenerationBackend for SqliteBackend {
         let _ = fs::remove_file(path);
         remove_sqlite_sidecars(path);
     }
-}
-
-#[cfg(feature = "runtime")]
-fn read_sqlite_revision_hint(path: &Path) -> Result<Revision, RebuildError> {
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| RebuildError::CacheCorrupt(err.to_string()))?;
-    let (lib_bytes, schema_raw): (Vec<u8>, i64) = conn
-        .query_row(
-            "SELECT library, schema_version FROM graph_stamp WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|err| RebuildError::CacheCorrupt(err.to_string()))?;
-    let lib_arr: [u8; 8] = lib_bytes
-        .try_into()
-        .map_err(|_| RebuildError::CacheCorrupt("corrupt library bytes in SQLite stamp".into()))?;
-    let schema = u32::try_from(schema_raw)
-        .map_err(|_| RebuildError::CacheCorrupt("corrupt schema version in SQLite stamp".into()))?;
-    Ok(Revision {
-        library: LibraryId(u64::from_be_bytes(lib_arr)),
-        frontier: BTreeSet::new(),
-        schema,
-    })
 }
 
 #[cfg(feature = "runtime")]
@@ -619,9 +606,48 @@ struct TrackedGeneration {
 
 struct TrackerState<B: GenerationBackend> {
     backend: B,
+    /// The open cache folders and the owner lock. Pinned readers keep them
+    /// (and so the lock) alive through their lease.
+    dirs: Arc<CacheDirs>,
     active: Option<GenerationRecord>,
     next_generation: u64,
     tracked: BTreeMap<GenerationId, TrackedGeneration>,
+}
+
+impl<B: GenerationBackend> TrackerState<B> {
+    /// Make cache folders that were deleted (or moved away) again.
+    ///
+    /// Generations in a `generations` folder that is gone are forgotten: their
+    /// paths go through a handle that is about to close. Their numbers aren't
+    /// used again, so a reader that still has one open can't touch a new one
+    /// when it is dropped.
+    fn reopen_missing_folders(&mut self, cache_root: &Path) -> Result<(), RebuildError> {
+        let Some(dirs) = self.dirs.reopen_missing(cache_root)? else {
+            return Ok(());
+        };
+        // Somebody may have made the folders again and left files in them.
+        self.next_generation = self.next_generation.max(first_unused_generation(&dirs)?);
+        if !dirs.shares_generations(&self.dirs) {
+            self.tracked.clear();
+            self.active = None;
+        }
+        self.dirs = Arc::new(dirs);
+        Ok(())
+    }
+}
+
+/// The lowest number that no cache-named entry in the folders uses, not even
+/// one that is kept because it isn't a regular file.
+fn first_unused_generation(dirs: &CacheDirs) -> Result<u64, RebuildError> {
+    let mut next = 1;
+    for folder in [Folder::Staging, Folder::Generations] {
+        for name in dirs.names(folder)? {
+            if let Some(number) = generation_number(folder, &name) {
+                next = next.max(number.saturating_add(1));
+            }
+        }
+    }
+    Ok(next)
 }
 
 /// Active reader pin guard; when the last reader on a superseded generation
@@ -751,6 +777,8 @@ pub(crate) struct StagedGeneration<B: GenerationBackend> {
     pub staged: Option<B::Staged>,
     pub backend: B,
     pub staged_bytes: u64,
+    /// The paths above go through these open folders.
+    dirs: Arc<CacheDirs>,
 }
 
 impl<B: GenerationBackend> StagedGeneration<B> {
@@ -788,6 +816,7 @@ impl<B: GenerationBackend> Drop for StagedGeneration<B> {
 /// - Restarting after a mid-rebuild crash cleans up `staging/` and orphaned
 ///   files while leaving the active generation intact.
 pub struct GenerationManager<B: GenerationBackend> {
+    cache_root: PathBuf,
     root: PathBuf,
     state: Arc<Mutex<TrackerState<B>>>,
 }
@@ -795,35 +824,41 @@ pub struct GenerationManager<B: GenerationBackend> {
 impl<B: GenerationBackend> GenerationManager<B> {
     /// Open the versioned graph cache under `cache_root` (`<cache_root>/graph-v1/`)
     /// and clean up any interrupted staging files from a prior crash.
+    ///
+    /// Refuses a `graph-v1`, `generations` or `staging` folder that is a link
+    /// ([`RebuildError::UnsafeCacheFolder`]), and a cache that another manager
+    /// already owns ([`RebuildError::CacheBusy`]). Clean-up removes only the
+    /// regular files the cache itself names; anything else is kept.
     pub fn open(cache_root: &Path, backend: B) -> Result<Self, RebuildError> {
         let root = cache_root.join(GRAPH_CACHE_SUBDIR);
-        let generations_dir = root.join(GENERATIONS_DIR);
-        let staging_dir = root.join(STAGING_DIR);
-        fs::create_dir_all(&generations_dir)?;
-        fs::create_dir_all(&staging_dir)?;
+        let dirs = CacheDirs::open(cache_root)?;
 
         // Clean up any leftover `ACTIVE.new` from an interrupted swap.
-        let active_new = root.join(format!("{ACTIVE_MANIFEST}.new"));
-        if active_new.exists() {
-            let _ = fs::remove_file(&active_new);
-        }
+        dirs.remove_regular(Folder::Root, &format!("{ACTIVE_MANIFEST}.new"));
+
+        let mut next_generation = first_unused_generation(&dirs)?;
 
         // Clean up any partial staging files from an interrupted rebuild.
-        cleanup_directory(&staging_dir, &backend);
+        for name in dirs.names(Folder::Staging)? {
+            if generation_number(Folder::Staging, &name).is_some() {
+                dirs.remove_regular(Folder::Staging, &name);
+            }
+        }
 
-        let active = match read_active_manifest(&root) {
+        let active = match read_active_manifest(&dirs) {
             Ok(Some(manifest)) => Some(manifest.active),
             Ok(None) | Err(_) => None,
         };
 
-        let mut next_generation = active.as_ref().map_or(1, |rec| rec.generation.0 + 1);
+        if let Some(rec) = &active {
+            next_generation = next_generation.max(rec.generation.0.saturating_add(1));
+        }
         let mut tracked = BTreeMap::new();
         if let Some(rec) = &active {
-            let active_path = generations_dir.join(&rec.filename);
             tracked.insert(
                 rec.generation,
                 TrackedGeneration {
-                    path: active_path,
+                    path: dirs.path(Folder::Generations, &rec.filename),
                     readers: 0,
                     retired: false,
                 },
@@ -832,35 +867,41 @@ impl<B: GenerationBackend> GenerationManager<B> {
 
         // Remove orphaned generation files not referenced by `ACTIVE` (e.g.
         // a crash between moving into `generations/` and renaming `ACTIVE`).
-        if let Ok(entries) = fs::read_dir(&generations_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let is_active = active.as_ref().is_some_and(|rec| {
-                    name == rec.filename
-                        || name == format!("{}-wal", rec.filename)
-                        || name == format!("{}-shm", rec.filename)
-                });
-                if !is_active {
-                    if let Some(gen_num) = parse_generation_number(name) {
-                        next_generation = next_generation.max(gen_num + 1);
-                    }
-                    let _ = fs::remove_file(&path);
-                }
+        for name in dirs.names(Folder::Generations)? {
+            if generation_number(Folder::Generations, &name).is_none() {
+                continue;
+            }
+            let is_active = active.as_ref().is_some_and(|rec| {
+                name == rec.filename
+                    || name == format!("{}-wal", rec.filename)
+                    || name == format!("{}-shm", rec.filename)
+            });
+            if !is_active {
+                dirs.remove_regular(Folder::Generations, &name);
             }
         }
 
         Ok(Self {
+            cache_root: cache_root.to_path_buf(),
             root,
             state: Arc::new(Mutex::new(TrackerState {
                 backend,
+                dirs: Arc::new(dirs),
                 active,
                 next_generation,
                 tracked,
             })),
         })
+    }
+
+    fn dirs(&self) -> Arc<CacheDirs> {
+        Arc::clone(
+            &self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .dirs,
+        )
     }
 
     /// Root directory of the versioned graph cache (`<cache_root>/graph-v1`).
@@ -869,11 +910,11 @@ impl<B: GenerationBackend> GenerationManager<B> {
     }
 
     pub fn generations_dir(&self) -> PathBuf {
-        self.root.join(GENERATIONS_DIR)
+        self.dirs().display_path(Folder::Generations).to_path_buf()
     }
 
     pub fn staging_dir(&self) -> PathBuf {
-        self.root.join(STAGING_DIR)
+        self.dirs().display_path(Folder::Staging).to_path_buf()
     }
 
     /// Inspect cache health against the on-disk `ACTIVE` manifest and active
@@ -882,7 +923,8 @@ impl<B: GenerationBackend> GenerationManager<B> {
         if !self.root.exists() {
             return CacheHealth::Missing;
         }
-        let manifest = match read_active_manifest(&self.root) {
+        let dirs = self.dirs();
+        let manifest = match read_active_manifest(&dirs) {
             Ok(Some(manifest)) => manifest,
             Ok(None) => return CacheHealth::Missing,
             Err(err) => return CacheHealth::Corrupt(err.to_string()),
@@ -902,11 +944,13 @@ impl<B: GenerationBackend> GenerationManager<B> {
                 actual: active.library,
             };
         }
-        let path = self.generations_dir().join(&active.filename);
+        let path = dirs.path(Folder::Generations, &active.filename);
         if !path.is_file() {
             return CacheHealth::Corrupt(format!(
                 "active generation file {} is missing",
-                path.display()
+                dirs.display_path(Folder::Generations)
+                    .join(&active.filename)
+                    .display()
             ));
         }
         let backend = self
@@ -915,8 +959,10 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .backend
             .clone();
-        if let Err(err) = backend.verify_active_file(active.generation, &path, &active) {
-            return CacheHealth::Corrupt(err.to_string());
+        match backend.verify_active_file(active.generation, &path, &active) {
+            Ok(()) => {}
+            Err(RebuildError::NeedsRebuild(reason)) => return CacheHealth::NeedsRebuild(reason),
+            Err(err) => return CacheHealth::Corrupt(err.to_string()),
         }
         CacheHealth::Healthy(active)
     }
@@ -932,7 +978,9 @@ impl<B: GenerationBackend> GenerationManager<B> {
 
     /// Open a pinned read handle on the currently active generation.
     pub fn open_read(&self) -> Result<PinnedRead<B>, RebuildError> {
-        let (generation, path, backend) = {
+        // The folders stay open until the generation is, because its path goes
+        // through their handles.
+        let (active, generation, path, backend, _dirs) = {
             let mut guard = self
                 .state
                 .lock()
@@ -941,7 +989,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
                 .active
                 .clone()
                 .ok_or(RebuildError::NoActiveGeneration)?;
-            let path = self.generations_dir().join(&active.filename);
+            let path = guard.dirs.path(Folder::Generations, &active.filename);
             let entry =
                 guard
                     .tracked
@@ -952,7 +1000,13 @@ impl<B: GenerationBackend> GenerationManager<B> {
                         retired: false,
                     });
             entry.readers += 1;
-            (active.generation, entry.path.clone(), guard.backend.clone())
+            (
+                active.clone(),
+                active.generation,
+                entry.path.clone(),
+                guard.backend.clone(),
+                Arc::clone(&guard.dirs),
+            )
         };
 
         // Hold the lease across `backend.open_read` so a failed open still
@@ -962,6 +1016,12 @@ impl<B: GenerationBackend> GenerationManager<B> {
             state: Arc::clone(&self.state),
         };
         let read = backend.open_read(generation, &path)?;
+        if read.stamp().revision != active.revision() {
+            return Err(RebuildError::CacheCorrupt(format!(
+                "generation {} stamp does not match ACTIVE",
+                generation.0
+            )));
+        }
         Ok(PinnedRead {
             generation,
             read,
@@ -1006,32 +1066,31 @@ impl<B: GenerationBackend> GenerationManager<B> {
         removed
     }
 
+    /// Start a new staged generation. Cache folders that were deleted since
+    /// they were opened are made again first.
     pub(crate) fn begin_staging(
         &self,
         initial: Revision,
         budget: &SpaceBudget,
         space: &dyn SpaceChecker,
     ) -> Result<StagedGeneration<B>, RebuildError> {
-        fs::create_dir_all(self.generations_dir())?;
-        fs::create_dir_all(self.staging_dir())?;
         check_space(&self.root, 0, budget, space)?;
 
-        let (generation, backend) = {
+        let (generation, backend, dirs) = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reopen_missing_folders(&self.cache_root)?;
             let gen_id = GenerationId(guard.next_generation);
             guard.next_generation = guard.next_generation.saturating_add(1);
-            (gen_id, guard.backend.clone())
+            (gen_id, guard.backend.clone(), Arc::clone(&guard.dirs))
         };
 
         let ext = backend.file_extension();
-        let filename = format!("gen-{:020}.{ext}", generation.0);
-        let staging_path = self
-            .staging_dir()
-            .join(format!("gen-{:020}.staging.{ext}", generation.0));
-        let final_path = self.generations_dir().join(&filename);
+        let filename = generation_filename(generation.0, ext);
+        let staging_path = dirs.path(Folder::Staging, &staging_filename(generation.0, ext));
+        let final_path = dirs.path(Folder::Generations, &filename);
         let staged = backend.create_staging(generation, &staging_path, initial)?;
 
         Ok(StagedGeneration {
@@ -1042,6 +1101,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
             staged: Some(staged),
             backend,
             staged_bytes: 0,
+            dirs,
         })
     }
 
@@ -1113,6 +1173,15 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `ACTIVE` may only name a file in the `generations` folder beside it.
+        if !staged.dirs.shares_generations(&guard.dirs) {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::ActivationAborted(
+                "the cache folder was replaced during the rebuild".into(),
+            ));
+        }
         let previous = guard.active.clone();
         // Reject a candidate with a smaller tail only if another generation
         // replaced the active baseline while this rebuild was running. A fresh
@@ -1142,7 +1211,10 @@ impl<B: GenerationBackend> GenerationManager<B> {
             return Err(RebuildError::Cancelled);
         }
         let manifest_bytes = serde_json::to_vec(&manifest)?;
-        if let Err(err) = replace_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
+        if let Err(err) = replace_checked(
+            &guard.dirs.path(Folder::Root, ACTIVE_MANIFEST),
+            &manifest_bytes,
+        ) {
             // `ACTIVE` still names the previous generation.
             guard
                 .backend
@@ -1153,7 +1225,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
         let synced = if fail_manifest_sync {
             Err(io::Error::other("injected ACTIVE directory sync failure"))
         } else {
-            sync_directory(&self.root)
+            sync_directory(&guard.dirs.folder_path(Folder::Root))
         };
         if let Err(err) = synced {
             // The rename may not survive a crash, so keep the previous
@@ -1201,8 +1273,8 @@ impl<B: GenerationBackend> GenerationManager<B> {
     }
 }
 
-fn read_active_manifest(root: &Path) -> Result<Option<ActiveManifest>, RebuildError> {
-    let path = root.join(ACTIVE_MANIFEST);
+fn read_active_manifest(dirs: &CacheDirs) -> Result<Option<ActiveManifest>, RebuildError> {
+    let path = dirs.path(Folder::Root, ACTIVE_MANIFEST);
     let bytes = match read_checked(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1220,28 +1292,28 @@ fn read_active_manifest(root: &Path) -> Result<Option<ActiveManifest>, RebuildEr
             "ACTIVE manifest schema or generation invalid".into(),
         ));
     }
+    // A name in `ACTIVE` is joined to the generations folder and may later be
+    // deleted, so it must be exactly the name the cache gives that generation.
+    for record in std::iter::once(&manifest.active).chain(manifest.previous.as_ref()) {
+        if !is_generation_filename(record) {
+            return Err(RebuildError::CacheCorrupt(
+                "ACTIVE manifest names a file the cache did not make".into(),
+            ));
+        }
+    }
     Ok(Some(manifest))
 }
 
-fn cleanup_directory<B: GenerationBackend>(dir: &Path, _backend: &B) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-}
-
-fn parse_generation_number(name: &str) -> Option<u64> {
-    let rest = name.strip_prefix("gen-")?;
-    let digits = rest.split('.').next()?;
-    if digits.len() == 20 && digits.bytes().all(|b| b.is_ascii_digit()) {
-        digits.parse::<u64>().ok()
-    } else {
-        None
-    }
+/// True if `record.filename` is `gen-<generation, 20 digits>.<ext>` with a
+/// plain lowercase extension and nothing else.
+fn is_generation_filename(record: &GenerationRecord) -> bool {
+    let prefix = format!("gen-{:020}.", record.generation.0);
+    record.filename.strip_prefix(&prefix).is_some_and(|ext| {
+        !ext.is_empty()
+            && ext
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 pub(crate) fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1273,3 +1345,6 @@ fn replace_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
     drop(file);
     fs::rename(&temporary, path)
 }
+
+#[cfg(test)]
+mod tests;

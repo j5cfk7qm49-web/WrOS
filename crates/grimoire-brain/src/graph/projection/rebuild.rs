@@ -128,6 +128,12 @@ pub enum RebuildError {
         expected: LibraryId,
         actual: LibraryId,
     },
+    #[error("Another graph cache manager is using this cache")]
+    CacheBusy,
+    #[error("Graph cache folder {} is a link or not a folder", .0.display())]
+    UnsafeCacheFolder(PathBuf),
+    #[error("Graph cache needs a rebuild: {0}")]
+    NeedsRebuild(String),
     #[error("No active graph cache generation is available")]
     NoActiveGeneration,
     #[error("Graph cache is corrupt: {0}")]

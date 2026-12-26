@@ -148,18 +148,13 @@ pub struct SqliteRead {
     stamp: ReadStamp,
 }
 
-impl Drop for SqliteRead {
-    fn drop(&mut self) {
-        let _ = self.conn.execute_batch("ROLLBACK;");
-    }
-}
-
-impl Projection for SqliteProjection {
-    type Read = SqliteRead;
-
-    fn open_read(&self) -> Result<Self::Read, ProjectionError> {
+impl SqliteRead {
+    /// Open a read-only WAL snapshot of an existing projection file. Never
+    /// creates tables or writes the stamp, so it needs no write lock and
+    /// works while another connection is writing.
+    pub fn open_published(db_path: &Path) -> Result<Self, ProjectionError> {
         let conn = Connection::open_with_flags(
-            &self.db_path,
+            db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(sql_err)?;
@@ -179,6 +174,20 @@ impl Projection for SqliteProjection {
             }
         };
         Ok(SqliteRead { conn, stamp })
+    }
+}
+
+impl Drop for SqliteRead {
+    fn drop(&mut self) {
+        let _ = self.conn.execute_batch("ROLLBACK;");
+    }
+}
+
+impl Projection for SqliteProjection {
+    type Read = SqliteRead;
+
+    fn open_read(&self) -> Result<Self::Read, ProjectionError> {
+        SqliteRead::open_published(&self.db_path)
     }
 
     fn apply_delta(&mut self, delta: &Delta) -> Result<(), ProjectionError> {
