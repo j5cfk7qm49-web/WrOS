@@ -4,8 +4,9 @@ use crate::backup_service::{Job, Shared, Terms, run_helper, spawn_work};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "operation", rename_all = "kebab-case")]
@@ -100,10 +101,31 @@ pub(crate) fn spawn_after(
         if cancelled.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
-        let _helper = crate::installed_session()
-            .then(|| HELPER.lock().unwrap_or_else(|error| error.into_inner()));
+        let _helper = if crate::installed_session() {
+            Some(turn_at(&HELPER, cancelled)?)
+        } else {
+            None
+        };
         run(&request, &script, &env, cancelled, Some(progress))
     })
+}
+
+/// Wait for the helper while a timeline call has it, or until told to stop.
+fn turn_at<'a>(
+    helper: &'a Mutex<()>,
+    cancelled: &AtomicBool,
+) -> Result<MutexGuard<'a, ()>, String> {
+    loop {
+        match helper.try_lock() {
+            Ok(turn) => return Ok(turn),
+            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Run a timeline request from the timeline worker.

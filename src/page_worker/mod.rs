@@ -389,7 +389,7 @@ impl Printer {
     }
 
     /// Give up a helper that takes too much memory. Only where a new piece of
-    /// work begins: a page is drawn from what the helper laid out before.
+    /// work begins: what it has laid out goes with it.
     fn afresh(&mut self) {
         if self.helper.as_ref().is_some_and(|h| h.kib > ENOUGH_KIB) {
             self.helper = None;
@@ -457,6 +457,7 @@ impl Printer {
     }
 
     fn draw(&mut self, cuts: &[Cut]) -> Result<Vec<(Cut, Vec<u8>)>, Trouble> {
+        self.afresh();
         let mut drawn = Vec::new();
         for &cut in cuts {
             if !self.fresh || self.helper.is_none() {
