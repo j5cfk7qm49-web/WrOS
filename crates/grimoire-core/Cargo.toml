@@ -24,7 +24,7 @@ tempfile = "3"
 unicode-width = "0.2.2"
 similar = "3"
 sha2 = "=0.10.9"
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 unicode-normalization = "0.1"
 # What a reader sees as one letter: an accent on its own, a joined emoji.

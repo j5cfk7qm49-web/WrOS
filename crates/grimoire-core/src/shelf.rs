@@ -549,7 +549,7 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         if total > MOST {
             bail!("{}: it's far too big to be a project", not_ours());
         }
-        entries.push((path, e.is_dir(), e.name().to_string()));
+        entries.push((path, e.is_dir(), e.name()?.into_owned()));
     }
     let top = copy_root(&entries).with_context(not_ours)?;
     // A copy made elsewhere can leave out the folders its files are in. They count all the same, or
@@ -873,7 +873,7 @@ mod tests {
         assert!(
             archive
                 .file_names()
-                .all(|name| name.starts_with("Grimoire/"))
+                .all(|name| name.unwrap().starts_with("Grimoire/"))
         );
     }
 

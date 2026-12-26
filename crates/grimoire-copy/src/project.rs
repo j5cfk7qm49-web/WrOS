@@ -295,7 +295,7 @@ pub(crate) fn unpack(
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
     for n in 0..zip.len() {
         let mut one = zip.by_index(n).map_err(|e| bad(e.to_string()))?;
-        let at = one.name().to_string();
+        let at = one.name().map_err(|e| bad(e.to_string()))?.into_owned();
         let fits = places([at.as_str()].into_iter()).is_ok();
         let path = fits.then_some(&at).and_then(|at| place(at));
         let Some(path) = path.filter(|p| !p.exists()) else {

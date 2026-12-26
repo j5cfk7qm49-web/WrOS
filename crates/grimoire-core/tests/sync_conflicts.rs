@@ -176,7 +176,7 @@ fn unzip(path: &Path) -> Vec<(String, String)> {
             let mut f = z.by_index(i).unwrap();
             let mut text = String::new();
             let _ = f.read_to_string(&mut text);
-            (f.name().to_string(), text)
+            (f.name().unwrap().to_string(), text)
         })
         .collect()
 }
