@@ -67,9 +67,6 @@ pub use schema::{
     AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
 };
 
-#[cfg(feature = "qualification")]
-pub use crate::sqlite_ledger::SqliteLedger;
-
 const LIVE_DB: &str = "live.sqlite";
 const DEVICE_FILE: &str = "device-id";
 const LIVE_VIEW: &[u8] = b"paged-outline-v9\0";
@@ -99,7 +96,7 @@ pub struct PagedBrain {
     )>,
     #[cfg(target_os = "linux")]
     epub_history: Option<(String, std::collections::HashSet<String>)>,
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     view_file: PathBuf,
 }
 
@@ -245,7 +242,7 @@ impl PagedBrain {
             study_cache: None,
             #[cfg(target_os = "linux")]
             epub_history: None,
-            #[cfg(feature = "qualification")]
+            #[cfg(feature = "bench-hooks")]
             view_file: view_file.to_owned(),
         })
     }
@@ -1078,7 +1075,7 @@ impl PagedBrain {
         Ok(true)
     }
 
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     pub(crate) fn wal_path(&self) -> PathBuf {
         self.view_file.with_file_name("live.sqlite-wal")
     }

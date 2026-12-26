@@ -2,10 +2,6 @@
 use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
-#[cfg(feature = "qualification")]
-use grimoire_brain::automerge_store::AutomergeStore;
-#[cfg(feature = "qualification")]
-use grimoire_brain::bounded_store::SqliteLedger;
 use grimoire_brain::loro_store::{LoroStore, PagedLoroStore};
 use grimoire_brain::model::{Builtin, Change, Edit, FieldId, Model, NodeId, OpId, Place, Snapshot};
 use grimoire_brain::replica::{Checkpoint, Replica};
@@ -83,7 +79,7 @@ trait TestPeer: Sized {
     fn accept_update(&mut self, bytes: &[u8]) -> Result<()>;
     fn build_view(&self) -> Result<Snapshot>;
     fn waiting(&self) -> Result<bool>;
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn operation_count(&self) -> Result<usize>;
 }
 
@@ -110,49 +106,9 @@ impl<R: Replica> TestPeer for R {
     fn waiting(&self) -> Result<bool> {
         Ok(self.has_pending()?)
     }
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn operation_count(&self) -> Result<usize> {
         Ok(self.edit_count()?)
-    }
-}
-
-#[cfg(feature = "qualification")]
-struct LedgerPeer {
-    ledger: SqliteLedger,
-    folder: tempfile::TempDir,
-}
-
-#[cfg(feature = "qualification")]
-impl TestPeer for LedgerPeer {
-    type Backup = std::path::PathBuf;
-    fn open_peer(device: u64) -> Result<Self> {
-        let folder = tempfile::tempdir()?;
-        let ledger = SqliteLedger::open(&folder.path().join("ledger"), device)?;
-        Ok(Self { ledger, folder })
-    }
-    fn save_peer(&mut self) -> Result<Self::Backup> {
-        self.ledger.checkpoint()?;
-        Ok(self.folder.path().join("ledger"))
-    }
-    fn restore_peer(device: u64, saved: &Self::Backup) -> Result<Self> {
-        let folder = tempfile::tempdir()?;
-        let ledger = SqliteLedger::restore_backup(saved, &folder.path().join("ledger"), device)?;
-        Ok(Self { ledger, folder })
-    }
-    fn apply_edit(&mut self, edit: Edit) -> Result<Vec<u8>> {
-        self.ledger.append(edit)
-    }
-    fn accept_update(&mut self, bytes: &[u8]) -> Result<()> {
-        self.ledger.import(bytes)
-    }
-    fn build_view(&self) -> Result<Snapshot> {
-        self.ledger.project()
-    }
-    fn waiting(&self) -> Result<bool> {
-        Ok(!self.ledger.project()?.pending().is_empty())
-    }
-    fn operation_count(&self) -> Result<usize> {
-        self.ledger.edit_count()
     }
 }
 
@@ -168,20 +124,8 @@ fn three_peers_converge_with_pending_dependencies() {
 }
 
 #[test]
-#[cfg(feature = "qualification")]
-fn automerge_peers_converge_with_pending_dependencies() {
-    run_schedules::<AutomergeStore>();
-}
-
-#[test]
 fn paged_loro_peers_converge_with_pending_dependencies() {
     run_schedules::<PagedLoroStore>();
-}
-
-#[cfg(feature = "qualification")]
-#[test]
-fn sqlite_ledger_peers_converge_with_pending_dependencies() {
-    run_schedules::<LedgerPeer>();
 }
 
 fn run_schedules<S: TestPeer>() {
@@ -361,7 +305,7 @@ fn run_schedule<S: TestPeer>(seed: u64, device_count: u64) {
             expected,
             "seed {seed}, receiver {target}\n{trace:#?}"
         );
-        #[cfg(feature = "qualification")]
+        #[cfg(feature = "bench-hooks")]
         assert_eq!(
             peer.operation_count().unwrap(),
             trace.len(),

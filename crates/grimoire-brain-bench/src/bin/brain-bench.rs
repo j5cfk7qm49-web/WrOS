@@ -2,13 +2,14 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use grimoire_brain::automerge_store::AutomergeStore;
-use grimoire_brain::benchmark::{
-    BenchStore, Profile, checkpoint_worker, cold_open_worker, prepare_worker, run,
-};
-use grimoire_brain::bounded_store::{PagedBrain, SqliteLedger};
+use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::loro_store::LoroStore;
 use grimoire_brain::storage::Journal;
+use grimoire_brain_bench::automerge_store::AutomergeStore;
+use grimoire_brain_bench::benchmark::{
+    BenchStore, Profile, checkpoint_worker, cold_open_worker, prepare_worker, run,
+};
+use grimoire_brain_bench::sqlite_ledger::SqliteLedger;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>;
 

@@ -344,8 +344,8 @@ impl<S: Replica> Journal<S> {
                     StoreError::Encode(_) | StoreError::Loro(_) | StoreError::InvalidDocument => {
                         true
                     }
-                    #[cfg(feature = "qualification")]
-                    StoreError::Automerge(_) => true,
+                    #[cfg(feature = "bench-hooks")]
+                    StoreError::Backend(_) => true,
                     _ => false,
                 };
                 return Err(error.into());

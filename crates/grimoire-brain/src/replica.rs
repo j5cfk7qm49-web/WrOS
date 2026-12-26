@@ -34,9 +34,10 @@ pub enum StoreError {
     Loro(#[from] loro::LoroError),
     #[error("Loro could not export the document: {0}")]
     Encode(#[from] loro::LoroEncodeError),
-    #[cfg(feature = "qualification")]
-    #[error("Automerge could not apply an operation: {0}")]
-    Automerge(#[from] automerge::AutomergeError),
+    /// A comparison engine outside Brain (`grimoire-brain-bench`) failed.
+    #[cfg(feature = "bench-hooks")]
+    #[error("Comparison engine failed: {0}")]
+    Backend(Box<dyn std::error::Error + Send + Sync>),
     #[error("Invalid Brain record: {0}")]
     Json(#[from] serde_json::Error),
     #[error("Invalid Brain edit: {0:?}")]
@@ -78,10 +79,10 @@ pub trait Replica: Sized {
     fn append(&mut self, edit: Edit) -> Result<Vec<u8>, StoreError>;
     fn project(&self) -> Result<Snapshot, StoreError>;
 
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn edit_count(&self) -> Result<usize, StoreError>;
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn record_fixture_edit(&mut self, edit: Edit) -> Result<(), StoreError>;
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn record_fixture_review(&mut self, review: String, event: u64) -> Result<(), StoreError>;
 }

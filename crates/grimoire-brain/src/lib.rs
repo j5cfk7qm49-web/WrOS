@@ -2,10 +2,8 @@
 
 //! Brain operations, replication and local storage.
 
-#[cfg(feature = "qualification")]
-pub mod automerge_store;
-#[cfg(feature = "qualification")]
-pub mod benchmark;
+#[cfg(feature = "bench-hooks")]
+pub mod bench_hooks;
 #[cfg(feature = "runtime")]
 pub mod bounded_store;
 pub mod epub_reference;
@@ -28,6 +26,4 @@ mod review_projection;
 pub mod schema;
 #[cfg(feature = "runtime")]
 mod search;
-#[cfg(feature = "qualification")]
-mod sqlite_ledger;
 pub mod storage;
