@@ -19,8 +19,8 @@ python3 os/tests/test_line_endings.py -v
 The Nix Python checks are `nix build .#checks.x86_64-linux.python-suite` (the
 NixOS-specific tests listed in [nixos/pkgs/default.nix](../nixos/pkgs/default.nix)) and
 `nix build .#checks.x86_64-linux.app-suite` (every test in `os/tests` against debug
-builds of the app and installer, except the Debian-only ones
-[tools/nix-python-suite.py](../tools/nix-python-suite.py) lists). Run the repository
+builds of the app and installer, run by
+[tools/nix-python-suite.py](../tools/nix-python-suite.py)). Run the repository
 gates with `nix develop -c bash tools/nix-gates.sh`.
 
 ## Step 2: Verify `flake.lock` and evaluate all flake outputs

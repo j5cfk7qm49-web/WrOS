@@ -1,10 +1,10 @@
 # WrOS NixOS updates and atomic generation rollback (rc14 and later)
 
-This document describes how [`nixos/scripts/wros-update-engine.py`](../nixos/scripts/wros-update-engine.py) and [`nixos/modules/updates.nix`](../nixos/modules/updates.nix) implement offline and online updates on NixOS while preserving the OpenPGP trust model, append-only journal, probation rules, and CLI surface of [`os/scripts/wros-update-engine.py`](../os/scripts/wros-update-engine.py).
+This document describes how [`nixos/scripts/wros-update-engine.py`](../nixos/scripts/wros-update-engine.py) and [`nixos/modules/updates.nix`](../nixos/modules/updates.nix) implement offline and online updates on NixOS. The OpenPGP trust model, append-only journal, probation rules and commands come from the retired Debian engine.
 
 ## 1. Shared trust model & store-backed trust anchors (`U1`, `U6`, `U8`)
 
-`nixos/scripts/wros-update-engine.py` imports the signature verification, journal (`Store`), probation, and media-mounting implementation from `debian_engine.py` (installed from `os/scripts/wros-update-engine.py` with Nix store tool and keyring paths substituted by `nixos/pkgs/helpers.nix`, `U1`):
+`nixos/scripts/wros-update-engine.py` imports the signature verification, journal (`Store`), probation, and media-mounting implementation from [`nixos/scripts/wros_update_common.py`](../nixos/scripts/wros_update_common.py) beside it (`nixos/pkgs/helpers.nix` installs both and fills in the Nix store paths of the tools, `U1`):
 
 - **Store-backed trust anchors (`U6`)**: [`nixos/modules/updates.nix`](../nixos/modules/updates.nix) declares `options.wros.updates.trustDir` (defaulting to `wrosRoot + "/os/config/update-trust"`, and overridden only in `nixos/tests/update-goback.nix` to point at `nixos/tests/keys`). The declared files are `wros-archive-keyring.gpg` (`DEFAULT_KEYRING`) and `update-signers` (`DEFAULT_SIGNERS`, pinned 40-hex primary fingerprint `B9F5B97C9370239CC07B425F2CB426FC6D27CA65`). `environment.etc` installs activation-managed regular files under `/etc/wros/update-trust` with mode `0444`. `resolve_trust_anchor()` also supports symlinks into `/nix/store`, resolving them when present. Generation activation refreshes the declared trust files.
 - **Suite & validity constants (`U8`)**:

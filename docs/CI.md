@@ -5,8 +5,8 @@ It evaluates every package and check, runs the Rust workspace tests in both audi
 (`tools/nix-gates.sh`), and builds the WrOS packages and installed system from the
 pinned flake. Each test run is a flake check (`rust-suite`, `rust-suite-no-audio`,
 `rust-driven-suite`, `app-suite`, `python-suite`), so `nix build` runs the same thing
-locally. [tools/nix-python-suite.py](../tools/nix-python-suite.py) lists the
-Debian-only Python tests NixOS does not run, each with its reason. The ISO runs in
+locally. [tools/nix-python-suite.py](../tools/nix-python-suite.py) runs every test in
+`os/tests`, and a skipped test fails the run. The ISO runs in
 local qualification. The Debian workflow (`ci.yml`, M7b in Debian 13) was
 retired in rc17, once Nix CI ran the same Rust and Python tests with the same counts; its
 runs up to rc17 remain in the repository's Actions history.

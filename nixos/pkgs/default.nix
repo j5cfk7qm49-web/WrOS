@@ -46,8 +46,7 @@ let
   };
   hp-measure = import ./hp-measure.nix { inherit pkgs lib src hayroBench; };
 
-  # The tests for what NixOS WrOS runs. The Debian update tests exercise the shared
-  # engine's dpkg and apt-get paths and remain excluded by tools/nix-python-suite.py.
+  # The tests for what NixOS WrOS runs that need neither the app nor a screen.
   python-suite = pkgs.runCommand "wros-python-suite" {
     nativeBuildInputs = [
       (pkgs.python3.withPackages (ps: [ ps.pillow ]))
@@ -84,9 +83,9 @@ let
       "${pkgs.xkeyboard_config}/share/X11/xkb" > "$TMPDIR/wros-ckbcomp/ckbcomp"
     chmod +x "$TMPDIR/wros-ckbcomp/ckbcomp"
     export PATH="$TMPDIR/wros-ckbcomp:$PATH"
-    # The NixOS engine imports the Debian engine's verification; installed, helpers.nix gives it
-    # the store's gpgv. Give the source copy under test the same one.
-    substituteInPlace os/scripts/wros-update-engine.py \
+    # Installed, helpers.nix gives the update engine's signature check the store's gpgv. Give the
+    # source copy under test the same one.
+    substituteInPlace nixos/scripts/wros_update_common.py \
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv"
     substituteInPlace nixos/scripts/wros-update-engine.py \
       --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
@@ -96,7 +95,7 @@ let
     if [ -f rebase-kit/test_check_rebase.py ]; then python3 rebase-kit/test_check_rebase.py; fi
     python3 -m unittest test_keyboard test_clock test_sound test_media_key test_passwd_helper \
       test_recovery_menu test_boot_settings test_boot_unlock test_session_launcher \
-      test_display_manager test_nixos_update test_nixos_install_core test_nixos_installer \
+      test_display_manager test_nixos_update test_update_common test_nixos_install_core test_nixos_installer \
       test_wros_firmware \
       test_update_reply_contract test_update_workflow test_vm_workflow test_coverage_summary test_release_scripts test_nixos_bundle_tool test_unifont_preview \
       test_check_wros test_rc_upstream_report test_rc_nixpkgs_report test_session_lock test_console_lock
