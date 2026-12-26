@@ -46,8 +46,7 @@ let
   };
   hp-measure = import ./hp-measure.nix { inherit pkgs lib src hayroBench; };
 
-  # The tests for what NixOS WrOS runs. The Debian update tests exercise the Debian engine's
-  # dpkg and apt-get paths and remain excluded by tools/nix-python-suite.py.
+  # The tests for what NixOS WrOS runs that need neither the app nor a screen.
   python-suite = pkgs.runCommand "wros-python-suite" {
     nativeBuildInputs = [
       (pkgs.python3.withPackages (ps: [ ps.pillow ]))

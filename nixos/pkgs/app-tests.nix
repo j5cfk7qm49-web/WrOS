@@ -32,9 +32,8 @@ let
     WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
   });
 
-  # Every Python test in os/tests except the Debian-only ones tools/nix-python-suite.py lists, run
-  # and recorded by `run`. runCommandCC: the display-bridge and console-reset tests compile small
-  # C programs.
+  # Every Python test in os/tests, run and recorded by `run`. runCommandCC: the display-bridge
+  # and console-reset tests compile small C programs.
   mkAppSuite = { name, python ? pkgs.python3.withPackages (ps: [ ps.pillow ps.qrcode ]), run }:
     pkgs.runCommandCC name {
     buildInputs = [ pkgs.libdrm pkgs.wayland pkgs.pixman pkgs.libxkbcommon ];
