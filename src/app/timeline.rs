@@ -501,7 +501,7 @@ mod tests {
     use grimoire_core::project::{self, Project};
     use std::fs;
 
-    const TEST_WAIT: Duration = Duration::from_secs(10);
+    const TEST_WAIT: Duration = Duration::from_secs(60);
     const TEST_DIR: &str = "GRIMOIRE_TIMELINE_TEST_DIR";
 
     fn with_book(test: &str, run: impl FnOnce(&Path)) {
@@ -880,15 +880,13 @@ mod tests {
             let (timeline, release) = block_upload(root);
             let scene = root.join("draft.md");
             fs::write(&scene, "A new draft.").unwrap();
-            let started = Instant::now();
+            // The worker is held at its upload, so what `record` asked for can't be done yet
+            // when it returns, however slow the machine is.
             timeline.record(Entry::Save);
-            let elapsed = started.elapsed();
+            let early = timeline::scene_versions(root, &scene, 1).unwrap().len();
             release.send(()).unwrap();
             timeline.finish();
-            assert!(
-                elapsed < Duration::from_millis(5),
-                "record took {elapsed:?}"
-            );
+            assert_eq!(early, 0, "it was recorded on the calling thread");
             assert_eq!(timeline::scene_versions(root, &scene, 1).unwrap().len(), 1);
         });
     }

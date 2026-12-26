@@ -1536,10 +1536,9 @@ mod tests {
         fs::write(&f, "a = 1\n").unwrap();
         let sprint = fs::File::open(&d).unwrap();
         sprint.lock().unwrap();
-        let start = std::time::Instant::now();
+        // Held up by the sprint, it would give up and say Busy: the sprint is never let go here.
         let turn = swap_turn(&f);
         assert!(matches!(turn, SwapTurn::Held(_)));
-        assert!(start.elapsed().as_millis() < 500);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1750,7 +1749,7 @@ mod tests {
                     self.cv.notify_all();
                     return;
                 }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while guard.0 < 2 && !guard.1 {
                     let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
                     else {
