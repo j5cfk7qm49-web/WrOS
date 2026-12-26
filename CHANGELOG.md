@@ -1,5 +1,15 @@
 # Changelog
 
+## Next release
+
+- **The screen no longer turns blue at sign-in and after an unlock** (#196, #201). Clearing the
+  window filled it with navy blue, and any part with nothing drawn on it stayed blue until
+  something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
+  cause.
+- **Menus keep up with the pointer** (#297). WrOS redrew the screen after every small movement,
+  so the highlight trailed behind on slower laptops. It now catches up with all the movements
+  that are waiting, then redraws once.
+
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
 - EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.

@@ -22,7 +22,7 @@ test includes screenshot overhead and requires Grim. Non-headless runs
 require an authenticated tty1. Physical display, latency, power use and
 suspend need the [hardware checks](HARDWARE_CHECKLIST.md).
 
-The [driven Rust suite](TESTING.md) uses headless sway for OpenGL. Current
+The [driven Rust suite](TESTING.md) runs the Wayland window under headless sway. Current
 NixOS VM coverage includes [Wayland writing](../nixos/tests/wayland-session.nix),
 [multi-view graphical desk](../nixos/tests/desk-session.nix),
 [Wayland lock](../nixos/tests/wayland-lock.nix) and

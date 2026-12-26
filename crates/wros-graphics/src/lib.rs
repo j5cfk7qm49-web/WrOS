@@ -166,6 +166,13 @@ fn normalize(cell: &mut Cell) {
     cell.bg = colour(cell.bg, false);
 }
 
+/// Clear `pixels` to black. The raster's own clear fills with navy, which stays wherever nothing
+/// is drawn afterwards, so every graphical screen clears through this.
+pub fn clear_region(pixels: &mut Pixels, kind: ClearType) {
+    let Ok(()) = pixels.clear_region(kind);
+    reset_colours(pixels);
+}
+
 fn reset_colours(pixels: &mut Pixels) {
     for cell in &mut pixels.buffer.content {
         normalize(cell);
@@ -381,8 +388,7 @@ impl<W: io::Write> Backend for Screen<W> {
     fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(display) = &mut self.graphics {
-            display.pixels.clear_region(kind).unwrap();
-            reset_colours(&mut display.pixels);
+            clear_region(&mut display.pixels, kind);
             return Ok(());
         }
         self.console.clear_region(kind)
@@ -542,8 +548,7 @@ mod tests {
                 .0
                 .contains(&[255, 0, 0])
         );
-        pixels.clear().unwrap();
-        reset_colours(&mut pixels);
+        clear_region(&mut pixels, ClearType::All);
         assert!(pixels.get_pixmap_data().iter().all(|&b| b == 0));
     }
 

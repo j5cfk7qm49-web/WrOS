@@ -1580,6 +1580,53 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     b_old, keyring=kr2, signers=sig2, now=moment2 + timedelta(minutes=1),
                     version_file=ver_file, current_system=cur_sys, store_dir=store_dir)
 
+    def _refuses_their_bundle(self, message, *, keyring_of):
+        """Review and stage, with our pins, an update that someone else signed.
+
+        `keyring_of` picks whose keyring the laptop has. The same bundle passes with its own
+        keyring and pins, so only the signature can be what stops it.
+        """
+        with tempfile.TemporaryDirectory(prefix='wros-wrong-key-') as tmp:
+            root = Path(tmp)
+            signed = {}
+            for name in ('ours', 'theirs'):
+                (root / name).mkdir()
+                signed[name] = self._make_signed_bundle(root / name)
+            bundle, their_keyring, their_signers, moment = signed['theirs']
+            our_signers = signed['ours'][2]
+            state_dir, trigger = root / 'state', root / 'system-update'
+            store_dir = root / 'nix/store'
+            store_dir.mkdir(parents=True)
+            version_file = root / 'version'
+            version_file.write_text('0.1.0~rc13\n', encoding='utf-8')
+            common = dict(state_dir=state_dir, now=moment + timedelta(minutes=1), version_file=version_file,
+                          current_system=root / 'current-system', store_dir=store_dir)
+            staging = dict(trigger_path=trigger, allowed_prefixes=(str(root),), gcroots_dir=root / 'gcroots')
+
+            accepted = self.engine.review_bundle(
+                bundle, keyring=their_keyring, signers=their_signers, **common)
+            self.assertEqual(accepted['status'], 'reviewed')
+
+            wrong = dict(keyring=signed[keyring_of][1], signers=our_signers)
+            with self.subTest('review'), self.assertRaisesRegex(ValueError, message):
+                self.engine.review_bundle(bundle, **wrong, **common)
+            with self.subTest('stage'), self.assertRaisesRegex(ValueError, message):
+                self.engine.stage_update(bundle, accepted['review_id'], **wrong, **common, **staging)
+            self.assertFalse(os.path.lexists(trigger))
+            self.assertEqual(list(state_dir.glob('staged*')), [])
+
+            # The control: nothing else about this bundle or this laptop stops it being staged.
+            staged = self.engine.stage_update(
+                bundle, accepted['review_id'], keyring=their_keyring, signers=their_signers,
+                **common, **staging)
+            self.assertEqual(staged['status'], 'staged')
+
+    def test_a_bundle_signed_by_an_unknown_key_is_refused(self):
+        self._refuses_their_bundle('GPG signature verification failed for update bundle', keyring_of='ours')
+
+    def test_a_known_key_that_is_not_pinned_is_refused(self):
+        self._refuses_their_bundle('update signature is not from a pinned WrOS signing key', keyring_of='theirs')
+
     def test_nar_hash_checked_before_import_and_stage_apply_rollback_gc(self):
         self._two_signed_versions(expired=False)
 

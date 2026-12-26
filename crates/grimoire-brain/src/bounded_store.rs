@@ -33,6 +33,8 @@ mod epub;
 mod filing;
 mod markdown;
 mod placements;
+#[cfg(target_os = "linux")]
+mod publication;
 mod queries;
 mod schema;
 mod study;

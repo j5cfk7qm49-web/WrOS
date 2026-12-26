@@ -1919,3 +1919,68 @@ fn view_submenus_open_back_and_run_commands() {
         Some(Orientation::Vertical)
     );
 }
+
+/// A slow laptop has many moves waiting by the time it has drawn once. They are all handled, but
+/// drawn together, except where a different menu opens (#297).
+#[test]
+fn waiting_pointer_moves_are_drawn_once_and_still_switch_menus() {
+    use crate::app::overlays::BarHit;
+    use std::collections::VecDeque;
+
+    let mut d = Desk::open(book("rc37-waiting-moves", true), 120, 40);
+    let place = |d: &Desk, wanted: BarHit| {
+        d.app
+            .bar_hits
+            .borrow()
+            .iter()
+            .find(|(_, hit)| *hit == wanted)
+            .map(|(r, _)| (r.x + 1, r.y))
+            .unwrap()
+    };
+    d.app.open_bar(Some(Title::View), true);
+    d.draw();
+    let rows: Vec<_> = (0..4).map(|i| place(&d, BarHit::Row(i))).collect();
+    let view = place(&d, BarHit::Title(Title::View));
+    d.app.open_bar(Some(Title::Book), true);
+    d.draw();
+    // Off Project's menu, across View's title, down its rows and out to an empty corner.
+    let mut moves: VecDeque<_> = [(119, 39), view].into();
+    for _ in 0..10 {
+        moves.extend(&rows);
+    }
+    moves.push_back((119, 39));
+
+    let mut seen = Vec::new();
+    let sent: Vec<_> = moves.iter().copied().collect();
+    let mut draws = 0;
+    while let Some(first) = moves.pop_front() {
+        let last = crate::settle_moves(
+            &mut moves,
+            &mut d.app,
+            first,
+            |moves| !moves.is_empty(),
+            VecDeque::pop_front,
+            |_, app, at| {
+                seen.push(at);
+                app.bar_hover(at.0, at.1);
+            },
+        );
+        if let Some(at) = last {
+            seen.push(at);
+            d.app.bar_hover(at.0, at.1);
+        }
+        d.draw();
+        draws += 1;
+    }
+    assert_eq!(seen, sent, "every move is handled, in order");
+    assert_eq!(draws, 2, "one for View opening, one for the rest");
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            open: true,
+            sel: 3,
+            ..
+        }
+    ));
+}

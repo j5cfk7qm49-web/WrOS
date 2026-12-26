@@ -27,7 +27,7 @@ git merge --no-commit --no-ff upstream/main
    - `Cargo.toml`: WrOS's dependency lines with upstream's `grimoire-core` version;
    - `Cargo.lock`: `cargo update -w`.
 2. Resolve the rest by the rules below.
-3. All checks must pass (`rc14-argon/nixos-wsl/README.md`) before the merge is committed.
+3. All checks must pass ([tools/release/README.md](../tools/release/README.md)) before the merge is committed.
 
 ## Dependencies
 

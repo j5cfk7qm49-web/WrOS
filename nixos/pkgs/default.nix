@@ -67,6 +67,7 @@ let
       pkgs.kbd
       pkgs.console-setup
       pkgs.xkeyboard_config
+      pkgs.rsync
     ];
   } ''
     cp -r ${src} source
@@ -97,7 +98,7 @@ let
       test_recovery_menu test_boot_settings test_boot_unlock test_session_launcher \
       test_display_manager test_nixos_update test_nixos_install_core test_nixos_installer \
       test_wros_firmware \
-      test_update_reply_contract test_update_workflow test_nixos_bundle_tool test_unifont_preview \
+      test_update_reply_contract test_update_workflow test_vm_workflow test_coverage_summary test_release_scripts test_nixos_bundle_tool test_unifont_preview \
       test_check_wros test_rc_upstream_report test_rc_nixpkgs_report test_session_lock test_console_lock
     mkdir -p "$out"
     echo "pass" > "$out/result"
@@ -120,7 +121,7 @@ in
     hp-measure
     paths
     python-suite;
-  inherit (appTests) app-test-binary app-suite;
+  inherit (appTests) app-test-binary app-suite coverage-python;
   inherit (rustPackages)
     grimoire
     wros-greeter
@@ -129,5 +130,6 @@ in
     brain-bench
     rust-suite
     rust-suite-no-audio
-    rust-driven-suite;
+    rust-driven-suite
+    coverage-rust;
 }

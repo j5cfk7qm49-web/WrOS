@@ -84,7 +84,7 @@ This checkout is WrOS, a fork of Grimoire. Everything above holds, with these di
 - **Ownership:** a file that also exists upstream is shared. It gets bug fixes and small local
   changes only, never restructuring, because each change there is a conflict at the next merge.
 - **Before a commit:** WrOS builds and tests in NixOS-WSL with the flake's pinned toolchain
-  (`rc14-argon/nixos-wsl/README.md` in the WrOS work folder). Nix CI runs the same checks plus
+  (`tools/release/README.md`). Nix CI runs the same checks plus
   the repository gates (`tools/nix-gates.sh`).
 - **README and site:** the README is WrOS's, and the site under `site/` is upstream's, left
   untouched.

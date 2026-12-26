@@ -65,6 +65,11 @@ impl SurfaceSlot {
         true
     }
 
+    /// Clear cells of the raster, for every window drawn through Wayland.
+    pub fn clear_region(&mut self, kind: ratatui::backend::ClearType) {
+        wros_graphics::clear_region(&mut self.raster, kind);
+    }
+
     /// Update the output integer scale factor (`>= 1`).
     pub fn set_scale(&mut self, scale: u32) {
         self.scale = scale.max(1);

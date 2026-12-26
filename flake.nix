@@ -320,7 +320,9 @@
           wros-prose-runtime
           wros-helpers
           wros-licenses
-          wros-branding;
+          wros-branding
+          coverage-rust
+          coverage-python;
         wros-iso = wrosIso;
         wros-update-bundle = wrosUpdateBundle;
         wros-firmware-lists = wrosSystem.config.system.build.wrosFirmwareLists;
@@ -412,7 +414,10 @@
           pkgs.wayland
           pkgs.mesa
           pkgs.libGL
+          pkgs.sway-unwrapped
         ];
+        # For the Wayland window test (tests/driven.rs), as in rust-driven-suite.
+        WROS_TEST_SWAY = "${pkgs.sway-unwrapped}/bin/sway";
         WROS_TOOLS_PYTHON = wrosPkgs.paths.toolPaths.toolsPython;
         WROS_PDFIUM_LIB = wrosPkgs.grimoire.WROS_PDFIUM_LIB;
       } // wrosPkgs.paths.rustPathEnv);

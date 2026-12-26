@@ -1069,7 +1069,7 @@ impl Backend for WaylandPresenter {
             return Ok(());
         };
         if let Some(slot) = self.state.table.window_mut(id) {
-            slot.raster.clear_region(kind).map_err(io::Error::other)?;
+            slot.clear_region(kind);
         }
         Ok(())
     }
