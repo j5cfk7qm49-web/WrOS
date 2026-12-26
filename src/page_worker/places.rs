@@ -143,11 +143,12 @@ impl Places {
             .position(|s| here(s) && s.at.col >= at.col);
         if let Some(b) = before {
             let (row, spot) = (row_of(b)?, self.spots[b]);
-            // Between two rows: the next one, if only a space was between.
+            // Between two rows: the start of the next one. A raised number is a
+            // row of its own too, but it stands further on.
             if let Some(a) = after
                 && let Some(next) = row_of(a)
                 && next != row
-                && (spot.c == ' ' || self.spots[a].at.col > at.col)
+                && (spot.c == ' ' || self.spots[a].at.col > at.col || self.spots[a].x <= spot.x)
             {
                 return Some((next, self.spots[a].x));
             }
@@ -206,11 +207,17 @@ impl Places {
     /// A row up or down, `x` along. None: there is no such row.
     pub fn row_from(&self, at: At, rows: isize, x: f32) -> Option<At> {
         let (row, _) = self.stands(at)?;
-        self.in_row(
-            row.checked_add_signed(rows)
-                .filter(|r| *r < self.rows.len())?,
-            x,
-        )
+        let row = row
+            .checked_add_signed(rows)
+            .filter(|r| *r < self.rows.len())?;
+        let to = self.in_row(row, x)?;
+        if self.stands(to).is_none_or(|(there, _)| there == row) {
+            return Some(to);
+        }
+        // Where a row breaks inside a word, its end is the start of the next.
+        // Before its last letter the cursor stays in it.
+        let last = self.spots[self.rows[row].spots.clone()].last()?;
+        Some(last.at)
     }
 
     /// The two ends of the row the cursor is in.

@@ -388,15 +388,20 @@ impl Printer {
         }
     }
 
+    /// Give up a helper that takes too much memory. Only where a new piece of
+    /// work begins: a page is drawn from what the helper laid out before.
+    fn afresh(&mut self) {
+        if self.helper.as_ref().is_some_and(|h| h.kib > ENOUGH_KIB) {
+            self.helper = None;
+            self.fresh = false;
+        }
+    }
+
     /// The helper, started if there is none. One that fails isn't kept.
     fn with<T>(
         &mut self,
         work: impl FnOnce(&mut Helper) -> Result<T, Trouble>,
     ) -> Result<T, Trouble> {
-        if self.helper.as_ref().is_some_and(|h| h.kib > ENOUGH_KIB) {
-            self.helper = None;
-            self.fresh = false;
-        }
         let mut helper = match self.helper.take() {
             Some(helper) => helper,
             None => {
@@ -418,6 +423,7 @@ impl Printer {
     fn give_pictures(&mut self) -> Result<(), Trouble> {
         // A helper that has to start afresh does it first, or it would start
         // without them.
+        self.afresh();
         self.with(|_| Ok(()))?;
         let new = |p: &Printer| -> Vec<(String, PathBuf)> {
             let all = p.pictures.iter();
@@ -453,7 +459,7 @@ impl Printer {
     fn draw(&mut self, cuts: &[Cut]) -> Result<Vec<(Cut, Vec<u8>)>, Trouble> {
         let mut drawn = Vec::new();
         for &cut in cuts {
-            if !self.fresh || self.helper.as_ref().is_none_or(|h| h.kib > ENOUGH_KIB) {
+            if !self.fresh || self.helper.is_none() {
                 self.lay_out()?;
             }
             if let Some(mut rgba) = self.with(|h| h.draw(cut))? {
@@ -465,6 +471,7 @@ impl Printer {
     }
 
     fn letters(&mut self, font: &str, scale: f32) -> Result<Letters, Trouble> {
+        self.afresh();
         let (typst, chars) = sheet(font);
         let laid = self.with(|h| h.lay_out(&typst))?;
         let page = laid
