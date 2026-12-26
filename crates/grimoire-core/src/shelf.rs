@@ -767,11 +767,20 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-shelf-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// A folder that goes when the test ends, however it ends.
+    struct Tmp(tempfile::TempDir);
+
+    impl std::ops::Deref for Tmp {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    fn tmp(tag: &str) -> Tmp {
+        let name = format!("grimoire-shelf-{tag}-");
+        Tmp(tempfile::Builder::new().prefix(&name).tempdir().unwrap())
     }
 
     fn book(dir: &Path, name: &str) -> PathBuf {
@@ -1100,7 +1109,8 @@ mod tests {
         let own = save_copy(&root, "Novel", &out, day()).unwrap();
         assert_eq!(newest_copy(&out, "Novel", &root).unwrap().0, own);
         // One that an older WrOS made doesn't say where it's from.
-        let old = tmp("archive-of-old").join("Novel 2026-10-01.zip");
+        let older = tmp("archive-of-old");
+        let old = older.join("Novel 2026-10-01.zip");
         zip::ZipWriter::new(fs::File::create(&old).unwrap())
             .finish()
             .unwrap();
@@ -1153,7 +1163,6 @@ mod tests {
             let newest = newest_copy(&d.join("copies"), &title, &root).map(|(p, _)| p);
             assert_eq!(newest, Some(copy));
         }
-        fs::remove_dir_all(&d).unwrap();
     }
 
     /// A book's folder can have the same name as the folder in it that holds
