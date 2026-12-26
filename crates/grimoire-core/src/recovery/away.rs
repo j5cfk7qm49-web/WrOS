@@ -284,11 +284,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("grimoire-away-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
-        fs::write(
-            scene_in(&root),
-            "She drove all night, and the road drove with her. ".repeat(20),
-        )
-        .unwrap();
+        // A project that moved is known by its scenes, so no two tests may share one.
+        let scene = format!("She drove all night to {tag}, and the road drove with her. ");
+        fs::write(scene_in(&root), scene.repeat(20)).unwrap();
         fs::canonicalize(root).unwrap()
     }
 
