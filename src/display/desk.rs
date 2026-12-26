@@ -518,9 +518,7 @@ impl Desk {
                             // The view can't make room for the bars, so it draws its own.
                             // The next request puts it over the whole screen again.
                             self.bars.fail();
-                            if flight.solo_rollback.is_none() {
-                                return None;
-                            }
+                            flight.solo_rollback.as_ref()?;
                         }
                         let stale_preview = flight.preview
                             && self.drag.as_ref().is_none_or(|drag| {
