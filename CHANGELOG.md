@@ -133,6 +133,9 @@
 - **Four desks.** Super+Ctrl+Shift+2 takes the view you're in to a second desk, and Super+Ctrl+1
   brings you back. Each project remembers its desks. RC36 shows only the desk that was in front, and
   forgets the others if you change the arrangement there.
+- **The help covers every page of Settings:** when the lid closes, a nearly empty battery, your
+  password, Wi-Fi at school, setting up backups and Drive sync, and installing an update. Press `F1`
+  there.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical
