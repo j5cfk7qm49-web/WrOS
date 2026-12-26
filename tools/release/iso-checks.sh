@@ -11,12 +11,15 @@ one_at_a_time
 iso=$(ls "$1"/iso/*.iso); out="$2"
 folder_ok "$out" "boot pictures" || exit 1
 echo "iso: $iso"
-mkdir -p "$HOME/rufus"
-bash "$here/rufus-stick.sh" "$iso" "$HOME/rufus/stick16.img" 2>&1 | tail -2 \
+# On the home disk, which has room for it: 2 GB.
+stick=$(mktemp -d "$HOME/wros-stick.XXXXXX") || exit 1
+trap 'rm -rf "$stick"' EXIT
+trap 'exit 130' HUP INT TERM
+bash "$here/rufus-stick.sh" "$iso" "$stick/usb.img" 2>&1 | tail -2 \
   || { echo "FAIL: could not make the USB stick" >&2; exit 1; }
 empty_folder "$out" "boot pictures" || exit 1
 bad=0
-MODES=uefi-usb bash "$here/iso-boot-check.sh" "$HOME/rufus/stick16.img" "$out/rufus" 2>&1 | tail -2 || { echo "FAIL: the USB boot check"; bad=1; }
+MODES=uefi-usb bash "$here/iso-boot-check.sh" "$stick/usb.img" "$out/rufus" 2>&1 | tail -2 || { echo "FAIL: the USB boot check"; bad=1; }
 MODES=uefi bash "$here/iso-boot-check.sh" "$iso" "$out/cd" 2>&1 | tail -2 || { echo "FAIL: the CD boot check"; bad=1; }
 # Each boot must have run (a serial log), shown no boot failure and reached the live system's sign-in
 # prompt. That doesn't show the writing session: the pictures do, for a person, and so do the

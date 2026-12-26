@@ -1197,8 +1197,8 @@ esac''')
         iso.mkdir(parents=True)
         (iso / 'wros.iso').touch()
         (self.home / 'rufus').mkdir()
-        (self.home / 'rufus/stick16.img').touch()  # an earlier run's stick
-        (self.scripts / 'rufus-stick.sh').write_text('exit "${STICK:-0}"\n', encoding='utf-8', newline='\n')
+        (self.home / 'rufus/stick16.img').write_text('mine', encoding='utf-8')
+        (self.scripts / 'rufus-stick.sh').write_text('echo made > "$2"; exit "${STICK:-0}"\n', encoding='utf-8', newline='\n')
         (self.scripts / 'iso-boot-check.sh').write_text(
             'echo "boot:$MODES" >> "$NOTED"; mkdir -p "$2"; echo "${SAYS:-wros login: }" > "$2/serial-$MODES.log"; exit "${BOOT:-0}"\n',
             encoding='utf-8', newline='\n')
@@ -1207,6 +1207,8 @@ esac''')
             return self.bash(self.scripts / 'iso-checks.sh', iso.parent.as_posix(), (self.root / 'out').as_posix(),
                              WROS_BUILD_TREE=self.root.as_posix(), **env).returncode
         self.assertEqual(run(), 0)
+        self.assertEqual((self.home / 'rufus/stick16.img').read_text(encoding='utf-8'), 'mine')
+        self.assertEqual([p.name for p in self.home.rglob('*.img')], ['stick16.img'], 'the stick it made is still there')
         # All that a machine which stopped after the boot menu leaves behind.
         self.assertNotEqual(run(SAYS='Loading graphical boot menu...'), 0)
         self.assertNotEqual(run(SAYS='wros login: Kernel panic - not syncing: Attempted to kill init!'), 0)

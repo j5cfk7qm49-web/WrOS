@@ -65,6 +65,7 @@ def test_an_unknown_check_is_refused_by_name(self):
 
 def test_a_newer_merge_waits_for_the_running_one(self):
     self.assertIn('cancel-in-progress: false', WORKFLOW)
+    # And the group line itself: every merge in one group, each run by hand in a group of its own.
 ```
 
 - [ ] **Step 2:** Run `python3 os/tests/test_vm_workflow.py -v`. Expected: FAIL.
