@@ -182,6 +182,10 @@ pub fn shelve(file: &Path, sum: &str, library: &Path) -> Result<bool> {
     let mut new = tempfile::NamedTempFile::new_in(library).map_err(io)?;
     std::io::copy(&mut fs::File::open(file).map_err(io)?, &mut new).map_err(io)?;
     new.as_file().sync_all().map_err(io)?;
+    // The file can have changed since it was checked.
+    if crate::Mark::of(new.path())?.sha256 != sum {
+        return Ok(false);
+    }
     new.persist(&to).map_err(|e| io(e.error))?;
     grimoire_core::atomic::sync_parent(&to);
     Ok(true)
@@ -367,6 +371,32 @@ mod tests {
             let (new, _) = back(&shelf);
             assert_eq!(fs::read(new.book()).unwrap(), b"pages about lamps");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_book_that_changes_while_it_is_put_away_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Library");
+        fs::create_dir_all(library.join("files")).unwrap();
+        let got = dir.path().join("got");
+        fs::write(&got, "pages about lamps").unwrap();
+        let sum = Mark::of(&got).unwrap().sha256;
+        // What is there already is looked at after the new one. A pipe holds
+        // that up until the new one has changed.
+        let there = library.join("files").join(&sum);
+        let made = std::process::Command::new("mkfifo").arg(&there).status();
+        assert!(made.unwrap().success());
+        let (pipe, file) = (there.clone(), got.clone());
+        let change = std::thread::spawn(move || {
+            let held = fs::File::options().write(true).open(pipe).unwrap();
+            fs::write(file, "pages about boats").unwrap();
+            drop(held);
+        });
+        let taken = shelve(&got, &sum, &library).unwrap();
+        change.join().unwrap();
+        assert!(!taken);
+        assert!(!there.is_file());
     }
 
     #[test]

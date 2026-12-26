@@ -81,7 +81,7 @@ impl Shelf for StandIn {
         })
     }
 
-    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()> {
+    fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()> {
         self.request(|| {
             let bytes = fs::read(from).map_err(|e| Trouble::Here(e.to_string()))?;
             if Mark::of_bytes(&bytes) != *mark {
@@ -94,10 +94,11 @@ impl Shelf for StandIn {
             self.puts.set(self.puts.get() + 1);
             let mut files = self.files.borrow_mut();
             let there = files.entry(name.to_string()).or_default();
+            there.truncate(there.len().saturating_sub(others));
             if self.slow.get() {
                 self.late.borrow_mut().insert(name.to_string());
             } else {
-                there.clear();
+                there.pop();
             }
             there.push(bytes);
             Ok(())

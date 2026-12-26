@@ -143,11 +143,12 @@ impl Places {
             .position(|s| here(s) && s.at.col >= at.col);
         if let Some(b) = before {
             let (row, spot) = (row_of(b)?, self.spots[b]);
-            // Between two rows: the next one, if only a space was between.
+            // Between two rows: the start of the next one. A raised number is a
+            // row of its own too, but it stands further on.
             if let Some(a) = after
                 && let Some(next) = row_of(a)
                 && next != row
-                && (spot.c == ' ' || self.spots[a].at.col > at.col)
+                && (spot.c == ' ' || self.spots[a].at.col > at.col || self.spots[a].x <= spot.x)
             {
                 return Some((next, self.spots[a].x));
             }
@@ -206,11 +207,17 @@ impl Places {
     /// A row up or down, `x` along. None: there is no such row.
     pub fn row_from(&self, at: At, rows: isize, x: f32) -> Option<At> {
         let (row, _) = self.stands(at)?;
-        self.in_row(
-            row.checked_add_signed(rows)
-                .filter(|r| *r < self.rows.len())?,
-            x,
-        )
+        let row = row
+            .checked_add_signed(rows)
+            .filter(|r| *r < self.rows.len())?;
+        let to = self.in_row(row, x)?;
+        if self.stands(to).is_none_or(|(there, _)| there == row) {
+            return Some(to);
+        }
+        // Where a row breaks inside a word, its end is the start of the next.
+        // Before its last letter the cursor stays in it.
+        let last = self.spots[self.rows[row].spots.clone()].last()?;
+        Some(last.at)
     }
 
     /// The two ends of the row the cursor is in.
@@ -338,6 +345,23 @@ mod tests {
         let places = laid(&["Then she"]);
         assert_eq!(places.ends(at(0, 1)), Some((at(0, 0), at(0, 4))));
         assert_eq!(places.caret(at(0, 5)).unwrap().left, 0.0);
+    }
+
+    #[test]
+    fn a_row_that_breaks_inside_a_word_ends_where_the_next_begins() {
+        let places = laid(&["Thelampwentout"]);
+        let caret = places.caret(at(0, 5)).unwrap();
+        assert_eq!((caret.left, caret.baseline), (0.0, 35.0));
+        assert_eq!(places.at(0, 0.0, 35.0), Some(at(0, 5)));
+        // Up and Down go through every row, at either side.
+        for x in [0.0, 500.0] {
+            let mut now = at(0, 0);
+            for (step, baseline) in [(1, 35.0), (1, 55.0), (-1, 35.0), (-1, 15.0)] {
+                now = places.row_from(now, step, x).unwrap();
+                let caret = places.caret(now).unwrap();
+                assert_eq!(caret.baseline, baseline, "{x}: {now:?}");
+            }
+        }
     }
 
     #[test]

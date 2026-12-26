@@ -11,6 +11,7 @@ use grimoire_book::store::{Busy, Edited, Store, had_one, is_there};
 use grimoire_copy::Trouble;
 use grimoire_core::{atomic, history, project};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -71,7 +72,12 @@ impl Turn {
 
     /// Wait until it's done, or its time is up.
     pub(crate) fn wait(&self) {
-        while self.is_open() && Instant::now() < self.until {
+        self.wait_unless(&AtomicBool::new(false));
+    }
+
+    /// The same, but it ends at once when `stop` is set.
+    pub(crate) fn wait_unless(&self, stop: &AtomicBool) {
+        while self.is_open() && Instant::now() < self.until && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
         }
     }

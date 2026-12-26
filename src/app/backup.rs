@@ -4,6 +4,7 @@ use crate::backup_service::{self as service, QueuedBackup, Request, Secret, Stat
 use crate::book_file::{self, BookFile, Turn};
 use crate::sync_service::{self, Reply as SyncReply, Request as Sync};
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
 
 pub(super) fn sync_enabled(root: &Path) -> bool {
@@ -390,9 +391,9 @@ impl SyncState {
             return;
         }
         let book = self.book.take();
-        let after_book = move || {
+        let after_book = move |stop: &AtomicBool| {
             if let Some(book) = book {
-                book.wait();
+                book.wait_unless(stop);
             }
         };
         let job = self
@@ -415,9 +416,9 @@ impl SyncState {
                             timeline.queue_checkpoint(Entry::Save, timeline::CHECKPOINT_WAIT);
                         let (project, allow_deletes) = (project.clone(), *allow_deletes);
                         sync_service::spawn_after(
-                            move || {
+                            move |stop| {
                                 let recorded = checkpoint.wait();
-                                after_book();
+                                after_book(stop);
                                 Sync::sync(project, allow_deletes, recorded)
                             },
                             script,
@@ -427,8 +428,8 @@ impl SyncState {
                     _ => {
                         let request = request.clone();
                         sync_service::spawn_after(
-                            move || {
-                                after_book();
+                            move |stop| {
+                                after_book(stop);
                                 request
                             },
                             script,
@@ -1116,12 +1117,12 @@ impl App {
     /// syncs, after a pause, and every few minutes. Never with unsaved words.
     pub(crate) fn tick_sync(&mut self) {
         let enabled = self.sync_enabled();
-        if self.poll_sync(enabled) {
+        // Nothing may change in a project that's being moved to the new format.
+        if self.poll_sync(enabled) || self.moving.is_some() {
             return;
         }
         self.merge_pending();
-        // Nothing may change in a project that's being moved to the new format.
-        if !enabled || self.moving.is_some() {
+        if !enabled {
             return;
         }
         let now = std::time::Instant::now();
@@ -1655,5 +1656,35 @@ mod auto_backup_tests {
         auto.start(at);
         auto.finish(true, at, wall);
         assert!(!auto.failing_for_a_day(wall + Duration::from_secs(48 * 3600)));
+    }
+}
+
+#[cfg(test)]
+mod closing_tests {
+    use super::SyncState;
+    use crate::book_file::{self, BookFile};
+    use grimoire_book::store::Store;
+    use grimoire_core::project::Template;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_sync_that_waits_for_the_book_file_stops_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("The Lamp");
+        Template::Blank.scaffold(&root, None).unwrap();
+        book_file::give(&root).unwrap();
+        // Its thread tries for seconds to get at the book file.
+        let _held = Store::open(&root).unwrap();
+        let mut book = BookFile::start(&root).unwrap();
+        let turn = book.take_in_now(book_file::WAIT);
+        let mut sync = SyncState {
+            script: Some(dir.path().join("no-such-helper")),
+            ..SyncState::default()
+        };
+        sync.queue_final(&root, None, Some(turn));
+        assert!(sync.job.is_some());
+        let from = Instant::now();
+        drop(sync);
+        assert!(from.elapsed() < Duration::from_secs(2));
     }
 }

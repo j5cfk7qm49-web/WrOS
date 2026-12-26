@@ -120,7 +120,14 @@ fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Wai
         Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => return leave(dir, e.to_string()),
     };
-    let mut all: Vec<_> = list.flatten().collect();
+    let mut all = Vec::new();
+    for entry in list {
+        match entry {
+            Ok(entry) => all.push(entry),
+            // The rest of the folder can't be read, so the copy says that.
+            Err(e) => leave(dir, e.to_string()),
+        }
+    }
     all.sort_by_key(|e| e.file_name());
     let mut folders = Vec::new();
     for entry in all {
@@ -218,8 +225,9 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
 
     let mut left = Vec::new();
     let mut fetched = Vec::new();
-    walk(got, "", &mut fetched, &mut Vec::new());
-    for (at, _) in fetched {
+    every_file(got, "", &mut fetched).map_err(io)?;
+    fetched.sort();
+    for at in fetched {
         if at.ends_with(".zip") && !at.starts_with("files/") {
             unpack(&got.join(&at), &mut left, SMALL, |at| {
                 let fits = at.starts_with(HIDDEN) && may_come(at);
@@ -330,4 +338,33 @@ fn says_the_same(a: &Working, b: &Working) -> bool {
         prose.map(|(at, page)| (at, page.raw())).collect()
     };
     raw(a) == raw(b) && a.files == b.files && chapters(a) == chapters(b)
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cant_be_read_to_its_end_is_named() {
+        // The kernel opens this folder of a program that ended, and then can't
+        // list it.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        let root = PathBuf::from(format!("/proc/{}", ended.id()));
+        let over = || {
+            let stat = fs::read_to_string(root.join("stat")).unwrap();
+            stat.rsplit(") ").next().unwrap().starts_with('Z')
+        };
+        while !over() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (mut out, mut left) = (Vec::new(), Vec::new());
+        walk(&root, "net/", &mut out, &mut left);
+        ended.wait().unwrap();
+        let names: Vec<_> = left.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["net/"]);
+        assert!(left[0].why.is_some());
+    }
 }
