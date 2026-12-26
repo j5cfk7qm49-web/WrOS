@@ -1,0 +1,315 @@
+//! Making a copy.
+
+use crate::device::Device;
+use crate::manifest::{
+    FILES, FORMAT, Held, Kind, Manifest, Waiting, is_sum, manifest_name, manifest_parts, places,
+    plain,
+};
+use crate::shelf::{Entry, Mark, Result, Shelf, Trouble};
+use crate::source::{Marks, Source};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+const README: &str = "\
+These folders are WrOS's complete copies of your projects and of Brain.
+
+They aren't encrypted: whoever can open this folder can read them.
+
+To bring one back, open WrOS on any computer, sign in to this Google account,
+and choose Bring back from Drive. Please don't rename or change anything in
+here. WrOS checks every file, and won't use one that isn't what it was.
+";
+
+/// Something to copy.
+#[derive(Debug, Clone)]
+pub struct Outgoing {
+    pub kind: Kind,
+    pub id: String,
+    pub title: String,
+    pub device: Device,
+    pub book: u64,
+    pub time: String,
+    pub wros: String,
+    /// The number of the last copy, if this device remembers it. A place may
+    /// be slow to say what it has.
+    pub last: u64,
+    pub files: Vec<Source>,
+    /// What stays out, and why.
+    pub left: Vec<Waiting>,
+}
+
+/// What became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub number: u64,
+    pub uploaded: usize,
+    pub bytes: u64,
+    pub waiting: Vec<Waiting>,
+    /// The copy is complete, but old files are still there.
+    pub untidy: Option<Trouble>,
+}
+
+/// Say at the top what these folders are.
+pub fn explain(shelf: &dyn Shelf) -> Result<()> {
+    let here = |e: std::io::Error| Trouble::Here(e.to_string());
+    let dir = tempfile::tempdir().map_err(here)?;
+    let from = dir.path().join("Read me.txt");
+    fs::write(&from, README).map_err(here)?;
+    shelf.put(&from, "Read me.txt", &Mark::of_bytes(README.as_bytes()))
+}
+
+/// What is in the folder of a project's copies.
+struct There<'a> {
+    shelf: &'a dyn Shelf,
+    folder: String,
+    files: BTreeMap<String, Vec<Entry>>,
+}
+
+impl There<'_> {
+    /// Is it there, once or more, and always the right one?
+    fn has(&self, at: &str, mark: &Mark) -> bool {
+        self.files.get(at).is_some_and(|all| {
+            let right = |sum: &String| *sum == mark.sha256;
+            all.iter()
+                .all(|e| e.size == mark.size && e.sha256.as_ref().is_none_or(right))
+        })
+    }
+
+    /// The mark of a file named by this checksum, if a good one is there.
+    fn good(&self, (sum, size): &(String, Option<u64>)) -> Option<Mark> {
+        let first = self.files.get(&format!("{FILES}/{sum}"))?.first()?;
+        let mark = Mark {
+            size: size.unwrap_or(first.size),
+            sha256: sum.clone(),
+        };
+        self.has(&format!("{FILES}/{sum}"), &mark).then_some(mark)
+    }
+
+    fn put(&mut self, source: &Path, at: &str, mark: &Mark) -> Result<()> {
+        // One that isn't right, or two of them.
+        self.delete(at)?;
+        let name = format!("{}/{at}", self.folder);
+        self.shelf.put(source, &name, mark)?;
+        let entry = Entry {
+            name: at.to_string(),
+            size: mark.size,
+            sha256: Some(mark.sha256.clone()),
+        };
+        self.files.insert(at.to_string(), vec![entry]);
+        Ok(())
+    }
+
+    fn delete(&mut self, at: &str) -> Result<()> {
+        for _ in 0..self.files.get(at).map_or(0, Vec::len) {
+            self.shelf.delete(&format!("{}/{at}", self.folder))?;
+        }
+        self.files.remove(at);
+        Ok(())
+    }
+
+    /// The manifests of all devices, or of one: device and name.
+    fn manifests(&self) -> Vec<(String, String)> {
+        let parts = self.files.keys().filter_map(|at| at.split_once('/'));
+        parts
+            .filter(|(_, name)| manifest_parts(name).is_some())
+            .map(|(device, name)| (device.to_string(), name.to_string()))
+            .collect()
+    }
+
+    fn manifest(&self, device: &str, name: &str) -> Result<Manifest> {
+        let size = self.files.get(&format!("{device}/{name}"));
+        let size = size.and_then(|all| all.first()).map_or(0, |e| e.size);
+        Manifest::get(self.shelf, &self.folder, device, name, size)
+    }
+}
+
+/// The name of a file only this device writes, with its checksum in it.
+fn own_name(label: &str, sum: &str) -> String {
+    match label.rsplit_once('.') {
+        Some((stem, end)) => format!("{stem}-{sum}.{end}"),
+        None => format!("{label}-{sum}"),
+    }
+}
+
+/// Is this a name that [`own_name`] made?
+fn is_own_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.rsplit_once('-').is_some_and(|(_, sum)| is_sum(sum))
+}
+
+/// Copy it. What is there already isn't sent again, so one that was cut off
+/// goes on where it stopped.
+///
+/// Before each file that may wait, `go_on` is asked. After a no, the copy is
+/// finished without the rest, and says what is waiting.
+pub fn send(
+    shelf: &dyn Shelf,
+    out: &Outgoing,
+    marks: &mut Marks,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<Sent> {
+    let folder = out.kind.folder(&out.id)?;
+    let device = out.device.id.as_str();
+    plain(device)?;
+    places(out.files.iter().map(|f| f.name.as_str()))?;
+    let mut files: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for entry in shelf.list(&folder)? {
+        files.entry(entry.name.clone()).or_default().push(entry);
+    }
+    let mut there = There {
+        shelf,
+        folder,
+        files,
+    };
+
+    // The copies this device made before, the newest first.
+    let mut before = Vec::new();
+    let mut last = out.last;
+    for (_, name) in there.manifests().into_iter().filter(|m| m.0 == device) {
+        last = last.max(manifest_parts(&name).map_or(0, |(number, _)| number));
+        match there.manifest(device, &name) {
+            Ok(one) => before.push((name, Some(one))),
+            Err(Trouble::Damaged(_)) => before.push((name, None)),
+            Err(e) => return Err(e),
+        }
+    }
+    before.sort_by_key(|(name, one)| {
+        let number = manifest_parts(name).map_or(0, |(number, _)| number);
+        std::cmp::Reverse((one.is_some(), number))
+    });
+
+    let mut new = Manifest {
+        format: FORMAT,
+        kind: out.kind,
+        id: out.id.clone(),
+        title: out.title.clone(),
+        device: out.device.clone(),
+        number: last + 1,
+        book: out.book,
+        time: out.time.clone(),
+        wros: out.wros.clone(),
+        files: Vec::new(),
+        waiting: out.left.clone(),
+    };
+    let packs = tempfile::tempdir().map_err(|e| Trouble::Here(e.to_string()))?;
+    let (mut uploaded, mut bytes, mut later) = (0, 0, false);
+    let (own, rest): (Vec<_>, Vec<_>) = out.files.iter().partition(|f| f.own.is_some());
+    for source in own.into_iter().chain(rest) {
+        let mut one = || -> Result<Option<Held>> {
+            let place = |mark: &Mark| match &source.own {
+                Some(label) => format!("{device}/{}", own_name(label, &mark.sha256)),
+                None => format!("{FILES}/{}", mark.sha256),
+            };
+            let there_is = source.must.as_ref().and_then(|must| there.good(must));
+            let known = there_is.or_else(|| marks.known(source));
+            let mark = match known.filter(|mark| there.has(&place(mark), mark)) {
+                Some(mark) => mark,
+                None => {
+                    later = later || source.own.is_none() && !go_on();
+                    if later {
+                        return Ok(None);
+                    }
+                    let ready = marks.ready(source, packs.path())?;
+                    let must = source.must.as_ref();
+                    if must.is_some_and(|(sum, _)| *sum != ready.mark.sha256) {
+                        return Err(Trouble::Here("it's damaged on this computer".into()));
+                    }
+                    let at = place(&ready.mark);
+                    if !there.has(&at, &ready.mark) {
+                        there.put(&ready.path, &at, &ready.mark)?;
+                        uploaded += 1;
+                        bytes += ready.mark.size;
+                    }
+                    new.waiting.extend(ready.lost);
+                    ready.mark
+                }
+            };
+            let at = place(&mark);
+            Ok(Some(Held {
+                name: source.name.clone(),
+                at,
+                size: mark.size,
+                sha256: mark.sha256,
+            }))
+        };
+        let why = match one() {
+            Ok(Some(held)) => {
+                new.files.push(held);
+                continue;
+            }
+            Ok(None) => None,
+            // One picture that can't be read doesn't hold up the words.
+            Err(Trouble::Here(why)) if source.own.is_none() => Some(why),
+            Err(e) => return Err(e),
+        };
+        new.waiting.push(Waiting {
+            name: source.name.clone(),
+            why,
+        });
+    }
+
+    let same = |old: &Manifest| {
+        (&old.files, &old.waiting, &old.title, old.book, &old.device)
+            == (&new.files, &new.waiting, &new.title, new.book, &new.device)
+    };
+    let newest = before.first().and_then(|(_, one)| one.as_ref());
+    if let Some(old) = newest.filter(|old| old.number == last && same(old)) {
+        new.number = old.number;
+    } else {
+        let here = |e: String| Trouble::Here(e);
+        let text = serde_json::to_vec_pretty(&new).map_err(|e| here(e.to_string()))?;
+        let mark = Mark::of_bytes(&text);
+        let dir = tempfile::tempdir().map_err(|e| here(e.to_string()))?;
+        let from = dir.path().join("copy.json");
+        fs::write(&from, &text).map_err(|e| here(e.to_string()))?;
+        let name = manifest_name(new.number, &mark);
+        there.put(&from, &format!("{device}/{name}"), &mark)?;
+        before.insert(0, (name, Some(new.clone())));
+    }
+    Ok(Sent {
+        number: new.number,
+        uploaded,
+        bytes,
+        waiting: new.waiting,
+        untidy: tidy(&mut there, device, &before).err(),
+    })
+}
+
+/// Delete what no copy needs any more. This device keeps its newest two.
+fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) -> Result<()> {
+    let good = mine
+        .iter()
+        .filter_map(|(name, one)| Some((name.as_str(), one.as_ref()?)));
+    let mut keep: BTreeMap<&str, &Manifest> = good.take(2).collect();
+    // Words that were forgotten aren't kept for the sake of an older copy.
+    let book = keep.values().map(|m| m.book).max();
+    keep.retain(|_, m| Some(m.book) == book);
+    // A copy goes before its files, so none is left that has lost some.
+    for (name, _) in mine.iter().filter(|m| !keep.contains_key(m.0.as_str())) {
+        there.delete(&format!("{device}/{name}"))?;
+    }
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    needed.extend(keep.values().flat_map(|m| &m.files).map(|f| f.at.clone()));
+    let all: Vec<String> = there.files.keys().cloned().collect();
+    for at in &all {
+        let own = at.split_once('/').filter(|(dir, _)| *dir == device);
+        if own.is_some_and(|(_, name)| is_own_name(name)) && !needed.contains(at) {
+            there.delete(at)?;
+        }
+    }
+    // One that can't be read may need any of the files they share.
+    for (other, name) in there.manifests() {
+        if other != device {
+            let theirs = there.manifest(&other, &name)?;
+            needed.extend(theirs.files.into_iter().map(|f| f.at));
+        }
+    }
+    for at in &all {
+        let shared = at.split_once('/').filter(|(dir, _)| *dir == FILES);
+        if shared.is_some_and(|(_, name)| is_sum(name)) && !needed.contains(at) {
+            there.delete(at)?;
+        }
+    }
+    Ok(())
+}

@@ -3070,6 +3070,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimoire-copy"
+version = "0.10.1"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "grimoire-book",
+ "grimoire-brain",
+ "grimoire-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "grimoire-core"
 version = "0.10.1"
 dependencies = [
@@ -3111,6 +3127,7 @@ dependencies = [
  "cpal",
  "grimoire-book",
  "grimoire-brain",
+ "grimoire-copy",
  "grimoire-core",
  "image",
  "insta",

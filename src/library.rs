@@ -82,7 +82,7 @@ impl Default for DownloadLimits {
 }
 
 #[cfg(unix)]
-fn available_bytes(dir: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(dir: &Path) -> Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes())
         .map_err(|_| anyhow!("temp directory path contains a NUL byte"))?;
@@ -101,7 +101,7 @@ fn available_bytes(dir: &Path) -> Result<u64> {
 }
 
 #[cfg(not(unix))]
-fn available_bytes(_dir: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(_dir: &Path) -> Result<u64> {
     Ok(MAX_TRACK_BYTES.saturating_add(FREE_SPACE_RESERVE))
 }
 

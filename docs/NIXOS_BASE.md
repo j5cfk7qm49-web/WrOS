@@ -124,7 +124,7 @@ Because Nix cannot be executed inside the authoring container, the new post-trim
      `rtw8822b_fw.bin` or `glk_dmc_ver1_04.bin` ever leaves its list.
      [The size check](../tools/check-firmware-sizes.sh) measures the compressed packages; run it
      by hand after regenerating the lists. Every package must stay under 95 MB for thin updates,
-     and `sign-thin.sh` refuses a bundle with a file over GitHub Pages' 100 MB limit.
+     and `sign-thin.sh` refuses a bundle with a file of 95 MB or more (GitHub Pages stops at 100 MB).
 5. **Disable XDG desktop sound/icon/menu/mime/autostart generators (`xdg.{sounds,icons,menus,mime,autostart}.enable = false;` in `nixos/modules/base.nix`) and drop the unused `pythonWithQr` (`qrcode` + `pillow`) wrapper in `nixos/pkgs/helpers.nix`**:
    - **Expected saving**: Removes `freedesktop` sound/icon themes and the duplicate `python3.withPackages (ps: [ ps.qrcode ps.pillow ])` environment (since `os/scripts/wros-link.py` renders QR codes in pure Python stdlib).
    - **Feature impact**: WrOS defaults to a fullscreen writing session under sway. Its kiosk configuration needs no desktop application menu or XDG icon theme.

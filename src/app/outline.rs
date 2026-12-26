@@ -343,6 +343,15 @@ impl CommonplaceDesk {
             .unwrap_or_else(default_commonplace_path)
     }
 
+    /// Where the places in books are kept.
+    pub(super) fn reading_data(&self) -> PathBuf {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(data) = self.read.test_data() {
+            return data;
+        }
+        grimoire_core::paths::data_dir()
+    }
+
     pub(super) fn store_exists(&self) -> bool {
         let path = self.commonplace_path();
         path.join("store").is_dir()
@@ -504,6 +513,33 @@ impl CommonplaceDesk {
         if self.store.as_ref().is_some_and(PagedBrain::needs_reopen) {
             self.store = None;
         }
+    }
+
+    /// Nothing was written in it yet: at most empty days are there.
+    pub(super) fn has_nothing(&mut self) -> bool {
+        let writing = |o: &Outline| o.draft.is_some() || o.card_draft.is_some();
+        let writing = [&self.outline, &self.other_outline]
+            .into_iter()
+            .any(|o| o.as_ref().is_some_and(writing));
+        let Ok(store) = self.open_store() else {
+            return false;
+        };
+        let works = store.library_works_with_count(&Default::default(), 0, 1);
+        let rows = store.children(None, 0, 120);
+        let bare = |row: &OutlineRow| {
+            !matches!(row.id, NodeId::Note(_)) && !row.has_children && row.body.trim().is_empty()
+        };
+        !writing
+            && works.is_ok_and(|(_, n)| n == 0)
+            && rows.is_ok_and(|rows| rows.len() < 120 && rows.iter().all(bare))
+    }
+
+    /// Let go of the library, so that another can take its place.
+    pub(super) fn let_go(&mut self) {
+        self.store = None;
+        self.outline = None;
+        self.other_outline = None;
+        first_saved().remove(&self.commonplace_path());
     }
 
     pub(crate) fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
@@ -2369,6 +2405,10 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
+                        let sum = &reference.target.media_sha256;
+                        if self.commonplace.read.is_coming(store, sum) {
+                            return Ok(Err(super::read::STILL_THERE.into()));
+                        }
                         let (note, verified) = match store.prepare_media_read(
                             reference.target.edition,
                             &reference.target.media_sha256,
@@ -2411,6 +2451,9 @@ impl App {
                         .find(|file| file.kind == MediaKind::Pdf)
                         .cloned();
                     match (reattach, alternate) {
+                        (true, Some(file)) if self.commonplace.read.is_coming(store, &file.sha256) => {
+                            Ok(Err(super::read::STILL_THERE.into()))
+                        }
                         (true, Some(file)) => {
                             let pending = super::read::pdf::capture::ReattachPending {
                                 node: row.id,
@@ -3821,7 +3864,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        {
+        let sum = {
             let store = app.commonplace.store.as_mut().unwrap();
             let ed2 = Edition::new(
                 bibliography_for_work(grimoire_brain::model::Builtin::Book, "Broken Book", &[]),
@@ -3858,7 +3901,8 @@ mod tests {
                     &body,
                 )
                 .unwrap();
-        }
+            m2.sha256
+        };
         {
             let (Some(store), Some(outline)) =
                 (&mut app.commonplace.store, &mut app.commonplace.outline)
@@ -3878,6 +3922,11 @@ mod tests {
             app.pdf_book_open(),
             "a failed PDF reattach must preserve the previously open PDF reader/capture"
         );
+        // One that hasn't come from Google Drive yet isn't called missing.
+        assert_ne!(app.msg, crate::app::read::STILL_THERE);
+        app.commonplace.read.coming = [sum].into_iter().collect();
+        app.open_selected_pdf_source(true);
+        assert_eq!(app.msg, crate::app::read::STILL_THERE);
     }
 
     #[cfg(target_os = "linux")]

@@ -1,7 +1,7 @@
 //! An old project becomes a new one, in a new folder. The old folder stays as
 //! it is, with one small note in it that says where the new one went.
 
-use crate::store::{Store, had_one, is_there};
+use crate::store::{COPIES, Store, had_one, is_there};
 use crate::working::Reader;
 use anyhow::{Context, Result, bail};
 use grimoire_core::{atomic, book_copy, paths, project::Project, projects_shelf, recovery};
@@ -102,6 +102,12 @@ pub fn unsettled(p: &Project) -> Result<Vec<Unsettled>> {
     }
     for (at, why) in Reader::default().read(&p.root)?.left {
         say(at, &why);
+    }
+    if fs::symlink_metadata(p.root.join(COPIES)).is_ok() {
+        say(
+            format!("{COPIES}/"),
+            "needs another name: WrOS keeps its plain copies in a folder called that",
+        );
     }
     let mut dirs = vec![p.root.join("manuscript")];
     while let Some(dir) = dirs.pop() {

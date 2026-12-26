@@ -128,9 +128,6 @@ fn a_damaged_book_falls_back_to_the_one_before() {
             bad
         );
     }
-    fs::write(&path, b"").unwrap();
-    fs::remove_file(book_file(&root, BEFORE)).unwrap();
-    assert!(Store::open(&root).is_err());
 }
 
 #[test]
@@ -381,4 +378,522 @@ fn a_book_file_that_was_deleted_is_made_again_beside_the_same_copies() {
     let aside = left.keys().filter(|f| f.contains(".changed-"));
     assert_eq!(aside.count(), 0, "{:?}", left.keys());
     assert!(!had_one(&root));
+}
+
+/// Another device's changes: a word, a new scene, a scene that moved, a note that went.
+fn from_far(store: &Store, dir: &Path) -> Vec<u8> {
+    let mut far = Book::read(&store.book.bytes().unwrap()).unwrap();
+    let there = dir.join("far");
+    fs::create_dir_all(there.join(DIR)).unwrap();
+    fs::write(book_file(&there, BOOK), to_file(&store.book).unwrap()).unwrap();
+    Store::open(&there).unwrap().write_out(guarded).unwrap();
+    change(&there, WREN, "went out", "lit her lantern");
+    let new = "manuscript/01-Part/01-Harbour/09-Dawn.md";
+    fs::write(there.join(new), "The sun came up.").unwrap();
+    fs::remove_file(there.join("notes/ideas/Later.md")).unwrap();
+    far.take_in(&Reader::default().read(&there).unwrap(), true)
+        .unwrap();
+    far.bytes().unwrap()
+}
+
+fn accept(store: &mut Store, far: &[u8]) {
+    let Judged::Fits(t) = store.book.judge(far).unwrap() else {
+        panic!("not a quiet change");
+    };
+    store.book.accept(t).unwrap();
+}
+
+#[test]
+fn a_change_from_elsewhere_cut_off_while_it_is_written_is_never_taken_for_ours() {
+    for saved_first in [false, true] {
+        for cut in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            let far = from_far(&store, dir.path());
+            let (folder, book) = (own(&root), store.book.state());
+            accept(&mut store, &far);
+            let after = store.book.state();
+            assert_ne!(after, book);
+            if saved_first {
+                store.save().unwrap();
+            }
+            let mut wrote = 0;
+            let result = store.write_out(|path, text| {
+                if wrote == cut {
+                    bail!("the power went");
+                }
+                wrote += 1;
+                guarded(path, text)
+            });
+            let all_written = result.is_ok();
+            assert_eq!((all_written, wrote), (cut == 3, cut.min(3)));
+            drop(store);
+
+            let mut store = Store::open(&root).unwrap();
+            let taken = store.take_in(true).unwrap();
+            assert!(taken.texts.is_empty(), "{saved_first} {cut}: {taken:?}");
+            if saved_first || all_written {
+                assert_eq!(store.book.state(), after, "{saved_first} {cut}");
+            } else {
+                assert_eq!(store.book.state(), book, "{cut}");
+                assert_eq!(own(&root), folder, "{cut}");
+                // It's judged again as what it is: a change from the other device.
+                accept(&mut store, &far);
+                store.write_out(guarded).unwrap();
+                assert_eq!(store.book.state(), after);
+            }
+            assert!(!book_file(&root, WRITING).exists());
+            assert!(store.is_current().unwrap());
+            assert_eq!(own(&root), own(&dir.path().join("far")));
+        }
+    }
+}
+
+#[test]
+fn words_typed_after_a_change_was_cut_off_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let far = from_far(&store, dir.path());
+    accept(&mut store, &far);
+    let mut wrote = 0;
+    let cut = store.write_out(|path, text| {
+        wrote += 1;
+        if wrote == 3 {
+            bail!("the power went");
+        }
+        guarded(path, text)
+    });
+    assert!(cut.is_err());
+    drop(store);
+    // Before the book file is open again, the page with the new word gets another.
+    change(&root, WREN, "lit her lantern", "lit her lantern twice");
+    let mut store = Store::open(&root).unwrap();
+    store.take_in(true).unwrap();
+    let page = fs::read_to_string(root.join(WREN)).unwrap();
+    assert!(page.contains("lit her lantern twice"), "{page}");
+    assert!(
+        !root
+            .join("manuscript/01-Part/01-Harbour/09-Dawn.md")
+            .exists()
+    );
+}
+
+/// A project with a book file, the one before it, and a change after both.
+fn with_all_three(dir: &Path) -> PathBuf {
+    let root = project(dir);
+    let mut store = Store::create(&root).unwrap();
+    change(&root, WREN, "old", "older");
+    store.take_in(false).unwrap();
+    store.put_together().unwrap();
+    change(&root, WREN, "older", "oldest");
+    store.take_in(false).unwrap();
+    root
+}
+
+/// The same file, if a later version of WrOS had written it.
+fn newer(file: &[u8]) -> Vec<u8> {
+    let rest = file.strip_prefix(b"WrOS book 1 ").unwrap();
+    [b"WrOS book 2 ".as_slice(), rest].concat()
+}
+
+/// Opening it says to update, and every file stays as it was.
+fn refused_and_left_alone(root: &Path, what: &str) {
+    let before = files(root);
+    let Err(e) = Store::open(root) else {
+        panic!("{what}: it was opened");
+    };
+    let e = format!("{e:#}");
+    assert!(e.contains("newer version of WrOS"), "{what}: {e}");
+    assert!(files(root) == before, "{what}: a file changed");
+}
+
+#[test]
+fn a_newer_book_is_refused_with_an_older_one_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let path = book_file(&root, BOOK);
+    fs::write(&path, newer(&fs::read(&path).unwrap())).unwrap();
+    refused_and_left_alone(&root, "the book");
+}
+
+#[test]
+fn a_newer_book_before_is_refused_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let (path, before) = (book_file(&root, BOOK), book_file(&root, BEFORE));
+    fs::write(&before, newer(&fs::read(&before).unwrap())).unwrap();
+    // The next whole book would be written over it.
+    refused_and_left_alone(&root, "beside a good book");
+    fs::write(&path, b"WrOS bo").unwrap();
+    refused_and_left_alone(&root, "beside a damaged book");
+    fs::remove_file(&path).unwrap();
+    refused_and_left_alone(&root, "alone");
+}
+
+#[test]
+fn a_newer_change_is_refused_and_not_cut_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let path = book_file(&root, CHANGES);
+    let ours = fs::read(&path).unwrap();
+    fs::write(&path, [ours.clone(), newer(&ours)].concat()).unwrap();
+    refused_and_left_alone(&root, "a change");
+}
+
+#[test]
+fn a_change_that_makes_the_book_a_newer_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let about = store.book.doc.get_map("book");
+    about.insert("format", crate::doc::FORMAT + 1).unwrap();
+    store.book.doc.commit();
+    store.save().unwrap();
+    drop(store);
+    refused_and_left_alone(&root, "the format in the book");
+}
+
+#[test]
+fn a_file_that_cant_be_read_just_now_isnt_taken_for_a_damaged_one() {
+    for name in [BOOK, CHANGES] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = with_all_three(dir.path());
+        let (path, away) = (book_file(&root, name), dir.path().join("away"));
+        // No system reads a folder as a file.
+        fs::rename(&path, &away).unwrap();
+        fs::create_dir(&path).unwrap();
+        let before = files(&root);
+        assert!(Store::open(&root).is_err(), "{name}: it was opened");
+        assert!(files(&root) == before, "{name}: a file changed");
+        assert!(path.is_dir(), "{name}: it was put away");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&away, &path).unwrap();
+        let store = Store::open(&root).unwrap();
+        assert!(store.notice.is_none(), "{name}");
+        let words = store.book.working().words();
+        assert!(words.iter().any(|w| w == "*oldest*"), "{name}");
+    }
+}
+
+/// A folder with only the book file in it gets the whole project.
+fn restored(store: &Store, root: &Path) -> Store {
+    fs::create_dir_all(root.join(DIR)).unwrap();
+    fs::write(book_file(root, BOOK), to_file(&store.book).unwrap()).unwrap();
+    let mut back = Store::open(root).unwrap();
+    back.write_out(guarded).unwrap();
+    back
+}
+
+#[test]
+fn sources_come_back_from_the_book_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, other) = (project(dir.path()), dir.path().join("other"));
+    // More than any other small file may be.
+    let long = "word ".repeat(400_000);
+    let one = serde_json::json!([{ "id": "lamp", "type": "book", "abstract": long }]);
+    let sources = one.to_string();
+    fs::write(root.join("sources.json"), &sources).unwrap();
+    let store = Store::create(&root).unwrap();
+    restored(&store, &other);
+    let back = fs::read_to_string(other.join("sources.json"));
+    assert!(back.is_ok_and(|b| b == sources), "the sources are gone");
+}
+
+const EMPTY: &str = "manuscript/01-Part/04-Empty";
+
+#[test]
+fn a_chapter_without_scenes_comes_back_and_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, other) = (project(dir.path()), dir.path().join("other"));
+    fs::create_dir(root.join(EMPTY)).unwrap();
+    let store = Store::create(&root).unwrap();
+    let mut back = restored(&store, &other);
+    assert!(other.join(EMPTY).is_dir(), "the chapter is gone");
+    assert!(back.take_in(true).unwrap().texts.is_empty());
+    assert_eq!(back.book.state(), store.book.state());
+}
+
+#[test]
+fn a_project_without_a_scene_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, other) = (dir.path().join("New"), dir.path().join("other"));
+    fs::create_dir_all(root.join("manuscript")).unwrap();
+    fs::write(root.join("project.toml"), "title = \"New\"\n").unwrap();
+    let store = Store::create(&root).unwrap();
+    let mut back = restored(&store, &other);
+    assert!(other.join("manuscript").is_dir());
+    assert_eq!(own(&other), own(&root));
+    assert!(back.take_in(true).unwrap().texts.is_empty());
+}
+
+/// Wherever the writing stops, no folder is left that would be a chapter.
+#[test]
+fn chapters_renamed_and_made_elsewhere_leave_no_others_behind() {
+    let was = "manuscript/01-Part/02-Storm";
+    let now = "manuscript/01-Part/03-Storm";
+    for saved_first in [false, true] {
+        for cut in 0..3 {
+            let what = format!("saved first: {saved_first}, cut at {cut}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            let book = store.book.state();
+            let mut far = Book::read(&store.book.bytes().unwrap()).unwrap();
+            let mut w = far.working();
+            assert_eq!(w.folders[1].place, was);
+            w.folders[1].place = now.into();
+            w.folders.push(crate::working::Folder {
+                place: EMPTY.into(),
+                scenes: Vec::new(),
+            });
+            far.take_in(&w, true).unwrap();
+            accept(&mut store, &far.bytes().unwrap());
+            let after = store.book.state();
+            if saved_first {
+                store.save().unwrap();
+            }
+            let mut wrote = 0;
+            let result = store.write_out(|path, text| {
+                if wrote == cut {
+                    bail!("the power went");
+                }
+                wrote += 1;
+                guarded(path, text)
+            });
+            assert_eq!(result.is_ok(), cut == 2, "{what}");
+            drop(store);
+
+            let mut store = Store::open(&root).unwrap();
+            let taken = store.take_in(true).unwrap();
+            assert!(taken.texts.is_empty(), "{what}: {taken:?}");
+            let new = saved_first || cut == 2;
+            let want = if new { &after } else { &book };
+            assert_eq!(store.book.state(), *want, "{what}");
+            let there = [was, now, EMPTY].map(|at| root.join(at).is_dir());
+            assert_eq!(there, [!new, new, new], "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_book_that_forgot_is_never_added_to_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let old = fs::read(book_file(&root, CHANGES)).unwrap();
+    let mut store = Store::open(&root).unwrap();
+    store.book = store.book.without_past().unwrap();
+    let (version, state) = (store.book.version(), store.book.state());
+    store.save().unwrap();
+    drop(store);
+    let store = Store::open(&root).unwrap();
+    assert_eq!(store.book.version(), version, "the old book is in it");
+    assert_eq!(store.book.state(), state);
+    drop(store);
+    // The power went before the old one's changes were cleared away.
+    fs::write(book_file(&root, CHANGES), old).unwrap();
+    let store = Store::open(&root).unwrap();
+    assert_eq!(store.book.version(), version);
+    assert_eq!(store.book.state(), state);
+}
+
+#[test]
+fn a_newer_book_from_elsewhere_is_never_added_to_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let mut store = Store::open(&root).unwrap();
+    let mut far = store.book.without_past().unwrap();
+    let mut w = far.working();
+    w.folders[0].scenes[0].typst = w.folders[0].scenes[0].typst.replace("lamp", "lantern");
+    far.take_in(&w, true).unwrap();
+    accept(&mut store, &far.bytes().unwrap());
+    let (version, state) = (store.book.version(), store.book.state());
+    store.write_out(guarded).unwrap();
+    let page = fs::read_to_string(root.join(WREN)).unwrap();
+    assert!(page.contains("lantern"), "{page}");
+    drop(store);
+    let store = Store::open(&root).unwrap();
+    assert_eq!(store.book.version(), version, "the old book is in it");
+    assert_eq!(store.book.state(), state);
+}
+
+#[test]
+fn a_trimmed_book_is_saved_without_what_was_trimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let mut store = Store::open(&root).unwrap();
+    store.book = store.book.trimmed(&store.book.version()).unwrap();
+    let state = store.book.state();
+    store.save().unwrap();
+    drop(store);
+    let mut store = Store::open(&root).unwrap();
+    let begins = store.book.doc.shallow_since_vv();
+    assert!(!begins.is_empty(), "all of its past is still there");
+    assert_eq!(store.book.state(), state);
+    // And it goes on from there.
+    change(&root, WREN, "oldest", "last");
+    store.take_in(false).unwrap();
+    let state = store.book.state();
+    drop(store);
+    assert_eq!(Store::open(&root).unwrap().book.state(), state);
+}
+
+#[test]
+fn with_no_good_book_file_left_a_new_one_is_made_from_the_folder() {
+    for before in [Some(b"nothing".as_slice()), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = with_all_three(dir.path());
+        let words = Store::open(&root).unwrap().book.working().words();
+        fs::write(book_file(&root, BOOK), b"WrOS bo").unwrap();
+        match before {
+            Some(bytes) => fs::write(book_file(&root, BEFORE), bytes).unwrap(),
+            None => fs::remove_file(book_file(&root, BEFORE)).unwrap(),
+        }
+        let changes = fs::read(book_file(&root, CHANGES)).unwrap();
+        let store = Store::open(&root).unwrap();
+        let notice = store.notice.clone().unwrap_or_default();
+        assert!(notice.contains("made again"), "{notice}");
+        assert_eq!(store.book.working().words(), words);
+        drop(store);
+        // Somebody may still get words out of the damaged ones.
+        let left: Vec<_> = files(&root).into_values().collect();
+        for bytes in [
+            Some(b"WrOS bo".as_slice()),
+            before,
+            Some(changes.as_slice()),
+        ] {
+            assert!(bytes.is_none_or(|b| left.iter().any(|l| l == b)));
+        }
+        let store = Store::open(&root).unwrap();
+        assert!(store.notice.is_none());
+        assert_eq!(store.book.working().words(), words);
+    }
+}
+
+/// The ID of the first text of a kind.
+fn one_of(store: &Store, kind: Kind) -> String {
+    let texts = store.book.state().texts;
+    let one = texts.iter().find(|(_, t)| t.kind == kind && !t.gone);
+    one.unwrap().0.clone()
+}
+
+/// The change is refused, and no file anywhere is made, changed or removed.
+fn never_written(what: &str, change: impl FnOnce(&Store, &Path)) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(&project(dir.path())).unwrap();
+    change(&store, dir.path());
+    let before = files(dir.path());
+    let result = store.write_out(guarded);
+    assert!(files(dir.path()) == before, "{what}: a file changed");
+    assert!(result.is_err(), "{what}: it was taken");
+}
+
+#[test]
+fn a_book_from_elsewhere_writes_only_where_its_words_belong() {
+    for at in [
+        "../away.md",
+        "notes/../../away.md",
+        "/away.md",
+        "notes//away.md",
+        "notes/./away.md",
+        "notes/.git/away.md",
+        "notes/away.sh",
+        "away.md",
+        ".git/away.md",
+        "exports/away.md",
+    ] {
+        never_written(at, |store, _| {
+            let page = one_of(store, Kind::Page);
+            store.book.place(&page, Kind::Page, at, false).unwrap();
+        });
+    }
+    never_written("an absolute place", |store, dir| {
+        let page = one_of(store, Kind::Page);
+        let at = dir.join("away.md");
+        let at = at.to_str().unwrap();
+        store.book.place(&page, Kind::Page, at, false).unwrap();
+    });
+    for at in ["../away", "manuscript/../../away", "notes", ".git"] {
+        never_written(at, |store, _| {
+            let one = one_of(store, Kind::Chapter);
+            store.book.place(&one, Kind::Chapter, at, false).unwrap();
+        });
+    }
+    never_written("the file of a scene", |store, _| {
+        let state = store.book.state();
+        let (id, scene) = state.scenes.first_key_value().unwrap();
+        let mut scene = scene.clone();
+        scene.file = "../../../../away.md".into();
+        store.book.describe(id, &scene).unwrap();
+    });
+    for name in [
+        "../away",
+        ".git/config",
+        ".grimoire/sync.json",
+        ".grimoire/book/book.wros",
+        ".grimoire/writingdeck/../sync.json",
+        ".grimoire/writingdeck",
+        "project.toml/away",
+    ] {
+        never_written(name, |store, _| {
+            store.book.file(name, Some("away")).unwrap();
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_from_elsewhere_never_goes_through_a_link() {
+    never_written("through a link", |store, dir| {
+        let ideas = store.root().join("notes/ideas");
+        let elsewhere = dir.join("elsewhere");
+        fs::remove_dir_all(&ideas).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &ideas).unwrap();
+    });
+}
+
+/// A drive that has a bad moment isn't a project without a book file.
+#[cfg(unix)]
+#[test]
+fn a_book_file_nobody_can_look_at_just_now_is_still_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let (at, away) = (root.join(DIR), dir.path().join("away"));
+    fs::rename(&at, &away).unwrap();
+    std::os::unix::fs::symlink(&at, &at).unwrap();
+    assert!(is_there(&root) && !had_one(&root));
+    assert!(Store::create(&root).is_err() && Store::open(&root).is_err());
+    fs::remove_file(&at).unwrap();
+    fs::rename(&away, &at).unwrap();
+    assert!(Store::open(&root).unwrap().notice.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let shut = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        fs::read(path).is_err()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let mut store = Store::open(&root).unwrap();
+    let (path, copy) = (book_file(&root, BOOK), root.join(HARBOUR));
+    let was = fs::read(&path).unwrap();
+    if !shut(&path, 0o000) {
+        return; // Root reads everything.
+    }
+    assert!(store.put_together().is_err(), "it was written over");
+    assert!(!shut(&path, 0o644));
+    assert_eq!(fs::read(&path).unwrap(), was);
+    // A plain copy somebody may have worked in.
+    fs::write(&copy, "My own words.").unwrap();
+    assert!(shut(&copy, 0o000));
+    change(&root, WREN, "went out", "burned");
+    let _ = store.take_in(false);
+    assert!(!shut(&copy, 0o644));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "My own words.");
 }

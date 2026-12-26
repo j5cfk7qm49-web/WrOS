@@ -517,6 +517,7 @@ impl App {
                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
                 BarRow::new("Goals…", "", Action::Goals),
+                BarRow::new("Forget history…", "", Action::ForgetHistory),
             ],
             Side::Revision => {
                 let mut rows = vec![BarRow::new(

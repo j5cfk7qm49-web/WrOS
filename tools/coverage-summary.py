@@ -38,7 +38,7 @@ def files_of(rust, python):
     groups = rust_files(rust), python_files(python)
     if not all(groups):
         raise ValueError('a coverage report has no files in it')
-    return {path: lines for group in groups for path, lines in group.items() if lines[1]}
+    return {path: lines for group in groups for path, lines in group.items()}
 
 
 def area(path):
@@ -47,7 +47,8 @@ def area(path):
 
 
 def summary(rust, python, before=None):
-    files = files_of(rust, python)
+    now = files_of(rust, python)
+    files = {path: lines for path, lines in now.items() if lines[1]}  # some have nothing to count
     areas = {}
     for path, (reached, lines) in files.items():
         have = areas.setdefault(area(path), [0, 0])
@@ -63,10 +64,10 @@ def summary(rust, python, before=None):
         out += ['', '## Lines no longer reached', '']
         lost = []
         for path, (reached, _) in sorted(files_of(*before).items()):
-            if path not in files and reached:
+            if path not in now and reached:
                 lost.append(f'- {path}: {reached} lines, file gone')
-            elif path in files and files[path][0] < reached:
-                lost.append(f'- {path}: {reached} to {files[path][0]} lines')
+            elif path in now and now[path][0] < reached:
+                lost.append(f'- {path}: {reached} to {now[path][0]} lines')
         # Only the counts are compared: these reports don't say which lines were reached.
         out += lost or ['No file reaches fewer lines than before.']
     out += ['', '## Most lines not reached', '', '| File | Not reached | Reached |', '|---|---|---|']

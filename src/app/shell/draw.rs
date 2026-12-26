@@ -104,6 +104,7 @@ pub(in crate::app) fn draw(frame: &mut ratatui::Frame, app: &App, area: Rect, th
             | Route::BackupDestinations
             | Route::BackupKey
             | Route::BackupQueue
+            | Route::BringBack
     ) && !app.deck.shell.backup.notice.is_empty();
     let chain_line = app.update_chain_line();
     let busy_line = app

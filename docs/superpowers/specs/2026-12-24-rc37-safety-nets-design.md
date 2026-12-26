@@ -22,7 +22,7 @@ inform, or the Library loses a file.
 
 The items go into `development` in two pull requests: items 1 to 4 and 7, then items 5 and 6.
 
-1. **VM tests after every merge (#285).** A push to `development` runs a core set: `boot-unlock-login`,
+1. **VM tests after every merge (#285).** A push to `development` runs a core set (of merges that wait for a running test, only the newest): `boot-unlock-login`,
    `wayland-session`, `desk-session`, `wayland-lock`, `brain-backup`, `update-goback` and
    `update-apply-fails`. The full set of 32 runs by hand at the end of each slice and before release.
    A run can be started for any branch with a list of checks, so `ci/vm-*` branches are no longer needed.

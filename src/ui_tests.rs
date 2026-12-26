@@ -6620,6 +6620,35 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
 }
 
 #[test]
+fn a_drive_project_that_had_a_book_file_gets_a_new_one() {
+    if !shelf_home("a_drive_project_that_had_a_book_file_gets_a_new_one") {
+        return;
+    }
+    let source = import_fixture("Remote/Clip says Hello World.", "Drive words.\n");
+    let mut marker = serde_json::json!({
+        "version": 1, "project_id": "12345678-1234-4234-8234-123456789abc", "book_file": true
+    });
+    // An older project stays one until the writer moves it.
+    for has_book in [true, false] {
+        marker["book_file"] = has_book.into();
+        fs::write(source.join(".wros-sync.json"), marker.to_string()).unwrap();
+        let first = import_fixture("Documents/Open", "Local words.\n");
+        let mut d = Desk::open(first, 80, 24);
+        drive_import_stub(&mut d, &source, true);
+        drive_import(&mut d);
+        wait_drive_listing(&mut d);
+        d.choose("Clip says Hello World.");
+        wait_import(&mut d);
+        let dest = crate::books::documents().join("Clip says Hello World.");
+        assert_eq!(d.app.project.root, fs::canonicalize(&dest).unwrap());
+        assert_eq!(grimoire_book::store::is_there(&dest), has_book);
+        assert_eq!(dest.join("typst/wros.typ").is_file(), has_book);
+        drop(d);
+        fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
+#[test]
 fn a_failed_first_sync_opens_the_imported_book_with_a_notice() {
     if !shelf_home("a_failed_first_sync_opens_the_imported_book_with_a_notice") {
         return;
@@ -7734,6 +7763,11 @@ fn a_draft_brought_in_becomes_a_book_split_at_its_chapters() {
     d.menu(&["File", "Open another project…"]);
     d.choose("Import a project…");
     assert!(d.shows("A draft (Word, Markdown, text)"));
+    d.choose("A complete copy on Google Drive");
+    assert!(d.shows("Link Google Drive first, on the Google Drive page."));
+    d.app.overlay = Overlay::None;
+    d.menu(&["File", "Open another project…"]);
+    d.choose("Import a project…");
     d.choose("A draft (Word, Markdown, text)");
     assert!(d.shows("Drafts · folder"));
     d.choose("Drafts");
@@ -14219,6 +14253,9 @@ mod desk_bar_ui_tests;
 #[cfg(target_os = "linux")]
 #[path = "desk_views_ui_tests.rs"]
 mod desk_views_ui_tests;
+
+#[path = "forget_ui_tests.rs"]
+mod forget_ui_tests;
 #[path = "lid_ui_tests.rs"]
 mod lid_ui_tests;
 #[path = "menu_map_ui_tests.rs"]

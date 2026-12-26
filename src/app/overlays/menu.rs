@@ -335,6 +335,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Shows the project folder, sync and backup status. Opens the folder or moves the project into the projects folder.",
             "books",
         ),
+        Action::ForgetHistory => (
+            "Clears what this project said before, here and on Google Drive. What it says now stays. It shows what goes, and asks first.",
+            "history",
+        ),
         Action::SaveCopy => (
             "The whole project as one .zip, named for the project and today. Keep it somewhere safe or send it.",
             "books",

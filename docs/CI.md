@@ -14,7 +14,8 @@ runs up to rc17 remain in the repository's Actions history.
 ## VM tests
 
 [Nix VM](../.github/workflows/nix-vm.yml) runs the tests that boot WrOS in a virtual
-machine, each on its own runner. Every push to `development` runs a core set:
+machine, each on its own runner. Every push to `development` runs a core set (of pushes that wait for a
+running one, only the newest: it contains the others):
 `boot-unlock-login`, `wayland-session`, `desk-session`, `wayland-lock`,
 `brain-backup`, `update-goback` and `update-apply-fails`. The result comes after the
 merge, so the next merge waits until a failure is fixed or shown to be flaky. When two
@@ -36,8 +37,14 @@ a real laptop.
 [Coverage](../.github/workflows/coverage.yml) measures which lines the Rust workspace
 tests and the Python suite reach, on every push to `development`. It informs and never
 blocks a merge. The run's page shows the summary, and its artifacts keep the reports for
-90 days. After moving or merging tests, build the reports before and after, then compare
-them to see whether any file has fewer lines reached:
+90 days. When moving or merging tests, build the reports before the change:
+
+```sh
+nix build .#coverage-rust --out-link old-rust
+nix build .#coverage-python --out-link old-python
+```
+
+Build them again after it, and compare them to see whether any file has fewer lines reached:
 
 ```sh
 nix build .#coverage-rust --out-link cov-rust

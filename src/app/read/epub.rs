@@ -360,6 +360,9 @@ impl ReadDesk {
         key: EditionKey,
         file: &EpubAttachment,
     ) -> String {
+        if self.is_coming(store, &file.media.sha256) {
+            return super::STILL_THERE.into();
+        }
         match store.open_epub_file_with_notice(key, &file.media.sha256) {
             Ok((source, notice)) => {
                 let data = grimoire_core::paths::data_dir();

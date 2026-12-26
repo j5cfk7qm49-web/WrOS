@@ -1,8 +1,10 @@
 //! Whole-book history uses one worker per open book. Only checkpoints that
 //! must precede a destructive operation wait for Git.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
+use grimoire_book::forget;
+use grimoire_book::store::Busy;
 use grimoire_core::history;
 use grimoire_core::sessions;
 use grimoire_core::timeline::{self, Entry, SceneVersion};
@@ -334,6 +336,21 @@ pub(super) fn import_history(
     })
 }
 
+/// A Forget that was cut off clears the timeline too, so it ends first. The
+/// book file's thread may be at it already.
+fn finish_forgetting(root: &Path) -> Result<()> {
+    for _ in 0..600 {
+        if !forget::is_under_way(root) {
+            return Ok(());
+        }
+        match forget::finish(root) {
+            Err(e) if e.is::<Busy>() => thread::sleep(Duration::from_millis(100)),
+            other => other?,
+        }
+    }
+    bail!("the project's history is still being forgotten")
+}
+
 struct Worker<U> {
     root: PathBuf,
     uploader: U,
@@ -354,6 +371,7 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
     }
 
     fn enable(&mut self) -> Result<()> {
+        finish_forgetting(&self.root)?;
         // Check existing outside repositories before enable can allocate a new id
         // for an unreadable one. Only confirmed damage triggers a rebuild; an
         // inconclusive probe (timeout, launch, or I/O error) propagates so the
@@ -404,6 +422,10 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
 
     fn upload(&mut self) -> Result<()> {
         if !self.ready || !super::backup::sync_enabled(&self.root) {
+            return Ok(());
+        }
+        // The new timeline isn't mixed with the old one, which goes first.
+        if forget::drive_has_the_past(&self.root) {
             return Ok(());
         }
         let project = self.root.to_string_lossy();

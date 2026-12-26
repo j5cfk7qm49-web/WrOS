@@ -1,6 +1,6 @@
 //! The readable Google Drive sync helper (`wros-sync`), run like the backup
 //! helper: its own session, no terminal, cancellable, progress on stderr.
-use crate::backup_service::{Job, Shared, run_helper, spawn_work};
+use crate::backup_service::{Job, Shared, Terms, run_helper, spawn_work};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -87,14 +87,6 @@ pub fn script() -> Option<PathBuf> {
     }
 }
 
-pub fn spawn(
-    request: Request,
-    script: PathBuf,
-    env: Vec<(&'static str, PathBuf)>,
-) -> Result<Job<Reply>, String> {
-    spawn_after(move || request, script, env)
-}
-
 pub(crate) fn spawn_after(
     request: impl FnOnce() -> Request + Send + 'static,
     script: PathBuf,
@@ -149,8 +141,10 @@ fn run<T: DeserializeOwned>(
         env,
         cancelled,
         progress,
-        UNAVAILABLE,
-        "Sync stopped; files not yet done are unchanged and sync again next time.",
+        &Terms::usual(
+            UNAVAILABLE,
+            "Sync stopped; files not yet done are unchanged and sync again next time.",
+        ),
     )?;
     let response: Response<T> =
         serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.to_owned())?;

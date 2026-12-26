@@ -909,14 +909,12 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
         let (words, rest) = hear_string(rest.strip_prefix(", ")?)?;
         let _ = write!(out, "![{words}]({to})");
         rest.strip_prefix(')')?
-    } else if let Some(rest) = typst.strip_prefix("link(") {
-        let (to, rest) = hear_string(rest)?;
+    } else {
+        let (to, rest) = hear_string(typst.strip_prefix("link(")?)?;
         out.push('[');
         let rest = hear_until(rest.strip_prefix(")[")?, Until::Words, out)?;
         let _ = write!(out, "]({to})");
         rest
-    } else {
-        return None;
     };
     Some(called(rest))
 }

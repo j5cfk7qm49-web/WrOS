@@ -214,7 +214,7 @@ const NAME_MAX: usize = 110;
 
 /// A name for the book that's safe in a file name anywhere, and still reads
 /// as its title.
-fn file_name_for(title: &str, root: &Path) -> String {
+pub fn file_name_for(title: &str, root: &Path) -> String {
     let name = safe_name(title, root);
     let mut short = crate::names::cut(&name, NAME_MAX);
     if short.len() < name.len()
