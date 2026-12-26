@@ -77,6 +77,16 @@ impl App {
         self.overlay = Overlay::Welcome { sel: 0 };
     }
 
+    /// Say hello on the very first start. A live stick asks about installing
+    /// first, and the page follows the answer.
+    pub(crate) fn greet(&mut self) {
+        if self.overlay == Overlay::None {
+            self.open_welcome();
+        } else {
+            self.deck.greeting_waits = true;
+        }
+    }
+
     /// Before a key goes anywhere: one that isn't the page's own closes it,
     /// and goes on to do what it does on the desk.
     pub(crate) fn welcome_steps_aside(&mut self, key: &KeyEvent) {

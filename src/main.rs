@@ -442,7 +442,7 @@ fn main() -> Result<()> {
         app.msg = App::stranded_note(&stranded);
     }
     if first_start {
-        app.open_welcome();
+        app.greet();
     }
 
     let mut terminal =

@@ -262,6 +262,33 @@ fn views_in_one_tile_have_their_names_at_the_top() {
     assert_eq!(d.app.pair.saved.as_ref().unwrap().views().len(), 2);
 }
 
+/// The quiet grey all but vanished on the bar's ground, and with it the views behind.
+#[test]
+fn the_names_of_the_views_behind_can_be_read_in_every_theme() {
+    use crate::theme::{contrast, presets};
+    let mut d = Desk::open(book("rc37-strip-colours", true), WIDE, TALL);
+    d.app.pair.available = true;
+    d.app
+        .pair_command(crate::app::layout::Command::OpenBeside(DeskView::Outline));
+    d.app.pair_command(crate::app::layout::Command::NextShow);
+    for theme in presets() {
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(WIDE, TALL)).unwrap();
+        let name = theme.name.clone();
+        d.app.theme = theme;
+        terminal
+            .draw(|f| ui::draw_desk_tile(f, &mut d.app, None, None, true, false))
+            .unwrap();
+        assert_eq!(d.app.strip_hits.len(), 2, "{name}");
+        for (at, view) in &d.app.strip_hits {
+            let cell = &terminal.backend().buffer()[(at.x + 1, at.y)];
+            // Colours a terminal picks for itself can't be measured.
+            if let Some(c) = contrast(cell.fg, cell.bg) {
+                assert!(c >= ui::LEGIBLE, "{name}: {} is {c:.2} to 1", view.label());
+            }
+        }
+    }
+}
+
 #[test]
 fn focus_mode_hides_the_names_of_the_tabs() {
     let brain = tempfile::tempdir().unwrap();

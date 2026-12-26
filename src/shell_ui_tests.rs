@@ -1610,6 +1610,41 @@ fn live_media_asks_once_install_or_try() {
     }
 }
 
+/// A live stick's first start has two things to show: whether to install is
+/// asked first, and the welcome page comes after it.
+#[test]
+fn the_welcome_page_waits_for_the_live_install_question() {
+    let live = |tag: &str| {
+        let mut desk = Desk::open(book(tag, true), 120, 35);
+        desk.app.deck.live_session = true;
+        desk.app.deck.installer_available = true;
+        desk.app.init_wros(true);
+        desk.app.greet();
+        desk.draw();
+        assert!(desk.shows("▸ Try it first"), "{}", desk.screen());
+        desk
+    };
+    for answer in [KeyCode::Enter, KeyCode::Esc] {
+        let mut desk = live(&format!("live-greet-{answer:?}"));
+        desk.key(answer);
+        assert!(!desk.app.deck.installer_requested);
+        assert_eq!(desk.app.overlay, Overlay::Welcome { sel: 0 }, "{answer:?}");
+        desk.key(KeyCode::Enter);
+        assert_eq!(desk.app.overlay, Overlay::None, "it comes once");
+    }
+    let mut desk = live("live-greet-install");
+    desk.key(KeyCode::Up);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.installer_requested);
+    assert_eq!(desk.app.overlay, Overlay::None);
+
+    // With nothing to ask, the page is there at once.
+    let mut desk = Desk::open(book("greet-plain", true), 120, 35);
+    desk.app.init_wros(true);
+    desk.app.greet();
+    assert_eq!(desk.app.overlay, Overlay::Welcome { sel: 0 });
+}
+
 #[test]
 fn live_media_keeps_the_installer_in_the_power_menu_with_confirmation() {
     for (width, height) in [(80, 24), (160, 50)] {

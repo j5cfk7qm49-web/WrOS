@@ -32,7 +32,8 @@ impl App {
             height: rows,
             ..area
         };
-        let mut ground = Style::default().fg(t.dim);
+        // As the menu titles on the same ground: the quiet grey can't be read on it.
+        let mut ground = Style::default().fg(t.text);
         if let Some(band) = bar_band(t, self.linux_console) {
             ground = ground.bg(band);
         }

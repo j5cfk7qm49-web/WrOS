@@ -124,6 +124,8 @@ pub struct Deck {
     pending_boot_theme: Option<String>,
     pub live_session: bool,
     live_install_prompt_shown: bool,
+    /// The welcome page comes when the live stick's question is answered.
+    pub(crate) greeting_waits: bool,
     /// An installed appliance session checks the WrOS update server after login and daily.
     pub online_updates: bool,
     pub lock_requested: bool,
@@ -264,6 +266,7 @@ impl Deck {
             online_updates: background && !live_session && crate::installed_session(),
             live_session,
             live_install_prompt_shown: false,
+            greeting_waits: false,
             lock_available: {
                 #[cfg(target_os = "linux")]
                 {

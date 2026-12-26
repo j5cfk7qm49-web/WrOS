@@ -49,7 +49,7 @@
   what they save.
 - **A welcome page** greets you the first time WrOS starts, with a few ways to begin. A project is
   ready behind it as before, and any key but `↑`, `↓` and `Enter` goes straight through. *Welcome
-  page* in `Ctrl-K` brings it back.
+  page* in `Ctrl-K` brings it back. On a USB stick it comes after the question about installing.
 - **New project** is one box: a name, the shape it starts in and what its big pieces are called,
   with the outline you'll get drawn beside them. There are four new shapes: **Poetry**, **Memoir**,
   **Non-fiction** and **Article**. `←` `→` change the shape now, where `Tab` did before. An empty

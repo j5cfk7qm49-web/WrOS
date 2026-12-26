@@ -55,7 +55,7 @@ pub struct Tiles {
     pub slots: Vec<Rect>,
     pub focus: usize,
     pub total: Rect,
-    pub outputs: Vec<(String, u32, u32)>,
+    pub outputs: Vec<Output>,
     /// The output the views are on.
     pub on: String,
 }
@@ -177,7 +177,7 @@ fn one<'a>(tree: &'a Node, app: &str) -> io::Result<&'a Node> {
     }
 }
 
-fn collect_outputs(node: &Node, out: &mut Vec<(String, u32, u32)>) {
+fn collect_outputs(node: &Node, out: &mut Vec<Output>) {
     if node.kind == "output"
         && let Some(name) = &node.name
         && name != "__i3"
@@ -758,14 +758,21 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-pub fn outputs(socket: &Path) -> io::Result<Vec<(String, u32, u32)>> {
+/// A connected screen: its name, width and height.
+type Output = (String, u32, u32);
+
+/// The connected screens, and the one the app's own window is on.
+pub fn outputs(socket: &Path) -> io::Result<(Vec<Output>, String)> {
     let mut conn = Connection {
         socket: connect(socket)?,
         deadline: Instant::now() + DEADLINE,
     };
     let mut outputs = Vec::new();
-    collect_outputs(&conn.tree()?, &mut outputs);
-    Ok(outputs)
+    let tree = conn.tree()?;
+    collect_outputs(&tree, &mut outputs);
+    let window = one(&tree, PRIMARY).ok();
+    let on = window.and_then(|window| output_of(&tree, window.id));
+    Ok((outputs, on.unwrap_or_default().to_owned()))
 }
 
 /// The windows of one screen: what is wanted there, and its share of the window IDs.

@@ -58,11 +58,19 @@ struct DeferredClose {
 struct Discovery {
     project: PathBuf,
     purpose: DiscoveryPurpose,
-    result: Receiver<io::Result<String>>,
+    result: Receiver<io::Result<Found>>,
+}
+
+/// What sway says before anything is arranged.
+struct Found {
+    /// The connected screens, as a layout's setup key.
+    setup: String,
+    /// The one the views are on.
+    on: String,
 }
 
 impl Discovery {
-    fn poll(&self) -> Option<io::Result<String>> {
+    fn poll(&self) -> Option<io::Result<Found>> {
         match self.result.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -779,7 +787,8 @@ impl Desk {
                     || !app.pair.edits_waiting_for_screens.is_empty()
                     || !app.pair.project_is(&app.project.root))
             {
-                if let Ok(setup) = result {
+                if let Ok(Found { setup, on }) = result {
+                    app.pair.found_on(&on, &setup);
                     let same_setup = app.pair.project_setup_is(&app.project.root, &setup);
                     match self.load_project(app, setup) {
                         Ok(true) => {
@@ -844,14 +853,15 @@ impl Desk {
         if std::thread::Builder::new()
             .name("desk-sway-outputs".into())
             .spawn(move || {
-                let setup = sway::outputs(&socket).and_then(|outputs| {
+                let found = sway::outputs(&socket).and_then(|(outputs, on)| {
                     if outputs.is_empty() {
                         Err(io::Error::other("sway reported no screens"))
                     } else {
-                        Ok(layout::format_setup_key(&outputs))
+                        let setup = layout::format_setup_key(&outputs);
+                        Ok(Found { setup, on })
                     }
                 });
-                let _ = send.send(setup);
+                let _ = send.send(found);
             })
             .is_ok()
         {
@@ -901,7 +911,10 @@ impl Desk {
             };
             self.discovery = None;
             match result {
-                Ok(setup) => self.finish_setup_restore(app, setup),
+                Ok(Found { setup, on }) => {
+                    app.pair.found_on(&on, &setup);
+                    self.finish_setup_restore(app, setup);
+                }
                 Err(_) => return self.retry_setup_restore(app),
             }
             return true;
@@ -1623,7 +1636,7 @@ fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) 
     app.pair.cancel_openings_on_view_change(app.desk_view, view);
     app.activate_paired_view(view);
     if let Some(layout) = &mut app.pair.saved {
-        layout.focus = view;
+        layout.go_to(view);
         app.pair.pending = true;
     }
     true
@@ -2457,13 +2470,91 @@ mod tests {
     }
 
     fn feed_book_discovery(desk: &mut Desk, app: &App, setup: &str) {
+        feed_discovery(desk, app, DiscoveryPurpose::Book, setup, "");
+    }
+
+    fn feed_discovery(
+        desk: &mut Desk,
+        app: &App,
+        purpose: DiscoveryPurpose,
+        setup: &str,
+        on: &str,
+    ) {
         let (send, result) = mpsc::sync_channel(1);
-        send.send(Ok(setup.into())).unwrap();
+        let (setup, on) = (setup.into(), on.into());
+        send.send(Ok(Found { setup, on })).unwrap();
         desk.discovery = Some(Discovery {
             project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Book,
+            purpose,
             result,
         });
+    }
+
+    const TWO_SCREENS: &str = "HDMI-A-1:1920x1080+eDP-1:1280x800";
+
+    /// Pressed right after signing in, before sway has said which screens there are.
+    #[test]
+    fn a_view_sent_to_the_next_screen_waits_until_the_screens_are_known() {
+        let (_dir, mut app) = paired_app();
+        app.pair.saved = None;
+        app.pair.mode = Mode::Solo;
+        app.pair.check_screens_before_edit = true;
+        assert!(app.pair.setup_key.is_empty() && app.pair.on.is_empty());
+        app.pair_command(layout::Command::ToScreen);
+        assert_eq!(app.pair.edits_waiting_for_screens.len(), 1, "{}", app.msg);
+
+        let mut desk = Desk::default();
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Project,
+            TWO_SCREENS,
+            "HDMI-A-1",
+        );
+        assert!(desk.poll_discovery(&mut app));
+        let layout = app.pair.saved.as_ref().expect("it went somewhere");
+        assert_eq!(layout.screen_of(DeskView::Write), Some("eDP-1"));
+        assert!(app.pair.pending);
+        assert!(app.msg.is_empty(), "{}", app.msg);
+    }
+
+    /// An answer that is older than the last arrangement doesn't take its place.
+    #[test]
+    fn an_arrangement_knows_the_screen_better_than_an_earlier_look() {
+        let (_dir, mut app) = paired_app();
+        app.pair.use_project(&app.project.root, TWO_SCREENS.into());
+        app.pair.on = "eDP-1".into();
+        let mut desk = Desk::default();
+        let purpose = DiscoveryPurpose::Project;
+        feed_discovery(&mut desk, &app, purpose, TWO_SCREENS, "HDMI-A-1");
+        assert!(desk.poll_discovery(&mut app));
+        assert_eq!(app.pair.on, "eDP-1");
+        // Unless that screen is gone.
+        feed_discovery(&mut desk, &app, purpose, "DP-2:1920x1080", "DP-2");
+        assert!(desk.poll_discovery(&mut app));
+        assert_eq!(app.pair.on, "DP-2");
+    }
+
+    #[test]
+    fn a_click_on_the_other_screen_keeps_an_arrangement_that_can_be_loaded() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        let before = app.pair.saved.clone().unwrap();
+        assert!(before.on_two_screens() && before.valid());
+        app.desk_view = DeskView::Read;
+        let click = WindowEvent::PointerButton {
+            window: companion_window(),
+            cell: CellPos { column: 1, row: 1 },
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        assert!(activate_view_from_input(&mut app, DeskView::Write, &click));
+        let after = app.pair.saved.as_ref().unwrap();
+        assert_eq!(after.focus, DeskView::Write);
+        assert_eq!(after.trees(), before.trees(), "nothing moved");
+        assert!(after.valid());
     }
 
     #[test]
@@ -2685,13 +2776,13 @@ mod tests {
         assert_eq!(app.desk_view, DeskView::Study);
         let mut desk = desk_with_confirmed(Layout::pair(DeskView::Write, DeskView::Read));
         desk.close_all();
-        let (send, result) = mpsc::sync_channel(1);
-        send.send(Ok("HDMI-1:1920x1080".into())).unwrap();
-        desk.discovery = Some(Discovery {
-            project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Edit,
-            result,
-        });
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Edit,
+            "HDMI-1:1920x1080",
+            "HDMI-1",
+        );
         desk.tick_state(&mut app);
         assert_eq!(app.desk_view, DeskView::Study);
         assert_eq!(app.pair.mode, Mode::Solo);
@@ -2957,6 +3048,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(app.pair.setup_key, "eDP-1:1280x800");
+        assert_eq!(app.pair.on, "eDP-1");
         server.join().unwrap();
     }
 

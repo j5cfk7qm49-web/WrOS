@@ -1603,15 +1603,15 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
-        if matches!(
-            command,
-            Command::Desk(_) | Command::TakeToDesk(_) | Command::ToScreen
-        ) {
+        if matches!(command, Command::Desk(_) | Command::TakeToDesk(_)) {
             self.desk_command(command);
             return;
         }
         let changes_views = match command {
-            Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
+            Command::PairWith(_)
+            | Command::OpenBeside(_)
+            | Command::OpenBelow(_)
+            | Command::ToScreen => true,
             Command::Close => {
                 self.pair.mode != super::pair::Mode::Solo
                     || self.pair.alone_with_tabs(self.desk_view)
@@ -1664,10 +1664,18 @@ impl App {
                     .as_ref()
                     .is_some_and(|layout| !layout.contains(view))
             {
-                self.msg = "Screens changed. Focus a view here and open it again.".into();
+                self.msg = if command == super::pair::Command::ToScreen {
+                    "Screens changed. Try taking the view there again."
+                } else {
+                    "Screens changed. Focus a view here and open it again."
+                }
+                .into();
                 return;
             }
-            self.activate_paired_view(view);
+            // A view that only changes screens keeps the keyboard where it was in it.
+            if command != super::pair::Command::ToScreen || self.desk_view != view {
+                self.activate_paired_view(view);
+            }
         }
         self.apply_pair_command(command);
     }
@@ -1686,6 +1694,10 @@ impl App {
     fn apply_pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
         if self.pair_modal() && command != Command::Focus {
+            return;
+        }
+        if command == Command::ToScreen {
+            self.desk_command(command);
             return;
         }
         #[cfg(target_os = "linux")]

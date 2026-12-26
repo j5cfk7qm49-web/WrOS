@@ -118,7 +118,16 @@ fn a_screen_that_isnt_connected_is_left_out() {
     assert_eq!(laptop.views(), [Write]);
     assert!(laptop.valid());
 
-    // The view with the keyboard moves over when its own screen is the one that went.
+    // What is on the screen that's left stays there, also when the keyboard was on the
+    // other one.
+    let mut laptop = kept.clone();
+    assert_eq!(laptop.focus, Read);
+    laptop.fit(LAPTOP);
+    assert_eq!((laptop.views(), laptop.focus), (vec![Write], Write));
+    assert_eq!(laptop.screen_of(Write), Some("eDP-1"));
+    assert!(laptop.valid());
+
+    // A view alone moves over when its own screen is the one that went.
     let mut laptop = kept.clone();
     laptop.screens.away.clear();
     laptop.fit(LAPTOP);

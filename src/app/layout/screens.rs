@@ -175,9 +175,15 @@ impl Layout {
         self.screens.away.retain(|name, _| connected.contains(name));
         if !connected.contains(&self.screens.here) {
             let mut free = connected.into_iter();
-            match free.find(|name| !self.screens.away.contains_key(name)) {
-                Some(name) => self.screens.here = name,
-                None => self.screens = Screens::default(),
+            if let Some(name) = free.find(|name| !self.screens.away.contains_key(name)) {
+                self.screens.here = name;
+            } else if let Some((name, tree)) = self.screens.away.pop_first() {
+                // Every screen that's left has views of its own, and keeps them.
+                self.focus = tree.views()[0];
+                self.root = tree;
+                self.screens.here = name;
+            } else {
+                self.screens = Screens::default();
             }
         }
     }
@@ -187,6 +193,15 @@ impl State {
     /// Is there another screen to take a view to?
     pub(super) fn has_screens(&self) -> bool {
         names(self.active_setup()).len() > 1
+    }
+
+    /// Sway was asked which screens there are, and which one the views are on. The answer
+    /// can be older than the last arrangement, which knows better while its screen is there.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn found_on(&mut self, on: &str, setup: &str) {
+        if !names(setup).contains(&self.on) {
+            on.clone_into(&mut self.on);
+        }
     }
 
     pub(super) fn take_to_next_screen(&mut self, current: DeskView) -> Option<&'static str> {
