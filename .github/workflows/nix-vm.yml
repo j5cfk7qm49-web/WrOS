@@ -70,9 +70,9 @@ jobs:
           set -eu
           set -f  # a * in the request is a wrong name, not this folder's files
           block=$(sed -n '/^ *checks\.\${system} = {/,/^ *};/p' flake.nix)
-          known=$(sed -nE 's/^ *([a-z0-9-]+) = .*/\1/p' <<< "$block")
+          known=$(sed -nE 's/^\s*([a-z0-9-]+)\s*=.*/\1/p' <<< "$block")
           list=${REQUESTED:-$DEFAULT_CHECKS}
-          if [ "$list" = all ]; then list=$(sed -nE 's/^ *([a-z0-9-]+) = vmTest .*/\1/p' <<< "$block"); fi
+          if [ "$list" = all ]; then list=$(sed -nE 's/^\s*([a-z0-9-]+)\s*=\s*vmTest\s.*/\1/p' <<< "$block"); fi
           json='' names=''
           for c in $list; do
             # Only names flake.nix defines get any further, so a mistyped one can't reach a command
