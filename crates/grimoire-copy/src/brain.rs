@@ -182,6 +182,10 @@ pub fn shelve(file: &Path, sum: &str, library: &Path) -> Result<bool> {
     let mut new = tempfile::NamedTempFile::new_in(library).map_err(io)?;
     std::io::copy(&mut fs::File::open(file).map_err(io)?, &mut new).map_err(io)?;
     new.as_file().sync_all().map_err(io)?;
+    // The file can have changed since it was checked.
+    if crate::Mark::of(new.path())?.sha256 != sum {
+        return Ok(false);
+    }
     new.persist(&to).map_err(|e| io(e.error))?;
     grimoire_core::atomic::sync_parent(&to);
     Ok(true)

@@ -121,11 +121,14 @@ impl Shelf for DriveShelf {
         Ok(files.into_iter().map(entry).collect())
     }
 
-    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()> {
-        let request = json!({
+    fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()> {
+        let mut request = json!({
             "op": "copy-put", "name": name, "path": text(from)?,
             "size": mark.size, "sha256": mark.sha256,
         });
+        if others > 0 {
+            request["others"] = json!(others);
+        }
         self.ask(&request, mark.size).map(drop)
     }
 

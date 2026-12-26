@@ -113,13 +113,19 @@ impl Manifest {
         name: &str,
         size: u64,
     ) -> Result<Manifest> {
+        let too_big = || Trouble::Damaged("the list of a copy is too big".into());
         if size > MOST {
-            return Err(Trouble::Damaged("the list of a copy is too big".into()));
+            return Err(too_big());
         }
         let dir = tempfile::tempdir().map_err(|e| Trouble::Here(e.to_string()))?;
         let to = dir.path().join("copy.json");
         shelf.get(&format!("{folder}/{device}/{name}"), size, &to)?;
-        let bytes = fs::read(&to).map_err(|e| Trouble::Here(e.to_string()))?;
+        let here = |e: std::io::Error| Trouble::Here(e.to_string());
+        // What arrived can be bigger than what was listed.
+        if fs::metadata(&to).map_err(here)?.len() > MOST {
+            return Err(too_big());
+        }
+        let bytes = fs::read(&to).map_err(here)?;
         // Its own checksum is in its name.
         let mark = manifest_parts(name).map(|(_, mark)| mark);
         if mark.is_none_or(|mark| !Mark::of_bytes(&bytes).sha256.starts_with(mark)) {

@@ -120,7 +120,14 @@ fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Wai
         Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => return leave(dir, e.to_string()),
     };
-    let mut all: Vec<_> = list.flatten().collect();
+    let mut all = Vec::new();
+    for entry in list {
+        match entry {
+            Ok(entry) => all.push(entry),
+            // The rest of the folder can't be read, so the copy says that.
+            Err(e) => leave(dir, e.to_string()),
+        }
+    }
     all.sort_by_key(|e| e.file_name());
     let mut folders = Vec::new();
     for entry in all {
@@ -218,8 +225,9 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
 
     let mut left = Vec::new();
     let mut fetched = Vec::new();
-    walk(got, "", &mut fetched, &mut Vec::new());
-    for (at, _) in fetched {
+    every_file(got, "", &mut fetched).map_err(io)?;
+    fetched.sort();
+    for at in fetched {
         if at.ends_with(".zip") && !at.starts_with("files/") {
             unpack(&got.join(&at), &mut left, SMALL, |at| {
                 let fits = at.starts_with(HIDDEN) && may_come(at);

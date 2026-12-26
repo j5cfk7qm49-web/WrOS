@@ -738,9 +738,10 @@ class Service:
         # For good: words that the writer forgot mustn't stay in Drive's bin.
         self.copy_rclone('deletefile', at, '--drive-use-trash=false')
 
-    def copy_put(self, path, name, size, sha256):
+    def copy_put(self, path, name, size, sha256, others=0):
         final = copy_name(name)
         require(isinstance(path, str) and os.path.isabs(path), 'Choose a file to copy.')
+        require(type(others) is int and others >= 0, 'Invalid number of files.')
         try:
             md5, now = digests(path)
             right = now == sha256 and os.stat(path).st_size == size
@@ -759,7 +760,10 @@ class Service:
             with suppress(CopyTrouble):
                 self.copy_erase(part)
             raise CopyTrouble('offline', 'A file did not arrive whole on Google Drive.')
-        # Whatever is there under this name goes for good, too.
+        # Whatever is there under this name goes for good, too. The move replaces one file. Drive can
+        # have others of that name, and only now is there no more need for them.
+        for _ in range(others):
+            self.copy_erase(final)
         self.copy_rclone('moveto', part, final, '--ignore-times', '--drive-use-trash=false')
         return {}
 
@@ -845,13 +849,15 @@ class Service:
             if owner not in (None, project_id):
                 return summary | {'status': 'refused',
                                   'message': f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.'}
-            copies = (root / COPIES_SIGN).is_file()
-            local = scan_local(root, copies)
-            remote = self.scan_remote(folder)
             # Each laptop makes its own copies, so they stay out of this, and what an earlier sync
             # took along is left where it is. The sign can be gone from here, or only be here.
-            copies = (copies or folder in self.book_files
-                      or any(COPIES_SIGN in side for side in (local, remote, base)))
+            # Nothing among them can stop the sync, so it's looked for first.
+            copies = (root / COPIES_SIGN).is_file() or folder in self.book_files or COPIES_SIGN in base
+            if not copies and os.path.lexists(root / COPIES):
+                copies = self.remote_digest(REMOTE + f'{LIVE}/{folder}/{COPIES_SIGN}') is not None
+            local = scan_local(root, copies)
+            remote = self.scan_remote(folder)
+            copies = copies or any(COPIES_SIGN in side for side in (local, remote))
             if copies:
                 local, remote, base = ({path: md5 for path, md5 in side.items() if not is_copy(path)}
                                        for side in (local, remote, base))
@@ -1505,7 +1511,8 @@ def copies(service, request):
         if op == 'copy-list':
             return service.copy_list(name)
         if op == 'copy-put':
-            return service.copy_put(request.get('path'), name, request.get('size'), request.get('sha256'))
+            return service.copy_put(request.get('path'), name, request.get('size'), request.get('sha256'),
+                                    request.get('others', 0))
         if op == 'copy-get':
             return service.copy_get(name, request.get('path'), request.get('size'))
         if op == 'copy-delete':
