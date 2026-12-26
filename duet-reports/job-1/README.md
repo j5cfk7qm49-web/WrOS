@@ -78,7 +78,7 @@ pinned prose Python runtime and 3 a PDF library. The others came from how I ran 
   it tests. Unchanged code fails the same way under `nohup`.
 - `cli_restore_bundle_then_outline_list_works_…` (303): the source folder was read-only.
 
-**GitHub:** all eight checks pass on d56c5c8a. On 04fbc2c8 seven pass, both Rust suites included, and the Nix build was still running at 04:35 UTC.
+**GitHub:** all eight checks pass on d56c5c8a and on 04fbc2c8, the Nix build and both Rust suites included.
 
 **Merging:** no conflict between 303 and 304, or of either with `development` at de81cfac, 308 (79a7d7bb) or 312 (24af2653).
 All four merge onto `development` one after the other. That tree has 620 Brain tests passed and none failed
