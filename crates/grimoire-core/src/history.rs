@@ -587,11 +587,11 @@ mod tests {
     }
 
     use super::*;
+    use crate::atomic::drive::{Scratch, scratch};
     use chrono::Duration as Span;
 
-    fn root(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-history-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    fn root(tag: &str) -> Scratch {
+        let d = scratch(tag);
         fs::create_dir_all(d.join("manuscript")).unwrap();
         d
     }

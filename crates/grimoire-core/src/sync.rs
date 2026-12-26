@@ -1051,13 +1051,6 @@ pub fn drop_conflict_copy(path: &Path) -> Result<Option<PathBuf>> {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-sync-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn review_a_save_between_check_and_publish_survives() {
         let root = scratch("race-saves");
@@ -1075,7 +1068,7 @@ mod tests {
         assert!(words.contains(&"my writing".to_owned()));
     }
 
-    use crate::atomic::drive::{self, Cant};
+    use crate::atomic::drive::{self, Cant, scratch};
 
     /// What anyone looking at the folder sees, sorted: a sync app, Obsidian,
     /// a second Grimoire.
@@ -2033,12 +2026,7 @@ mod tests {
 
     #[test]
     fn rollback_guarded_restores_matching_and_skips_changed() {
-        let d = std::env::temp_dir().join(format!(
-            "wros-r264i-rollback-guarded-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = scratch("rollback-guarded");
         let f = d.join("scene.md");
         fs::write(&f, "merged\n").unwrap();
         let merged_fp = Fingerprint::of("merged\n");
@@ -2074,12 +2062,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rollback_exchange_preserves_concurrent_outside_edit() {
-        let d = std::env::temp_dir().join(format!(
-            "wros-r264i-rollback-exchange-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = scratch("rollback-exchange");
         let f = d.join("scene.md");
         fs::write(&f, "outside edit during race\n").unwrap();
         use std::os::unix::fs::MetadataExt;

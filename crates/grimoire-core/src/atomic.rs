@@ -1091,6 +1091,29 @@ pub(crate) mod drive {
     use std::io;
     use std::path::Path;
 
+    /// A folder for one test, gone with everything in it when that's over.
+    pub(crate) struct Scratch(tempfile::TempDir);
+
+    pub(crate) fn scratch(tag: &str) -> Scratch {
+        let name = format!("grimoire-{tag}-");
+        let made = tempfile::Builder::new().prefix(&name).tempdir();
+        Scratch(made.unwrap())
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
     #[derive(Clone, Copy, Default)]
     pub(crate) struct Cant {
         /// Trade two files' places in one step (exFAT, SMB, NFS, sshfs).
@@ -1163,15 +1186,9 @@ pub(crate) mod drive {
 
 #[cfg(test)]
 mod tests {
+    use super::drive::scratch;
     use super::*;
     use std::cell::Cell;
-
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-atomic-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1212,7 +1229,8 @@ mod tests {
     #[test]
     fn review_private_scene_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let path = scratch("mode").join("scene.md");
+        let d = scratch("mode");
+        let path = d.join("scene.md");
         // One that others may read, or write in, stays that way too.
         for mode in [0o600, 0o640, 0o664] {
             fs::write(&path, "before").unwrap();
