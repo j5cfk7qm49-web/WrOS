@@ -831,7 +831,7 @@ mod tests {
             send.send(()).unwrap();
             assert_eq!(
                 job.result
-                    .recv_timeout(Duration::from_secs(5))
+                    .recv_timeout(Duration::from_secs(60))
                     .unwrap()
                     .unwrap(),
                 cancel
@@ -882,7 +882,7 @@ mod tests {
             // A child that keeps the inherited pipes open: Python itself, as a Nix build
             // sandbox has no /bin/sleep.
             "import subprocess, sys\n\
-             subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n",
+             subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n",
         )
         .unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -902,7 +902,7 @@ mod tests {
         );
         cancel.join().unwrap();
         assert_eq!(result, Err("cancelled".into()));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

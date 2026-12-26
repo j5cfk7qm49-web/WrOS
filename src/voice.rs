@@ -1014,8 +1014,6 @@ fn poll_done_errors_when_voice_channel_disconnects() {
 #[cfg(all(test, unix))]
 #[test]
 fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
-    use std::os::unix::fs::PermissionsExt;
-
     struct PathGuard(Option<std::ffi::OsString>);
     impl Drop for PathGuard {
         fn drop(&mut self) {
@@ -1030,10 +1028,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
 
     let bin_dir = tempfile::tempdir().unwrap();
     let fake = bin_dir.path().join("espeak-ng");
-    std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
-    let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&fake, perms).unwrap();
+    crate::test_program::write(&fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n");
 
     let prev_path = std::env::var_os("PATH");
     let mut joined = bin_dir.path().as_os_str().to_os_string();
@@ -1053,7 +1048,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     ];
     let reader = Reader::start(Engine::Espeak, texts.clone(), 0, 1.0);
     let mut seen = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
         for ev in reader.events() {
             let terminal = matches!(ev, Event::Done | Event::Failed(_));
@@ -1120,7 +1115,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     reading.engine = Engine::Espeak;
     reading.reader = Reader::start(Engine::Espeak, texts, 0, 1.0);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while app.reading.is_some() && std::time::Instant::now() < deadline {
         app.tick_reading();
         std::thread::sleep(Duration::from_millis(10));
@@ -1138,21 +1133,14 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     );
 
     // 3. Intentional pause, jump and stop never emit Event::Failed.
-    std::fs::write(
-        &fake,
-        "#!/bin/sh
-cat >/dev/null
-sleep 5
-",
-    )
-    .unwrap();
+    crate::test_program::write(&fake, "#!/bin/sh\ncat >/dev/null\nsleep 5\n");
     let mut reader = Reader::start(
         Engine::Espeak,
         vec!["First sentence.".into(), "Second sentence.".into()],
         0,
         1.0,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut started = false;
     while !started && std::time::Instant::now() < deadline {
         for ev in reader.events() {

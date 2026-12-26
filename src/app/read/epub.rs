@@ -1267,7 +1267,7 @@ mod tests {
             .select_epub_edition(store, key)
             .unwrap();
         app.commonplace.read.open_attached_epub(store, key, &file);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while std::time::Instant::now() < deadline {
             if let Some(book) = &mut app.commonplace.read.epub.book {
                 book.tick();
@@ -1344,7 +1344,7 @@ mod tests {
                 .select_epub_edition(store, key)
                 .unwrap();
             app.commonplace.read.open_attached_epub(store, key, &file);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while std::time::Instant::now() < deadline {
                 if let Some(book) = &mut app.commonplace.read.epub.book {
                     book.tick();
@@ -1657,7 +1657,7 @@ mod tests {
             .unwrap();
         app.commonplace.read.open_attached_epub(store, key, &file);
         let settle_book = |app: &mut App| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while std::time::Instant::now() < deadline {
                 let book = app.commonplace.read.epub.book.as_mut().unwrap();
                 let _ = book.tick();

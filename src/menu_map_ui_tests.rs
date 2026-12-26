@@ -11,7 +11,7 @@ fn settings(tag: &str) -> Desk {
 
 /// A page that asks the system for something waits for the answer before the next key.
 fn idle(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();

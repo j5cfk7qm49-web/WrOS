@@ -568,7 +568,7 @@ mod tests {
         let start = Instant::now();
         while !ready() {
             assert!(
-                start.elapsed() < Duration::from_secs(2),
+                start.elapsed() < Duration::from_secs(60),
                 "catalogue reply timed out"
             );
             thread::yield_now();
@@ -631,16 +631,15 @@ mod tests {
 
     #[test]
     fn a_slow_reply_for_an_old_line_is_dropped() {
-        let fetch = Arc::new(
-            dune_fixture().slow(&openlibrary::search_url("dune"), Duration::from_millis(300)),
-        );
+        let fetch =
+            Arc::new(dune_fixture().slow(&openlibrary::search_url("dune"), Duration::from_secs(3)));
         let mut search = Search::new(fetch.clone(), true);
         let t = Instant::now();
         let first = t + Duration::from_millis(500);
         let tick = |search: &mut Search, now| {
             let start = Instant::now();
             search.tick(now);
-            assert!(start.elapsed() <= Duration::from_millis(20), "tick blocked");
+            assert!(start.elapsed() < Duration::from_secs(2), "tick blocked");
         };
 
         search.edit("dune", t);

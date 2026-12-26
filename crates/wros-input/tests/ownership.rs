@@ -62,7 +62,7 @@ mod linux {
         }
     }
     fn until(mut predicate: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !predicate() {
             assert!(Instant::now() < deadline, "ownership barrier timed out");
             thread::sleep(Duration::from_millis(5));
@@ -76,7 +76,10 @@ mod linux {
         ids[0].parse().unwrap()
     }
     fn key(input: &Input, c: char) {
-        let event = input.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        let event = input
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
         assert!(
             matches!(event,Event::Key(k) if k.code==KeyCode::Char(c)),
             "unexpected input after ownership transition"

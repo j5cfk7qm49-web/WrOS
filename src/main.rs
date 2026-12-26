@@ -63,6 +63,9 @@ mod shutdown;
 mod sync_service;
 #[cfg(feature = "test-driver")]
 mod test_driver;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/program.rs"]
+mod test_program;
 mod text;
 mod theme;
 mod ui;
