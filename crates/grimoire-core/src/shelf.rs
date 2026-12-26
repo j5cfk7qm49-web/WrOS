@@ -612,13 +612,17 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         // The sizes added up above are only what the file says. Hold it to them.
         let entry = z.by_index(i)?;
         let size = entry.size();
-        if io::copy(
+        match io::copy(
             &mut io::Read::take(entry, size.saturating_add(1)),
             &mut file,
-        )? > size
-        {
-            bail!("{}: {name:?} is larger than it says", not_ours());
-        }
+        ) {
+            Ok(read) if read > size => bail!("{}: {name:?} is larger than it says", not_ours()),
+            // The zip library looks too, and says this for a damaged entry as well.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                bail!("{}: {name:?} is damaged or larger than it says", not_ours())
+            }
+            read => read?,
+        };
         crate::atomic::flush(&file)?;
     }
     // A hand-made archive can identify an empty project by its settings alone.
