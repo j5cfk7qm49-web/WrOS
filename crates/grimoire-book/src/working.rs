@@ -10,10 +10,11 @@ use crate::doc::{Kind, Scene, State, Taken, Text, chapter};
 use crate::{Book, fresh_id};
 use anyhow::{Context, Result};
 use grimoire_core::typst_text::{to_working, turn};
-use grimoire_core::{project, sync};
+use grimoire_core::{project, sources, sync};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 /// One file of prose.
@@ -52,8 +53,23 @@ const PAGES: [&str; 7] = [
     "template-sheets",
 ];
 
+/// The files that aren't prose: what the project is called, its words, its
+/// sources, story facts, pins and days.
+const FILES: [&str; 6] = [
+    "project.toml",
+    "Project-Format.md",
+    "dictionary.txt",
+    sources::FILENAME,
+    ".grimoire/days.txt",
+    ".grimoire/progress.toml",
+];
+/// And everything in here.
+const DESK: &str = ".grimoire/writingdeck";
+
 /// The biggest file that goes along as it is.
 const SMALL: u64 = 1024 * 1024;
+/// The biggest list of sources: as big as the app lets it be.
+const SOURCES: u64 = 4 * 1024 * 1024;
 
 /// Reads the folder again and again, and only the files that changed.
 #[derive(Default)]
@@ -213,13 +229,37 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
     Ok(all)
 }
 
-/// The files that aren't prose: what the project is called, its words, its
-/// story facts, pins and days.
+/// Could [`Reader`] have found this file? A book from elsewhere may name any.
+pub(crate) fn is_file_of_a_project(at: &str) -> bool {
+    if let Some(rest) = at.strip_prefix(DESK).and_then(|r| r.strip_prefix('/')) {
+        return !rest.split('/').any(|p| matches!(p, "" | "." | ".."));
+    }
+    let top = at.split('/').next().unwrap_or_default();
+    FILES.contains(&at)
+        || (at.contains('/') && at.ends_with(".md") && is_visible(at))
+            && (top == "manuscript" || PAGES.contains(&top))
+}
+
+/// Could it have found this folder of a chapter?
+pub(crate) fn is_chapter_of_a_project(at: &str) -> bool {
+    at.starts_with("manuscript/") && is_visible(at)
+}
+
+/// No hidden name in it, and none that leads elsewhere.
+fn is_visible(at: &str) -> bool {
+    !at.split('/').any(|p| p.is_empty() || p.starts_with('.'))
+}
+
 fn small_files(root: &Path, out: &mut Working) -> Result<()> {
     fn walk(root: &Path, at: &str, out: &mut Working) -> Result<()> {
         let path = root.join(at);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return Ok(());
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(());
+            }
+            // One that can't be looked at just now isn't gone.
+            Err(e) => return Err(e).with_context(|| format!("reading {at}")),
         };
         if meta.is_dir() {
             for entry in fs::read_dir(&path)? {
@@ -234,7 +274,12 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         {
             return Ok(());
         }
-        if meta.len() > SMALL {
+        let most = if at == sources::FILENAME {
+            SOURCES
+        } else {
+            SMALL
+        };
+        if meta.len() > most {
             out.left.push((at.into(), "too big for the book".into()));
             return Ok(());
         }
@@ -246,14 +291,7 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         }
         Ok(())
     }
-    for at in [
-        "project.toml",
-        "Project-Format.md",
-        "dictionary.txt",
-        ".grimoire/days.txt",
-        ".grimoire/progress.toml",
-        ".grimoire/writingdeck",
-    ] {
+    for at in FILES.into_iter().chain([DESK]) {
         walk(root, at, out)?;
     }
     Ok(())

@@ -103,7 +103,7 @@ fn where_this_project_is_kept_is_in_the_esc_menu_map() {
     use crate::palette::Action;
 
     let mut desk = settings("menu-where-kept");
-    for action in [Action::WhereKept, Action::SaveCopy] {
+    for action in [Action::WhereKept, Action::SaveCopy, Action::ForgetHistory] {
         assert_eq!(
             desk.app.bar_path(&action).as_deref(),
             Some("Project › This project")

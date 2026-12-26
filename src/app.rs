@@ -41,6 +41,7 @@ pub(crate) mod checks;
 pub(crate) mod continuity;
 mod day_words;
 pub(crate) mod documents;
+mod drive_copies;
 pub(crate) mod journal;
 pub(crate) mod layout;
 pub(crate) mod lexicon;
@@ -431,6 +432,8 @@ pub struct App {
     pub(crate) book_file: Option<crate::book_file::BookFile>,
     /// This project is being moved to the new format.
     pub(crate) moving: Option<overlays::new_format::Moving>,
+    /// What this project said before is being forgotten.
+    pub(crate) forgetting: Option<crate::backup_service::Job<()>>,
     /// A PDF being made from the manuscript, off the main thread.
     /// PDFs being made off the main thread by LibreOffice: which one ("PDF",
     /// "paperback PDF") and how it went, one message each.
@@ -1017,6 +1020,8 @@ pub enum Overlay {
     },
     /// Moving to the new format, and the plain copies changed outside.
     NewFormat(overlays::new_format::NewFormat),
+    /// Forgetting what the project said before.
+    Forget(overlays::forget::Forget),
     /// Destination folder prompt for Export WrOS library….
     ExportWrosLibrary {
         buf: String,
@@ -1312,6 +1317,7 @@ impl App {
             timeline: None,
             book_file: None,
             moving: None,
+            forgetting: None,
             pdf_job: None,
             footnote_export_pending: None,
             office: None,
@@ -2195,6 +2201,11 @@ impl App {
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
+        if change != DiskChange::Same
+            && let Some(book) = &mut self.book_file
+        {
+            book.saved(Instant::now());
+        }
         match change {
             DiskChange::Same => {}
             DiskChange::Adopted => {
@@ -2355,7 +2366,7 @@ impl App {
     /// if session history is on. False (with a message) if something couldn't
     /// be saved; its words are in recovery either way.
     pub fn try_quit(&mut self) -> bool {
-        self.save_before_leaving() && self.sync_before_leave()
+        self.save_before_leaving() && self.sync_before_leave() && self.copy_before_leave()
     }
 
     /// The same as [`App::sync_tick`], without the wait.
@@ -3144,6 +3155,7 @@ impl App {
             Action::TaughtWords => self.open_taught(),
             Action::WhereKept => self.open_kept(),
             Action::SaveCopy => self.save_copy(),
+            Action::ForgetHistory => self.open_forget(),
             Action::OpenBookAt(root) => {
                 let _ = self.open_book(&root);
             }
@@ -5952,6 +5964,10 @@ impl App {
             // next, over this one. The notices keep it.
             self.deck.shell.notices.push(&gone);
             self.msg = gone;
+        }
+        // Whatever changed the outline changed the folder.
+        if let Some(book) = &mut self.book_file {
+            book.saved(Instant::now());
         }
         self.ensure_document_claims()
     }

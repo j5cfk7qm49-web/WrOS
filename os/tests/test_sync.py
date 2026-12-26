@@ -2,6 +2,7 @@
 alias remote standing in for Drive. Google is never contacted."""
 import contextlib
 from datetime import datetime, timedelta
+import hashlib
 import importlib.machinery
 import io
 import json
@@ -272,6 +273,51 @@ class Sync(unittest.TestCase):
             self.assertEqual((entry['machine'], entry['number']), ('laptop-a123', 1))
             self.assertEqual(Path(entry['path']).read_bytes(), bundle.read_bytes())
 
+    def test_forgetting_clears_the_history_on_drive_and_what_sync_keeps(self):
+        self.assertEqual(self.service.forget(str(self.book)), {'cleared': False})
+        self.service.enable(str(self.book))
+        self.sync()
+        self.upload_bundle('000001 2026-11-16 2140.bundle')
+        dated = self.drive / 'WrOS-History/My Book/2026-12-24/notes/ideas (10-00-00 from Drive).md'
+        other = self.drive / 'WrOS-History/My Book 2/2026-12-24/notes/ideas.md'
+        for path in (dated, other):
+            path.parent.mkdir(parents=True)
+            path.write_text('Zanzibar.\n')
+        identity = json.loads((self.book / '.grimoire/sync.json').read_text())
+        home = self.service.state / identity['project_id']
+        self.assertTrue((home / 'base/notes/ideas.md').is_file())
+        live = {p: p.read_bytes() for p in self.remote.rglob('*') if p.is_file()}
+        with mock.patch.object(self.service, 'rclone', wraps=self.service.rclone) as rclone:
+            self.assertEqual(self.service.forget(str(self.book)), {'cleared': True})
+        purge = next(c.args for c in rclone.call_args_list if c.args[0] == 'purge')
+        self.assertIn('--drive-use-trash=false', purge)
+        self.assertFalse((self.drive / 'WrOS-History/My Book').exists())
+        self.assertTrue(other.is_file(), 'another project lost its history')
+        self.assertFalse((home / 'base').exists())
+        self.assertEqual({p: p.read_bytes() for p in self.remote.rglob('*') if p.is_file()}, live)
+        # Once more, with nothing left there, and then an ordinary sync.
+        self.assertEqual(self.service.forget(str(self.book)), {'cleared': True})
+        (self.book / 'notes/ideas.md').write_text('More ideas.\n')
+        self.assertEqual(self.sync()['uploaded'], 1)
+
+    def test_nothing_is_forgotten_in_a_folder_of_somebody_else_or_offline(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        self.upload_bundle('000001 2026-11-16 2140.bundle')
+        rclone = self.service.rclone
+
+        def offline(*arguments, **options):
+            if arguments[0] == 'purge':
+                return mock.Mock(returncode=1, stderr=b'dial tcp: no such host')
+            return rclone(*arguments, **options)
+        with mock.patch.object(self.service, 'rclone', side_effect=offline), \
+                self.assertRaises(module.Offline):
+            self.service.forget(str(self.book))
+        with mock.patch.object(self.service, 'marker', return_value='somebody'), \
+                self.assertRaisesRegex(ValueError, 'another'):
+            self.service.forget(str(self.book))
+        self.assertEqual(len(list(self.timeline.rglob('*.bundle'))), 1)
+
     def test_remote_paths_must_stay_inside_the_book(self):
         for path in ('/outside.md', '../outside.md', 'notes/../../outside.md',
                      'notes//scene.md', 'notes\\scene.md', ''):
@@ -382,6 +428,121 @@ class Sync(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'moved to the new format'):
             self.sync()
         self.assertEqual((self.remote / scene).read_text(), 'Opening.\n\nMiddle.\n\nEnd.\n')
+
+    def write_files(self, root, files):
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+
+    def typst_files(self, root):
+        return {p.relative_to(root).as_posix(): p.read_text() for p in (root / 'typst').rglob('*') if p.is_file()}
+
+    def test_the_typst_copies_wros_makes_stay_out_of_the_sync(self):
+        copies = {'typst/wros.typ': 'Helpers.', 'typst/manuscript/01-Part/01-Scene.typ': 'Opening.'}
+        self.write_files(self.book, copies)
+        self.write_files(self.book, {'research/typst/wros.typ': 'Mine.', 'research/typst/paper.typ': 'Mine too.'})
+        self.service.enable(str(self.book))
+        self.assertEqual(self.sync()['uploaded'], 5)
+        self.assertFalse((self.remote / 'typst').exists())
+        # Only the folder at the top is WrOS's.
+        self.assertEqual((self.remote / 'research/typst/paper.typ').read_text(), 'Mine too.')
+        theirs = {'typst/wros.typ': 'Other helpers.', 'typst/notes/ideas.typ': 'From another laptop.'}
+        self.write_files(self.remote, theirs)
+        (self.remote / 'research/typst/paper.typ').write_text('From the phone.')
+        result = self.sync()
+        self.assertEqual((result['status'], result['downloaded'], result['parked']), ('synced', 1, []))
+        self.assertEqual((self.book / 'research/typst/paper.typ').read_text(), 'From the phone.')
+        self.assertEqual(self.typst_files(self.book), copies)
+        self.assertEqual(self.typst_files(self.remote), theirs)
+
+    def test_typst_copies_an_earlier_sync_took_along_are_left_where_they_are(self):
+        copies = {'typst/wros.typ': 'Helpers.'} | {f'typst/notes/{n}.typ': f'Note {n}.' for n in range(7)}
+        changed = {path: text + ' Changed.' for path, text in copies.items()}
+        note = self.book / 'notes/ideas.md'
+        self.service.enable(str(self.book))
+        self.sync()
+        state = self.service.state / self.service.identity(self.book)['project_id'] / 'base.json'
+        for name, here, there in (('gone here', {}, copies), ('gone on Drive', copies, {}), ('gone on both', {}, {}),
+                                  ('one left here', {'typst/wros.typ': 'Helpers.'}, copies),
+                                  ('changed here', changed, copies), ('changed on Drive', copies, changed),
+                                  ('changed on both', changed, {path: 'Other.' for path in copies})):
+            with self.subTest(name):
+                for root, files in ((self.book, here), (self.remote, there)):
+                    shutil.rmtree(root / 'typst', ignore_errors=True)
+                    self.write_files(root, files)
+                base = json.loads(state.read_text())
+                state.write_text(json.dumps(base | {
+                    path: hashlib.md5(text.encode()).hexdigest() for path, text in copies.items()}))
+                note.write_text(f'Ideas, {name}.')
+                result = self.sync()
+                self.assertEqual((result['status'], result['deletes'], result['uploaded'], result['downloaded'],
+                                  result['deleted'], result['parked']), ('synced', 0, 1, 0, 0, []))
+                self.assertEqual((self.remote / 'notes/ideas.md').read_text(), f'Ideas, {name}.')
+                self.assertEqual((self.typst_files(self.book), self.typst_files(self.remote)), (here, there))
+                self.assertEqual([p for p in json.loads(state.read_text()) if p.startswith('typst/')], [])
+
+    def test_what_an_earlier_sync_left_among_the_typst_copies_stays_there(self):
+        parked = 'typst/notes/ideas (from Drive, 2026-11-16 21-40).typ'
+        files = {'typst/wros.typ': 'Helpers.', 'typst/notes/ideas.typ': 'Ideas.', parked: 'Ideas from Drive.',
+                 'typst/notes/.wros-sync-0123456789abcdef-ideas.typ': 'Older ideas.'}
+        self.write_files(self.book, files)
+        self.service.enable(str(self.book))
+        home = self.service.state / self.service.identity(self.book)['project_id']
+        home.mkdir()
+        (home / 'pending.json').write_text(json.dumps([
+            {'path': 'typst/notes/ideas.typ', 'parked': parked, 'merge_base': None}]))
+        result = self.sync()
+        # Nobody is asked to settle a conflict between two copies.
+        self.assertEqual((result['status'], result['pending'], result['changed']), ('synced', [], []))
+        self.assertEqual(self.typst_files(self.book), files)
+
+    def test_a_typst_folder_the_writer_made_syncs_and_what_it_replaces_is_kept(self):
+        path = 'typst/paper.typ'
+        self.write_files(self.book, {path: 'My paper.'})
+        self.service.enable(str(self.book))
+        self.assertEqual(self.sync()['uploaded'], 4)
+        (self.remote / path).write_text('My paper, on the phone.')
+        self.assertEqual(self.sync(timeline=True)['downloaded'], 1)
+        self.assertEqual((self.book / path).read_text(), 'My paper, on the phone.')
+        # The timeline has nothing from this folder, so the earlier version has to go to History.
+        history = history_files(self.drive)
+        self.assertEqual(len(history), 1, history)
+        self.assertEqual((self.drive / 'WrOS-History' / history[0]).read_text(), 'My paper.')
+
+    def test_the_drive_marker_says_that_a_project_has_a_book_file(self):
+        marker = self.remote / '.wros-sync.json'
+        says = lambda: json.loads(marker.read_text()).get('book_file')
+        self.service.enable(str(self.book))
+        self.assertIsNone(says())
+        self.sync()
+        # The copies it makes are on the laptop only, so an import has nothing else to go by.
+        self.write_files(self.book, {'typst/wros.typ': 'Helpers.'})
+        self.sync()
+        self.assertIs(says(), True)
+        # Another laptop has imported it and hasn't made its copies yet.
+        shutil.rmtree(self.book / 'typst')
+        self.sync()
+        self.assertIs(says(), True)
+        self.service.enable(str(self.book))
+        self.assertIs(says(), True)
+        project_id = json.loads((self.book / '.grimoire/sync.json').read_text())['project_id']
+        self.assertEqual(json.loads(marker.read_text())['project_id'], project_id)
+        # It's written when it changes, not every time.
+        with mock.patch.object(self.service, 'rclone', wraps=self.service.rclone) as rclone:
+            self.sync()
+        self.assertFalse(any(call.args[0] == 'rcat' for call in rclone.call_args_list))
+
+    def test_an_export_that_sync_replaces_is_kept(self):
+        path = 'exports/Draft.md'
+        self.write_files(self.book, {path: 'As I left it.'})
+        self.service.enable(str(self.book))
+        self.sync()
+        (self.remote / path).write_text('From the phone.')
+        self.assertEqual(self.sync(timeline=True)['downloaded'], 1)
+        # The timeline leaves exports out, so the earlier version has to go to History.
+        history = history_files(self.drive)
+        self.assertEqual(len(history), 1, history)
+        self.assertEqual((self.drive / 'WrOS-History' / history[0]).read_text(), 'As I left it.')
 
     def test_upload_updates_the_live_file_without_a_history_copy(self):
         self.service.enable(str(self.book))
@@ -2028,6 +2189,223 @@ class Sync(unittest.TestCase):
         self.assertEqual(result['downloaded'], 2)
         self.assertEqual((self.book / 'notes/ideas.md').read_text(), 'From the phone.\n')
         self.assertEqual((self.book / 'notes/new.md').read_text(), 'New on the phone.\n')
+
+
+class Copies(unittest.TestCase):
+    """The complete copies of projects and of Brain, in a folder of their own."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='wros-sync-test-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.drive = self.base / 'drive'
+        self.drive.mkdir()
+        backup_state = self.base / 'backup-state'
+        backup_state.mkdir(mode=0o700)
+        config = backup_state / 'rclone.conf'
+        config.write_text(f'[wros-google]\ntype = alias\nremote = {self.drive}\n')
+        config.chmod(0o600)
+        self.service = module.Service(self.base / 'sync-state', backup_state)
+        self.there = self.drive / 'WrOS-Copy'
+
+    def source(self, data=b'Wren lit the lamp.'):
+        path = self.base / 'book.wros'
+        path.write_bytes(data)
+        return str(path), len(data), hashlib.sha256(data).hexdigest()
+
+    def put(self, name='projects/a/red/book-1.wros', data=b'Wren lit the lamp.'):
+        path, size, sha256 = self.source(data)
+        return self.service.copy_put(path, name, size, sha256)
+
+    def files(self):
+        return sorted(p.relative_to(self.there).as_posix() for p in self.there.rglob('*') if p.is_file())
+
+    def test_there_and_back(self):
+        self.assertEqual(self.service.copy_list('projects'), {'files': []})
+        self.put()
+        self.put('projects/b/red/book-2.wros', b'Other words.')
+        self.assertEqual(self.files(), ['projects/a/red/book-1.wros', 'projects/b/red/book-2.wros'])
+        rows = {row['name']: row for row in self.service.copy_list('projects')['files']}
+        self.assertEqual(sorted(rows), ['a/red/book-1.wros', 'b/red/book-2.wros'])
+        self.assertEqual(rows['a/red/book-1.wros']['size'], 18)
+        self.assertEqual(rows['a/red/book-1.wros']['sha256'], hashlib.sha256(b'Wren lit the lamp.').hexdigest())
+        self.assertEqual([row['name'] for row in self.service.copy_list('projects/a')['files']], ['red/book-1.wros'])
+        to = self.base / 'back'
+        self.service.copy_get('projects/a/red/book-1.wros', str(to))
+        self.assertEqual(to.read_bytes(), b'Wren lit the lamp.')
+        self.service.copy_delete('projects/a/red/book-1.wros')
+        self.assertEqual(self.files(), ['projects/b/red/book-2.wros'])
+        # Forgotten words must be gone, not in Drive's bin.
+        answer = mock.Mock(returncode=0)
+        with mock.patch.object(self.service, 'rclone', return_value=answer) as rclone:
+            self.service.copy_delete('projects/b/red/book-2.wros')
+        self.assertIn('--drive-use-trash=false', rclone.call_args.args)
+
+    def test_what_isnt_a_file_of_ours_isnt_listed(self):
+        rows = [{'Path': 'a/notes.docx', 'Size': -1}, {'Path': 'a/red/book-1.wros', 'Size': 5},
+                {'Path': '../away', 'Size': 5}]
+        answer = mock.Mock(returncode=0, stdout=json.dumps(rows).encode())
+        with mock.patch.object(self.service, 'rclone', return_value=answer):
+            files = self.service.copy_list('projects')['files']
+        self.assertEqual(files, [{'name': 'a/red/book-1.wros', 'size': 5, 'sha256': None}])
+
+    def test_two_copies_at_once_dont_get_in_each_others_way(self):
+        with mock.patch.object(module.fcntl, 'flock', side_effect=BlockingIOError):
+            said = module.copies(self.service, {'op': 'copy-list', 'name': 'projects'})
+        self.assertEqual(said['trouble'], 'here')
+        self.assertIn('still running', said['why'])
+
+    def test_a_file_gets_its_name_only_once_it_is_whole(self):
+        rclone = self.service.rclone
+
+        def look(*arguments, **kwargs):
+            if arguments[0] == 'moveto':
+                self.assertEqual(len(self.files()), 1)
+                self.assertIn('/.part-', self.files()[0])
+                self.assertEqual(self.service.copy_list('projects'), {'files': []})
+            return rclone(*arguments, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=look):
+            self.put()
+        self.assertEqual(self.files(), ['projects/a/red/book-1.wros'])
+
+    def test_what_arrived_must_be_what_was_meant(self):
+        path, size, sha256 = self.source()
+        # It changed since the app looked at it.
+        self.source(b'Wren lit the lump.')
+        with self.assertRaises(module.CopyTrouble) as raised:
+            self.service.copy_put(path, 'projects/a/red/book-1.wros', size, sha256)
+        self.assertEqual(raised.exception.kind, 'here')
+        self.assertEqual(self.files(), [])
+        rclone = self.service.rclone
+
+        def damage(*arguments, **kwargs):
+            result = rclone(*arguments, **kwargs)
+            if arguments[0] == 'copyto':
+                next(self.there.rglob('.part-*')).write_bytes(b'Wren lit the lump.')
+            return result
+
+        with mock.patch.object(self.service, 'rclone', side_effect=damage):
+            with self.assertRaises(module.CopyTrouble) as raised:
+                self.put()
+        self.assertEqual(raised.exception.kind, 'offline')
+        self.assertEqual(self.files(), [])
+
+    def test_what_an_upload_left_behind_goes_after_a_day(self):
+        folder = self.there / 'projects/a/red'
+        folder.mkdir(parents=True)
+        now = int(datetime.now().timestamp())
+        # By its name: on Drive a file is as old as the one that was sent.
+        new, old = (f'.part-{now - hours * 3600}-ab' for hours in (1, 30))
+        for name in (new, old, '.part-whatever', 'old.wros'):
+            (folder / name).write_bytes(b'words')
+            os.utime(folder / name, (1, 1))
+        self.assertEqual([row['name'] for row in self.service.copy_list('projects')['files']], ['a/red/old.wros'])
+        left = [f'projects/a/red/{name}' for name in (new, '.part-whatever', 'old.wros')]
+        self.assertEqual(self.files(), left)
+
+    def test_two_files_of_one_name_are_both_named(self):
+        row = {'Path': 'a/red/x.wros', 'Size': 1, 'Hashes': {}, 'ModTime': '2026-12-25T10:00:00Z'}
+        answer = mock.Mock(returncode=0, stdout=json.dumps([row, row]).encode())
+        with mock.patch.object(self.service, 'rclone', return_value=answer):
+            files = self.service.copy_list('projects')['files']
+        self.assertEqual(files, [{'name': 'a/red/x.wros', 'size': 1, 'sha256': None}] * 2)
+
+    def test_names_stay_in_the_folder_of_the_copies(self):
+        path, size, sha256 = self.source()
+        for name in ('../WrOS/x', '/x', 'projects/../../x', 'projects//x', '', 'projects/.part-x', 'WrOS\\x', 5, None):
+            with self.subTest(name), mock.patch.object(self.service, 'rclone') as rclone:
+                for call in (lambda: self.service.copy_put(path, name, size, sha256),
+                             lambda: self.service.copy_get(name, str(self.base / 'x')),
+                             lambda: self.service.copy_delete(name),
+                             lambda: self.service.copy_list(name)):
+                    with self.assertRaises(ValueError):
+                        call()
+                rclone.assert_not_called()
+
+    def test_a_download_never_goes_over_a_file_or_through_a_link(self):
+        self.put()
+        to = self.base / 'mine'
+        to.write_text('mine')
+        with self.assertRaises(ValueError):
+            self.service.copy_get('projects/a/red/book-1.wros', str(to))
+        self.assertEqual(to.read_text(), 'mine')
+        with self.assertRaises(module.CopyTrouble) as raised:
+            self.service.copy_get('projects/a/red/gone.wros', str(self.base / 'gone'))
+        self.assertEqual(raised.exception.kind, 'missing')
+
+    def test_each_trouble_has_its_own_name(self):
+        said = {
+            'full': b"googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded",
+            'limited': b'googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded',
+            'signed-out': b'couldn\'t fetch token: oauth2: "invalid_grant" "Token has been expired or revoked."',
+            'offline': b'dial tcp: lookup www.googleapis.com: no such host',
+        }
+        path, size, sha256 = self.source()
+        for kind, error in said.items():
+            answer = mock.Mock(returncode=1, stdout=b'', stderr=error)
+            for call in (lambda: self.service.copy_list('projects'),
+                         lambda: self.service.copy_put(path, 'projects/a/red/x', size, sha256),
+                         lambda: self.service.copy_get('projects/a/red/x', str(self.base / 'x')),
+                         lambda: self.service.copy_delete('projects/a/red/x')):
+                with self.subTest(kind), mock.patch.object(module.subprocess, 'run', return_value=answer):
+                    with self.assertRaises(module.CopyTrouble) as raised:
+                        call()
+                    self.assertEqual(raised.exception.kind, kind)
+        late = module.subprocess.TimeoutExpired('rclone', 1)
+        with mock.patch.object(module.subprocess, 'run', side_effect=late):
+            with self.assertRaises(module.CopyTrouble) as raised:
+                self.put()
+        self.assertEqual(raised.exception.kind, 'offline')
+
+    def test_a_big_file_gets_the_time_it_needs(self):
+        room = mock.Mock(free=8 * 1024**3)
+        with mock.patch.object(module.subprocess, 'run', side_effect=OSError) as run, \
+                mock.patch.object(module.shutil, 'disk_usage', return_value=room):
+            with self.assertRaises(module.CopyTrouble):
+                self.service.copy_get('files/x', str(self.base / 'x'), 4 * 1024**3)
+            run.reset_mock()
+            with self.assertRaises(module.CopyTrouble) as raised:
+                self.service.copy_get('files/x', str(self.base / 'x'), 8 * 1024**3)
+            self.assertEqual(raised.exception.kind, 'here')
+            run.assert_not_called()
+            with self.assertRaises(module.CopyTrouble):
+                self.service.copy_get('files/x', str(self.base / 'x'), 4 * 1024**3)
+        # At 100 kB a second.
+        self.assertGreater(run.call_args.kwargs['timeout'], 40_000)
+
+    def test_requests_and_replies(self):
+        state = self.service.state
+
+        def call(op, **fields):
+            stdin = mock.Mock(buffer=io.BytesIO(json.dumps({'op': op, **fields}).encode()))
+            with mock.patch.object(module.sys, 'stdin', stdin), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+                module.main()
+            return json.loads(stdout.getvalue())
+
+        with mock.patch.dict(module.os.environ, {'WROS_SYNC_STATE_DIR': str(state),
+                                               'WROS_BACKUP_STATE_DIR': str(self.service.config.parent)}), \
+                mock.patch.object(module.os, 'geteuid', return_value=1000), \
+                mock.patch.object(module.signal, 'signal'):
+            path, size, sha256 = self.source()
+            name = 'projects/a/red/book-1.wros'
+            # A long upload here doesn't keep the readable sync waiting.
+            with (state / 'operation.lock').open('wb') as lock:
+                module.fcntl.flock(lock, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
+                self.assertEqual(call('copy-put', path=path, name=name, size=size, sha256=sha256),
+                                 {'ok': True, 'data': {}})
+            rows = call('copy-list', name='projects')['data']['files']
+            self.assertEqual([row['name'] for row in rows], ['a/red/book-1.wros'])
+            self.assertEqual(call('copy-get', name=name, path=str(self.base / 'back'), size=size), {'ok': True, 'data': {}})
+            gone = call('copy-get', name='projects/x', path=str(self.base / 'x'), size=1)
+            self.assertTrue(gone['ok'])
+            self.assertEqual(gone['data']['trouble'], 'missing')
+            self.assertTrue(gone['data']['why'])
+            self.assertEqual(call('copy-delete', name=name), {'ok': True, 'data': {}})
+            self.assertEqual(self.files(), [])
+            self.service.config.unlink()
+            self.assertEqual(call('copy-list', name='projects')['data']['trouble'], 'signed-out')
 
 
 if __name__ == '__main__':

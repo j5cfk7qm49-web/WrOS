@@ -1,0 +1,22 @@
+[package]
+name = "grimoire-copy"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+description = "A complete copy of a project, or of Brain, in a place that keeps files"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+grimoire-book = { path = "../grimoire-book" }
+grimoire-brain = { path = "../grimoire-brain", features = ["runtime"] }
+grimoire-core = { path = "../grimoire-core" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+flate2 = { workspace = true, features = ["rust_backend"] }

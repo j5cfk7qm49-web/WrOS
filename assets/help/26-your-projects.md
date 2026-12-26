@@ -21,11 +21,13 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 ## The book file and the plain copies
 
-Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and it knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS makes it again from your folder.
+Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS goes back to the one before it, or makes a new one from your folder, and tells you. It keeps the damaged one.
 
-`typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change.
+If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update.
 
-If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name.
+`typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change. They stay on this laptop: Google Drive sync takes your scenes and notes, and leaves the copies out.
+
+If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
 ## Moving an older project to the new format
 
@@ -39,6 +41,7 @@ A few things to know first:
 - **Move it once, on one laptop.** WrOS won't move the same project twice. Two moved copies would be two projects.
 - **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it.
 - **The new project starts out on this laptop.** If the old one was on Google Drive, turn sync on again in the new one.
+- **A `typst` folder of your own needs another place.** WrOS keeps its copies in `typst/` at the top of the project, and that folder doesn't sync. If you made one with that name, WrOS asks you to rename it first, or to move your files to another folder, like `research/`.
 - **Linked folders stay behind.** WrOS doesn't follow a link to somewhere else, so it asks you to replace it with the real folder.
 
 ## A copy of the project as one file
@@ -119,7 +122,7 @@ If a box opens while a layout edit waits, finish the box and try again.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off. If an open EPUB or PDF reading place can't be saved, WrOS refuses to switch projects or open a copy and keeps your current project open until the save works.
 
-- *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too.
+- *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too. *A complete copy on Google Drive* brings a project back with its history: see *Sync & conflicts*.
 - *Open a copy…* opens a project from a ZIP archive.
 - *New project…* starts a project of your own.
 - In `Ctrl-K`, type part of a project's name. Every project on the list is there as *Open the project …*.
