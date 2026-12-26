@@ -26,6 +26,10 @@
 //! (a scene in a folder two people share), and a new file in its place would
 //! shut them out of it. The hidden copy then stays until the last byte is
 //! down, so even a power cut in the middle leaves the new words whole.
+//!
+//! A new file is also written under its own name, on the few drives that have
+//! neither a rename that stops at a taken name nor a second name for a file:
+//! there a rename could replace what another program just saved.
 
 use anyhow::{Context, Result, anyhow};
 use std::fs;
@@ -72,22 +76,31 @@ pub fn is_temp(path: &Path) -> bool {
 
 /// The scene a temporary sibling was for, and the process that was saving it. `None` for any other
 /// file. A long name is cut in the sibling's own ([`NAME_KEPT`]): then it's the one scene in the
-/// folder that starts that way, or a name of its own when that can't be told.
+/// folder that starts that way, or a name of its own when that can't be told. What's left of it can
+/// end in `.md`, or have `.md.` and more numbers in it, and look like the whole name of another.
 pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
     let name = path.file_name()?.to_str()?;
     let rest = name.strip_prefix(".~lock.")?.strip_suffix(".tmp")?;
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // Up to three bytes short, where a letter didn't fit whole.
+    let cut = NAME_KEPT - 3..=NAME_KEPT;
     if let Some(at) = rest.rfind(".md.") {
         let (scene, tail) = (&rest[..at + 3], &rest[at + 4..]);
-        if tail.split('.').all(number) {
+        // The process, and a count after it. A name with more numbers, or as long as a cut one,
+        // needs a closer look.
+        let whole = match tail.split('.').count() {
+            1 => true,
+            2 => !cut.contains(&scene.len()),
+            _ => false,
+        };
+        if whole && tail.split('.').all(number) {
             let pid = tail.split('.').next()?.parse().ok()?;
             return (scene != ".md").then(|| (path.with_file_name(scene), pid));
         }
     }
     let (rest, count) = rest.rsplit_once('.')?;
     let (start, pid) = rest.rsplit_once('.')?;
-    // Up to three bytes short, where a letter didn't fit whole.
-    if !number(count) || !number(pid) || !(NAME_KEPT - 3..=NAME_KEPT).contains(&start.len()) {
+    if !number(count) || !number(pid) || !cut.contains(&start.len()) {
         return None;
     }
     let mut scenes = fs::read_dir(path.parent()?)
@@ -97,12 +110,11 @@ pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
         .map(|e| e.path())
         .filter(|p| {
             let name = p.file_name().and_then(|n| n.to_str());
-            name.is_some_and(|n| {
-                n.starts_with(start) && n.len() > start.len() && n.ends_with(".md")
-            })
+            name.is_some_and(|n| n.starts_with(start) && n.ends_with(".md"))
         });
     let scene = match (scenes.next(), scenes.next()) {
         (Some(only), None) => only,
+        (None, _) if start.ends_with(".md") => path.with_file_name(start),
         _ => path.with_file_name(format!("{start}.md")),
     };
     Some((scene, pid.parse().ok()?))
@@ -804,7 +816,11 @@ fn claim(from: &Path, to: &Path) -> io::Result<()> {
 
 /// [`publish_new`] on a drive that can't check and rename in one step (sshfs,
 /// many network drives): take the name first, with a second name for the same
-/// file or with something empty, and then move in.
+/// file or with something empty, and then move in. Over that empty file a
+/// rename could still replace what another program saved there meanwhile, so
+/// staged words are written into it instead ([`pour`]). A file that is only
+/// moved keeps the rename, right behind a last look: a program can have it
+/// open, and what it writes next has to end up in the file that's kept.
 fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     if from.symlink_metadata()?.is_dir() {
         fs::create_dir(to)?;
@@ -824,15 +840,71 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
         // A file has one name here, or this one is on another drive.
         Err(_) => {}
     }
+    #[cfg(unix)]
+    if is_temp(from) {
+        return pour(from, to);
+    }
     drop(fs::File::create_new(to)?);
     #[cfg(test)]
     drive::claimed(to);
+    if to.symlink_metadata().is_ok_and(|m| m.len() != 0) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     fs::rename(from, to).inspect_err(|_| {
         // Only the empty one that was made to hold the name.
         if to.metadata().is_ok_and(|m| m.len() == 0) {
             let _ = fs::remove_file(to);
         }
     })
+}
+
+/// Give the words of the staged file `from` the name `to` by writing them into
+/// a new file there, which never replaces another one. They're only ever added
+/// to it, so whatever another program writes into it meanwhile is kept too.
+/// Until they're known to be there, `from` stays.
+#[cfg(unix)]
+fn pour(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let source = open_ordinary(from, false)?;
+    let bytes = read_ordinary(from)?;
+    // Closed to everyone else until it has the rights of the staged file. If
+    // it can't be given those, it stays closed.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    #[cfg(test)]
+    drive::claimed(to);
+    if file.metadata()?.len() != 0 {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let put = (|| -> io::Result<()> {
+        let _ = preserve_access(&source, &file);
+        file.write_all(&bytes)?;
+        if let Ok(when) = source.metadata()?.modified() {
+            let _ = file.set_modified(when);
+        }
+        flush(&file)
+    })();
+    drop(file);
+    match (read_ordinary(to), put) {
+        (Ok(now), Ok(())) if now == bytes => {
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
+        // Cut short, by a full disk or the like. Nobody else's words are in it.
+        (Ok(now), Err(e)) if bytes.starts_with(&now) => {
+            let _ = fs::remove_file(to);
+            Err(e)
+        }
+        (Ok(now), Ok(())) if bytes.starts_with(&now) => {
+            Err(io::Error::other("the drive didn't keep what was written"))
+        }
+        // Another program's words, on their own or before or after these.
+        (Ok(_), _) => Err(io::ErrorKind::AlreadyExists.into()),
+        (Err(_), Err(e)) | (Err(e), Ok(())) => Err(e),
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
