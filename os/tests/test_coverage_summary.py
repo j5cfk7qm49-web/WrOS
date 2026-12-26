@@ -59,6 +59,14 @@ class Summary(unittest.TestCase):
         self.assertIn('crates/grimoire_brain/src/gone.rs: 7 lines, file gone',
                       tool.summary(RUST, PYTHON, before=(before, PYTHON)))
 
+    def test_a_file_with_no_lines_left_is_not_called_gone(self):
+        now = python(os__scripts__one=(1, 4), nixos__scripts__two=(0, 0))
+        text = tool.summary(RUST, now, before=(RUST, PYTHON))
+        self.assertIn('nixos/scripts/two: 3 to 0 lines', text)
+        self.assertNotIn('file gone', text)
+        # An area with nothing to count has no percentage.
+        self.assertNotIn('| nixos/scripts |', text)
+
     def test_a_gone_file_that_nothing_reached_is_not_a_loss(self):
         before = rust(**{BRAIN + 'a': (3, 6), BRAIN + 'b': (2, 4), BRAIN + 'gone': (0, 7), 'src__app': (9, 10)})
         self.assertIn('No file reaches fewer lines than before.', tool.summary(RUST, PYTHON, before=(before, PYTHON)))

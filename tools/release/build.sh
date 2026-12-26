@@ -2,10 +2,12 @@
 # NixOS-WSL. Build flake outputs one at a time from a copy of WROS_SRC and record
 # pass/fail with the tail of each log. usage: build.sh <name> <attr>...   (logs in ~/build-<name>/)
 # Every one is tried; the exit status says whether all of them passed.
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_SRC WROS_BUILD_TREE WROS_LOCK WROS_GIT
 one_at_a_time
+[ $# -ge 2 ] || { echo "usage: build.sh <name> <attr>..." >&2; exit 2; }
 name="$1"; shift
 # shellcheck disable=SC2034  # read by sync_src
 src=$WROS_SRC
@@ -31,9 +33,10 @@ bad=0
 for attr in "$@"; do
   safe=$(echo "$attr" | tr -c 'A-Za-z0-9._-' '_')
   start=$(date +%s)
-  nix build ".#$attr" --no-link --print-out-paths -L --cores 6 -j 2 ${NIX_EXTRA:-} > "$logs/$safe.log" 2>&1
+  nix build --no-update-lock-file "path:.#$attr" --no-link --print-out-paths -L --cores 6 -j 2 ${NIX_EXTRA:-} > "$logs/$safe.log" 2>&1
   rc=$?; [ "$rc" = 0 ] || bad=1
   echo "$attr rc=$rc $(( $(date +%s) - start ))s $(tail -1 "$logs/$safe.log" | cut -c1-120)" | tee -a "$logs/summary.txt"
 done
 echo DONE >> "$logs/summary.txt"
 exit "$bad"
+exit; }
