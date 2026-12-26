@@ -103,8 +103,9 @@ impl ReferenceState {
 
     /// Return the error [`Self::apply_change`] would give for any change in
     /// `changes` applied in order, without changing anything. Only reviews
-    /// can be refused after validation: they are replayed against a copy of
-    /// the affected cards' reviews.
+    /// can be refused after validation: a review ID can't be used for
+    /// different reviews, and the reviews are replayed against a copy of the
+    /// affected cards' reviews.
     fn check_batch(&self, changes: &[FactChange]) -> Result<(), ProjectionError> {
         let mut cards = BTreeSet::new();
         for change in changes {
@@ -126,7 +127,9 @@ impl ReferenceState {
             let FactChange::Review(op_id, review) = change else {
                 continue;
             };
-            if let Some(existing) = reviews.get(op_id)
+            // The copy lacks reviews of cards the batch doesn't name, so look
+            // for the ID among all stored reviews too.
+            if let Some(existing) = reviews.get(op_id).or_else(|| self.reviews.get(op_id))
                 && existing != review.as_ref()
             {
                 return Err(ProjectionError::InvalidDelta);

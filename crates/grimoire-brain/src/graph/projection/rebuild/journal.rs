@@ -99,29 +99,18 @@ pub(crate) struct PinnedJournalPlan {
     pub engine_from_manifest: bool,
     pub snapshot_bytes: Option<Vec<u8>>,
     pub pending_bytes: Option<Vec<u8>>,
-    pub update_files: Vec<HeldUpdate>,
+    pub update_files: Vec<(u64, PathBuf)>,
 }
 
-/// A journal update file opened when it was pinned. The open file keeps its
-/// bytes readable even if a checkpoint removes the name before the rebuild
-/// replays it. It is closed as soon as it has been replayed, and when the
-/// rebuild is dropped or cancelled.
-#[derive(Debug)]
-pub(crate) struct HeldUpdate {
-    pub number: u64,
-    pub path: PathBuf,
-    file: Option<File>,
-}
-
-impl HeldUpdate {
-    fn open(number: u64, path: PathBuf) -> io::Result<Self> {
-        let file = File::open(&path)?;
-        Ok(Self {
-            number,
-            path,
-            file: Some(file),
-        })
-    }
+/// What came of reading one listed update file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateImport {
+    Imported,
+    /// The file is damaged or cut short.
+    Damaged,
+    /// The file is no longer there: a checkpoint has folded it in and pruned
+    /// it since it was listed.
+    Gone,
 }
 
 #[derive(Debug)]
@@ -211,14 +200,12 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
     let updates_dir = journal_root.join(JOURNAL_DIR);
     let mut update_files = Vec::new();
     if updates_dir.is_dir() {
-        // Opened while the shared publish lock is held, so no checkpoint can
-        // prune them between listing and opening.
         for (number, path) in numbered_files(&updates_dir, "", ".update")? {
             journal_tail = journal_tail.max(number);
             if number <= covered {
                 continue;
             }
-            update_files.push(HeldUpdate::open(number, path)?);
+            update_files.push((number, path));
         }
     }
 
@@ -246,9 +233,8 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
 pub(crate) struct JournalTail {
     /// The newest durable sequence, from update files and the checkpoint.
     pub tail: u64,
-    /// `.update` files strictly newer than the sequence asked about, in order,
-    /// held open from the scan until they are replayed.
-    pub newer: Vec<HeldUpdate>,
+    /// `.update` files strictly newer than the sequence asked about, in order.
+    pub newer: Vec<(u64, PathBuf)>,
     /// Whether every sequence after the one asked about, through `tail`,
     /// still has its own update file. When a checkpoint has folded some in
     /// and pruned their files, the journal must be pinned again.
@@ -330,14 +316,14 @@ fn scan_updates_unlocked(
         for (number, path) in numbered_files(&updates_dir, "", ".update")? {
             tail = tail.max(number);
             if number > after_sequence {
-                newer.push(HeldUpdate::open(number, path)?);
+                newer.push((number, path));
             }
         }
     }
-    newer.sort_by_key(|update| update.number);
+    newer.sort_by_key(|(number, _)| *number);
     let contiguous = newer
         .iter()
-        .map(|update| update.number)
+        .map(|(number, _)| *number)
         .eq((after_sequence + 1)..=tail);
     Ok(JournalTail {
         tail,
@@ -346,25 +332,24 @@ fn scan_updates_unlocked(
     })
 }
 
-/// Import a single held, checked `.update` file into a read-only `LoroDoc`
-/// and let go of it. Corrupt/partial update files (checksum mismatch) are
-/// reported as `false` without modifying disk, matching `storage.rs`
-/// recovery semantics.
+/// Import a single checked `.update` file into a read-only `LoroDoc`. Damaged
+/// and missing files are reported without modifying disk, matching
+/// `storage.rs` recovery semantics.
+///
+/// Files are opened one at a time, here. A library can have thousands of
+/// updates since its last checkpoint, more than a program may have open.
 pub(crate) fn import_checked_update(
     doc: &LoroDoc,
-    update: &mut HeldUpdate,
-) -> Result<bool, JournalReadError> {
-    let read = match update.file.take() {
-        Some(file) => read_checked_file(file, &update.path),
-        None => read_checked(&update.path),
-    };
-    match read {
+    path: &Path,
+) -> Result<UpdateImport, JournalReadError> {
+    match read_checked(path) {
         Ok(bytes) => {
             doc.import(&bytes)
                 .map_err(|err| JournalReadError::Loro(err.to_string()))?;
-            Ok(true)
+            Ok(UpdateImport::Imported)
         }
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(UpdateImport::Damaged),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(UpdateImport::Gone),
         Err(err) => Err(JournalReadError::Io(err)),
     }
 }
@@ -647,10 +632,7 @@ fn numbered_files(directory: &Path, prefix: &str, suffix: &str) -> io::Result<Ve
 }
 
 pub(crate) fn read_checked(path: &Path) -> io::Result<Vec<u8>> {
-    read_checked_file(File::open(path)?, path)
-}
-
-fn read_checked_file(mut file: File, path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
     let mut expected = [0u8; CHECKSUM_LEN];
     file.read_exact(&mut expected).map_err(|err| {
         if err.kind() == io::ErrorKind::UnexpectedEof {

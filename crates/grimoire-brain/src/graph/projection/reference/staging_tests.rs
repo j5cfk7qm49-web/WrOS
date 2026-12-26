@@ -118,3 +118,22 @@ fn a_batch_refused_partway_through_applying_leaves_nothing_behind() {
         .unwrap();
     assert_missing(&projection, 2);
 }
+
+#[test]
+fn a_review_id_that_another_card_has_leaves_nothing_behind() {
+    let mut projection = ReferenceProjection::new(rev());
+    projection
+        .apply_staging_delta(&delta(vec![item(1, "Invented card"), review(10, 3)]))
+        .unwrap();
+    // The same review ID, for a card the batch hasn't named before.
+    let FactChange::Review(id, mut other) = review(10, 3) else {
+        unreachable!()
+    };
+    other.card.node = note(5);
+    let refused = delta(vec![
+        item(2, "Invented second line"),
+        FactChange::Review(id, other),
+    ]);
+    assert!(projection.apply_staging_delta(&refused).is_err());
+    assert_missing(&projection, 2);
+}

@@ -45,7 +45,7 @@ pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported
 use facts::{DomainReplay, FactEmitter, ReplayedDomains};
 use generations::{StagedGeneration, check_space};
 use journal::{
-    HeldUpdate, JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
+    JournalReadError, JournalTail, PinnedJournalPlan, UpdateImport, collect_legacy_map_names,
     decode_graph_command_entry, decode_legacy_entry, engine_for_layout, import_checked_update,
     init_doc_from_plan, pin_journal, read_graph_command_entries, read_legacy_map_entries,
     scan_updates_after, scan_updates_after_held,
@@ -66,7 +66,8 @@ pub struct RebuildConfig {
     /// library ID, rebuild fails with [`RebuildError::LibraryMismatch`].
     pub expected_library: Option<LibraryId>,
     /// Maximum bounded catch-up rounds for concurrent durable saves arriving
-    /// while a rebuild is in progress.
+    /// while a rebuild is in progress. Starting over because a checkpoint
+    /// removed an update that hadn't been read yet counts as a round.
     pub catch_up_rounds: usize,
     /// Fault-injection switch that aborts activation right before atomically
     /// committing `ACTIVE`, leaving the prior generation intact.
@@ -231,7 +232,7 @@ enum State<B: GenerationBackend> {
         pin: JournalPin,
         engine: Engine,
         doc: LoroDoc,
-        updates: Vec<HeldUpdate>,
+        updates: Vec<(u64, PathBuf)>,
         next_update: usize,
         current_tail: u64,
     },
@@ -533,7 +534,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 pin,
                 engine,
                 doc,
-                mut updates,
+                updates,
                 mut next_update,
                 current_tail,
             } => {
@@ -542,13 +543,37 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     if cancel.is_cancelled() {
                         return Err(RebuildError::Cancelled);
                     }
-                    let update = &mut updates[next_update];
-                    if !import_checked_update(&doc, update)? {
-                        return Err(RebuildError::Journal(format!(
-                            "update {} ({}) failed integrity verification; refusing to publish incomplete generation",
-                            update.number,
-                            update.path.display()
-                        )));
+                    let (seq, ref path) = updates[next_update];
+                    match import_checked_update(&doc, path)? {
+                        UpdateImport::Imported => {}
+                        UpdateImport::Damaged => {
+                            return Err(RebuildError::Journal(format!(
+                                "update {seq} ({}) failed integrity verification; refusing to publish incomplete generation",
+                                path.display()
+                            )));
+                        }
+                        // Its contents are in a newer checkpoint now, so pin
+                        // the journal again from there.
+                        UpdateImport::Gone
+                            if self.catch_up_rounds < self.config.catch_up_rounds =>
+                        {
+                            self.catch_up_rounds += 1;
+                            return Ok((
+                                State::PinJournal,
+                                StepOutcome::Progressed(StepProgress {
+                                    phase: RebuildPhase::LoadingUpdates,
+                                    units_processed: processed,
+                                    total_steps: self.total_steps,
+                                    staged_bytes: 0,
+                                }),
+                            ));
+                        }
+                        UpdateImport::Gone => {
+                            return Err(RebuildError::Journal(format!(
+                                "update {seq} ({}) was removed before the rebuild could read it",
+                                path.display()
+                            )));
+                        }
                     }
                     next_update += 1;
                     processed += 1;

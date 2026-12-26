@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::super::{
-    BoundedRebuilder, GenerationManager, OsSpaceChecker, RebuildConfig, RebuildPhase,
+    BoundedRebuilder, GenerationManager, OsSpaceChecker, RebuildConfig, RebuildError, RebuildPhase,
     ReferenceBackend, SpaceChecker, StepOutcome,
 };
 use crate::graph::LibraryId;
@@ -189,9 +189,12 @@ fn updates_pruned_by_two_checkpoints_after_pinning_are_still_replayed() {
     assert_eq!(held_update_files(journal_dir.path()), 0);
 }
 
+/// An update file is open only while it is being read, never between steps,
+/// so the number of updates a rebuild can take has nothing to do with how many
+/// files a program may have open.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_cancelled_rebuild_lets_go_of_the_updates_it_held() {
+fn a_rebuild_holds_no_update_files_between_steps() {
     let journal_dir = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let mut journal = Journal::<PagedLoroStore>::open(journal_dir.path(), DEVICE).unwrap();
@@ -203,16 +206,84 @@ fn a_cancelled_rebuild_lets_go_of_the_updates_it_held() {
     let cancel = CancelHandle::default();
     let mut rebuilder = BoundedRebuilder::new(journal_dir.path(), &manager, config(1), space());
     pin_and_read_one(&mut rebuilder, &cancel);
-    let held = held_update_files(journal_dir.path());
-    assert!(held >= 1, "unread pinned updates are held");
-    assert!(held <= 5, "replayed updates are let go");
-
-    append(&mut journal, 7);
-    journal.checkpoint().unwrap();
-    append(&mut journal, 8);
-    journal.checkpoint().unwrap();
-
-    cancel.cancel();
-    assert!(rebuilder.step(&cancel).is_err());
     assert_eq!(held_update_files(journal_dir.path()), 0);
+
+    // Saves that arrive meanwhile come in through the catch-up scan.
+    for clock in 7..=9 {
+        append(&mut journal, clock);
+    }
+    let report = loop {
+        let outcome = rebuilder.step(&cancel).unwrap();
+        assert_eq!(
+            held_update_files(journal_dir.path()),
+            0,
+            "in {:?}",
+            rebuilder.phase()
+        );
+        if let StepOutcome::Completed(report) = outcome {
+            break report;
+        }
+    };
+    assert_eq!(report.catch_up_rounds, 1);
+    assert_eq!(report.record.journal_tail, 9);
+}
+
+#[test]
+fn a_rebuild_whose_updates_keep_being_pruned_gives_up() {
+    let journal_dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut journal = Journal::<PagedLoroStore>::open(journal_dir.path(), DEVICE).unwrap();
+    let mut clock = 0;
+    let mut save = |journal: &mut Journal<PagedLoroStore>, count: u64| {
+        for _ in 0..count {
+            clock += 1;
+            append(journal, clock);
+        }
+    };
+    save(&mut journal, 3);
+
+    let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    let cancel = CancelHandle::default();
+    let mut limited = config(1);
+    limited.catch_up_rounds = 2;
+    let mut rebuilder = BoundedRebuilder::new(journal_dir.path(), &manager, limited, space());
+    let mut pins = 0;
+    let err = loop {
+        if rebuilder.phase() == RebuildPhase::PinJournal {
+            pins += 1;
+            assert!(pins <= 3, "two rounds are two new tries");
+            rebuilder.step(&cancel).unwrap();
+            assert_eq!(rebuilder.phase(), RebuildPhase::LoadingUpdates);
+            // The second checkpoint prunes everything that was just pinned.
+            journal.checkpoint().unwrap();
+            save(&mut journal, 1);
+            journal.checkpoint().unwrap();
+            save(&mut journal, 2);
+        }
+        if let Err(err) = rebuilder.step(&cancel) {
+            break err;
+        }
+    };
+    assert_eq!(pins, 3);
+    assert!(
+        matches!(&err, RebuildError::Journal(message) if message.contains("was removed")),
+        "got {err:?}"
+    );
+    assert_eq!(manager.active_record(), None);
+
+    // Left in peace, the next rebuild has everything.
+    drop(rebuilder);
+    drop(journal);
+    rebuild_and_check(journal_dir.path(), 1..=12);
+}
+
+#[test]
+fn a_library_with_more_updates_than_open_files_is_rebuilt() {
+    let journal_dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::<PagedLoroStore>::open(journal_dir.path(), DEVICE).unwrap();
+    for clock in 1..=1100 {
+        append(&mut journal, clock);
+    }
+    drop(journal);
+    rebuild_and_check(journal_dir.path(), 1..=1100);
 }
