@@ -18,6 +18,10 @@ const WIDEST: usize = 8192;
 /// One thing in a heading as it shows, and the look it has.
 pub(crate) type Said = (String, Style);
 
+/// For every place the cursor can be in a heading: how far along it is, and the
+/// char there.
+type Edges = Vec<(i32, usize)>;
+
 #[derive(Default)]
 pub(crate) struct BigLetters {
     /// The book font's letters, black on white, once the helper has sent them.
@@ -27,9 +31,8 @@ pub(crate) struct BigLetters {
     failed: bool,
     drawn: Vec<(u64, Arc<Bitmap>)>,
     used: Vec<u64>,
-    /// Where each heading on the screen is: its area, its line, and for every
-    /// place the cursor can be, how far along and the char there.
-    places: Vec<(Rect, usize, Vec<(i32, usize)>)>,
+    /// Where each heading on the screen is: its area, its line and its edges.
+    places: Vec<(Rect, usize, Edges)>,
 }
 
 impl BigLetters {
