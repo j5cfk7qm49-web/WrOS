@@ -3344,7 +3344,7 @@ mod tests {
                 let mut f = z.by_index(i).unwrap();
                 let mut text = String::new();
                 f.read_to_string(&mut text).unwrap();
-                (f.name().to_string(), f.compression(), text)
+                (f.name().unwrap().to_string(), f.compression(), text)
             })
             .collect()
     }
@@ -5431,7 +5431,7 @@ mod tests {
                 let mut f = z.by_index(i).unwrap();
                 let mut b = Vec::new();
                 f.read_to_end(&mut b).unwrap();
-                (f.name().to_string(), b)
+                (f.name().unwrap().to_string(), b)
             })
             .collect()
     }

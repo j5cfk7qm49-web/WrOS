@@ -246,7 +246,7 @@ impl Package {
             .map_err(|_| anyhow!("{name} isn't a Word file Grimoire can open"))?;
         let names = zip
             .file_names()
-            .map(|n| (looked_for(n), n.to_string()))
+            .filter_map(|n| Some((looked_for(n.as_ref().ok()?), n.ok()?.into_owned())))
             .collect();
         Ok(Package { zip, names })
     }

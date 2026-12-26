@@ -549,7 +549,7 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         if total > MOST {
             bail!("{}: it's far too big to be a project", not_ours());
         }
-        entries.push((path, e.is_dir(), e.name().to_string()));
+        entries.push((path, e.is_dir(), e.name()?.into_owned()));
     }
     let top = copy_root(&entries).with_context(not_ours)?;
     // A copy made elsewhere can leave out the folders its files are in. They count all the same, or
@@ -612,13 +612,17 @@ pub fn open_copy(copy: &Path, home: &Path) -> Result<PathBuf> {
         // The sizes added up above are only what the file says. Hold it to them.
         let entry = z.by_index(i)?;
         let size = entry.size();
-        if io::copy(
+        match io::copy(
             &mut io::Read::take(entry, size.saturating_add(1)),
             &mut file,
-        )? > size
-        {
-            bail!("{}: {name:?} is larger than it says", not_ours());
-        }
+        ) {
+            Ok(read) if read > size => bail!("{}: {name:?} is larger than it says", not_ours()),
+            // The zip library looks too, and says this for a damaged entry as well.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                bail!("{}: {name:?} is damaged or larger than it says", not_ours())
+            }
+            read => read?,
+        };
         crate::atomic::flush(&file)?;
     }
     // A hand-made archive can identify an empty project by its settings alone.
@@ -873,7 +877,7 @@ mod tests {
         assert!(
             archive
                 .file_names()
-                .all(|name| name.starts_with("Grimoire/"))
+                .all(|name| name.unwrap().starts_with("Grimoire/"))
         );
     }
 
