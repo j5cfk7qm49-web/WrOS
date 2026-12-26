@@ -185,6 +185,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sync_that_waits_for_the_helper_can_be_stopped() {
+        let helper = Mutex::new(());
+        let stop = AtomicBool::new(false);
+        assert!(turn_at(&helper, &stop).is_ok());
+        let _held = helper.lock().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(turn_at(&helper, &stop).err().as_deref(), Some(STOPPED));
+    }
+
+    #[test]
     fn requests_name_their_operation_and_replies_tolerate_missing_counts() {
         let request = Request::Sync {
             project: "/book".into(),
