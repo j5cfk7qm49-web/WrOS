@@ -1174,6 +1174,35 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
         };
         #[cfg(target_os = "linux")]
+        let ev = if splash_wait.is_none()
+            && matches!(
+                ev,
+                display::InputEvent::Wayland(wros_wayland::WindowEvent::PointerMove { .. })
+            ) {
+            let settled = settle_moves(
+                &mut (&mut *terminal, &mut desk),
+                app,
+                ev,
+                |(terminal, _)| terminal.backend().pointer_move_next(),
+                |(terminal, _)| {
+                    display::receive(terminal, &events, Duration::ZERO)
+                        .ok()?
+                        .ok()
+                },
+                |(terminal, desk), app, ev| {
+                    if let Some(ev) = desk.input(terminal, app, ev) {
+                        dispatch_event(app, ev, &mut confirm_quit);
+                    }
+                },
+            );
+            match settled {
+                Some(ev) => ev,
+                None => continue,
+            }
+        } else {
+            ev
+        };
+        #[cfg(target_os = "linux")]
         let Some(ev) = desk.input(terminal, app, ev) else {
             continue;
         };
@@ -1191,6 +1220,33 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             return Ok(());
         }
     }
+}
+
+/// Handle the pointer moves waiting in a row without redrawing between them. Moves can arrive
+/// faster than a slow laptop redraws, and a menu's highlight then trails behind the pointer (#297).
+/// Every move is still handled, in order: crossing a title switches menus, and a selection keeps
+/// the last word it reached.
+///
+/// Returns the last move, to be handled in the usual way. Returns `None` once a different menu
+/// has opened: its rows must be drawn before the next move can find them.
+#[cfg(any(target_os = "linux", test))]
+fn settle_moves<C, E>(
+    cx: &mut C,
+    app: &mut App,
+    mut ev: E,
+    waiting: impl Fn(&C) -> bool,
+    mut next: impl FnMut(&mut C) -> Option<E>,
+    mut handle: impl FnMut(&mut C, &mut App, E),
+) -> Option<E> {
+    while waiting(cx) {
+        let menu = app.menu_shown();
+        handle(cx, app, ev);
+        if app.menu_shown() != menu {
+            return None;
+        }
+        ev = next(cx)?;
+    }
+    Some(ev)
 }
 
 /// Every renderer sends events through the same editing and modal rules.

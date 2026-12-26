@@ -14,14 +14,16 @@
    Report to the owner and wait if there are conflicts, local changes in the same
    place, or changes a writer would notice, such as keys, saving, file formats,
    sync, the lock or updates.
-3. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Keep the crates
-   Grimoire locks at Grimoire's versions. Bring everything else to the newest
-   compatible version on the NixOS branch. Say what you would update, what must
-   stay pinned and why. The owner decides a branch move.
+3. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Until
+   Grimoire 0.10.1 is merged, keep the crates Grimoire locks at its versions. From
+   then on, bring every library to its newest compatible version on the NixOS
+   branch. Major versions move one at a time, and libraries that write saved data
+   move only with a test that old data still opens. Say what you would update, what
+   must stay pinned and why. The owner decides a branch move.
 4. Confirm the version on the owner's laptop. Cut the update from that version.
    Confirm with the owner which issues this RC takes, starting from its roadmap row.
 5. Open the standing pull request from `development` into `main`. Keep
-   re-review on push on so CodeRabbit and Strix review every push.
+   re-review on push on so CodeRabbit reviews every push.
 
 ### For every change
 
@@ -36,8 +38,8 @@
    compatibility if the changelog says plainly what the previous version cannot
    read. After that release, keep files compatible.
 3. Open a pull request from the task's branch into `development`, so CodeRabbit
-   and Strix review it (comment `@strix-security please review.` to start Strix).
-   Their findings are information: check each against the code, have the task's
+   reviews it (comment `@coderabbitai review` if it doesn't start by itself).
+   Its findings are information: check each against the code, have the task's
    agent fix the real ones on the same branch, and answer the rest. Merge when the
    review, CI and the VM tests the change needs are done. The push to
    `development` is the one CI run that also refreshes the cache, and it runs the

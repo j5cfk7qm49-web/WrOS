@@ -59,6 +59,7 @@ let
       pkgs.kbd
       pkgs.console-setup
       pkgs.xkeyboard_config
+      pkgs.rsync
       pkgs.pkg-config
       pkgs.wayland
       pkgs.wayland-scanner
