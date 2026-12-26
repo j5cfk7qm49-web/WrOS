@@ -1,12 +1,11 @@
 """WrOS NixOS update engine: authenticated binary-cache bundles, crash-consistent staging, generation switch and rollback.
 
-Imports the unchanged OpenPGP trust, append-only journal, probation, media mount, and
-public status mirror from os/scripts/wros-update-engine.py, while replacing APT/dpkg
-package solving with verified Nix binary-cache import (`nix --extra-experimental-features
-nix-command copy --from file://<cache> --no-check-sigs <toplevel>`), system profile
-generation switching, boot-loader installation, explicit GC roots for running, previous,
-and staged closures, and generation pruning + garbage collection once a new version is
-marked healthy.
+Takes the OpenPGP trust, append-only journal, probation, media mount and public status mirror
+from wros_update_common.py beside it. Installs with a verified Nix binary-cache import
+(`nix --extra-experimental-features nix-command copy --from file://<cache> --no-check-sigs
+<toplevel>`), system profile generation switching, boot-loader installation, explicit GC roots
+for running, previous, and staged closures, and generation pruning + garbage collection once a
+new version is marked healthy.
 """
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, suppress
@@ -38,24 +37,15 @@ import urllib.parse
 import urllib.request
 
 
-def _load_debian_engine():
-    here = Path(__file__).resolve().parent
-    candidates = [
-        here / 'debian_engine.py',
-        here.parents[1] / 'os/scripts/wros-update-engine.py',
-        Path('/usr/lib/wros-update/debian_engine.py'),
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            loader = importlib.machinery.SourceFileLoader('wros_debian_update_engine', str(candidate))
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            module = importlib.util.module_from_spec(spec)
-            loader.exec_module(module)
-            return module
-    raise RuntimeError('could not locate base WrOS update engine module')
+def _load_common():
+    path = Path(__file__).resolve().parent / 'wros_update_common.py'
+    loader = importlib.machinery.SourceFileLoader('wros_update_common', str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 
-_base = _load_debian_engine()
+_base = _load_common()
 
 LIMIT = _base.LIMIT
 ARCHIVE_LIMIT = 1536 * 1024 * 1024
@@ -162,7 +152,7 @@ parse_release = _base.parse_release
 parse_iso = _base.parse_iso
 read_boot_id = _base.read_boot_id
 class Store(_base.Store):
-    """The Debian engine's state store; on NixOS "the version going back installs", as Settings
+    """The shared state store; on NixOS "the version going back installs", as Settings
     and the recovery menu show it, is the previous system generation's when there is one."""
 
     def status_fields(self, status, latest):

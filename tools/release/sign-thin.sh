@@ -65,10 +65,12 @@ gnupg=$(nix build --no-link --print-out-paths "${pin[@]}" "nixpkgs#gnupg^out")
 test -x "$py" && test -x "$gnupg/bin/gpg" && test -x "$gnupg/bin/gpgv"
 grep -q "^GPG = 'gpg'$" "$work/src/tools/build-nixos-update-bundle.py"
 sed -i "s#^GPG = 'gpg'\$#GPG = '$gnupg/bin/gpg'#" "$work/src/tools/build-nixos-update-bundle.py"
-for engine in "$work/src/os/scripts/wros-update-engine.py" "$work/src/nixos/scripts/wros-update-engine.py"; do
-  [ -f "$engine" ] && sed -i "s#'/usr/bin/gpgv'#'$gnupg/bin/gpgv'#" "$engine"
+# Where the signature check is; in older commits, it is in the second file.
+checks=("$work/src/nixos/scripts/wros_update_common.py" "$work/src/os/scripts/wros-update-engine.py")
+for file in "${checks[@]}"; do
+  [ ! -f "$file" ] || sed -i "s#'/usr/bin/gpgv'#'$gnupg/bin/gpgv'#" "$file"
 done
-grep -q "'$gnupg/bin/gpgv'" "$work/src/os/scripts/wros-update-engine.py"
+grep -qs "'$gnupg/bin/gpgv'" "${checks[@]}"
 src="$work/src"
 keys=$WROS_KEYS
 version=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$in/unsigned/closure-manifest.json")

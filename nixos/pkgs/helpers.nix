@@ -211,20 +211,16 @@ pkgs.stdenv.mkDerivation {
     substituteInPlace "$out/lib/wros-backup/link.py" \
       --replace-fail "/usr/libexec/wros-backup" "$out/libexec/wros-backup"
 
-    install -m 644 os/scripts/wros-update-engine.py "$out/lib/wros-update/debian_engine.py"
-    substituteInPlace "$out/lib/wros-update/debian_engine.py" \
-      --replace-fail "thin entry points in /usr/libexec:" "thin entry points in $out/libexec:" \
+    install -m 644 nixos/scripts/wros_update_common.py "$out/lib/wros-update/wros_update_common.py"
+    substituteInPlace "$out/lib/wros-update/wros_update_common.py" \
       --replace-fail "/usr/share/keyrings/wros-archive-keyring.gpg" "/etc/wros/update-trust/wros-archive-keyring.gpg" \
       --replace-fail "/usr/share/wros/update-signers" "/etc/wros/update-trust/update-signers" \
       --replace-fail "/usr/share/wros/update-keyring.gpg" "/etc/wros/update-trust/wros-archive-keyring.gpg" \
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \
-      --replace-fail "/usr/bin/dpkg-deb" "${pkgs.coreutils}/bin/false" \
       --replace-fail "/usr/bin/dpkg" "${pkgs.coreutils}/bin/false" \
-      --replace-fail "/usr/bin/apt-get" "${pkgs.coreutils}/bin/false" \
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv" \
       --replace-fail "/usr/bin/lsblk" "${pkgs.util-linux}/bin/lsblk" \
-      --replace-fail "/usr/bin/mount" "${pkgs.util-linux}/bin/mount" \
-      --replace-fail "/usr/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
+      --replace-fail "/usr/bin/mount" "${pkgs.util-linux}/bin/mount"
 
     install -m 755 nixos/scripts/wros-stick-reader "$out/libexec/wros-stick-reader"
     substituteInPlace "$out/libexec/wros-stick-reader" \
@@ -236,7 +232,6 @@ pkgs.stdenv.mkDerivation {
 
     install -m 644 nixos/scripts/wros-update-engine.py "$out/lib/wros-update/engine.py"
     substituteInPlace "$out/lib/wros-update/engine.py" \
-      --replace-fail "/usr/lib/wros-update/debian_engine.py" "$out/lib/wros-update/debian_engine.py" \
       --replace-fail "/usr/libexec/wros-stick-reader" "$out/libexec/wros-stick-reader" \
       --replace-fail "/usr/bin/systemd-run" "${pkgs.systemd}/bin/systemd-run" \
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \

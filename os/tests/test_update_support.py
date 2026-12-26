@@ -1,6 +1,6 @@
 """Shared fixtures for the update engine tests (no tests of its own).
 
-Real /usr/bin/gpg, gpgv, dpkg-deb, dpkg --compare-versions and apt-get --simulate against
+Real gpg, gpgv, dpkg-deb, dpkg --compare-versions and apt-get --simulate against
 throwaway keys and temporary directories.  Nothing here touches host packages or state.
 """
 from datetime import datetime, timedelta, timezone
@@ -26,9 +26,15 @@ def load_script(name, relative):
     return module
 
 
+def load_common():
+    common = load_script('wros_update_common_under_test', 'nixos/scripts/wros_update_common.py')
+    common.TRUSTED_UID = os.geteuid()  # fixtures are owned by the invoking user, not root
+    return common
+
+
 def load_engine():
     engine = load_script('wros_update_engine_under_test', 'os/scripts/wros-update-engine.py')
-    engine.TRUSTED_UID = os.geteuid()  # fixtures are owned by the invoking user, not root
+    engine.TRUSTED_UID = engine._common.TRUSTED_UID = os.geteuid()
     return engine
 
 
@@ -53,7 +59,7 @@ class Gpg:
         self.keys = {}
 
     def run(self, *args, **kwargs):
-        return subprocess.run(['/usr/bin/gpg', '--batch', '--yes', *args], env=self.env, check=True,
+        return subprocess.run(['gpg', '--batch', '--yes', *args], env=self.env, check=True,
                               stdout=kwargs.pop('stdout', subprocess.DEVNULL),
                               stderr=subprocess.DEVNULL, **kwargs)
 
@@ -81,7 +87,7 @@ class Gpg:
     def sign_clear(self, text, name, subkey=True):
         key = self.keys[name]
         signer = key['subkey'] + '!' if subkey and key['subkey'] else key['primary']
-        return subprocess.run(['/usr/bin/gpg', '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '',
+        return subprocess.run(['gpg', '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '',
                                '--local-user', signer, '--clearsign'],
                               input=text, text=True, env=self.env, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
@@ -89,7 +95,7 @@ class Gpg:
     def sign_detached(self, data, name, subkey=True):
         key = self.keys[name]
         signer = key['subkey'] + '!' if subkey and key['subkey'] else key['primary']
-        return subprocess.run(['/usr/bin/gpg', '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '',
+        return subprocess.run(['gpg', '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '',
                                '--local-user', signer, '--detach-sign'],
                               input=data, env=self.env, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
