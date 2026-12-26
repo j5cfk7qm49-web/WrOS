@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::graph::query::CancelHandle;
-use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
+use crate::graph::step::{StepStatus, run_to_completion};
+use crate::model::step_tests::{CHUNK_SIZES, op};
 use crate::model::{Change, Place};
 
-const CHUNK_SIZES: [usize; 7] = [1, 2, 3, 7, 32, 128, UNBOUNDED];
 const LIBRARY_A: LibraryId = LibraryId(101);
 const LIBRARY_B: LibraryId = LibraryId(202);
 
@@ -90,11 +90,7 @@ fn history_new_reference(
     })
 }
 
-fn op(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn gop(clock: u64, device: u64) -> GraphOpId {
+pub(crate) fn gop(clock: u64, device: u64) -> GraphOpId {
     GraphOpId { clock, device }
 }
 

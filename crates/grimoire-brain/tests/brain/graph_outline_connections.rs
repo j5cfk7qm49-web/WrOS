@@ -1,19 +1,19 @@
 #![cfg(test)]
 #![cfg(feature = "runtime")]
-
 //! Brain session 11: connections, types, fields, conflicts and queries for the
 //! terminal Outline, on `PagedBrain`.
 
+use std::time::Duration;
+
 use chrono::NaiveDate;
-use grimoire_brain::bounded_store::{Direction, PagedBrain, edge_id_text};
+use grimoire_brain::bounded_store::{Direction, PagedBrain, QueryRun, QueryState, edge_id_text};
 use grimoire_brain::graph::edges::UnavailableEndpoint;
+use grimoire_brain::graph::fields::ValueKind;
 use grimoire_brain::model::{NodeId, Place};
 
-const DEVICE: u64 = 7;
+use crate::common::today;
 
-fn date() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
-}
+const DEVICE: u64 = 7;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -29,7 +29,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("store");
         let mut brain = PagedBrain::open(&root, DEVICE).unwrap();
-        let today = brain.ensure_today(date()).unwrap();
+        let today = brain.ensure_today(today()).unwrap();
         let claim = brain
             .create_note_with_text(
                 Place {
@@ -194,6 +194,8 @@ fn a_deleted_end_is_shown_by_its_id_with_how_to_get_it_back() {
     assert!(edge_id_text(change.edge).starts_with("edge:"));
 }
 
+// Types, fields, incomplete items and conflicts.
+
 #[test]
 fn a_connection_to_an_unknown_note_is_refused() {
     let mut f = Fixture::new();
@@ -216,10 +218,6 @@ fn a_relationship_needs_a_name() {
             .is_err()
     );
 }
-
-// Types, fields, incomplete items and conflicts.
-
-use grimoire_brain::graph::fields::ValueKind;
 
 #[test]
 fn rc36_maj_b_006_ambiguous_fields_never_pick_an_arbitrary_type() {
@@ -378,9 +376,6 @@ fn a_value_conflict_is_listed_and_resolved_by_keeping_one_version() {
 }
 
 // Advanced queries.
-
-use grimoire_brain::bounded_store::{QueryRun, QueryState};
-use std::time::Duration;
 
 #[test]
 fn a_query_joins_a_relationship_and_returns_item_rows_by_title() {

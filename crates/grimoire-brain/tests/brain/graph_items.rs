@@ -2,23 +2,25 @@
 
 use std::collections::BTreeSet;
 
+use grimoire_brain::graph::edges::{EdgeCommand, EdgeId, EdgeState};
 use grimoire_brain::graph::items::{
     ItemGraph, ItemStatus, ItemsError, OrderKey, Parent, Placement, PlacementCommand,
     PlacementConflictReason, PlacementId, PlacementReplay, Position, create_item_command,
     delete_item_command, move_placement_command, place_existing_command, remove_placement_command,
     restore_item_command, restore_placement_command, undo_command,
 };
-use grimoire_brain::graph::publication::{History, LegacyRole};
+use grimoire_brain::graph::publication::{Command, ENVELOPE_VERSION, History, LegacyRole};
 use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId};
-use grimoire_brain::loro_store::PagedLoroStore;
 use grimoire_brain::model::{Change, Edit, NodeId, OpId, Place};
-use grimoire_brain::storage::Journal;
 
-type Store = Journal<PagedLoroStore>;
+use crate::common::Store;
 
 const LIB: LibraryId = LibraryId(9201);
+
 const DEV_A: u64 = 101;
+
 const DEV_B: u64 = 202;
+
 const DEV_C: u64 = 303;
 
 struct Writer {
@@ -95,6 +97,7 @@ impl Writer {
         if let Some(last) = prepared.command.legacy.last() {
             assert!(prepared.command.id.clock > last.id.clock);
         }
+
         let bytes = self
             .store
             .append_graph(&prepared.command, &prepared.legacy)
@@ -138,6 +141,7 @@ impl Writer {
         if let Some(last) = prepared.command.legacy.last() {
             assert!(prepared.command.id.clock > last.id.clock);
         }
+
         let bytes = self
             .store
             .append_graph(&prepared.command, &prepared.legacy)
@@ -159,6 +163,7 @@ impl Writer {
         if let Some(last) = prepared.command.legacy.last() {
             assert!(prepared.command.id.clock > last.id.clock);
         }
+
         let bytes = self
             .store
             .append_graph(&prepared.command, &prepared.legacy)
@@ -200,6 +205,61 @@ impl Writer {
             .unwrap();
         (prepared.command.id, bytes)
     }
+
+    fn note(&mut self, parent: Option<NodeId>, after: Option<NodeId>, text: &str) -> NodeId {
+        let (id, _) = self.append_v1(Change::CreateWithText {
+            place: Place { parent, after },
+            text: text.into(),
+            tag: None,
+        });
+        NodeId::Note(id)
+    }
+
+    fn visible_in_go_back(&self, node: NodeId) -> bool {
+        self.store.project().unwrap().is_visible(node)
+    }
+
+    /// Append a v1 edit using only the v1 legacy clock and tips, as an RC35
+    /// ("Go back") build would without knowing about graph command clocks.
+    fn append_rc35(&mut self, change: Change) -> (OpId, Vec<u8>) {
+        let history = self.history();
+        let max_v1_clock = history.legacy.keys().next_back().map_or(0, |op| op.clock);
+        let (_, dependencies) = history.next_legacy(self.device).unwrap();
+        let id = OpId {
+            clock: max_v1_clock + 1,
+            device: self.device,
+        };
+        let bytes = self
+            .store
+            .append(Edit {
+                id,
+                dependencies,
+                change,
+            })
+            .unwrap();
+        (id, bytes)
+    }
+
+    fn go_back_root(&self) -> Vec<NodeId> {
+        self.store.project().unwrap().children(None)
+    }
+
+    fn graph_root(&self) -> Vec<NodeId> {
+        self.graph()
+            .children(Parent::Root)
+            .into_iter()
+            .map(|placement| placement.child)
+            .collect()
+    }
+}
+
+fn root_placement(graph: &ItemGraph, item: NodeId) -> PlacementId {
+    graph
+        .children(Parent::Root)
+        .iter()
+        .find(|placement| placement.child == item)
+        .map(|placement| placement.id)
+        .unwrap()
 }
 
 #[test]
@@ -1300,5 +1360,499 @@ fn advancing_by_one_local_command_matches_a_full_replay() {
     assert_eq!(
         fast, 10,
         "expected exactly 10 commands on the delta path, got {fast}"
+    );
+}
+
+/// 4906653562: restoring one member of an old two-note deletion must not
+/// show the other member again in Go back.
+#[test]
+fn restoring_one_member_keeps_the_rest_deleted_in_go_back_r112() {
+    let mut writer = Writer::new(DEV_A);
+    let parent = writer.note(None, None, "Parent");
+    let child = writer.note(Some(parent), None, "Child");
+    let members: BTreeSet<_> = [parent, child].into();
+    let (deletion, _) = writer.append_v1(Change::Delete { members });
+    assert!(!writer.visible_in_go_back(parent));
+
+    let prepared = restore_item_command(
+        &writer.history(),
+        LIB,
+        DEV_A,
+        child,
+        OperationId::Legacy(deletion),
+    )
+    .unwrap();
+    writer
+        .store
+        .append_graph(&prepared.command, &prepared.legacy)
+        .unwrap();
+    let graph = writer.graph();
+    assert_eq!(graph.status(parent), ItemStatus::Deleted);
+    assert_ne!(graph.status(child), ItemStatus::Deleted);
+    // This build still hides the parent, so Go back must too.
+    assert!(
+        !writer.visible_in_go_back(parent),
+        "Go back showed a note this build keeps deleted"
+    );
+
+    // Restoring the last member mirrors the whole v1 restore.
+    let prepared = restore_item_command(
+        &writer.history(),
+        LIB,
+        DEV_A,
+        parent,
+        OperationId::Legacy(deletion),
+    )
+    .unwrap();
+    writer
+        .store
+        .append_graph(&prepared.command, &prepared.legacy)
+        .unwrap();
+    assert_eq!(writer.graph().status(parent), ItemStatus::Live);
+    assert!(writer.visible_in_go_back(parent));
+    assert!(writer.visible_in_go_back(child));
+}
+
+/// 4906653562: a deletion of one note still mirrors its restore.
+#[test]
+fn restoring_a_single_note_deletion_still_mirrors_r112() {
+    let mut writer = Writer::new(DEV_A);
+    let note = writer.note(None, None, "Alone");
+    let (deletion, _) = writer.append_v1(Change::Delete {
+        members: [note].into(),
+    });
+    let prepared = restore_item_command(
+        &writer.history(),
+        LIB,
+        DEV_A,
+        note,
+        OperationId::Legacy(deletion),
+    )
+    .unwrap();
+    assert!(!prepared.legacy.is_empty());
+    writer
+        .store
+        .append_graph(&prepared.command, &prepared.legacy)
+        .unwrap();
+    assert!(writer.visible_in_go_back(note));
+}
+
+/// 4906675959: a retarget of a v1 link fails edge replay, so publishing it
+/// must fail and leave the journal as it was.
+#[test]
+fn retargeting_a_v1_link_is_refused_before_the_journal_r112() {
+    let mut writer = Writer::new(DEV_A);
+    let a = writer.note(None, None, "A");
+    let b = writer.note(None, None, "B");
+    let c = writer.note(None, None, "C");
+    writer.append_v1(Change::SetLink {
+        node: a,
+        target: b,
+        present: true,
+    });
+    let before = writer.history();
+    let (id, dependencies) = before.next_graph(DEV_A).unwrap();
+    let command = Command {
+        version: ENVELOPE_VERSION,
+        library: LIB,
+        id,
+        dependencies,
+        changes: vec![
+            EdgeCommand::SetTo {
+                id: EdgeId::Legacy { from: a, to: b },
+                to: c,
+                resolves: BTreeSet::new(),
+            }
+            .to_subchange()
+            .unwrap(),
+        ],
+        legacy: Vec::new(),
+    };
+    assert!(
+        writer.store.append_graph(&command, &[]).is_err(),
+        "a command edge replay rejects reached the journal"
+    );
+    let after = writer.history();
+    assert_eq!(after.commands.len(), before.commands.len());
+    // The library still rebuilds from disk.
+    let Writer {
+        _dir: dir, store, ..
+    } = writer;
+    drop(store);
+    let reopened = Store::open(dir.path(), DEV_B).unwrap();
+    EdgeState::replay_history(&reopened.graph_history().unwrap()).unwrap();
+}
+
+/// 4906653571: a note an older build files after a note this build created
+/// and reordered keeps its place.
+#[test]
+fn old_build_insert_after_mirrored_reorder_keeps_its_place_r112() {
+    let mut old = Writer::new(DEV_A);
+    let mut new = Writer::new(DEV_B);
+    let (a, ua) = old.append_v1(Change::CreateWithText {
+        place: Place::default(),
+        text: "A".into(),
+        tag: None,
+    });
+    let (b, ub) = old.append_v1(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(NodeId::Note(a)),
+        },
+        text: "B".into(),
+        tag: None,
+    });
+    let (a, b) = (NodeId::Note(a), NodeId::Note(b));
+    new.import(&ua);
+    new.import(&ub);
+    let after_a = root_placement(&new.graph(), a);
+    let prepared = create_item_command(
+        &new.history(),
+        LIB,
+        DEV_B,
+        Parent::Root,
+        Some(after_a),
+        "C".into(),
+        None,
+    )
+    .unwrap();
+    let c = prepared.created_item.unwrap();
+    let uc = new
+        .store
+        .append_graph(&prepared.command, &prepared.legacy)
+        .unwrap();
+    old.import(&uc);
+    assert_eq!(old.store.project().unwrap().children(None), vec![a, c, b]);
+    let (d, ud) = old.append_v1(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(c),
+        },
+        text: "D".into(),
+        tag: None,
+    });
+    let d = NodeId::Note(d);
+    assert_eq!(
+        old.store.project().unwrap().children(None),
+        vec![a, c, d, b]
+    );
+    new.import(&ud);
+    let order: Vec<_> = new
+        .graph()
+        .children(Parent::Root)
+        .iter()
+        .map(|placement| placement.child)
+        .collect();
+    assert_eq!(order, vec![a, c, d, b]);
+}
+
+/// Two writers: RC35 inserts and moves notes with `after` anchors after RC36
+/// has created and reordered notes with mirrored moves. Both devices converge
+/// to the exact same graph and match Go back's sibling order.
+#[test]
+fn old_build_insert_and_move_after_mirrored_reorder_converge_two_writers_r123() {
+    let mut old = Writer::new(DEV_A);
+    let mut new = Writer::new(DEV_B);
+
+    let (a_op, ua) = old.append_rc35(Change::CreateWithText {
+        place: Place::default(),
+        text: "A".into(),
+        tag: None,
+    });
+    let a = NodeId::Note(a_op);
+    let (b_op, ub) = old.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "B".into(),
+        tag: None,
+    });
+    let b = NodeId::Note(b_op);
+    let (e_op, ue) = old.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(b),
+        },
+        text: "E".into(),
+        tag: None,
+    });
+    let e = NodeId::Note(e_op);
+
+    new.import(&ua);
+    new.import(&ub);
+    new.import(&ue);
+
+    // RC36 inserts C after A -> [A, C, B, E], then moves E after C -> [A, C, E, B].
+    let after_a = root_placement(&new.graph(), a);
+    let (c, c_place, _, uc) = new.create_item(Parent::Root, Some(after_a), "C");
+    let e_place = root_placement(&new.graph(), e);
+    let (_, _, ue_move) = new.move_placement(e_place, Parent::Root, Some(c_place));
+
+    old.import(&uc);
+    old.import(&ue_move);
+    assert_eq!(old.go_back_root(), vec![a, c, e, b]);
+
+    // RC35 inserts D after C (using an RC35 v1 clock that ties cmd's clock),
+    // then moves B after D -> [A, C, D, B, E].
+    let (d_op, ud) = old.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(c),
+        },
+        text: "D".into(),
+        tag: None,
+    });
+    let d = NodeId::Note(d_op);
+    assert_eq!(old.go_back_root(), vec![a, c, d, e, b]);
+
+    let (_, ub_move) = old.append_rc35(Change::Move {
+        node: b,
+        place: Place {
+            parent: None,
+            after: Some(d),
+        },
+    });
+    assert_eq!(old.go_back_root(), vec![a, c, d, b, e]);
+
+    new.import(&ud);
+    new.import(&ub_move);
+
+    assert_eq!(new.graph_root(), vec![a, c, d, b, e]);
+    assert_eq!(old.graph_root(), vec![a, c, d, b, e]);
+    assert_eq!(old.graph(), new.graph());
+}
+
+/// Three writers: two RC35 devices concurrently insert after a note that RC36
+/// placed by mirrored reorder, while RC36 also inserts a note concurrently.
+/// Every delivery order converges to the same `ItemGraph` and preserves the
+/// Go-back order among the anchored notes.
+#[test]
+fn three_writers_concurrent_v1_inserts_after_mirrored_reorder_converge_r123() {
+    let mut old_a = Writer::new(DEV_A);
+    let mut new_b = Writer::new(DEV_B);
+    let mut old_c = Writer::new(DEV_C);
+
+    let (a_op, ua) = old_a.append_rc35(Change::CreateWithText {
+        place: Place::default(),
+        text: "A".into(),
+        tag: None,
+    });
+    let a = NodeId::Note(a_op);
+    let (b_op, ub) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "B".into(),
+        tag: None,
+    });
+    let b = NodeId::Note(b_op);
+    let (x_op, ux) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "X".into(),
+        tag: None,
+    });
+    let x = NodeId::Note(x_op);
+
+    for peer in [&mut new_b, &mut old_c] {
+        peer.import(&ua);
+        peer.import(&ub);
+        peer.import(&ux);
+    }
+
+    // RC36 inserts C after X -> [A, X, C, B].
+    let after_x = root_placement(&new_b.graph(), x);
+    let (c, _c_place, _, uc) = new_b.create_item(Parent::Root, Some(after_x), "C");
+    old_a.import(&uc);
+    old_c.import(&uc);
+    assert_eq!(old_a.go_back_root(), vec![a, x, c, b]);
+    assert_eq!(old_c.go_back_root(), vec![a, x, c, b]);
+
+    // Concurrently: old_a inserts D after C, old_c inserts E after C, and
+    // new_b inserts F after X.
+    let (d_op, ud) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(c),
+        },
+        text: "D".into(),
+        tag: None,
+    });
+    let d = NodeId::Note(d_op);
+    let (e_op, ue) = old_c.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(c),
+        },
+        text: "E".into(),
+        tag: None,
+    });
+    let e = NodeId::Note(e_op);
+    let (f, _, _, uf) = new_b.create_item(Parent::Root, Some(after_x), "F");
+
+    // Deliver the three concurrent updates in different orders to three peers.
+    old_a.import(&ue);
+    old_a.import(&uf);
+
+    new_b.import(&ud);
+    new_b.import(&ue);
+
+    old_c.import(&uf);
+    old_c.import(&ud);
+
+    // Every device converges to the exact same ItemGraph.
+    let g_a = old_a.graph();
+    let g_b = new_b.graph();
+    let g_c = old_c.graph();
+    assert_eq!(g_a, g_b);
+    assert_eq!(g_b, g_c);
+
+    // In Go back, both D and E land after C and before B (E before D because
+    // E's OpId sorts after D's when both anchor on C).
+    let root = old_a.graph_root();
+    let go_back = old_a.go_back_root();
+    assert_eq!(root.len(), 7);
+    assert_eq!(
+        root.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([a, x, f, c, e, d, b])
+    );
+    assert_eq!(root, go_back);
+    let pos = |node: NodeId| root.iter().position(|&n| n == node).unwrap();
+    assert!(pos(c) < pos(e));
+    assert!(pos(e) < pos(d));
+    assert!(pos(d) < pos(b));
+}
+
+/// Three writers: an RC35 insert happens offline concurrently with the very
+/// first mirrored reorder from RC36. Every device converges and preserves the
+/// pre-reorder notes' relative order with the newly inserted notes.
+#[test]
+fn three_writers_concurrent_v1_insert_and_first_mirrored_reorder_converge_r123() {
+    let mut old_a = Writer::new(DEV_A);
+    let mut new_b = Writer::new(DEV_B);
+    let mut old_c = Writer::new(DEV_C);
+
+    let (a_op, ua) = old_a.append_rc35(Change::CreateWithText {
+        place: Place::default(),
+        text: "A".into(),
+        tag: None,
+    });
+    let a = NodeId::Note(a_op);
+    let (b_op, ub) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "B".into(),
+        tag: None,
+    });
+    let b = NodeId::Note(b_op);
+    let (x_op, ux) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "X".into(),
+        tag: None,
+    });
+    let x = NodeId::Note(x_op);
+
+    for peer in [&mut new_b, &mut old_c] {
+        peer.import(&ua);
+        peer.import(&ub);
+        peer.import(&ux);
+    }
+
+    // Offline concurrently:
+    // - old_a inserts D after A (before X!)
+    // - new_b inserts C after X (first mirrored reorder!)
+    // - old_c inserts E after X
+    let (d_op, ud) = old_a.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "D".into(),
+        tag: None,
+    });
+    let d = NodeId::Note(d_op);
+    let after_x = root_placement(&new_b.graph(), x);
+    let (c, _, _, uc) = new_b.create_item(Parent::Root, Some(after_x), "C");
+    let (e_op, ue) = old_c.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(x),
+        },
+        text: "E".into(),
+        tag: None,
+    });
+    let e = NodeId::Note(e_op);
+
+    old_a.import(&uc);
+    old_a.import(&ue);
+
+    new_b.import(&ue);
+    new_b.import(&ud);
+
+    old_c.import(&ud);
+    old_c.import(&uc);
+
+    assert_eq!(old_a.graph(), new_b.graph());
+    assert_eq!(new_b.graph(), old_c.graph());
+
+    // D stays between A and X; C and E both stay between X and B (C must not
+    // jump before X due to D shifting v1 indices).
+    let root = new_b.graph_root();
+    let pos = |node: NodeId| root.iter().position(|&n| n == node).unwrap();
+    assert!(pos(a) < pos(d));
+    assert!(pos(d) < pos(x));
+    assert!(pos(x) < pos(c));
+    assert!(pos(x) < pos(e));
+    assert!(pos(c) < pos(b));
+    assert!(pos(e) < pos(b));
+}
+
+/// A library with no mirrored reorder replays with the exact same order and
+/// integer `OrderKey`s as before.
+#[test]
+fn library_without_mirrored_reorder_replays_identically_r123() {
+    let mut old = Writer::new(DEV_A);
+    let (a_op, _) = old.append_rc35(Change::CreateWithText {
+        place: Place::default(),
+        text: "A".into(),
+        tag: None,
+    });
+    let a = NodeId::Note(a_op);
+    let (b_op, _) = old.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "B".into(),
+        tag: None,
+    });
+    let b = NodeId::Note(b_op);
+    let (c_op, _) = old.append_rc35(Change::CreateWithText {
+        place: Place {
+            parent: None,
+            after: Some(a),
+        },
+        text: "C".into(),
+        tag: None,
+    });
+    let c = NodeId::Note(c_op);
+
+    let graph = old.graph();
+    let children = graph.children(Parent::Root);
+    let nodes: Vec<_> = children.iter().map(|p| p.child).collect();
+    let keys: Vec<_> = children.iter().map(|p| p.position.order.clone()).collect();
+    assert_eq!(nodes, vec![a, c, b]);
+    assert_eq!(
+        keys,
+        vec![OrderKey(vec![1]), OrderKey(vec![2]), OrderKey(vec![3])]
     );
 }

@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::edges::{EdgeCommand, EdgeError, EdgeId, EdgeKind};
+use crate::graph::publication::step_tests::gop;
 use crate::graph::publication::{
     Command, Domain, ENVELOPE_VERSION, History, LegacyMember, LegacyRole,
 };
 use crate::graph::query::CancelHandle;
 use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::{Creation, GraphOpId, LibraryId, OperationId};
+use crate::model::step_tests::op;
 use crate::model::{Change, Edit, NodeId, OpId, Place};
 
 use super::*;
@@ -184,14 +186,6 @@ fn replay_ready_operations_reference(
     }
 
     Ok(state)
-}
-
-fn op(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn gop(clock: u64, device: u64) -> GraphOpId {
-    GraphOpId { clock, device }
 }
 
 fn edit(id: OpId, deps: &[OpId], change: Change) -> Edit {

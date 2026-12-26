@@ -4,28 +4,31 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use grimoire_brain::graph::edges::EdgeId;
+use grimoire_brain::graph::edges::{EdgeCommand, EdgeId};
 use grimoire_brain::graph::fields::{DiagnosticKind, EntryId, FiniteNumber, Value};
 use grimoire_brain::graph::items::{
-    ItemGraph, Parent, PlacementId, create_item_command, move_placement_command,
-    place_existing_command,
+    ItemGraph, Parent, PlacementId, PreparedCommand, create_item_command, delete_item_command,
+    move_placement_command, place_existing_command, remove_placement_command, restore_item_command,
+    undo_command,
 };
 use grimoire_brain::graph::publication::{
     Command, Domain, ENVELOPE_VERSION, GraphError, History, LegacyMember, LegacyRole, Subchange,
 };
 use grimoire_brain::graph::query::SavedDefinition;
 use grimoire_brain::graph::taxonomy::{Relation, RelationId, TypeId};
-use grimoire_brain::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
+use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId};
 use grimoire_brain::library::{Edition, EditionKey};
 use grimoire_brain::loro_store::PagedLoroStore;
 use grimoire_brain::model::{Builtin, Change, Edit, FieldId, NodeId, OpId, Place};
 use grimoire_brain::replica::{Replica, StoreError};
 use grimoire_brain::review::{CardKey, Review, cards_for_text};
 use grimoire_brain::schema::SavedQuery;
-use grimoire_brain::storage::{Journal, StorageError};
+use grimoire_brain::storage::StorageError;
 
-type Store = Journal<PagedLoroStore>;
+use crate::common::Store;
+
 const DEVICE: u64 = 17;
+
 const LIBRARY: LibraryId = LibraryId(361);
 
 fn id(clock: u64) -> OpId {
@@ -91,6 +94,89 @@ fn replay_journal(root: &Path, replica: &mut PagedLoroStore) {
         let checked = fs::read(path).unwrap();
         replica.import(&checked[32..]).unwrap();
     }
+}
+
+fn publish(disk: &mut Store, prepared: &PreparedCommand) {
+    disk.append_graph(&prepared.command, &prepared.legacy)
+        .unwrap();
+}
+
+fn order(graph: &ItemGraph, parent: Parent) -> Vec<NodeId> {
+    graph
+        .children(parent)
+        .iter()
+        .map(|placement| placement.child)
+        .collect()
+}
+
+/// Publishes a create, a reorder and a second placement under `parent`,
+/// after its only child `first`. Returns the created note.
+fn publish_placements(disk: &mut Store, device: u64, parent: NodeId, first: NodeId) -> NodeId {
+    let history: History = disk.graph_history().unwrap();
+    let created = create_item_command(
+        &history,
+        LIBRARY,
+        device,
+        Parent::Item(parent),
+        Some(PlacementId::Legacy(first)),
+        "Placed by RC36".into(),
+        None,
+    )
+    .unwrap();
+    publish(disk, &created);
+    let item = created.created_item.unwrap();
+    let placement = created.created_placement.unwrap();
+    // Go back sees each step in the order this build shows.
+    let moved = move_placement_command(
+        &disk.graph_history().unwrap(),
+        LIBRARY,
+        device,
+        placement,
+        Parent::Item(parent),
+        None,
+    )
+    .unwrap();
+    publish(disk, &moved);
+    assert_eq!(
+        disk.project().unwrap().children(Some(parent)),
+        [item, first],
+        "the compatible order Go back reads"
+    );
+    let shared = place_existing_command(
+        &disk.graph_history().unwrap(),
+        LIBRARY,
+        device,
+        item,
+        Parent::Root,
+        None,
+    )
+    .unwrap();
+    publish(disk, &shared);
+    item
+}
+
+fn copy_checkpoint(root: &Path, restore: &Path) {
+    fs::create_dir_all(restore.join("journal")).unwrap();
+    for entry in fs::read_dir(root).unwrap().map(Result::unwrap) {
+        let name = entry.file_name();
+        let name = name.to_str().unwrap();
+        if name == "CURRENT" || name.ends_with(".snapshot") {
+            fs::copy(entry.path(), restore.join(name)).unwrap();
+        }
+    }
+}
+
+const LIB: LibraryId = LibraryId(9232);
+
+const DEV_A: u64 = 123;
+
+fn history_reads<T>(work: impl FnOnce() -> T) -> (T, u64) {
+    let before = PagedLoroStore::graph_history_reads_on_this_thread();
+    let value = work();
+    (
+        value,
+        PagedLoroStore::graph_history_reads_on_this_thread() - before,
+    )
 }
 
 #[test]
@@ -858,5 +944,442 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
         );
         // An envelope-only command still publishes after the restore.
         restored.append_graph(&next, &[]).unwrap();
+    }
+}
+
+#[test]
+fn placement_commands_replay_after_reopen_and_checkpoint_restore_r112() {
+    for checkpoint in [false, true] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("store");
+        let mut disk = Store::open(&root, DEVICE).unwrap();
+        let page = OpId {
+            clock: 1,
+            device: DEVICE,
+        };
+        disk.append(Edit {
+            id: page,
+            dependencies: Default::default(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "Page".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+        let page = NodeId::Note(page);
+        let first = OpId {
+            clock: 2,
+            device: DEVICE,
+        };
+        disk.append(Edit {
+            id: first,
+            dependencies: [OpId {
+                clock: 1,
+                device: DEVICE,
+            }]
+            .into(),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(page),
+                    after: None,
+                },
+                text: "From the shipped writer".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+        let first = NodeId::Note(first);
+        let item = publish_placements(&mut disk, DEVICE, page, first);
+        if checkpoint {
+            disk.checkpoint().unwrap();
+            disk.checkpoint().unwrap();
+            assert_eq!(fs::read_dir(root.join("journal")).unwrap().count(), 0);
+        } else {
+            assert!(!root.join("CURRENT").exists());
+        }
+        drop(disk);
+
+        // Reopen as this build does, then from the checkpoint files alone.
+        let reopened = Store::open(&root, DEVICE).unwrap();
+        let mut stores = vec![reopened];
+        if checkpoint {
+            let restore = scratch.path().join("isolated-restore");
+            copy_checkpoint(&root, &restore);
+            stores.push(Store::open(&restore, DEVICE + 2).unwrap());
+        }
+        for store in &stores {
+            let history = store.graph_history().unwrap();
+            assert_eq!(history.library, Some(LIBRARY));
+            let graph = ItemGraph::replay(&history).expect("the Outline reads it");
+            assert_eq!(order(&graph, Parent::Item(page)), [item, first]);
+            assert!(order(&graph, Parent::Root).contains(&item));
+            assert_eq!(store.project().unwrap().children(Some(page)), [item, first]);
+        }
+    }
+}
+
+/// Why the shipped fixture changed: its old Items payload was a string,
+/// which the Outline cannot read once it is in the library.
+#[test]
+fn the_old_opaque_items_payload_stops_the_outline_r112() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut disk = Store::open(&scratch.path().join("store"), DEVICE).unwrap();
+    let history = disk.graph_history().unwrap();
+    let (id, dependencies) = history.next_graph(DEVICE).unwrap();
+    let opaque = Command {
+        version: ENVELOPE_VERSION,
+        library: LIBRARY,
+        id,
+        dependencies,
+        legacy: Vec::new(),
+        changes: vec![Subchange::encode(Domain::Items, 1, &"session 1 fixture").unwrap()],
+    };
+    disk.append_graph(&opaque, &[]).unwrap();
+    assert!(ItemGraph::replay(&disk.graph_history().unwrap()).is_err());
+}
+
+/// `Journal::append_graph` reads history once (not twice), and
+/// `Journal::append_graph_with` reuses a validated `History` with zero extra
+/// document reads.
+#[test]
+fn journal_append_graph_and_append_graph_with_history_reads_r123() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), DEV_A).unwrap();
+
+    let (mut history, init_reads) = history_reads(|| store.graph_history().unwrap());
+    assert_eq!(init_reads, 1);
+
+    // Direct `append_graph` reads history once instead of twice.
+    let prepared1 = create_item_command(
+        &history,
+        LIB,
+        DEV_A,
+        Parent::Root,
+        None,
+        "First".into(),
+        None,
+    )
+    .unwrap();
+    let (_, append_reads) = history_reads(|| {
+        store
+            .append_graph(&prepared1.command, &prepared1.legacy)
+            .unwrap()
+    });
+    assert_eq!(append_reads, 1);
+    history
+        .advance_graph(prepared1.command, prepared1.legacy)
+        .unwrap();
+
+    // `append_graph_with` reuses the validated `History` with zero reads.
+    let prepared2 = create_item_command(
+        &history,
+        LIB,
+        DEV_A,
+        Parent::Root,
+        None,
+        "Second".into(),
+        None,
+    )
+    .unwrap();
+    let (_, append_with_reads) = history_reads(|| {
+        store
+            .append_graph_with(&history, &prepared2.command, &prepared2.legacy)
+            .unwrap()
+    });
+    assert_eq!(append_with_reads, 0);
+    history
+        .advance_graph(prepared2.command, prepared2.legacy)
+        .unwrap();
+
+    assert_eq!(history, store.graph_history().unwrap());
+}
+
+/// Incrementally advancing `History` with `advance_legacy` and `advance_graph`
+/// produces the exact same `History` as a fresh full `graph_history()` read
+/// after a mix of plain v1 edits and graph commands.
+#[test]
+fn advanced_history_equals_fresh_full_read_after_mixed_edits_r123() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), DEV_A).unwrap();
+    let mut advanced = store.graph_history().unwrap();
+
+    let append_v1 = |store: &mut Store,
+                     advanced: &mut grimoire_brain::graph::publication::History,
+                     change: Change| {
+        let (id, dependencies) = advanced.next_legacy(DEV_A).unwrap();
+        let edit = Edit {
+            id,
+            dependencies,
+            change,
+        };
+        store.append(edit.clone()).unwrap();
+        advanced.advance_legacy(edit).unwrap();
+        assert_eq!(*advanced, store.graph_history().unwrap());
+        id
+    };
+
+    let append_cmd = |store: &mut Store,
+                      advanced: &mut grimoire_brain::graph::publication::History,
+                      command: Command,
+                      legacy: Vec<Edit>| {
+        store
+            .append_graph_with(advanced, &command, &legacy)
+            .unwrap();
+        advanced.advance_graph(command, legacy).unwrap();
+        assert_eq!(*advanced, store.graph_history().unwrap());
+    };
+
+    // Plain v1 creates, text edits, move, link, delete, restore, undo.
+    let a_op = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::CreateWithText {
+            place: Place::default(),
+            text: "A".into(),
+            tag: None,
+        },
+    );
+    let a = NodeId::Note(a_op);
+    let b_op = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::CreateWithText {
+            place: Place {
+                parent: None,
+                after: Some(a),
+            },
+            text: "B".into(),
+            tag: None,
+        },
+    );
+    let b = NodeId::Note(b_op);
+    let tok = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::InsertText {
+            node: a,
+            after: Some(a_op),
+            text: " updated".into(),
+        },
+    );
+    let _ = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::EditText {
+            token: tok,
+            text: " edited".into(),
+        },
+    );
+    let del_op = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::Delete {
+            members: BTreeSet::from([b]),
+        },
+    );
+    let _ = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::Restore { deletion: del_op },
+    );
+
+    // Graph create, place existing, move, remove, delete, restore, undo.
+    let created = create_item_command(
+        &advanced,
+        LIB,
+        DEV_A,
+        Parent::Root,
+        Some(PlacementId::Legacy(a)),
+        "C".into(),
+        None,
+    )
+    .unwrap();
+    let c = created.created_item.unwrap();
+    let c_place = created.created_placement.unwrap();
+    append_cmd(&mut store, &mut advanced, created.command, created.legacy);
+
+    // Interleave another plain v1 edit after graph commands exist.
+    let _ = append_v1(
+        &mut store,
+        &mut advanced,
+        Change::SetLink {
+            node: a,
+            target: c,
+            present: true,
+        },
+    );
+
+    let placed = place_existing_command(&advanced, LIB, DEV_A, c, Parent::Item(b), None).unwrap();
+    let extra_place = placed.created_placement.unwrap();
+    append_cmd(&mut store, &mut advanced, placed.command, placed.legacy);
+
+    let moved = move_placement_command(
+        &advanced,
+        LIB,
+        DEV_A,
+        c_place,
+        Parent::Root,
+        Some(PlacementId::Legacy(b)),
+    )
+    .unwrap();
+    append_cmd(&mut store, &mut advanced, moved.command, moved.legacy);
+
+    let removed = remove_placement_command(&advanced, LIB, DEV_A, extra_place).unwrap();
+    let remove_id = removed.command.id;
+    append_cmd(&mut store, &mut advanced, removed.command, removed.legacy);
+
+    let undone = undo_command(&advanced, LIB, DEV_A, OperationId::Graph(remove_id)).unwrap();
+    append_cmd(&mut store, &mut advanced, undone.command, undone.legacy);
+
+    let deleted = delete_item_command(&advanced, LIB, DEV_A, c).unwrap();
+    let delete_id = deleted.command.id;
+    append_cmd(&mut store, &mut advanced, deleted.command, deleted.legacy);
+
+    let restored =
+        restore_item_command(&advanced, LIB, DEV_A, c, OperationId::Graph(delete_id)).unwrap();
+    append_cmd(&mut store, &mut advanced, restored.command, restored.legacy);
+
+    // Graph edge command (triggers the EdgeState check in prepare_graph_with).
+    let (edge_cmd_id, edge_deps) = advanced.next_graph(DEV_A).unwrap();
+    let edge_cmd = Command {
+        version: ENVELOPE_VERSION,
+        library: LIB,
+        id: edge_cmd_id,
+        dependencies: edge_deps,
+        changes: vec![
+            EdgeCommand::CreateKind {
+                id: Creation {
+                    operation: edge_cmd_id,
+                    slot: 0,
+                },
+                label: "Supports".into(),
+            }
+            .to_subchange()
+            .unwrap(),
+        ],
+        legacy: Vec::new(),
+    };
+    append_cmd(&mut store, &mut advanced, edge_cmd, Vec::new());
+
+    // Final graph replay from the incrementally advanced history matches a
+    // fresh full read of the journal.
+    let fresh = store.graph_history().unwrap();
+    assert_eq!(advanced, fresh);
+    assert_eq!(
+        ItemGraph::replay(&advanced).unwrap(),
+        ItemGraph::replay(&fresh).unwrap()
+    );
+}
+
+#[cfg(feature = "runtime")]
+mod runtime_counts {
+    use std::fs;
+    use std::path::Path;
+
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::graph::items::PlacementId;
+    use grimoire_brain::model::Place;
+
+    use super::history_reads;
+
+    const DEVICE: u64 = 123;
+    const OTHER: u64 = 456;
+
+    fn updates(root: &Path) -> Vec<Vec<u8>> {
+        let mut paths: Vec<_> = fs::read_dir(root.join("journal"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "update"))
+            .collect();
+        paths.sort();
+        paths
+            .into_iter()
+            .map(|path| fs::read(path).unwrap()[32..].to_vec())
+            .collect()
+    }
+
+    /// One Outline placement edit reads the journal history at most once when
+    /// cold and zero times once warm, while reload and import still run full
+    /// validation.
+    #[test]
+    fn outline_placement_edit_reads_history_once_r123() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let mut brain = PagedBrain::open(&root, DEVICE).unwrap();
+        let a = brain.create_note_with_text(Place::default(), "A").unwrap();
+        let b = brain.create_note_with_text(Place::default(), "B").unwrap();
+        let c = brain.create_note_with_text(Place::default(), "C").unwrap();
+        brain.place_existing(c, Some(a), None).unwrap();
+        drop(brain);
+
+        // Cold open + first placement edit: exactly 1 full history read.
+        let mut brain = PagedBrain::open(&root, DEVICE).unwrap();
+        let (_, cold_reads) = history_reads(|| {
+            brain
+                .move_placement(PlacementId::Legacy(b), None, None)
+                .unwrap()
+        });
+        assert_eq!(
+            cold_reads, 1,
+            "cold placement edit should read history once, not re-read in prepare_graph"
+        );
+
+        // Subsequent placement edits on a warm cache: 0 full history reads.
+        let (placed, warm_place_reads) =
+            history_reads(|| brain.place_existing(b, Some(a), None).unwrap());
+        assert_eq!(
+            warm_place_reads, 0,
+            "warm place_existing should reuse cached history"
+        );
+
+        let (removed, warm_remove_reads) =
+            history_reads(|| brain.remove_placement(placed.placement.unwrap()).unwrap());
+        assert_eq!(
+            warm_remove_reads, 0,
+            "warm remove_placement should reuse cached history"
+        );
+
+        let (_, warm_undo_reads) =
+            history_reads(|| brain.undo_change(removed.undo.unwrap()).unwrap());
+        assert_eq!(
+            warm_undo_reads, 0,
+            "warm undo_change should reuse cached history"
+        );
+
+        // Import from another device invalidates the cached history, so the
+        // next graph read performs full validation (1 read).
+        let peer_dir = tempfile::tempdir().unwrap();
+        let peer_root = peer_dir.path().join("peer");
+        let mut peer = PagedBrain::open(&peer_root, OTHER).unwrap();
+        for update in updates(&root) {
+            peer.import(&update).unwrap();
+        }
+        let before_count = updates(&peer_root).len();
+        peer.create_note_with_text(Place::default(), "From peer")
+            .unwrap();
+        let peer_updates = updates(&peer_root);
+        for update in &peer_updates[before_count..] {
+            brain.import(update).unwrap();
+        }
+        let (_, post_import_reads) =
+            history_reads(|| brain.outline_children(None, 0, 120).unwrap());
+        assert_eq!(
+            post_import_reads, 1,
+            "import must trigger full history validation on the next graph read"
+        );
+
+        // Reloading from disk starts cold and validates once on the next edit.
+        drop(brain);
+        let mut reloaded = PagedBrain::open(&root, DEVICE).unwrap();
+        let (_, reload_reads) = history_reads(|| {
+            reloaded
+                .move_placement(PlacementId::Legacy(b), None, Some(PlacementId::Legacy(a)))
+                .unwrap()
+        });
+        assert_eq!(
+            reload_reads, 1,
+            "reload must trigger full history validation on the next edit"
+        );
     }
 }

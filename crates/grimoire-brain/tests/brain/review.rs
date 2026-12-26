@@ -1,15 +1,10 @@
 #![cfg(test)]
-use chrono::{DateTime, FixedOffset};
-use grimoire_brain::model::{NodeId, OpId};
+
+use chrono::DateTime;
+use grimoire_brain::model::NodeId;
 use grimoire_brain::review::{CardKey, Review, Schedule, cards_for_text, update_schedule};
 
-fn op(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn time(value: &str) -> DateTime<FixedOffset> {
-    DateTime::parse_from_rfc3339(value).unwrap()
-}
+use crate::common::{op, ts};
 
 #[test]
 fn edited_and_reordered_cards_keep_their_ids() {
@@ -68,11 +63,11 @@ fn original_grade_and_local_day_survive_a_clock_reversal() {
         node: NodeId::Note(op(2, 7)),
         id: cards_for_text("首都 :: 京城", &[], op(2, 7))[0].id,
     };
-    let first = Review::capture(card, 5, time("2026-11-22T23:58:00-08:00"), None).unwrap();
+    let first = Review::capture(card, 5, ts("2026-11-22T23:58:00-08:00"), None).unwrap();
     let next = Review::capture(
         card,
         0,
-        time("2026-11-22T23:40:00-08:00"),
+        ts("2026-11-22T23:40:00-08:00"),
         Some(first.effective_at),
     )
     .unwrap();
@@ -93,9 +88,9 @@ fn merged_replay_deduplicates_and_ignores_arrival_order() {
         node,
         id: cards_for_text("question :: answer", &[], op(1, 4))[0].id,
     };
-    let first = Review::capture(card, 4, time("2026-11-22T19:45:00+09:00"), None).unwrap();
-    let next = Review::capture(card, 2, time("2026-11-22T02:45:00-08:00"), None).unwrap();
-    let last = Review::capture(card, 3, time("2026-11-22T23:05:00-08:00"), None).unwrap();
+    let first = Review::capture(card, 4, ts("2026-11-22T19:45:00+09:00"), None).unwrap();
+    let next = Review::capture(card, 2, ts("2026-11-22T02:45:00-08:00"), None).unwrap();
+    let last = Review::capture(card, 3, ts("2026-11-22T23:05:00-08:00"), None).unwrap();
     let a = [(op(7, 2), &next), (op(8, 2), &last), (op(7, 1), &first)];
     let b = [(a[2]), (a[0]), (a[1]), (a[2])];
     let left = Schedule::replay(a).unwrap();
@@ -117,7 +112,7 @@ fn card_state_rebuilds_from_note_edits_and_appended_grades() {
         .create_tagged_note(Place::default(), "{{one}} goes before {{two}}", Some(tag))
         .unwrap();
     let tag_filter = SavedQuery::Tagged(tag);
-    let at = time("2026-11-22T23:59:00-08:00");
+    let at = ts("2026-11-22T23:59:00-08:00");
     let due = store.due_cards(at.timestamp(), Some(&tag_filter)).unwrap();
     assert_eq!(due.count, 2);
     let first = due.next.unwrap();
@@ -236,7 +231,7 @@ fn fsrs7_replay_is_deterministic_and_schedule_json_is_compatible_with_rc35() {
         node: NodeId::Note(op(3, 1)),
         id: cards_for_text("capital :: Tokyo", &[], op(3, 1))[0].id,
     };
-    let r1 = Review::capture(card, 4, time("2026-11-01T09:00:00-08:00"), None).unwrap();
+    let r1 = Review::capture(card, 4, ts("2026-11-01T09:00:00-08:00"), None).unwrap();
     let s1 = update_schedule(None, &r1).unwrap();
     let r2 = Review::capture(
         card,
@@ -307,7 +302,7 @@ fn an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open() {
     use rusqlite::Connection;
 
     let tmp = tempfile::tempdir().unwrap();
-    let at = time("2026-11-01T09:00:00-08:00");
+    let at = ts("2026-11-01T09:00:00-08:00");
     let card_key = {
         let mut store = PagedBrain::open(tmp.path(), 5).unwrap();
         store

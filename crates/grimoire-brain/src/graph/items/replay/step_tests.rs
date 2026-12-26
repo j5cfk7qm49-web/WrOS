@@ -12,6 +12,7 @@ use crate::graph::publication::{
 use crate::graph::query::CancelHandle;
 use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId, Version};
+use crate::model::step_tests::CHUNK_SIZES;
 use crate::model::{Change, Edit, NodeId, OpId, Place};
 
 use super::{
@@ -23,8 +24,6 @@ const LIB: LibraryId = LibraryId(13201);
 const DEV_A: u64 = 11;
 const DEV_B: u64 = 22;
 const DEV_C: u64 = 33;
-
-const CHUNK_SIZES: [usize; 7] = [1, 2, 3, 7, 32, 128, UNBOUNDED];
 
 /// Reference `maximal_candidates` moved from `items::replay` once
 /// `ItemReplayStepper` made maximal search resumable.

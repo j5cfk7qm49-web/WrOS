@@ -595,5 +595,5 @@ impl HistoryBuilder {
 }
 
 #[cfg(test)]
-#[path = "publication/r124_tests.rs"]
-mod r124_tests;
+#[path = "publication/step_tests.rs"]
+pub(crate) mod step_tests;

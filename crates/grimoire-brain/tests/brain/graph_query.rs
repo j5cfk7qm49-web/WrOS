@@ -1,42 +1,35 @@
 #![cfg(test)]
 
-use chrono::NaiveDate;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use grimoire_brain::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
-use grimoire_brain::graph::fields::{DiagnosticKind, FiniteNumber, Value};
+use grimoire_brain::graph::fields::{DiagnosticKind, Value};
 use grimoire_brain::graph::items::{ItemStatus, Parent, PlacementId};
+use grimoire_brain::graph::projection::{Cursor, ProjectionError, ReadScope};
+use grimoire_brain::graph::query::rules::{
+    ReferenceAbort, ReferenceEvalOutcome, eval_reference_rules,
+};
+use grimoire_brain::graph::query::runner::{
+    IncompleteReason, QueryCoordinator, RequestId, RunOutcome, RunRequest, RunnerConfig,
+    run_reference_query,
+};
 use grimoire_brain::graph::query::sql::{
     ReferenceAlternative, ReferenceEdge, ReferenceItem, ReferencePlacement, encode_value_sort_key,
 };
 use grimoire_brain::graph::query::{
-    Cell, CheckedQuery, ColumnKind, ExecutionKind, Limits, NameCatalog, QUERY_VERSION,
-    QueryCompiler, QueryDefinition, QueryError, ReferenceStore, SavedDefinition, SqlCompileError,
-    SqlParam, StandardQueryCompiler, check_definition, compile_simple, eval_reference,
-    literal_phrase, parse_and_bind, parse_query, render_query, render_stable_query,
+    CancelHandle, Cell, CheckedQuery, ColumnKind, ExecutionKind, Limit, Limits, NameCatalog,
+    QUERY_VERSION, QueryCompiler, QueryDefinition, QueryError, ReferenceStore, SavedDefinition,
+    SqlCompileError, SqlParam, StandardQueryCompiler, check_definition, compile_simple,
+    eval_reference, literal_phrase, parse_and_bind, parse_query, render_query, render_stable_query,
 };
 use grimoire_brain::graph::taxonomy::TypeId;
-use grimoire_brain::graph::{Creation, GraphOpId, OperationId};
+use grimoire_brain::graph::{GraphOpId, OperationId};
 use grimoire_brain::library::EditionKey;
 use grimoire_brain::model::{Builtin, FieldId, NodeId, OpId};
 use grimoire_brain::schema::SavedQuery;
 
-fn node(clock: u64) -> NodeId {
-    NodeId::Note(OpId { clock, device: 1 })
-}
-
-fn creation(clock: u64, slot: u32) -> Creation {
-    Creation {
-        operation: GraphOpId { clock, device: 1 },
-        slot,
-    }
-}
-
-fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, d).expect("valid fixture date")
-}
-
-fn num(v: f64) -> FiniteNumber {
-    FiniteNumber::try_from(v).expect("finite fixture number")
-}
+use crate::common::{creation, date, node, num, stamp};
 
 struct Fixture {
     store: ReferenceStore,
@@ -79,19 +72,19 @@ fn build_fixture() -> Fixture {
     let type_interview = TypeId::Item(node(200));
     let type_field_interview = TypeId::Item(node(201));
 
-    let field_interview_date = FieldId::Graph(creation(300, 0));
-    let field_town = FieldId::Graph(creation(300, 1));
+    let field_interview_date = FieldId::Graph(creation(300, 1, 0));
+    let field_town = FieldId::Graph(creation(300, 1, 1));
     let field_score = FieldId::Builtin {
         tag: Builtin::Book,
         slot: 1,
     };
 
-    let kind_supports = EdgeKind::Named(creation(400, 0));
-    let kind_interviewed = EdgeKind::Named(creation(400, 1));
+    let kind_supports = EdgeKind::Named(creation(400, 1, 0));
+    let kind_interviewed = EdgeKind::Named(creation(400, 1, 1));
 
-    let placement_1 = PlacementId::Created(creation(500, 0));
-    let placement_2 = PlacementId::Created(creation(500, 1));
-    let edge_dangling = EdgeId::Created(creation(600, 9));
+    let placement_1 = PlacementId::Created(creation(500, 1, 0));
+    let placement_2 = PlacementId::Created(creation(500, 1, 1));
+    let edge_dangling = EdgeId::Created(creation(600, 1, 9));
     let edition_1 = EditionKey {
         work: node(700),
         edition: OpId {
@@ -230,19 +223,19 @@ fn build_fixture() -> Fixture {
                 to: estuary_claim,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(600, 0)),
+                id: EdgeId::Created(creation(600, 1, 0)),
                 from: interview_1,
                 kind: kind_supports,
                 to: estuary_claim,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(600, 1)),
+                id: EdgeId::Created(creation(600, 1, 1)),
                 from: interview_1,
                 kind: kind_interviewed,
                 to: person_bayview,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(600, 2)),
+                id: EdgeId::Created(creation(600, 1, 2)),
                 from: interview_2,
                 kind: kind_interviewed,
                 to: person_other,
@@ -314,6 +307,76 @@ fn build_fixture() -> Fixture {
         edition_1,
     }
 }
+
+fn check(text: &str, catalog: &NameCatalog, limits: Limits) -> (SavedDefinition, CheckedQuery) {
+    let query = parse_and_bind(text, catalog, limits).expect("parse query");
+    let saved = SavedDefinition {
+        version: QUERY_VERSION,
+        definition: QueryDefinition::Advanced(query),
+    };
+    let checked = StandardQueryCompiler
+        .check(&saved, limits)
+        .expect("check query");
+    (saved, checked)
+}
+
+fn live_items(clocks: impl IntoIterator<Item = u64>) -> Vec<ReferenceItem> {
+    clocks
+        .into_iter()
+        .map(|clock| ReferenceItem {
+            id: node(clock),
+            body: format!("Note {clock}"),
+            status: ItemStatus::Live,
+        })
+        .collect()
+}
+
+fn notes(count: u64, body: impl Fn(u64) -> String) -> Vec<ReferenceItem> {
+    (1..=count)
+        .map(|clock| ReferenceItem {
+            id: node(clock),
+            body: body(clock),
+            status: ItemStatus::Live,
+        })
+        .collect()
+}
+
+fn run(
+    store: &ReferenceStore,
+    clock: u64,
+    saved: &SavedDefinition,
+    checked: &CheckedQuery,
+    scratch_budget_bytes: usize,
+) -> RunOutcome {
+    run_reference_query(
+        store,
+        &stamp(clock),
+        RunRequest {
+            saved,
+            checked,
+            cursor: None,
+            config: RunnerConfig {
+                scratch_budget_bytes,
+                ..RunnerConfig::default()
+            },
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run")
+}
+
+fn assert_scratch_limit(outcome: RunOutcome, message: &str) {
+    match outcome {
+        RunOutcome::Incomplete(run) => assert_eq!(
+            run.reason,
+            IncompleteReason::LimitReached(Limit::ScratchSpace)
+        ),
+        RunOutcome::Complete(_) => panic!("{message}"),
+    }
+}
+
+const TEXT_JOIN_QUERY: &str = "return (?a) where item(?a), text(?a, ?ta), item(?b), text(?b, ?tb).";
 
 #[test]
 fn legacy_queries_preserve_fts_ranking_and_raw_field_equality() {
@@ -702,7 +765,7 @@ fn picker_bound_ids_survive_label_renames_and_detect_ambiguity() {
     assert_eq!(reparsed, saved_ast);
 
     // Ambiguous label detection: two distinct fields both named "Date"
-    let other_date_field = FieldId::Graph(creation(999, 0));
+    let other_date_field = FieldId::Graph(creation(999, 1, 0));
     f.catalog.insert_field(f.field_interview_date, "Date");
     f.catalog.insert_field(other_date_field, "Date");
     let err = parse_and_bind(
@@ -1147,5 +1210,813 @@ fn injection_shaped_strings_always_stay_bound_parameters() {
                 .contains(&SqlParam::Text(payload.into()))
         );
         assert_eq!(compiled_adv.columns[0].kind, ColumnKind::Item);
+    }
+}
+
+/// 4906663292: request A fails on a stale cursor, then request B replaces it
+/// before anyone polls. B's caller must get B's result, not A's error.
+#[test]
+fn a_superseded_requests_error_is_not_returned_for_the_active_request() {
+    let mut catalog = NameCatalog::new();
+    catalog.insert_item(node(1), "Start");
+    let store = Arc::new(ReferenceStore {
+        items: live_items(1..=3),
+        ..ReferenceStore::default()
+    });
+    let current = stamp(10);
+    let (saved, checked) = check(
+        "return (?i) where item(?i), ?i = @Start.",
+        &catalog,
+        Limits::default(),
+    );
+    let stale_cursor = Cursor {
+        revision: stamp(9).revision,
+        scope: ReadScope::Query(saved.clone()),
+        position: Vec::new(),
+    };
+
+    let mut coordinator = QueryCoordinator::new();
+    let _a = coordinator.submit_reference(
+        Arc::clone(&store),
+        current.clone(),
+        saved.clone(),
+        checked.clone(),
+        Some(stale_cursor),
+        RunnerConfig::default(),
+    );
+    // Let A's worker fail and send its error before B is submitted.
+    std::thread::sleep(Duration::from_millis(100));
+    let b = coordinator.submit_reference(
+        store,
+        current.clone(),
+        saved,
+        checked,
+        None,
+        RunnerConfig::default(),
+    );
+    let result = coordinator
+        .wait_for_active(&current.revision, Duration::from_secs(5))
+        .expect("B completes");
+    assert_ne!(result, Err(ProjectionError::StaleRevision));
+    let outcome = result.expect("B succeeds");
+    assert_eq!(outcome.request_id(), b);
+    assert_eq!(coordinator.discarded_count(), 1);
+}
+
+/// 4906663301 fixture: notes 1-3, note 1 placed at root, 2 under 1, 3 under 2.
+fn placed_store() -> ReferenceStore {
+    use grimoire_brain::graph::Creation;
+    use grimoire_brain::graph::items::{Parent, PlacementId};
+    use grimoire_brain::graph::query::sql::ReferencePlacement;
+    let placement = |slot, parent, child| ReferencePlacement {
+        id: PlacementId::Created(Creation {
+            operation: GraphOpId {
+                clock: 600,
+                device: 1,
+            },
+            slot,
+        }),
+        parent,
+        child: node(child),
+    };
+    ReferenceStore {
+        items: live_items(1..=3),
+        placements: vec![
+            placement(0, Parent::Root, 1),
+            placement(1, Parent::Item(node(1)), 2),
+            placement(2, Parent::Item(node(2)), 3),
+        ],
+        ..ReferenceStore::default()
+    }
+}
+
+/// A rule with a `placed` parent alternative and an `item` alternative has an
+/// Item signature, so its rows are items: note parents become items and the
+/// root is left out.
+const PARENT_OR_ITEM: &str = "rule spot(?x) :- placed(_, ?x, _).\n\
+     rule spot(?x) :- item(?x), not placed(_, _, ?x).\n\
+     return (?x) where spot(?x).";
+
+fn expected_spots() -> Vec<Vec<grimoire_brain::graph::query::Cell>> {
+    use grimoire_brain::graph::query::Cell;
+    // Parents 1 and 2; no unplaced items.
+    vec![vec![Cell::Item(node(1))], vec![Cell::Item(node(2))]]
+}
+
+#[test]
+fn simple_reference_rules_coerce_parent_values_to_items() {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::runner::{RequestId, RunRequest, run_reference_query};
+    let store = placed_store();
+    let (saved, checked) = check(PARENT_OR_ITEM, &NameCatalog::new(), Limits::default());
+    let out = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig::default(),
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    let mut rows = out
+        .authoritative_complete()
+        .expect("complete")
+        .rows()
+        .to_vec();
+    rows.sort();
+    assert_eq!(rows, expected_spots());
+}
+
+fn reference_rows(
+    store: &ReferenceStore,
+    text: &str,
+    catalog: &NameCatalog,
+) -> Vec<Vec<grimoire_brain::graph::query::Cell>> {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::runner::{RequestId, RunRequest, run_reference_query};
+    let (saved, checked) = check(text, catalog, Limits::default());
+    let out = run_reference_query(
+        store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig::default(),
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    out.authoritative_complete()
+        .expect("complete")
+        .rows()
+        .to_vec()
+}
+
+/// 4906663306 fixture: note 1 links to note 9, note 2 links to the built-in
+/// Book. SQLite compares and sorts links by their external ID (`b-book` before
+/// `n-…`); the reference engine compared them by `NodeId` order instead.
+fn link_store() -> (ReferenceStore, NameCatalog) {
+    use grimoire_brain::graph::fields::Value;
+    use grimoire_brain::model::{Builtin, FieldId};
+    let field = FieldId::Custom(OpId {
+        clock: 700,
+        device: 1,
+    });
+    let mut catalog = NameCatalog::new();
+    catalog.insert_field(field, "Ref");
+    let store = ReferenceStore {
+        items: live_items([1, 2, 9]),
+        values: vec![
+            (node(1), field, Value::Link(node(9))),
+            (node(2), field, Value::Link(NodeId::Builtin(Builtin::Book))),
+        ],
+        ..ReferenceStore::default()
+    };
+    (store, catalog)
+}
+
+const LINK_LESS_SIMPLE: &str =
+    "return (?a, ?b) where value(?a, @Ref, ?x), value(?b, @Ref, ?y), ?x < ?y.";
+const LINK_LESS_RECURSIVE: &str = "rule r(?x, ?y) :- value(?x, @Ref, ?y).\n\
+     rule r(?x, ?y) :- r(?x, ?y), item(?x).\n\
+     return (?a, ?b) where r(?a, ?x), r(?b, ?y), ?x < ?y.";
+
+#[test]
+fn link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine() {
+    use grimoire_brain::graph::query::Cell;
+    let (store, catalog) = link_store();
+    // The Book link sorts first, so only (2, 1) has ?x < ?y.
+    let expected = vec![vec![Cell::Item(node(2)), Cell::Item(node(1))]];
+    assert_eq!(reference_rows(&store, LINK_LESS_SIMPLE, &catalog), expected);
+    assert_eq!(
+        reference_rows(&store, LINK_LESS_RECURSIVE, &catalog),
+        expected
+    );
+}
+
+#[cfg(feature = "runtime")]
+mod sqlite_r113 {
+    use super::*;
+    use grimoire_brain::graph::Creation;
+    use grimoire_brain::graph::edges::{EdgeId, EdgeKind};
+    use grimoire_brain::graph::query::runner::{
+        PinnedSqliteQueryDb, RequestId, RunRequest, run_reference_query, run_sqlite_query,
+    };
+    use grimoire_brain::graph::query::sql::ReferenceEdge;
+    use grimoire_brain::graph::query::{CancelHandle, Cell};
+    use tempfile::TempDir;
+
+    fn rows(
+        store: &ReferenceStore,
+        text: &str,
+        catalog: &NameCatalog,
+        candidates: usize,
+    ) -> (Vec<Vec<Cell>>, Vec<Vec<Cell>>) {
+        let limits = Limits {
+            candidates,
+            ..Limits::default()
+        };
+        let (saved, checked) = check(text, catalog, Limits::default());
+        let stamp = stamp(50);
+        let config = RunnerConfig {
+            limits,
+            ..RunnerConfig::default()
+        };
+        let reference = run_reference_query(
+            store,
+            &stamp,
+            RunRequest {
+                saved: &saved,
+                checked: &checked,
+                cursor: None,
+                config,
+                request_id: RequestId(1),
+                cancel: &CancelHandle::default(),
+            },
+        )
+        .expect("reference run");
+        let dir = TempDir::new().expect("tempdir");
+        let db = PinnedSqliteQueryDb::create_from_reference(
+            &dir.path().join("q.sqlite"),
+            store,
+            stamp.clone(),
+        )
+        .expect("sqlite db");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
+        let sqlite = run_sqlite_query(
+            pinned.connection_mut(),
+            &stamp,
+            RunRequest {
+                saved: &saved,
+                checked: &checked,
+                cursor: None,
+                config,
+                request_id: RequestId(2),
+                cancel: &CancelHandle::default(),
+            },
+        )
+        .expect("sqlite run");
+        let take = |out: grimoire_brain::graph::query::runner::RunOutcome| {
+            let mut rows = out
+                .authoritative_complete()
+                .expect("complete under the candidate limit")
+                .rows()
+                .to_vec();
+            rows.sort();
+            rows
+        };
+        (take(reference), take(sqlite))
+    }
+
+    /// 4906663252: duplicate rule rows must not use up the step's LIMIT, or a
+    /// distinct row is dropped while the run still reports Complete.
+    #[test]
+    fn duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit() {
+        let supports = EdgeKind::Named(Creation {
+            operation: GraphOpId {
+                clock: 900,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let mut catalog = NameCatalog::new();
+        catalog.insert_edge_kind(supports, "supports");
+        // Node 1 has ten parallel edges to node 2; nodes 2 and 3 have one each.
+        let mut edges = Vec::new();
+        let mut slot = 0;
+        let mut edge = |from: u64, to: u64| {
+            edges.push(ReferenceEdge {
+                id: EdgeId::Created(Creation {
+                    operation: GraphOpId {
+                        clock: 901,
+                        device: 1,
+                    },
+                    slot,
+                }),
+                from: node(from),
+                kind: supports,
+                to: node(to),
+            });
+            slot += 1;
+        };
+        for _ in 0..10 {
+            edge(1, 2);
+        }
+        edge(2, 3);
+        edge(3, 4);
+        let store = ReferenceStore {
+            items: live_items(1..=4),
+            edges,
+            ..ReferenceStore::default()
+        };
+
+        // Non-recursive stratum in a staged plan: three distinct sources behind
+        // ten duplicate rows.
+        let (reference, sqlite) = rows(
+            &store,
+            "rule src(?x) :- edge(_, ?x, @supports, _).\n\
+             rule reach(?x, ?y) :- edge(_, ?x, @supports, ?y).\n\
+             rule reach(?x, ?z) :- reach(?x, ?y), edge(_, ?y, @supports, ?z).\n\
+             return (?x) where src(?x), reach(?x, _).",
+            &catalog,
+            9,
+        );
+        assert_eq!(reference.len(), 3);
+        assert_eq!(sqlite, reference, "non-recursive step dropped a row");
+
+        // Fixed-point seed: the ten parallel edges give one distinct pair.
+        let (reference, sqlite) = rows(
+            &store,
+            "rule path(?x, ?y) :- edge(_, ?x, @supports, ?y).\n\
+             rule path(?x, ?z) :- path(?x, ?y), path(?y, ?z).\n\
+             return (?x, ?y) where path(?x, ?y).",
+            &catalog,
+            8,
+        );
+        assert_eq!(reference.len(), 6);
+        assert_eq!(sqlite, reference, "fixed-point seed dropped a row");
+    }
+
+    #[test]
+    fn simple_sqlite_rules_coerce_parent_values_to_items() {
+        let store = placed_store();
+        let (saved, checked) = check(PARENT_OR_ITEM, &NameCatalog::new(), Limits::default());
+        let stamp = stamp(50);
+        let dir = TempDir::new().expect("tempdir");
+        let db = PinnedSqliteQueryDb::create_from_reference(
+            &dir.path().join("q.sqlite"),
+            &store,
+            stamp.clone(),
+        )
+        .expect("sqlite db");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
+        let out = run_sqlite_query(
+            pinned.connection_mut(),
+            &stamp,
+            RunRequest {
+                saved: &saved,
+                checked: &checked,
+                cursor: None,
+                config: RunnerConfig::default(),
+                request_id: RequestId(3),
+                cancel: &CancelHandle::default(),
+            },
+        )
+        .expect("sqlite run");
+        let mut rows = out
+            .authoritative_complete()
+            .expect("complete")
+            .rows()
+            .to_vec();
+        rows.sort();
+        assert_eq!(rows, expected_spots());
+    }
+
+    #[test]
+    fn link_comparisons_agree_between_sqlite_and_reference() {
+        let (store, catalog) = link_store();
+        for text in [LINK_LESS_SIMPLE, LINK_LESS_RECURSIVE] {
+            let (reference, sqlite) = rows(&store, text, &catalog, Limits::default().candidates);
+            assert_eq!(sqlite, reference, "engines disagree on {text}");
+            assert_eq!(reference.len(), 1);
+        }
+    }
+}
+
+/// 4906663267: the recursive reference evaluator checked the deadline only
+/// before the final anti-join scan. A scan that outlives the deadline must
+/// end the run as timed out, not report Complete.
+#[test]
+fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
+    use grimoire_brain::graph::Creation;
+    use grimoire_brain::graph::edges::{EdgeId, EdgeKind};
+    use grimoire_brain::graph::query::runner::{
+        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
+    };
+    use grimoire_brain::graph::query::sql::ReferenceEdge;
+    use grimoire_brain::graph::query::{CancelHandle, Limit};
+    use std::time::Instant;
+
+    let supports = EdgeKind::Named(Creation {
+        operation: GraphOpId {
+            clock: 900,
+            device: 1,
+        },
+        slot: 0,
+    });
+    let mut catalog = NameCatalog::new();
+    catalog.insert_edge_kind(supports, "supports");
+    let count = 100u64;
+    let mut edges = Vec::new();
+    for i in 0..count {
+        for step in 1..=4 {
+            edges.push(ReferenceEdge {
+                id: EdgeId::Created(Creation {
+                    operation: GraphOpId {
+                        clock: 901,
+                        device: 1,
+                    },
+                    slot: (i * 4 + step) as u32,
+                }),
+                from: node(1 + i),
+                kind: supports,
+                to: node(1 + (i + step) % count),
+            });
+        }
+    }
+    let store = ReferenceStore {
+        items: live_items(1..=count),
+        edges,
+        ..ReferenceStore::default()
+    };
+    // A small recursive rule keeps the run on the recursive evaluator; the
+    // final body's anti-join scans every edge for each of the 10,000 pairs.
+    let (saved, checked) = check(
+        "rule reach(?x, ?y) :- edge(_, ?x, @supports, ?y), item(?x), not item(?y).\n\
+         rule reach(?x, ?z) :- reach(?x, ?y), edge(_, ?y, @supports, ?z).\n\
+         return (?x, ?y) where item(?x), item(?y), not reach(?x, ?y), not edge(_, ?x, @supports, ?y).",
+        &catalog,
+        Limits::default(),
+    );
+    let wall_time = Duration::from_millis(300);
+    let config = RunnerConfig {
+        limits: Limits {
+            wall_time,
+            ..Limits::default()
+        },
+        ..RunnerConfig::default()
+    };
+    let started = Instant::now();
+    let outcome = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config,
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    let elapsed = started.elapsed();
+    match outcome {
+        RunOutcome::Incomplete(run) => {
+            assert_eq!(run.reason, IncompleteReason::LimitReached(Limit::WallTime));
+        }
+        other => panic!(
+            "run took {elapsed:?} against a {wall_time:?} limit but returned {:?}",
+            other.authoritative_complete().map(|page| page.rows().len())
+        ),
+    }
+}
+
+/// 4906663258 (recursive path): two independent `item` calls build a cross
+/// join. The intermediate bindings must count against the scratch budget even
+/// though the query returns one column.
+#[test]
+fn recursive_reference_joins_charge_intermediate_bindings_to_scratch() {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::Limit;
+    use grimoire_brain::graph::query::runner::{
+        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
+    };
+    let store = ReferenceStore {
+        items: live_items(1..=400),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "rule r(?x) :- item(?x), not item(?x).\n\
+         rule r(?x) :- r(?x), item(?x).\n\
+         return (?a) where item(?a), item(?b), not r(?b).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    let outcome = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig {
+                scratch_budget_bytes: 256 * 1024,
+                ..RunnerConfig::default()
+            },
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    match outcome {
+        RunOutcome::Incomplete(run) => assert_eq!(
+            run.reason,
+            IncompleteReason::LimitReached(Limit::ScratchSpace)
+        ),
+        RunOutcome::Complete(_) => {
+            panic!("160,000 intermediate bindings fit a 256 KiB scratch budget")
+        }
+    }
+}
+
+/// 4906663258 (simple path): two independent `item` calls in a simple
+/// (non-recursive) query build a cross join. Its intermediate bindings count
+/// against the scratch budget too, even though only one column is returned.
+#[test]
+fn simple_reference_joins_charge_intermediate_bindings_to_scratch() {
+    use grimoire_brain::graph::query::runner::{
+        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
+    };
+    use grimoire_brain::graph::query::{CancelHandle, Limit};
+    let store = ReferenceStore {
+        items: live_items(1..=400),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "return (?a) where item(?a), item(?b).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    let outcome = run_reference_query(
+        &store,
+        &stamp(51),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig {
+                scratch_budget_bytes: 256 * 1024,
+                ..RunnerConfig::default()
+            },
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    match outcome {
+        RunOutcome::Incomplete(run) => assert_eq!(
+            run.reason,
+            IncompleteReason::LimitReached(Limit::ScratchSpace)
+        ),
+        RunOutcome::Complete(_) => {
+            panic!("160,000 simple intermediate bindings fit a 256 KiB scratch budget")
+        }
+    }
+}
+
+/// 4906663258: 16 notes produce 256 intermediate join bindings. Under the old
+/// fixed 64 + 4*48 = 256 B/binding charge, 256 bindings cost 64 KiB and fit
+/// inside a 128 KiB scratch budget even though each binding clones two 4 KiB
+/// note bodies (~2 MiB total). Charging real text payload size must trip the
+/// scratch limit.
+#[test]
+fn long_text_join_hits_scratch_limit() {
+    let long_body = "x".repeat(4096);
+    let store = ReferenceStore {
+        items: notes(16, |clock| format!("{clock}:{long_body}")),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(TEXT_JOIN_QUERY, &NameCatalog::new(), Limits::default());
+    assert_scratch_limit(
+        run(&store, 100, &saved, &checked, 128 * 1024),
+        "256 bindings holding ~2 MiB of cloned note bodies fit a 128 KiB scratch budget",
+    );
+}
+
+/// Companion to `long_text_join_hits_scratch_limit`: the same join query and
+/// scratch budget over short notes still completes with all 16 items.
+#[test]
+fn short_text_join_completes_with_expected_rows() {
+    let store = ReferenceStore {
+        items: notes(16, |clock| format!("Note {clock}")),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(TEXT_JOIN_QUERY, &NameCatalog::new(), Limits::default());
+    let rows = run(&store, 101, &saved, &checked, 128 * 1024)
+        .authoritative_complete()
+        .expect("short-note join completes")
+        .rows()
+        .to_vec();
+    let mut expected: Vec<Vec<Cell>> = (1..=16)
+        .map(|clock| vec![Cell::Item(node(clock))])
+        .collect();
+    expected.sort_by_key(|row| match row[0] {
+        Cell::Item(id) => id.external_id(),
+        _ => unreachable!(),
+    });
+    assert_eq!(rows, expected);
+}
+
+/// 4906663258: a 100-tag chain yields 5,050 transitive `tag_under` pairs
+/// (~315 KiB at 64 B/pair). Building the closure against a 64 KiB scratch
+/// budget must stop with `Limit::ScratchSpace` rather than completing.
+#[test]
+fn tag_closure_exceeding_scratch_budget_stops_with_scratch_limit() {
+    let store = ReferenceStore {
+        items: vec![ReferenceItem {
+            id: node(1000),
+            body: "Note".to_string(),
+            status: ItemStatus::Live,
+        }],
+        tag_parents: (1..100).map(|i| (node(i), node(i + 1))).collect(),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "return (?i) where item(?i).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    assert_scratch_limit(
+        run(&store, 102, &saved, &checked, 64 * 1024),
+        "5,050-pair tag closure fit a 64 KiB scratch budget",
+    );
+}
+
+/// 4906663258: an effective-type closure larger than the scratch budget must
+/// also stop with `Limit::ScratchSpace`.
+#[test]
+fn type_closure_exceeding_scratch_budget_stops_with_scratch_limit() {
+    // 40 live items each directly typed at the leaf of a 40-deep type chain:
+    // 1,600 effective (item, type) pairs (~115 KiB at 72 B/pair).
+    let store = ReferenceStore {
+        items: notes(40, |clock| format!("Note {clock}")),
+        type_extends: (101..140)
+            .map(|i| (TypeId::Item(node(i)), TypeId::Item(node(i + 1))))
+            .collect(),
+        direct_types: (1..=40)
+            .map(|clock| (node(clock), TypeId::Item(node(101))))
+            .collect(),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "return (?i) where item(?i).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    assert_scratch_limit(
+        run(&store, 103, &saved, &checked, 64 * 1024),
+        "1,600-pair type closure fit a 64 KiB scratch budget",
+    );
+}
+
+/// 4906663258: closure bytes are taken from the budget the rest of the run
+/// gets. A 40-tag chain (~820 pairs, ~52 KiB) fits a 64 KiB budget on its
+/// own, and a 16x16 item cross join (~256 bindings, ~41 KiB) fits 64 KiB on
+/// its own, but together they pass 64 KiB and must stop with ScratchSpace.
+#[test]
+fn closure_charge_counts_against_remaining_run_budget() {
+    let items = notes(16, |clock| format!("Note {clock}"));
+    let store_with_tags = ReferenceStore {
+        items: items.clone(),
+        tag_parents: (1001..1040).map(|i| (node(i), node(i + 1))).collect(),
+        ..ReferenceStore::default()
+    };
+    let store_without_tags = ReferenceStore {
+        items,
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "return (?a) where item(?a), item(?b).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+
+    // Without the tag closure, the join fits in 64 KiB.
+    assert!(
+        run(&store_without_tags, 104, &saved, &checked, 64 * 1024)
+            .authoritative_complete()
+            .is_some(),
+        "16x16 item join should fit 64 KiB without tag closure"
+    );
+
+    // With the 40-tag chain, closure + join pass 64 KiB.
+    assert_scratch_limit(
+        run(&store_with_tags, 105, &saved, &checked, 64 * 1024),
+        "tag closure (~52 KiB) + 16x16 join (~41 KiB) fit a 64 KiB scratch budget",
+    );
+}
+
+/// 4906663258: a run cancelled while building a large tag closure must stop
+/// promptly during closure construction rather than computing the entire
+/// quadratic closure before checking the cancel handle.
+#[test]
+fn cancelled_run_stops_during_closure_building() {
+    // A 2,000-tag chain has ~2,001,000 transitive pairs; computing it to
+    // completion in debug builds takes well over a second.
+    let store = ReferenceStore {
+        items: vec![ReferenceItem {
+            id: node(10_000),
+            body: "Note".to_string(),
+            status: ItemStatus::Live,
+        }],
+        tag_parents: (1..2_000).map(|i| (node(i), node(i + 1))).collect(),
+        ..ReferenceStore::default()
+    };
+    let (_, checked) = check(
+        "return (?i) where item(?i).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    let cancel = CancelHandle::default();
+    let cancel_trigger = cancel.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        cancel_trigger.cancel();
+    });
+
+    let started = Instant::now();
+    let outcome = eval_reference_rules(
+        &store,
+        &checked,
+        Limits::default(),
+        usize::MAX,
+        0,
+        &cancel,
+        Instant::now() + Duration::from_secs(30),
+    )
+    .expect("eval");
+    let elapsed = started.elapsed();
+    handle.join().expect("cancel thread");
+
+    match outcome {
+        ReferenceEvalOutcome::Incomplete {
+            reason,
+            scratch_bytes,
+            ..
+        } => {
+            assert_eq!(reason, ReferenceAbort::Cancelled);
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "cancelled run took {elapsed:?} instead of stopping during closure building"
+            );
+            assert!(
+                scratch_bytes < 2_001_000 * 64,
+                "closure finished before cancellation took effect"
+            );
+        }
+        ReferenceEvalOutcome::Complete { .. } => {
+            panic!("cancelled run completed after {elapsed:?}")
+        }
+    }
+}
+
+#[cfg(feature = "runtime")]
+mod sqlite_parity_r127 {
+    use super::*;
+    use grimoire_brain::graph::query::runner::{PinnedSqliteQueryDb, run_sqlite_query};
+    use tempfile::TempDir;
+
+    #[test]
+    fn short_text_join_matches_sqlite_engine() {
+        let store = ReferenceStore {
+            items: notes(16, |clock| format!("Note {clock}")),
+            ..ReferenceStore::default()
+        };
+        let (saved, checked) = check(TEXT_JOIN_QUERY, &NameCatalog::new(), Limits::default());
+        let st = stamp(106);
+        let config = RunnerConfig {
+            scratch_budget_bytes: 128 * 1024,
+            ..RunnerConfig::default()
+        };
+        let reference = run(&store, 106, &saved, &checked, 128 * 1024)
+            .authoritative_complete()
+            .expect("reference complete")
+            .rows()
+            .to_vec();
+
+        let dir = TempDir::new().expect("tempdir");
+        let db = PinnedSqliteQueryDb::create_from_reference(
+            &dir.path().join("r127.sqlite"),
+            &store,
+            st.clone(),
+        )
+        .expect("sqlite db");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
+        let sqlite = run_sqlite_query(
+            pinned.connection_mut(),
+            &st,
+            RunRequest {
+                saved: &saved,
+                checked: &checked,
+                cursor: None,
+                config,
+                request_id: RequestId(2),
+                cancel: &CancelHandle::default(),
+            },
+        )
+        .expect("sqlite run")
+        .authoritative_complete()
+        .expect("sqlite complete")
+        .rows()
+        .to_vec();
+
+        assert_eq!(reference, sqlite);
     }
 }

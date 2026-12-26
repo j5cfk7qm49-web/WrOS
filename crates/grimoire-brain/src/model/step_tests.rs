@@ -21,7 +21,7 @@ use crate::library::{Edition, EditionKey, Media, MediaKind};
 use crate::review::{CardKey, Review, cards_for_text};
 use crate::schema::{FieldKind, FieldSpec, SavedQuery, default_fields};
 
-const CHUNK_SIZES: [usize; 7] = [1, 2, 3, 7, 32, 128, UNBOUNDED];
+pub(crate) const CHUNK_SIZES: [usize; 7] = [1, 2, 3, 7, 32, 128, UNBOUNDED];
 
 /// Verbatim copy of the original monolithic `Model::snapshot` before round 131.
 fn model_snapshot_reference(model: &Model) -> Snapshot {
@@ -529,7 +529,7 @@ fn lift_legacy_reference(snapshot: &Snapshot) -> LegacyLift {
     lift
 }
 
-fn op(clock: u64, device: u64) -> OpId {
+pub(crate) fn op(clock: u64, device: u64) -> OpId {
     OpId { clock, device }
 }
 

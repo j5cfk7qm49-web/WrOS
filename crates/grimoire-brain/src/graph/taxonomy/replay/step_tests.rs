@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::graph::publication::step_tests::gop;
 use crate::graph::publication::{Command, ENVELOPE_VERSION, History};
 use crate::graph::query::CancelHandle;
 use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
@@ -11,8 +12,9 @@ use crate::graph::taxonomy::{
     TypeDefinition, TypeId,
 };
 use crate::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId, Version};
+use crate::model::NodeId;
 use crate::model::legacy::LegacyLift;
-use crate::model::{NodeId, OpId};
+use crate::model::step_tests::op;
 
 use super::*;
 
@@ -235,14 +237,6 @@ fn apply_taxonomy_eager_reference(
         }
     }
     Ok(())
-}
-
-fn op(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn gop(clock: u64, device: u64) -> GraphOpId {
-    GraphOpId { clock, device }
 }
 
 fn tax_cmd(

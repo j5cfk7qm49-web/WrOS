@@ -2,10 +2,7 @@
 //! Source relations count against the scratch budget before the join keeps
 //! them (finding 4906663258 on Brain PR #250).
 
-use std::collections::BTreeSet;
-
 use grimoire_brain::graph::items::ItemStatus;
-use grimoire_brain::graph::projection::{IndexStatus, ReadStamp, Revision};
 use grimoire_brain::graph::query::runner::{
     IncompleteReason, RequestId, RunOutcome, RunRequest, RunnerConfig, run_reference_query,
 };
@@ -14,23 +11,8 @@ use grimoire_brain::graph::query::{
     CancelHandle, CheckedQuery, Limit, Limits, NameCatalog, QUERY_VERSION, QueryCompiler,
     QueryDefinition, ReferenceStore, SavedDefinition, StandardQueryCompiler, parse_and_bind,
 };
-use grimoire_brain::graph::{GraphOpId, LibraryId, OperationId};
-use grimoire_brain::model::{NodeId, OpId};
 
-fn node(clock: u64) -> NodeId {
-    NodeId::Note(OpId { clock, device: 1 })
-}
-
-fn stamp(clock: u64) -> ReadStamp {
-    ReadStamp {
-        revision: Revision {
-            library: LibraryId(7),
-            frontier: BTreeSet::from([OperationId::Graph(GraphOpId { clock, device: 1 })]),
-            schema: 1,
-        },
-        status: IndexStatus::Current,
-    }
-}
+use crate::common::{node, stamp};
 
 fn check(text: &str) -> (SavedDefinition, CheckedQuery) {
     let limits = Limits::default();

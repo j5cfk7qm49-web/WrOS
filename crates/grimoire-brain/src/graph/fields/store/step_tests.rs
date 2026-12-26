@@ -5,6 +5,7 @@ use crate::graph::fields::{
     FieldEntry, Restrictions, StoredValue, TaxonomyView, Value, ValueKind,
 };
 use crate::graph::items::Item;
+use crate::graph::publication::step_tests::gop;
 use crate::graph::publication::{Command, Domain, ENVELOPE_VERSION, GraphError, History};
 use crate::graph::query::{CancelHandle, SavedDefinition};
 use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
@@ -13,6 +14,7 @@ use crate::graph::taxonomy::{
 };
 use crate::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId, Version};
 use crate::model::legacy::{LegacyField, LegacyLift, field_definition as legacy_field_definition};
+use crate::model::step_tests::op;
 use crate::model::{Builtin, FieldId, NodeId, OpId};
 use crate::schema::{FieldKind, FieldSpec, SavedQuery};
 
@@ -190,14 +192,6 @@ impl TaxonomyView for TestTaxonomyView<'_> {
     fn is_item_live(&self, item: NodeId) -> bool {
         self.live_items.contains(&item)
     }
-}
-
-fn op(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn gop(clock: u64, device: u64) -> GraphOpId {
-    GraphOpId { clock, device }
 }
 
 fn field_cmd(
