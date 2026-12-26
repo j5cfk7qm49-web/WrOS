@@ -2,14 +2,16 @@
 # NixOS-WSL. Boot a built WrOS ISO in QEMU, once with UEFI (OVMF) and once with legacy BIOS,
 # and save pictures of the boot menus and of the live session it starts.
 # usage: iso-boot-check.sh ISO OUTDIR      (pictures: OUTDIR/*.png, serial logs: OUTDIR/serial-*.log)
+{  # Bash reads all of this before it starts, so changing the file can't change a run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/settings.sh" WROS_BUILD_TREE
+one_at_a_time
 iso="$1"; out="$2"
 mkdir -p "$out"
 export NIX_CONFIG="experimental-features = nix-command flakes"
-tools=$(nix build --no-link --print-out-paths --inputs-from "$WROS_BUILD_TREE" \
-  nixpkgs#qemu_kvm nixpkgs#OVMF.fd nixpkgs#netpbm nixpkgs#socat 2>"$out/tools.err") || { cat "$out/tools.err"; exit 1; }
+tools=$({ cd "$WROS_BUILD_TREE" && nix build --no-link --print-out-paths --inputs-from path:. \
+  nixpkgs#qemu_kvm nixpkgs#OVMF.fd nixpkgs#netpbm nixpkgs#socat; } 2>"$out/tools.err") || { cat "$out/tools.err"; exit 1; }
 # Only the printed outputs: with stderr mixed in, a fresh store's "will be fetched" list was read
 # as the tools, and the check silently didn't start ("missing ...qemu-system-x86_64", rc20-rc31).
 pick() { echo "$tools" | grep '^/nix/store/' | grep -- "$1" | head -1; }
@@ -18,7 +20,12 @@ ovmf="$(pick -OVMF-)/FV/OVMF.fd"
 pnmtopng="$(pick -netpbm-)/bin/pnmtopng"
 socat="$(pick -socat-)/bin/socat"
 for f in "$qemu" "$ovmf" "$pnmtopng" "$socat"; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
-[ "$(stat -c %a /dev/kvm)" = 666 ] || sudo chmod 0666 /dev/kvm
+# From in there, so no name given to QEMU has a space or a comma in it: its monitor splits commands at
+# spaces, and its options split at commas (,, is one comma).
+iso=$(realpath -- "$iso") && cd "$out" || exit 1
+iso=${iso//,/,,}; out=.
+# WSL gives it back to root whenever it likes.
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || sudo chown "$(id -u)" /dev/kvm
 
 # Stopped early, this takes the machine it started down with it.
 pid=
@@ -59,13 +66,14 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
     if picture "$mon" "$mode-${at}s"; then echo "$mode: picture at ${at}s"
     else echo "$mode: no picture at ${at}s"; failed=1; fi
   done
-  if [ "$mode" != bios ]; then
-    # The second text console: a login prompt there means the system is up.
-    echo "sendkey ctrl-alt-f2" | "$socat" - "UNIX-CONNECT:$mon" >/dev/null
-    sleep 3
-    picture "$mon" "$mode-tty2" || { echo "$mode: no picture of the second console"; failed=1; }
-  fi
+  # The second text console: a login prompt there means the system is up.
+  echo "sendkey ctrl-alt-f2" | "$socat" - "UNIX-CONNECT:$mon" >/dev/null
+  sleep 3
+  picture "$mon" "$mode-tty2" || { echo "$mode: no picture of the second console"; failed=1; }
   echo quit | "$socat" - "UNIX-CONNECT:$mon" >/dev/null 2>&1
+  local left=30
+  while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 1; left=$(( left - 1 )); done
+  if [ "$left" = 0 ] && kill -9 "$pid" 2>/dev/null; then echo "$mode: QEMU did not stop"; fi
   wait "$pid" 2>/dev/null || { echo "$mode: QEMU failed"; failed=1; }
   pid=
   return "$failed"
@@ -74,10 +82,8 @@ boot() {  # boot MODE SECONDS-SHOTS...   (fails if the machine stopped early or 
 # The menus wait 10 seconds before starting the default entry. MODES picks which to run.
 bad=0
 for mode in ${MODES:-bios uefi uefi-usb}; do
-  case "$mode" in
-    bios) boot bios 5 || bad=1 ;;
-    *) boot "$mode" 3 6 40 75 || bad=1 ;;  # the live session is up by 40 s; 75 s is the margin
-  esac
+  boot "$mode" 3 6 40 75 || bad=1  # the live session is up by 40 s; 75 s is the margin
 done
 ls -la "$out"
 exit "$bad"
+exit; }

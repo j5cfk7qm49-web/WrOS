@@ -3,7 +3,7 @@
 ## RC27 Library and PDF/OCR
 
 ~~~sh
-cargo test -p grimoire-brain --features runtime --locked --test library
+cargo test -p grimoire-brain --features runtime --locked --test brain library::
 cargo test -p grimoire-core --locked sources::library
 cargo test -p grimoire-tui --no-default-features --locked --bin grimoire library
 cargo test -p grimoire-tui --no-default-features --locked --bin grimoire citation_picker
