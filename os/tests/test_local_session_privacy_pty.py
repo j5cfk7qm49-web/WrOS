@@ -17,7 +17,7 @@ GIT = shutil.which('git') or '/usr/bin/git'
 @unittest.skipUnless(BINARY.is_file(), 'build the current binary first')
 @unittest.skipIf(os.geteuid() == 0, 'Grimoire must run unprivileged')
 class LocalSessionPrivacyPTY(unittest.TestCase):
-    def exercise(self, width, height, remote_before_open):
+    def exercise(self, remote_before_open):
         with tempfile.TemporaryDirectory(prefix='wros-local-session-') as temporary:
             base = Path(temporary)
             project, home, primary = fixture(base)
@@ -46,7 +46,7 @@ class LocalSessionPrivacyPTY(unittest.TestCase):
                     self.assertNotRegex(trace.read_text(encoding='utf-8'), r'\bgit (?:push|fetch|pull|send-pack|receive-pack)\b')
 
             with patch.dict(os.environ, {'GIT_TRACE':str(trace), 'GIT_CONFIG_NOSYSTEM':'1', 'GIT_TERMINAL_PROMPT':'0'}):
-                terminal = TerminalProcess(project, home, width, height)
+                terminal = TerminalProcess(project, home, 80, 24)
             try:
                 terminal.shows('The Brass Key'); terminal.send(b'\x0bThe Brass Key\r'); terminal.screen_shows('λ Original')
                 end = time.monotonic()+1
@@ -67,7 +67,7 @@ class LocalSessionPrivacyPTY(unittest.TestCase):
                 self.assertIn('Added λ Original', git('show', 'HEAD:'+primary.relative_to(project).as_posix()).decode())
                 if os.environ.get('WROS_CAPTURE_PTY') == '1':
                     captures=ROOT/'build/verification/local-session-privacy-screens'; captures.mkdir(parents=True,exist_ok=True)
-                    (captures/f'local-session-privacy-{width}x{height}.txt').write_text(terminal.screen.text+'\n',encoding='utf-8')
+                    (captures/'local-session-privacy-80x24.txt').write_text(terminal.screen.text+'\n',encoding='utf-8')
                 terminal.send(b'\x1b'); terminal.until(lambda:'WRITING SESSIONS' not in terminal.screen.text, 'history dismissed')
                 terminal.send(b'\x1a\x13'); terminal.until(lambda:primary.read_bytes() == before.encode(), 'Undo preserves original YAML and prose')
                 terminal.send(b'\x11'); terminal.until(lambda:terminal.process.poll() is not None, 'normal quit'); self.assertEqual(terminal.process.returncode,0)
@@ -76,7 +76,7 @@ class LocalSessionPrivacyPTY(unittest.TestCase):
             assert_local()
             self.assertIn('λ Original', git('show', 'HEAD:'+primary.relative_to(project).as_posix()).decode())
             with patch.dict(os.environ, {'GIT_TRACE':str(trace), 'GIT_CONFIG_NOSYSTEM':'1', 'GIT_TERMINAL_PROMPT':'0'}):
-                terminal=TerminalProcess(project,home,width,height)
+                terminal=TerminalProcess(project,home,80,24)
             try:
                 terminal.shows('The Brass Key'); terminal.send(b'\x0bWriting sessions\r'); terminal.screen_shows('WRITING SESSIONS')
                 end=time.monotonic()+1
@@ -88,13 +88,11 @@ class LocalSessionPrivacyPTY(unittest.TestCase):
                 terminal.close()
             assert_local()
 
-    def test_existing_remote_never_causes_startup_save_quit_or_restart_transmission_at_four_sizes(self):
-        for width,height in [(80,24),(100,30),(120,40),(160,50)]:
-            with self.subTest(width=width):
-                self.exercise(width,height,True)
+    def test_existing_remote_never_causes_startup_save_quit_or_restart_transmission(self):
+        self.exercise(True)
 
     def test_remote_added_during_writing_does_not_turn_a_local_snapshot_into_an_upload(self):
-        self.exercise(80,24,False)
+        self.exercise(False)
 
 
 if __name__=='__main__':

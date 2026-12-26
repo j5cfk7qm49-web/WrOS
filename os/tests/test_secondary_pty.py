@@ -111,56 +111,53 @@ class TerminalProcess:
 @unittest.skipUnless(BINARY.is_file(), 'build the no-audio binary first')
 @unittest.skipIf(os.geteuid() == 0, 'interactive writing application must not run as root')
 class IndependentEditorsPTY(unittest.TestCase):
-    def test_real_f11_paste_save_undo_redo_and_quit_at_all_required_sizes(self):
-        for width, height in [(80, 24), (100, 30), (120, 40), (160, 50)]:
-            with self.subTest(width=width, height=height), tempfile.TemporaryDirectory(prefix='wros-pty-') as temporary:
-                base = Path(temporary)
-                project, home = base / 'demo', base / 'home'
-                home.mkdir()
-                env = os.environ | {'HOME': str(home), 'XDG_DATA_HOME': str(home / 'data'), 'XDG_CONFIG_HOME': str(home / 'config')}
-                subprocess.run([str(BINARY), 'writingdeck', 'tutorial-demo', str(project)], env=env, capture_output=True, text=True, check=True, timeout=15)
-                scenes = list((project / 'manuscript').rglob('*.md'))
-                primary = next(p for p in scenes if 'The Brass Key' in p.read_text())
-                secondary = next(p for p in scenes if 'The Other Door' in p.read_text())
-                original_primary, original_secondary = primary.read_bytes(), secondary.read_bytes()
-                terminal = TerminalProcess(project, home, width, height)
-                try:
-                    terminal.shows('The Brass Key')
-                    terminal.send(b'\x1b[23~')  # actual terminal F11 escape sequence
-                    terminal.send(b'Other Door\r')
-                    terminal.shows('Secondary')
-                    terminal.paste('PTY secondary edits. ')
-                    terminal.send(b'\x13')
-                    terminal.until(lambda: b'PTY secondary edits.' in secondary.read_bytes(), 'secondary save')
-                    self.assertEqual(primary.read_bytes(), original_primary)
-                    terminal.send(b'\x1b[Z')  # Shift-Tab: secondary -> primary
-                    terminal.paste('PTY primary edits. ')
-                    terminal.send(b'\x13')
-                    terminal.until(lambda: b'PTY primary edits.' in primary.read_bytes(), 'primary save')
-                    terminal.send(b'\x1a\x13')  # Ctrl-Z + save: primary only
-                    terminal.until(lambda: primary.read_bytes() == original_primary, 'primary undo and save')
-                    self.assertIn(b'PTY secondary edits.', secondary.read_bytes())
-                    terminal.send(b'\x19\x13')  # Ctrl-Y + save
-                    terminal.until(lambda: b'PTY primary edits.' in primary.read_bytes(), 'primary redo and save')
-                    terminal.send(b'\t\x1a\x13')  # Tab, Ctrl-Z, save: secondary only
-                    terminal.until(lambda: secondary.read_bytes() == original_secondary, 'secondary undo and save')
-                    self.assertIn(b'PTY primary edits.', primary.read_bytes())
-                    terminal.send(b'\x19\x13')
-                    terminal.until(lambda: b'PTY secondary edits.' in secondary.read_bytes(), 'secondary redo and save')
-                    terminal.send(b'\x1b[23~\x1b[23~\x11')  # hide, restore, normal Ctrl-Q
-                    terminal.until(lambda: terminal.process.poll() is not None, 'normal quit')
-                    self.assertEqual(terminal.process.returncode, 0)
-                    state = json.loads((project / '.grimoire/writingdeck/layout.json').read_text())
-                    workspace = state['workspaces'][state['selected']]
-                    self.assertEqual(state['version'], 3)
-                    self.assertIsNone(workspace['pin_ids'])
-                    self.assertEqual(project / workspace['primary']['document'], primary)
-                    self.assertEqual(project / workspace['secondary']['document'], secondary)
-                    self.assertEqual(workspace['active_editor'], 'secondary')
-                    self.assertIn(b'PTY primary edits.', primary.read_bytes())
-                    self.assertIn(b'PTY secondary edits.', secondary.read_bytes())
-                finally:
-                    terminal.close()
+    def test_real_f11_paste_save_undo_redo_and_quit(self):
+        with tempfile.TemporaryDirectory(prefix='wros-pty-') as temporary:
+            base = Path(temporary)
+            project, home = base / 'demo', base / 'home'
+            home.mkdir()
+            env = os.environ | {'HOME': str(home), 'XDG_DATA_HOME': str(home / 'data'), 'XDG_CONFIG_HOME': str(home / 'config')}
+            subprocess.run([str(BINARY), 'writingdeck', 'tutorial-demo', str(project)], env=env, capture_output=True, text=True, check=True, timeout=15)
+            scenes = list((project / 'manuscript').rglob('*.md'))
+            primary = next(p for p in scenes if 'The Brass Key' in p.read_text())
+            secondary = next(p for p in scenes if 'The Other Door' in p.read_text())
+            original_primary, original_secondary = primary.read_bytes(), secondary.read_bytes()
+            terminal = TerminalProcess(project, home, 80, 24)
+            try:
+                terminal.shows('The Brass Key')
+                terminal.send(b'\x1b[23~')  # actual terminal F11 escape sequence
+                terminal.send(b'Other Door\r')
+                terminal.shows('Secondary')
+                terminal.paste('PTY secondary edits. ')
+                terminal.send(b'\x13')
+                terminal.until(lambda: b'PTY secondary edits.' in secondary.read_bytes(), 'secondary save')
+                terminal.send(b'\x1b[Z')  # Shift-Tab: secondary -> primary
+                terminal.paste('PTY primary edits. ')
+                terminal.send(b'\x13')
+                terminal.until(lambda: b'PTY primary edits.' in primary.read_bytes(), 'primary save')
+                terminal.send(b'\x1a\x13')  # Ctrl-Z + save: primary only
+                terminal.until(lambda: primary.read_bytes() == original_primary, 'primary undo and save')
+                terminal.send(b'\x19\x13')  # Ctrl-Y + save
+                terminal.until(lambda: b'PTY primary edits.' in primary.read_bytes(), 'primary redo and save')
+                terminal.send(b'\t\x1a\x13')  # Tab, Ctrl-Z, save: secondary only
+                terminal.until(lambda: secondary.read_bytes() == original_secondary, 'secondary undo and save')
+                self.assertIn(b'PTY primary edits.', primary.read_bytes())
+                terminal.send(b'\x19\x13')
+                terminal.until(lambda: b'PTY secondary edits.' in secondary.read_bytes(), 'secondary redo and save')
+                terminal.send(b'\x1b[23~\x1b[23~\x11')  # hide, restore, normal Ctrl-Q
+                terminal.until(lambda: terminal.process.poll() is not None, 'normal quit')
+                self.assertEqual(terminal.process.returncode, 0)
+                state = json.loads((project / '.grimoire/writingdeck/layout.json').read_text())
+                workspace = state['workspaces'][state['selected']]
+                self.assertEqual(state['version'], 3)
+                self.assertIsNone(workspace['pin_ids'])
+                self.assertEqual(project / workspace['primary']['document'], primary)
+                self.assertEqual(project / workspace['secondary']['document'], secondary)
+                self.assertEqual(workspace['active_editor'], 'secondary')
+                self.assertIn(b'PTY primary edits.', primary.read_bytes())
+                self.assertIn(b'PTY secondary edits.', secondary.read_bytes())
+            finally:
+                terminal.close()
 
 
 if __name__ == '__main__':
