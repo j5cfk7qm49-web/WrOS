@@ -145,8 +145,8 @@ has. If that copy is missing or the new default's firmware can't be built, WrOS
 keeps the existing boot menu. The repair controls under **Recovery status,
 repair and staged update** (**Repair interrupted update or packages**, or **Run repair check** when
 nothing looks broken) lead to **Repair now from retained verified packages**.
-On NixOS, this re-activates the current generation. The cached APT package-plan
-preview is not available on NixOS.
+On NixOS, this re-activates the current generation. **Preview cached package plan** is left
+from WrOS on Debian and has nothing to show on NixOS.
 
 If a new device needs firmware, plug it in. Open **Settings › Updates and recovery
 › Updates** and choose **Firmware for a new device**. WrOS checks what your laptop

@@ -12,7 +12,8 @@ you trust: paste its answer under **Connect Google Drive**, or bring it on a sti
 backups, Drive sync and update checks can use the network in the background.
 
 To start, open **Where backups go** on the Backups page. **New backup on a local drive** asks for a new
-folder on the drive, **New backup on Google Drive** for a folder there, such as `drive:WrOS backups`. Then open
+folder on the drive, **New backup on Google Drive** for a folder there, such as `drive:WrOS backups`. If you see
+**Link Google Drive first**, that row takes you to the page where you link it. Then open
 **Recovery key** and choose **Export recovery key**. Give it a place on another device, such as a USB stick
 you keep somewhere else.
 
@@ -55,7 +56,8 @@ To put readable copies of a project on Google Drive, open the project and choose
 Backups page. **Sync now** doesn't wait for the next time, and **Stop syncing this project** turns it off. The files
 stay where they are, here and on Drive. If a sync would delete more than five files, it waits, and **Sync and delete … files** lets it go on.
 If Drive stops answering, **Verify Google Drive connection** on the Google Drive page says whether the link still works.
-**Relink Google Drive with your phone** or **Reauthorize Google Drive** makes a new one.
+**Relink Google Drive with your phone** or **Reauthorize Google Drive** makes a new one, and
+**Reauthorize Google Drive from a file on a USB stick** does it with a file you made on another computer.
 **Disconnect Google Drive and remove local credentials**, on the Google Drive page, forgets the link to your
 account on this laptop. Your projects, recovery keys and snapshots stay. To end it at Google as well, remove WrOS in
 your Google account's settings.

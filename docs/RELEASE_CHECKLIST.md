@@ -33,16 +33,18 @@ rc13 was the last Debian release. Git history preserves its release procedure.
 
 ## Check Brain Go back before format activation
 
-Do this for any release that activates a new Brain format, starting with
-RC36. Activation waits for a recorded pass. The normal test run skips this
-test because it needs the shipped binary.
+Do this for any release that activates a new Brain format. Activation waits for a
+recorded pass. The normal test run skips this test because it needs the shipped
+binary.
 
-1. Get the exact shipped RC35 `grimoire` binary from the RC35 release
-   artifacts. Record its SHA-256.
+1. Get the exact shipped `grimoire` binary of the release people go back to
+   from its artifacts. Record its SHA-256. The test was written for RC36, so
+   its name says RC35. Give it a later release's binary once RC35 is no longer
+   the one before.
 2. On the candidate commit, run both storage passes of the Go back test:
 
    ```sh
-   WROS_BRAIN_GO_BACK_BINARY=/path/to/rc35/grimoire \
+   WROS_BRAIN_GO_BACK_BINARY=/path/to/shipped/grimoire \
      cargo test -p grimoire-brain --locked --test brain \
      graph_publication::shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
    ```
@@ -103,6 +105,14 @@ idle lock and guarded sleep.
    a shell-driven `update-goback` VM result does not establish this UI path.
 3. On the HP Stream, confirm the recovery menu is reachable with Esc at boot.
    Try **Show what happened** and **Continue to the normal login**.
+
+## Finish the release
+
+1. Mark the release as out in [ROADMAP](ROADMAP.md).
+2. End the release notes with the checks the owner makes on the laptop.
+3. Close the issues the release settles, once they are checked in it.
+4. Clean up what the release no longer needs: old builds, ISOs and VM disks. Keep
+   the logs, the receipts and the versions the update tests start from.
 
 ## Renew the NixOS channel signature
 

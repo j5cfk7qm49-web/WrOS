@@ -25,6 +25,20 @@ closing the box, WrOS saves any divider
 changes it applied to the original arrangement. If WrOS still can't check
 the screens after retrying, open or close a view from View to try again.
 
+## The Library
+
+The list you see when no book is open is your Library. It belongs to Commonplace, so it's the same in
+every project. A **work** is the book, article or recording itself. Under it are its **editions**, with
+the files you've added, and those are what you cite and open.
+
+- **n** adds a work by its title. **i** takes in a whole bibliography from a `.bib` or CSL-JSON file.
+- **@** looks a work up in Open Library and Crossref, by title, author, ISBN or DOI. **d** starts with a
+  DOI and **l** with an ISBN. Nothing is added until you pick it.
+- **f** (or **/**) filters by title, author, status, DOI, ISBN or a `#tag`. **s** changes the order, and
+  **t** shows one kind at a time, such as books or articles.
+- **Enter** opens a work. There, **b** adds an edition, **e** changes one detail of it, such as
+  `year = 1912`, and **m** adds a file by its path. **Esc** goes back.
+
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.

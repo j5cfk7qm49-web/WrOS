@@ -18,11 +18,8 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
     match route {
         route @ (Route::Settings | Route::Category(_)) => {
             let mut rows = links(route);
-            match route {
-                Route::Category(Category::Writing) => {
-                    rows.extend(setting_rows(app, &[Action::Voices]))
-                }
-                _ => {}
+            if route == Route::Category(Category::Writing) {
+                rows.extend(setting_rows(app, &[Action::Voices]));
             }
             rows
         }
