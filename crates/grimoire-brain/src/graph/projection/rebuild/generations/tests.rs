@@ -272,13 +272,15 @@ fn files_left_by_a_crashed_owner_are_still_removed() {
     let first = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
     activate_empty(&first);
     let staging = first.staging_dir();
-    // A crash leaves staging behind; the owner is gone.
-    std::mem::forget(
-        first
-            .begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker)
-            .unwrap(),
-    );
+    // A crash leaves staging behind, and its lock goes with the program.
+    let staged = first
+        .begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker)
+        .unwrap();
+    let left = staging.join(staged.staging_path.file_name().unwrap());
+    let bytes = fs::read(&left).unwrap();
+    drop(staged);
     drop(first);
+    fs::write(&left, bytes).unwrap();
     assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
 
     let second = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
@@ -490,4 +492,183 @@ mod busy {
         let second = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
         assert_eq!(second.active_record().unwrap().generation, g2.generation);
     }
+}
+
+#[test]
+fn a_cache_deleted_while_the_app_runs_can_be_rebuilt() {
+    let cache = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    activate_empty(&manager);
+    fs::remove_dir_all(manager.graph_cache_dir()).unwrap();
+    assert!(matches!(manager.health(None), CacheHealth::Missing));
+    activate_empty(&manager);
+    assert!(manager.open_read().is_ok());
+}
+
+/// Every way a cache folder can go while a manager has it open.
+#[test]
+fn only_the_folders_that_are_gone_are_made_again() {
+    for gone in ["", STAGING_DIR, GENERATIONS_DIR] {
+        let cache = tempfile::tempdir().unwrap();
+        let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+        let before = activate_empty(&manager);
+        let reader = manager.open_read().unwrap();
+        fs::remove_dir_all(manager.graph_cache_dir().join(gone)).unwrap();
+
+        // Until something new is active, a generation whose file is still
+        // there can be read, and one whose file is gone can't.
+        let staged = manager
+            .begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker)
+            .unwrap();
+        assert_eq!(manager.open_read().is_ok(), gone == STAGING_DIR, "{gone:?}");
+        drop(staged);
+
+        let after = activate_empty(&manager);
+        assert!(after.generation > before.generation, "{gone:?}");
+        assert!(
+            matches!(manager.health(None), CacheHealth::Healthy(_)),
+            "{gone:?}"
+        );
+
+        // The old reader still reads, and leaves the new files alone.
+        assert_eq!(reader.stamp().revision, before.revision());
+        drop(reader);
+        assert!(manager.open_read().is_ok(), "{gone:?}");
+        assert!(!manager.generation_path(&before.filename).exists());
+
+        // There is one owner, and it lets go.
+        assert!(
+            matches!(
+                GenerationManager::open(cache.path(), ReferenceBackend::new()),
+                Err(RebuildError::CacheBusy)
+            ),
+            "{gone:?}"
+        );
+        drop(manager);
+        assert!(
+            GenerationManager::open(cache.path(), ReferenceBackend::new()).is_ok(),
+            "{gone:?}"
+        );
+    }
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn a_sqlite_reader_outlives_a_deleted_cache() {
+    let cache = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache.path(), SqliteBackend).unwrap();
+    let before = activate_empty(&manager);
+    let reader = manager.open_read().unwrap();
+    fs::remove_dir_all(manager.graph_cache_dir()).unwrap();
+    activate_empty(&manager);
+    let missing = NodeId::Note(crate::model::OpId {
+        clock: 1,
+        device: 1,
+    });
+    assert_eq!(
+        reader.item(missing).unwrap().status,
+        crate::graph::items::ItemStatus::Missing
+    );
+    assert_eq!(reader.stamp().revision, before.revision());
+    drop(reader);
+    assert!(matches!(manager.health(None), CacheHealth::Healthy(_)));
+    assert!(manager.open_read().is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cache_made_again_by_somebody_else_is_not_taken_over() {
+    let cache = tempfile::tempdir().unwrap();
+    let first = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    activate_empty(&first);
+    fs::remove_dir_all(first.graph_cache_dir()).unwrap();
+    let second = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    activate_empty(&second);
+    let theirs = activate_empty(&second);
+
+    let refused = first.begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker);
+    assert!(matches!(refused, Err(RebuildError::CacheBusy)));
+    assert!(second.open_read().is_ok());
+
+    // Once they are done, the first one goes on after their numbers.
+    drop(second);
+    assert!(activate_empty(&first).generation > theirs.generation);
+    assert!(first.open_read().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_replaced_by_a_link_is_refused() {
+    for linked in ["", STAGING_DIR, GENERATIONS_DIR] {
+        let outside = tempfile::tempdir().unwrap();
+        let manuscript = outside.path().join("manuscript");
+        let files = invented_manuscript(&manuscript);
+        let cache = tempfile::tempdir().unwrap();
+        let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+        activate_empty(&manager);
+        // Without the trailing slash that joining "" would leave.
+        let folder: PathBuf = manager
+            .graph_cache_dir()
+            .join(linked)
+            .components()
+            .collect();
+        fs::remove_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&manuscript, &folder).unwrap();
+
+        let refused = manager.begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker);
+        assert!(
+            matches!(refused, Err(RebuildError::UnsafeCacheFolder(_))),
+            "{linked:?}"
+        );
+        assert_untouched(&files);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rebuild_in_a_folder_that_was_moved_away_is_not_published() {
+    let cache = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    let budget = SpaceBudget::default();
+    let staged = manager
+        .begin_staging(revision(), &budget, &OsSpaceChecker)
+        .unwrap();
+    fs::rename(manager.graph_cache_dir(), cache.path().join("moved")).unwrap();
+    // Another rebuild makes the folder again.
+    let current = activate_empty(&manager);
+
+    let late = manager.activate(
+        staged,
+        revision(),
+        IndexStatus::Current,
+        0,
+        &budget,
+        &OsSpaceChecker,
+        false,
+        false,
+        None,
+        &CancelHandle::default(),
+    );
+    assert!(matches!(late, Err(RebuildError::ActivationAborted(_))));
+    assert_eq!(manager.active_record(), Some(current));
+    assert!(matches!(manager.health(None), CacheHealth::Healthy(_)));
+}
+
+#[test]
+fn a_staged_generation_keeps_the_cache_folders_open() {
+    let cache = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache.path(), ReferenceBackend::new()).unwrap();
+    let staged = manager
+        .begin_staging(revision(), &SpaceBudget::default(), &OsSpaceChecker)
+        .unwrap();
+    let staging = manager.staging_dir();
+    drop(manager);
+    assert!(staged.staging_path.exists());
+    assert!(matches!(
+        GenerationManager::open(cache.path(), ReferenceBackend::new()),
+        Err(RebuildError::CacheBusy)
+    ));
+    drop(staged);
+    assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
+    assert!(GenerationManager::open(cache.path(), ReferenceBackend::new()).is_ok());
 }

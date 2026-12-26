@@ -614,6 +614,42 @@ struct TrackerState<B: GenerationBackend> {
     tracked: BTreeMap<GenerationId, TrackedGeneration>,
 }
 
+impl<B: GenerationBackend> TrackerState<B> {
+    /// Make cache folders that were deleted (or moved away) again.
+    ///
+    /// Generations in a `generations` folder that is gone are forgotten: their
+    /// paths go through a handle that is about to close. Their numbers aren't
+    /// used again, so a reader that still has one open can't touch a new one
+    /// when it is dropped.
+    fn reopen_missing_folders(&mut self, cache_root: &Path) -> Result<(), RebuildError> {
+        let Some(dirs) = self.dirs.reopen_missing(cache_root)? else {
+            return Ok(());
+        };
+        // Somebody may have made the folders again and left files in them.
+        self.next_generation = self.next_generation.max(first_unused_generation(&dirs)?);
+        if !dirs.shares_generations(&self.dirs) {
+            self.tracked.clear();
+            self.active = None;
+        }
+        self.dirs = Arc::new(dirs);
+        Ok(())
+    }
+}
+
+/// The lowest number that no cache-named entry in the folders uses, not even
+/// one that is kept because it isn't a regular file.
+fn first_unused_generation(dirs: &CacheDirs) -> Result<u64, RebuildError> {
+    let mut next = 1;
+    for folder in [Folder::Staging, Folder::Generations] {
+        for name in dirs.names(folder)? {
+            if let Some(number) = generation_number(folder, &name) {
+                next = next.max(number.saturating_add(1));
+            }
+        }
+    }
+    Ok(next)
+}
+
 /// Active reader pin guard; when the last reader on a superseded generation
 /// drops, the generation's files are automatically retired from disk.
 struct GenerationLease<B: GenerationBackend> {
@@ -741,6 +777,8 @@ pub(crate) struct StagedGeneration<B: GenerationBackend> {
     pub staged: Option<B::Staged>,
     pub backend: B,
     pub staged_bytes: u64,
+    /// The paths above go through these open folders.
+    dirs: Arc<CacheDirs>,
 }
 
 impl<B: GenerationBackend> StagedGeneration<B> {
@@ -778,6 +816,7 @@ impl<B: GenerationBackend> Drop for StagedGeneration<B> {
 /// - Restarting after a mid-rebuild crash cleans up `staging/` and orphaned
 ///   files while leaving the active generation intact.
 pub struct GenerationManager<B: GenerationBackend> {
+    cache_root: PathBuf,
     root: PathBuf,
     state: Arc<Mutex<TrackerState<B>>>,
 }
@@ -797,19 +836,10 @@ impl<B: GenerationBackend> GenerationManager<B> {
         // Clean up any leftover `ACTIVE.new` from an interrupted swap.
         dirs.remove_regular(Folder::Root, &format!("{ACTIVE_MANIFEST}.new"));
 
-        // Never hand out a number any cache-named entry already uses, even
-        // one that is kept because it isn't a regular file.
-        let mut next_generation = 1;
-        for folder in [Folder::Staging, Folder::Generations] {
-            for name in dirs.names(folder) {
-                if let Some(number) = generation_number(folder, &name) {
-                    next_generation = next_generation.max(number.saturating_add(1));
-                }
-            }
-        }
+        let mut next_generation = first_unused_generation(&dirs)?;
 
         // Clean up any partial staging files from an interrupted rebuild.
-        for name in dirs.names(Folder::Staging) {
+        for name in dirs.names(Folder::Staging)? {
             if generation_number(Folder::Staging, &name).is_some() {
                 dirs.remove_regular(Folder::Staging, &name);
             }
@@ -837,7 +867,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
 
         // Remove orphaned generation files not referenced by `ACTIVE` (e.g.
         // a crash between moving into `generations/` and renaming `ACTIVE`).
-        for name in dirs.names(Folder::Generations) {
+        for name in dirs.names(Folder::Generations)? {
             if generation_number(Folder::Generations, &name).is_none() {
                 continue;
             }
@@ -852,6 +882,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
         }
 
         Ok(Self {
+            cache_root: cache_root.to_path_buf(),
             root,
             state: Arc::new(Mutex::new(TrackerState {
                 backend,
@@ -947,7 +978,9 @@ impl<B: GenerationBackend> GenerationManager<B> {
 
     /// Open a pinned read handle on the currently active generation.
     pub fn open_read(&self) -> Result<PinnedRead<B>, RebuildError> {
-        let (active, generation, path, backend) = {
+        // The folders stay open until the generation is, because its path goes
+        // through their handles.
+        let (active, generation, path, backend, _dirs) = {
             let mut guard = self
                 .state
                 .lock()
@@ -972,6 +1005,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
                 active.generation,
                 entry.path.clone(),
                 guard.backend.clone(),
+                Arc::clone(&guard.dirs),
             )
         };
 
@@ -1032,6 +1066,8 @@ impl<B: GenerationBackend> GenerationManager<B> {
         removed
     }
 
+    /// Start a new staged generation. Cache folders that were deleted since
+    /// they were opened are made again first.
     pub(crate) fn begin_staging(
         &self,
         initial: Revision,
@@ -1045,6 +1081,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reopen_missing_folders(&self.cache_root)?;
             let gen_id = GenerationId(guard.next_generation);
             guard.next_generation = guard.next_generation.saturating_add(1);
             (gen_id, guard.backend.clone(), Arc::clone(&guard.dirs))
@@ -1064,6 +1101,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
             staged: Some(staged),
             backend,
             staged_bytes: 0,
+            dirs,
         })
     }
 
@@ -1135,6 +1173,15 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `ACTIVE` may only name a file in the `generations` folder beside it.
+        if !staged.dirs.shares_generations(&guard.dirs) {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::ActivationAborted(
+                "the cache folder was replaced during the rebuild".into(),
+            ));
+        }
         let previous = guard.active.clone();
         // Reject a candidate with a smaller tail only if another generation
         // replaced the active baseline while this rebuild was running. A fresh

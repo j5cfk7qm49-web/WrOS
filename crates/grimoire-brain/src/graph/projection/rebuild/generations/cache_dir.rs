@@ -1,9 +1,11 @@
 //! The graph cache's own folders, opened without following links.
 //!
-//! `graph-v1`, `graph-v1/generations` and `graph-v1/staging` are opened once,
-//! refusing any of them that is a symlink (or not a folder). Every later file
-//! operation names a file inside one of those open folders, so a folder that is
-//! swapped for a link afterwards can't redirect it. On Linux the open folders
+//! `graph-v1`, `graph-v1/generations` and `graph-v1/staging` are opened when
+//! the manager opens, refusing any of them that is a symlink (or not a folder).
+//! Every later file operation names a file inside one of those open folders, so
+//! a folder that is swapped for a link afterwards can't redirect it. A folder
+//! that was deleted is made and opened again, by the same rules, when the next
+//! rebuild starts staging. On Linux the open folders
 //! are reached through `/proc/self/fd`; listing and clean-up use the folder
 //! handle itself and never follow a link.
 //!
@@ -11,7 +13,10 @@
 //! the folders, including links that carry a cache name, is left alone.
 
 use std::fs::{self, File, TryLockError};
+use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::graph::projection::GRAPH_CACHE_SUBDIR;
 
@@ -32,13 +37,34 @@ pub(super) enum Folder {
     Staging,
 }
 
-/// The three open cache folders plus the owner lock.
+/// The three open cache folders plus the owner lock. They are shared with the
+/// `CacheDirs` that follows when only some of the folders had to be opened
+/// again.
 pub(super) struct CacheDirs {
-    root: OpenDir,
-    generations: OpenDir,
-    staging: OpenDir,
+    root: Arc<OpenDir>,
+    generations: Arc<OpenDir>,
+    staging: Arc<OpenDir>,
     /// Held for the manager's whole life: one owner per cache at a time.
-    _lock: File,
+    _lock: Arc<OwnerLock>,
+}
+
+/// It ends when this is dropped. Closing the file alone isn't enough: a
+/// program that is being started at that moment still has it open for an
+/// instant, and the next manager would hear that the cache is in use.
+struct OwnerLock(File);
+
+impl Deref for OwnerLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl CacheDirs {
@@ -57,11 +83,45 @@ impl CacheDirs {
             Err(TryLockError::Error(err)) => return Err(err.into()),
         }
         Ok(Self {
-            root,
+            root: Arc::new(root),
+            generations: Arc::new(generations),
+            staging: Arc::new(staging),
+            _lock: Arc::new(OwnerLock(lock)),
+        })
+    }
+
+    /// Open the folders that were deleted (or moved away) since `self` was
+    /// opened again, or return `None` if all of them are still in place.
+    ///
+    /// A new `graph-v1` comes with a new owner lock. If only a folder inside
+    /// it is gone, the lock that is held stays the one that counts.
+    pub(super) fn reopen_missing(&self, cache_root: &Path) -> Result<Option<Self>, RebuildError> {
+        if !self.root.is_in_place() {
+            return Self::open(cache_root).map(Some);
+        }
+        let child = |dir: &Arc<OpenDir>, name| -> Result<Arc<OpenDir>, RebuildError> {
+            if dir.is_in_place() {
+                Ok(Arc::clone(dir))
+            } else {
+                self.root.child(name).map(Arc::new)
+            }
+        };
+        let generations = child(&self.generations, GENERATIONS_DIR)?;
+        let staging = child(&self.staging, STAGING_DIR)?;
+        if Arc::ptr_eq(&generations, &self.generations) && Arc::ptr_eq(&staging, &self.staging) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            root: Arc::clone(&self.root),
             generations,
             staging,
-            _lock: lock,
-        })
+            _lock: Arc::clone(&self._lock),
+        }))
+    }
+
+    /// Whether both name the same open `generations` folder.
+    pub(super) fn shares_generations(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generations, &other.generations)
     }
 
     fn dir(&self, folder: Folder) -> &OpenDir {
@@ -89,8 +149,8 @@ impl CacheDirs {
     }
 
     /// Every entry name in the folder, without following anything.
-    pub(super) fn names(&self, folder: Folder) -> Vec<String> {
-        self.dir(folder).names().unwrap_or_default()
+    pub(super) fn names(&self, folder: Folder) -> io::Result<Vec<String>> {
+        self.dir(folder).names()
     }
 
     /// Remove `name` from the folder only if it is a regular file (never a
@@ -170,6 +230,8 @@ mod linux {
     pub(super) struct OpenDir {
         fd: OwnedFd,
         pub(super) display: PathBuf,
+        /// Device and inode, which stay this folder's while `fd` is open.
+        identity: Option<(u64, u64)>,
         /// `/proc/self/fd/<fd>` if it resolves to this very folder.
         through: Option<PathBuf>,
     }
@@ -232,16 +294,26 @@ mod linux {
             let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
             // SAFETY: valid fd and writable stat buffer.
             let rc = unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) };
-            let same = rc == 0 && {
+            let identity = (rc == 0).then(|| {
                 // SAFETY: `fstat` succeeded and filled `stat`.
                 let st = unsafe { stat.assume_init() };
-                fs::metadata(&through).is_ok_and(|m| m.dev() == st.st_dev && m.ino() == st.st_ino)
-            };
+                (st.st_dev, st.st_ino)
+            });
+            let same = identity.is_some()
+                && fs::metadata(&through).is_ok_and(|m| Some((m.dev(), m.ino())) == identity);
             Self {
                 fd,
                 display,
+                identity,
                 through: same.then_some(through),
             }
+        }
+
+        /// Whether the folder's path still leads to this very folder: it
+        /// wasn't deleted, moved away or replaced since it was opened.
+        pub(super) fn is_in_place(&self) -> bool {
+            fs::symlink_metadata(&self.display)
+                .is_ok_and(|m| Some((m.dev(), m.ino())) == self.identity)
         }
 
         pub(super) fn inner_path(&self, name: &str) -> PathBuf {
@@ -319,6 +391,16 @@ mod linux {
                 }
             }
             Ok(names)
+        }
+
+        /// Put something that isn't a folder behind the handle, so that
+        /// listing it fails.
+        #[cfg(test)]
+        pub(super) fn stop_listing(&self) {
+            let file = tempfile::tempfile().unwrap();
+            // SAFETY: both fds are valid, and `self.fd` stays owned by `self`.
+            let rc = unsafe { libc::dup3(file.as_raw_fd(), self.fd.as_raw_fd(), libc::O_CLOEXEC) };
+            assert!(rc >= 0);
         }
 
         pub(super) fn is_regular_file(&self, name: &str) -> bool {
@@ -399,6 +481,12 @@ mod portable {
                 return Err(RebuildError::UnsafeCacheFolder(display));
             }
             Ok(Self { display })
+        }
+
+        /// Whether there is a folder at the path. Without a handle, one that
+        /// was deleted and made again by somebody else looks the same.
+        pub(super) fn is_in_place(&self) -> bool {
+            fs::symlink_metadata(&self.display).is_ok_and(|m| m.is_dir())
         }
 
         pub(super) fn inner_path(&self, name: &str) -> PathBuf {
@@ -485,5 +573,34 @@ mod name_tests {
             staging_filename(5, "ref"),
             "gen-00000000000000000005.staging.ref"
         );
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn it_is_free_even_if_a_program_that_starts_still_has_the_file() {
+        let cache = tempfile::tempdir().unwrap();
+        let dirs = CacheDirs::open(cache.path()).unwrap();
+        let program = dirs._lock.try_clone().unwrap();
+        drop(dirs);
+        assert!(CacheDirs::open(cache.path()).is_ok());
+        drop(program);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_not_an_empty_one() {
+        let cache = tempfile::tempdir().unwrap();
+        let dirs = CacheDirs::open(cache.path()).unwrap();
+        assert_eq!(dirs.names(Folder::Staging).unwrap(), Vec::<String>::new());
+        dirs.staging.stop_listing();
+        assert!(dirs.names(Folder::Staging).is_err());
     }
 }
