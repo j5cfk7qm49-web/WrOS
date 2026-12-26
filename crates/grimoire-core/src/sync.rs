@@ -1161,6 +1161,146 @@ mod tests {
         }
     }
 
+    /// On a drive that has neither a safe rename nor second names, a new file
+    /// is as safe from another program's as anywhere.
+    #[test]
+    fn a_new_file_on_a_plain_drive_never_replaces_another_programs() {
+        fn theirs(to: &Path) {
+            fs::write(to, "their words").unwrap();
+        }
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("scene.md");
+        let _back = drive::that_cant(plain_drives()[2].1);
+        drive::when_claimed(theirs);
+        assert_eq!(
+            save_guarded(&f, "my words", None).unwrap(),
+            SaveOutcome::Conflict {
+                on_disk: "their words".into()
+            }
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), "their words");
+        assert_eq!(all(d.path()), 1);
+
+        // My words are set beside it, under the next name when the first is taken as well.
+        drive::when_claimed(theirs);
+        let copy = write_conflict_copy(&f, "my words").unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "my words");
+        assert_eq!(all(d.path()), 3);
+
+        // The copy of a scene is as open as the scene there too.
+        #[cfg(unix)]
+        for want in [0o600, 0o644] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&f, fs::Permissions::from_mode(want)).unwrap();
+            let copy = write_conflict_copy(&f, "words").unwrap();
+            let mode = fs::metadata(copy).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, want);
+        }
+        assert_eq!(fs::read_to_string(&f).unwrap(), "their words");
+    }
+
+    /// Something else can be at a scene's path by the time it's saved. A pipe
+    /// has nothing to read until someone writes to it, which may be never.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_in_the_place_of_a_scene_holds_nothing_up() {
+        fn pipe(at: &Path) {
+            let _ = fs::remove_file(at);
+            let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            // SAFETY: the name is NUL-terminated.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        }
+        /// What `work` comes to, on a thread that can be left behind if it never does.
+        fn in_time<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = done.send(work());
+            });
+            wait.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{what}: it waits for the pipe"))
+        }
+        let cant = Cant::default();
+        let mut stuck = Vec::new();
+        for (what, cant, first) in [
+            ("its rights are copied", cant, true),
+            ("a drive that can't swap", Cant { swap: true, ..cant }, false),
+            ("another account's", Cant { own: true, ..cant }, false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let f = d.path().join("scene.md");
+            fs::write(&f, "morning\n").unwrap();
+            let scene = f.clone();
+            let saved = std::panic::catch_unwind(|| {
+                in_time(what, move || {
+                    let _back = drive::that_cant(cant);
+                    let seen = Fingerprint::read(&scene);
+                    if first {
+                        pipe(&scene);
+                    }
+                    let staged = || {
+                        if !first {
+                            pipe(&scene);
+                        }
+                    };
+                    publish_guarded(&scene, "evening\n", seen, &staged, &|| {})
+                })
+            });
+            match saved {
+                Ok(saved) => {
+                    let e = format!("{:#}", saved.unwrap_err());
+                    assert!(e.contains("not an ordinary file"), "{what}: {e}");
+                    assert_eq!(all(d.path()), 1, "{what}: nothing left beside it");
+                }
+                Err(_) => stuck.push(what),
+            }
+        }
+        // The words that couldn't be saved can still be set beside it.
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("scene.md");
+        pipe(&f);
+        let parked = std::panic::catch_unwind(|| {
+            in_time("a copy", move || write_conflict_copy(&f, "evening\n"))
+        });
+        match parked {
+            Ok(copy) => assert_eq!(fs::read_to_string(copy.unwrap()).unwrap(), "evening\n"),
+            Err(_) => stuck.push("a copy"),
+        }
+        assert!(stuck.is_empty(), "these wait for ever: {stuck:?}");
+    }
+
+    /// A scene's name can leave no room for what a copy adds. The copy has less
+    /// of it, and is still that scene's.
+    #[test]
+    fn a_copy_of_a_scene_with_a_long_name_is_known_as_its_copy() {
+        let d = tempfile::tempdir().unwrap();
+        // Two that are alike for longer than a copy's name goes.
+        let start = "a very long title ".repeat(20);
+        let scene = |end: &str| d.path().join(format!("{}{end}.md", &start[..240]));
+        let (one, two) = (scene("One"), scene("Two"));
+        let harbor = "The ferry left at dawn with nobody on it but the cook, and the gulls went along as far as the bar.";
+        let piano = "No word from you. I sold the piano, kept the stool and gave the lamp to the neighbour downstairs.";
+        fs::write(&one, harbor).unwrap();
+        fs::write(&two, piano).unwrap();
+        let mut copies = Vec::new();
+        for more in ["Nobody came back.", "They came back at noon."] {
+            copies.push(write_conflict_copy(&one, &format!("{harbor} {more}")).unwrap());
+        }
+        let stem = |p: &Path| p.file_stem().unwrap().to_string_lossy().to_string();
+        for copy in &copies {
+            assert_eq!(copy_of_path(copy).unwrap().original, stem(&one));
+        }
+        let mut found: Vec<_> = copies_of(&one).into_iter().map(|c| c.0).collect();
+        found.sort();
+        copies.sort();
+        assert_eq!(found, copies);
+        assert!(copies_of(&two).is_empty());
+
+        // With its scene gone, it isn't taken for the other one's.
+        fs::remove_file(&one).unwrap();
+        assert!(copies_of(&two).is_empty());
+        assert!(is_conflict_copy(&copies[0]));
+    }
+
     #[test]
     fn a_scene_with_the_longest_name_saves_and_parks() {
         let d = scratch("longest");

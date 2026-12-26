@@ -799,6 +799,8 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
         Err(_) => {}
     }
     drop(fs::File::create_new(to)?);
+    #[cfg(test)]
+    drive::claimed(to);
     fs::rename(from, to).inspect_err(|_| {
         // Only the empty one that was made to hold the name.
         if to.metadata().is_ok_and(|m| m.len() == 0) {
@@ -989,6 +991,7 @@ pub fn sync_parent(path: &Path) {
 pub(crate) mod drive {
     use std::cell::Cell;
     use std::io;
+    use std::path::Path;
 
     #[derive(Clone, Copy, Default)]
     pub(crate) struct Cant {
@@ -1033,6 +1036,22 @@ pub(crate) mod drive {
     pub(crate) fn that_cant(what: Cant) -> Back {
         CANT.set(what);
         Back
+    }
+
+    thread_local! {
+        static CLAIMED: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+    }
+
+    /// Be another program, once, in the instant when a new name is held by an
+    /// empty file.
+    pub(crate) fn when_claimed(other: fn(&Path)) {
+        CLAIMED.set(Some(other));
+    }
+
+    pub(crate) fn claimed(to: &Path) {
+        if let Some(other) = CLAIMED.take() {
+            other(to);
+        }
     }
 
     /// What this system says when a drive can't do something.
@@ -1213,6 +1232,49 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what}: {e}");
             assert_eq!(fs::read_to_string(d.join("free.md")).unwrap(), "my words");
             assert_eq!(fs::read_to_string(d.join("mine")).unwrap(), "other words");
+        }
+    }
+
+    /// A drive that can't check and rename in one step has the name held by an
+    /// empty file first. What another program saves there meanwhile stays.
+    #[test]
+    fn a_save_that_lands_on_a_name_being_taken_is_kept() {
+        fn in_place(to: &Path) {
+            fs::write(to, "their words").unwrap();
+        }
+        fn replaced(to: &Path) {
+            let new = to.with_extension("new");
+            fs::write(&new, "their words").unwrap();
+            fs::rename(new, to).unwrap();
+        }
+        let _back = drive::that_cant(drive::Cant {
+            swap: true,
+            claim: true,
+            link: true,
+            ..drive::Cant::default()
+        });
+        for (how, other) in [
+            ("in place", in_place as fn(&Path)),
+            ("replaced", replaced as fn(&Path)),
+        ] {
+            for staged in [true, false] {
+                let d = tempfile::tempdir().unwrap();
+                let to = d.path().join("scene.md");
+                let from = if staged {
+                    stage(&to, b"my words").unwrap()
+                } else {
+                    let from = d.path().join("mine.md");
+                    fs::write(&from, "my words").unwrap();
+                    from
+                };
+                drive::when_claimed(other);
+                let done = publish_new(&from, &to);
+                let what = format!("{how}, staged: {staged}, {done:?}");
+                assert_eq!(fs::read_to_string(&to).unwrap(), "their words", "{what}");
+                assert_eq!(fs::read_to_string(&from).unwrap(), "my words", "{what}");
+                let e = done.unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what}");
+            }
         }
     }
 
@@ -1427,5 +1489,27 @@ mod tests {
         assert_eq!(staged_scene(&tmp), Some((long.clone(), std::process::id())));
         fs::write(d.join(format!("02-{}-Two.md", "é".repeat(60))), "words").unwrap();
         assert_eq!(staged_scene(&tmp).unwrap().0, unknown);
+    }
+
+    /// A long name is cut in its hidden copy's, and what's left can look like
+    /// the whole name of another scene.
+    #[test]
+    fn a_long_name_with_an_ending_in_the_middle_is_not_taken_for_a_short_one() {
+        let pid = std::process::id();
+        for letters in [90, 97] {
+            let d = tempfile::tempdir().unwrap();
+            let start = format!("{}.md", "a".repeat(letters));
+            let long = d.path().join(format!("{start}.{}.md", "1".repeat(20)));
+            fs::write(&long, "words").unwrap();
+            let tmp = temp_path(&long);
+            assert_eq!(staged_scene(&tmp), Some((long, pid)), "{letters}");
+        }
+        // One of a hundred letters isn't cut, whether the scene is there or not.
+        let d = tempfile::tempdir().unwrap();
+        let scene = d.path().join(format!("{}.md", "a".repeat(97)));
+        let tmp = temp_path(&scene);
+        assert_eq!(staged_scene(&tmp), Some((scene.clone(), pid)));
+        fs::write(&scene, "words").unwrap();
+        assert_eq!(staged_scene(&tmp), Some((scene, pid)));
     }
 }

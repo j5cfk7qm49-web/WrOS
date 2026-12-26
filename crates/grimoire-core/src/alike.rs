@@ -138,6 +138,22 @@ mod tests {
         }
     }
 
+    /// Of a long text only some places are looked at. One that says the same
+    /// thing over and over can have none of those.
+    #[test]
+    fn a_long_text_that_repeats_itself_is_alike() {
+        for letter in ["a", "b", "c", "x", "\u{66f8}"] {
+            for long in [6000, 10_000, 50_000] {
+                let text = letter.repeat(long);
+                assert!(same_scene(&text, &text), "{long} times {letter}");
+                let later = format!("{text} And then it stopped.");
+                assert!(same_scene(&text, &later), "{long} times {letter}");
+                assert!(!same_scene(&text, &"-".repeat(long)));
+            }
+        }
+        assert!(!same_scene("", ""));
+    }
+
     /// Scenes of any length: a version with every tenth word changed is always
     /// known, and another scene in the same words never is.
     #[test]
