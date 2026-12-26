@@ -3389,7 +3389,8 @@ pub(crate) fn with_copies(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathB
         let stem = stem.to_string_lossy();
         for (copy, c) in sync::copies_of(from) {
             if !renames.iter().chain(&copies).any(|(f, _)| *f == copy) {
-                copies.push((copy, dir.join(format!("{stem}{}.md", c.suffix))));
+                let to = dir.join(c.name_beside(&copy, &stem));
+                copies.push((copy, to));
             }
         }
     }
@@ -3767,17 +3768,19 @@ pub fn settle_compared(
         Settle::KeepBoth => {
             let label = format!("{} copy", of.source.name());
             let stem = crate::names::stem(&label);
+            // A very long name has to leave room for what's added.
+            let short = |name: &str| crate::names::cut(name, 200);
             let (renames, to) = match split_number(&original) {
                 // Right after the original. Whatever has that number already
                 // moves along.
                 Some((_, _, rest)) => {
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest);
-                    let name = format!("{rest}-{stem}.md");
+                    let name = format!("{}-{stem}.md", short(rest));
                     let moved = moving::place_after(root, copy, &original, name)?;
                     (moved.renames, moved.target)
                 }
                 None => {
-                    let to = dir.join(format!("{}-{stem}.md", of.original));
+                    let to = dir.join(format!("{}-{stem}.md", short(&of.original)));
                     let renames = with_copies(&[(copy.to_path_buf(), to.clone())]);
                     apply_moves(root, &renames, true)?;
                     (renames, to)

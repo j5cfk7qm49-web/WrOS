@@ -195,7 +195,7 @@ fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Vec<(PathBuf, P
     let mut moved = vec![(path.to_path_buf(), target.to_path_buf())];
     let stem = stem_of(target);
     for (copy, c) in copies {
-        let to = parent.join(format!("{stem}{}.md", c.suffix));
+        let to = parent.join(c.name_beside(&copy, &stem));
         if !to.exists() && review_notes::tracked_rename(&copy, &to).is_ok() {
             moved.push((copy, to));
         }

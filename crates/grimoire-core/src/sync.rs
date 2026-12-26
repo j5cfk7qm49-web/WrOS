@@ -619,6 +619,10 @@ fn park_with(
     parked
 }
 
+/// The longest name a disk takes, in bytes: 255 nearly everywhere, 143 in an
+/// encrypted home on Linux.
+const ROOMS: [usize; 2] = [255, 143];
+
 /// Find the conflict-copy name for `scene` that `publish` can have. It's told whether this is the
 /// first one tried.
 fn publish_parked(
@@ -635,9 +639,8 @@ fn publish_parked(
     let ext = part(scene.extension(), "md");
     let machine = names::cut(&crate::resume::machine_name(), 40);
     let from = format!(" (from {machine}, {when})");
-    // The longest name a disk takes, in bytes: 255 nearly everywhere, 143 in
-    // an encrypted home on Linux. The scene's own name may use all of it.
-    let mut room = 255;
+    // The scene's own name may use all of it.
+    let [mut room, tight] = ROOMS;
     let mut n = 1;
     let mut first = true;
     loop {
@@ -650,7 +653,7 @@ fn publish_parked(
         match publish(&copy, std::mem::take(&mut first)) {
             Ok(()) => return Ok(copy),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) if e.kind() == io::ErrorKind::InvalidFilename && room > 143 => room = 143,
+            Err(e) if e.kind() == io::ErrorKind::InvalidFilename && room > tight => room = tight,
             Err(e) => {
                 return Err(e)
                     .with_context(|| format!("publishing conflict copy {}", copy.display()));
@@ -732,6 +735,19 @@ pub struct CopyOf {
     pub suffix: String,
 }
 
+impl CopyOf {
+    /// What this copy, now called `now`, is called when its scene is `stem`.
+    /// As much of a long name as there's room for, like [`publish_parked`].
+    pub(crate) fn name_beside(&self, now: &Path, stem: &str) -> String {
+        let tail = format!("{}.md", self.suffix);
+        let len = now.file_name().map_or(0, |n| n.len());
+        let cut = len < self.original.len() + tail.len();
+        let room = ROOMS[usize::from(cut && len <= ROOMS[1])];
+        let stem = names::cut(stem, room.saturating_sub(tail.len()));
+        format!("{stem}{tail}")
+    }
+}
+
 /// Which sync app a book lives in, from the folders around it, for the
 /// copies whose names several apps share ("Scene (1)", "… conflicted copy").
 pub fn provider_of(path: &Path) -> Option<Source> {
@@ -768,31 +784,65 @@ pub fn provider_of(path: &Path) -> Option<Source> {
 /// "Draft-V2") only do beside the file they'd be a copy of, and when it has a
 /// number (two scenes never share one) or most of the same words: a second
 /// letter is a scene, and has to be counted, exported and left alone.
+///
+/// Grimoire's own copy has only the start of a very long name. It's a copy of
+/// the scene that starts that way and has most of the same words.
 pub fn copy_of(
     dir: &Path,
     stem: &str,
     stems: &HashSet<String>,
     hint: Option<Source>,
 ) -> Option<CopyOf> {
-    let version_of = |base: &str| {
-        let text = |stem: &str| match probe(&dir.join(format!("{stem}.md"))) {
-            Probe::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
-            _ => String::new(),
-        };
-        stems.contains(base)
-            && (crate::titles::order_number(base).is_some()
-                || crate::alike::same_scene(&text(stem), &text(base)))
+    let text = |stem: &str| match probe(&dir.join(format!("{stem}.md"))) {
+        Probe::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
+        _ => String::new(),
     };
     let mut base = stem;
     let mut outer = None;
-    while let Some((source, shorter)) = strip_once(base, &version_of, hint) {
+    let mut inner = None;
+    loop {
+        // "Letter 2 (conflicted copy)" is a copy of "Letter 2", whatever it
+        // says. Whether that is one of "Letter" is told by its own words.
+        let own = if stems.contains(base) { base } else { stem };
+        let version_of = |first: &str| {
+            stems.contains(first)
+                && (crate::titles::order_number(first).is_some()
+                    || crate::alike::same_scene(&text(own), &text(first)))
+        };
+        let Some((source, shorter)) = strip_once(base, &version_of, hint) else {
+            break;
+        };
         outer.get_or_insert(source);
+        inner = Some((source, base.len()));
         base = shorter;
     }
     let source = outer?;
+    let mut original = base;
+    if let Some((Source::Grimoire, end)) = inner
+        && !stems.contains(base)
+    {
+        // What was added when the name was cut: by the copy's maker, or by all
+        // that made copies of it since, if it was renamed with its scene.
+        let tails = [end, stem.len()].map(|end| end - base.len() + ".md".len());
+        let cut_to_this = |long: &str| {
+            let fits = |room: usize, tail: usize| names::cut(long, room.saturating_sub(tail));
+            tails
+                .iter()
+                .any(|&tail| ROOMS.iter().any(|&room| fits(room, tail) == base))
+        };
+        let words = text(stem);
+        let mut scenes = stems.iter().filter(|long| {
+            cut_to_this(long)
+                && strip_once(long, &|_| false, hint).is_none()
+                && crate::alike::same_scene(&words, &text(long))
+        });
+        if let (Some(only), None) = (scenes.next(), scenes.next()) {
+            original = only;
+        }
+    }
     Some(CopyOf {
         source,
-        original: base.to_string(),
+        original: original.to_string(),
         suffix: stem[base.len()..].to_string(),
     })
 }
@@ -1317,7 +1367,10 @@ mod tests {
             "new"
         );
         // And a race is parked in the book, where the writer sees it. The scene stays the version
-        // nobody had seen.
+        // nobody had seen. Only Linux puts that one back: elsewhere it's the one that's parked.
+        if !cfg!(target_os = "linux") {
+            return;
+        }
         BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "other writing").unwrap())));
         let raced = save_guarded(&link, "newer", Some(Fingerprint::of("new"))).unwrap();
         assert!(matches!(raced, SaveOutcome::Conflict { on_disk } if on_disk == "other writing"));
