@@ -200,4 +200,17 @@ mod tests {
             assert_eq!(from_name(name), title, "{name}");
         }
     }
+
+    #[test]
+    fn a_decimal_below_one_belongs_to_the_name() {
+        assert_eq!(order_number("0.5-Miles.md"), None);
+        for (name, title) in [
+            ("0.5-Miles", "0.5 Miles"),
+            ("03-0.5-Miles", "0.5 Miles"),
+            ("01.The-Storm", "The Storm"),
+            ("01TheStorm", "TheStorm"),
+        ] {
+            assert_eq!(from_name(name), title, "{name}");
+        }
+    }
 }

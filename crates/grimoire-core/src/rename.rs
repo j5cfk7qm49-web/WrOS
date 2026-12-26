@@ -490,6 +490,19 @@ mod tests {
     }
 
     #[test]
+    fn a_move_never_lands_on_a_file_that_just_turned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let scenes = dir.path().join("manuscript");
+        fs::create_dir(&scenes).unwrap();
+        let (from, to) = (scenes.join("01-Ada.md"), scenes.join("01-Cora.md"));
+        fs::write(&from, "Ada's.\n").unwrap();
+        fs::write(&to, "Somebody else's.\n").unwrap();
+        assert!(review_notes::tracked_rename(&from, &to).is_err());
+        assert_eq!(fs::read_to_string(&from).unwrap(), "Ada's.\n");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "Somebody else's.\n");
+    }
+
+    #[test]
     fn a_rename_that_cant_be_finished_leaves_the_words_and_says_so() {
         let root =
             std::env::temp_dir().join(format!("grimoire-rename-full-{}", std::process::id()));

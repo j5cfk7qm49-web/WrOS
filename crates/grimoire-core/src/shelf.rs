@@ -1104,6 +1104,35 @@ mod tests {
         assert_eq!(found.unwrap().0, old);
     }
 
+    /// An empty archive called `name`, as an older WrOS or another program can leave one.
+    fn older_copy(dir: &Path, name: &str) -> PathBuf {
+        let copy = dir.join(name);
+        zip::ZipWriter::new(fs::File::create(&copy).unwrap())
+            .finish()
+            .unwrap();
+        copy
+    }
+
+    #[test]
+    fn the_newest_copy_can_end_in_capitals() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Novel");
+        let copy = older_copy(d.path(), "Ash 2026-10-01.ZIP");
+        let found = newest_copy(d.path(), "Ash", &root).map(|(p, _)| p);
+        assert_eq!(found, Some(copy));
+    }
+
+    #[test]
+    fn the_newest_copy_is_found_by_the_whole_of_a_long_title() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Novel");
+        let title = format!("{} {}", "A".repeat(60), "B".repeat(59));
+        assert_eq!(file_name_for(&title, &root), "A".repeat(60));
+        let copy = older_copy(d.path(), &format!("{title} 2026-10-01.zip"));
+        let found = newest_copy(d.path(), &title, &root).map(|(p, _)| p);
+        assert_eq!(found, Some(copy));
+    }
+
     #[test]
     fn review_backup_rejects_descendants() {
         let d = tmp("nested-backup");

@@ -281,6 +281,7 @@ mod tests {
     use super::*;
 
     fn project_at(tag: &str) -> PathBuf {
+        crate::sessions::tests::own_data();
         let root = std::env::temp_dir().join(format!("grimoire-away-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
@@ -361,6 +362,138 @@ mod tests {
         }
         assert!(folder(&root).is_dir(), "still waiting for its own project");
         fs::remove_dir_all(folder(&root)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Give the project at `root` the id a project has once WrOS has made or opened it.
+    fn with_id(root: &Path) {
+        crate::sessions::assign_id(root, false).unwrap();
+    }
+
+    /// A place beside `root` with nothing in it.
+    fn beside(root: &Path) -> PathBuf {
+        let gone = root.with_extension("gone");
+        let _ = fs::remove_dir_all(&gone);
+        gone
+    }
+
+    #[test]
+    fn a_moved_project_of_short_scenes_gets_its_words() {
+        let root = project_at("short-moved");
+        fs::write(scene_in(&root), "A short start.\n").unwrap();
+        with_id(&root);
+        let gone = beside(&root);
+        let (p, i) = open_with(&root, "Typed on the train.\n");
+        bring_home(&p).unwrap();
+        fs::rename(&root, &gone).unwrap();
+        keep(&p, i).unwrap();
+        let kept = folder(&root);
+
+        let p = Project::load(&gone).unwrap();
+        bring_home(&p).unwrap();
+        assert!(!kept.exists(), "nothing left behind");
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("Typed on the train."));
+        fs::remove_dir_all(&gone).unwrap();
+    }
+
+    #[test]
+    fn a_project_with_the_same_layout_never_gets_anothers_words() {
+        for ids in [false, true] {
+            let tag = if ids { "layout-ids" } else { "layout" };
+            let root = project_at(tag);
+            let other = project_at(&format!("{tag}-other"));
+            if ids {
+                with_id(&root);
+                with_id(&other);
+            }
+            let gone = beside(&root);
+            let (p, i) = open_with(&root, "Private words.\n");
+            bring_home(&p).unwrap();
+            fs::rename(&root, &gone).unwrap();
+            keep(&p, i).unwrap();
+            let kept = folder(&root);
+
+            fs::rename(&other, &root).unwrap();
+            let q = Project::load(&root).unwrap();
+            bring_home(&q).unwrap();
+            assert!(pending(&q).is_empty(), "{tag}: another project's words");
+            assert!(kept.is_dir(), "{tag}: still waiting for its own project");
+
+            fs::rename(&root, &other).unwrap();
+            fs::rename(&gone, &root).unwrap();
+            if ids {
+                // Somebody wrote in it on another computer meanwhile.
+                fs::write(scene_in(&root), "Another page by now.\n").unwrap();
+            }
+            let p = Project::load(&root).unwrap();
+            bring_home(&p).unwrap();
+            assert_eq!(pending(&p).len(), 1, "{tag}");
+            fs::remove_dir_all(&root).unwrap();
+            fs::remove_dir_all(&other).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_projects_at_one_place_keep_their_words_apart() {
+        let root = project_at("apart");
+        let other = project_at("apart-other");
+        with_id(&root);
+        with_id(&other);
+        let gone = beside(&root);
+        let (p, i) = open_with(&root, "The first one's words.\n");
+        bring_home(&p).unwrap();
+        fs::rename(&root, &gone).unwrap();
+        keep(&p, i).unwrap();
+        fs::rename(&other, &root).unwrap();
+        let (q, j) = open_with(&root, "The second one's words.\n");
+        bring_home(&q).unwrap();
+        fs::rename(&root, &other).unwrap();
+        keep(&q, j).unwrap();
+
+        for (at, words) in [(&gone, "The first"), (&other, "The second")] {
+            fs::rename(at, &root).unwrap();
+            let back = Project::load(&root).unwrap();
+            bring_home(&back).unwrap();
+            let found = pending(&back);
+            assert_eq!(found.len(), 1, "{words}");
+            assert!(found[0].text.contains(words), "{}", found[0].text);
+            fs::rename(&root, at).unwrap();
+        }
+        fs::remove_dir_all(&gone).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    /// One window brings words home while another is still keeping newer ones under that name.
+    #[test]
+    fn words_kept_while_others_come_home_are_never_lost() {
+        let root = project_at("newer");
+        let (mut p, i) = open_with(&root, "");
+        let file = folder(&root)
+            .join(this_run())
+            .join("manuscript/01-One/01-Gravel.md");
+        for round in 0..160 {
+            p.nodes[i].body = format!("Early words {round}.\n");
+            keep(&p, i).unwrap();
+            p.nodes[i].body = format!("Later words {round}.\n");
+            std::thread::scope(|s| {
+                let home = s.spawn(|| bring_home(&Project::load(&root).unwrap()));
+                std::thread::sleep(std::time::Duration::from_micros(round % 40 * 25));
+                // The empty folders can go just as this is written. WrOS tries again then, too.
+                assert!((0..1000).any(|_| keep(&p, i).is_ok()));
+                let _ = home.join().unwrap();
+            });
+            let later = p.nodes[i].file_text();
+            let home = pending(&Project::load(&root).unwrap());
+            assert!(
+                fs::read_to_string(&file).is_ok_and(|kept| kept == later)
+                    || home.iter().any(|item| item.text == later),
+                "round {round}: the later words are gone"
+            );
+            let _ = fs::remove_dir_all(dir(&root));
+        }
+        let _ = fs::remove_dir_all(folder(&root));
         fs::remove_dir_all(&root).unwrap();
     }
 

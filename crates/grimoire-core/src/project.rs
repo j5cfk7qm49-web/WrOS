@@ -6609,6 +6609,41 @@ mod tests {
         fs::remove_dir_all(&outside).unwrap();
     }
 
+    #[test]
+    fn the_last_scene_comes_back_when_only_the_trash_is_left() {
+        let root = temp_dir("restore-only-trash");
+        let scene = root.join("manuscript/01-One.md");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(&scene, "The only scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        fs::remove_dir(root.join("manuscript")).unwrap();
+        assert!(!is_here(&root));
+        assert_eq!(restore(&root, &trashed).unwrap(), scene);
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "The only scene.\n");
+
+        // A project that isn't there at all is never made again.
+        fs::remove_dir_all(&root).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert_eq!(err.to_string(), AWAY);
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_never_comes_back_through_a_link() {
+        let root = temp_dir("bring-back-root");
+        let other = temp_dir("bring-back-other");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("manuscript/01-Chapter")).unwrap();
+        let was = Path::new("manuscript/01-Chapter/01-One.md");
+        let back = bring_back(&root, was, "As it was.\n").unwrap();
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        assert_eq!(back, root.join("manuscript/01-One.md"));
+        assert!(bring_back(&root, Path::new("../01-One.md"), "Out.\n").is_err());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn restore_stays_inside_project() {

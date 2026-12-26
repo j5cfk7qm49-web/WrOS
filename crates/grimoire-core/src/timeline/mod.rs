@@ -497,6 +497,48 @@ mod tests {
         cleanup(&[&root]);
     }
 
+    #[test]
+    fn a_damaged_timeline_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-damaged") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        // A copy of the project has the same id, and this isn't its timeline.
+        let copy = temp_dir("timeline-forget-copy");
+        let id = fs::read_to_string(root.join(".grimoire/project-id")).unwrap();
+        write(&copy, ".grimoire/project-id", &id);
+        forget(&copy).unwrap();
+        assert!(repo.exists());
+        forget(&root).unwrap();
+        assert!(!repo.exists(), "the old words are still there");
+        cleanup(&[&root, &copy]);
+    }
+
+    #[test]
+    fn a_typst_folder_of_the_writers_own_is_recorded() {
+        let Some(root) = book("timeline-own-typst") else {
+            return;
+        };
+        let mine = "typst/mine.typ";
+        write(&root, SCENE, "First draft.\n");
+        write(&root, mine, "One line.\n");
+        enable(&root).unwrap();
+        let recorded = || committed_files(&root).iter().any(|f| f == mine);
+        assert!(recorded());
+        write(&root, mine, "One line, and one more.\n");
+        assert!(record(&root, &Entry::Save).unwrap().is_some());
+
+        // Beside a book file it's where WrOS puts its plain copies.
+        write(&root, ".grimoire/book/book.wros", "The book.\n");
+        write(&root, SCENE, "Second draft.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert!(!recorded());
+        clean_book(&root);
+    }
+
     fn committed_files(root: &Path) -> Vec<String> {
         git(root, ["ls-tree", "-r", "--name-only", "HEAD"])
             .text()

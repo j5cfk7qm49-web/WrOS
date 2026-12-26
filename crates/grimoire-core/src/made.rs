@@ -142,3 +142,26 @@ fn remember(root: &Path, path: &Path, print: Fingerprint) {
     let _ = fs::create_dir_all(list.parent().unwrap_or(Path::new("")));
     let _ = crate::atomic::write_text(&list, &text);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_that_went_away_isnt_made_again_for_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Gone");
+        let export = root.join("exports/Gone.docx");
+        let print = Fingerprint::of_bytes(b"made");
+        remember(&root, &export, print);
+        assert!(!root.exists());
+        // The empty folder a drive was attached to.
+        fs::create_dir(&root).unwrap();
+        remember(&root, &export, print);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        // One that's there has its list.
+        fs::create_dir(root.join("exports")).unwrap();
+        remember(&root, &export, print);
+        assert_eq!(as_left(&root, &export), Some(print));
+    }
+}
