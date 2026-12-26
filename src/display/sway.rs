@@ -1053,8 +1053,10 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
 fn solo(conn: &mut Connection, fullscreen: bool, screen: Option<&str>) -> io::Result<Tiles> {
     let tree = conn.tree()?;
     let primary = one(&tree, PRIMARY)?;
-    if move_to_screen(conn, &tree, primary.id, screen.unwrap_or_default())? {
-        // Moving a window leaves the keyboard on the screen it came from.
+    let moved = move_to_screen(conn, &tree, primary.id, screen.unwrap_or_default())?;
+    if moved || !primary.focused {
+        // Moving a window leaves the keyboard on the screen it came from. A screen that went
+        // leaves it on the empty desk that came over from there.
         conn.command(&target(primary.id, "focus"))?;
     }
     let state = if fullscreen { "enable" } else { "disable" };
@@ -2651,7 +2653,8 @@ pub(super) mod tests {
         assert_eq!(tiles.focus, 1);
         assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
 
-        let (result, commands, _) = run_arrange(
+        // The keyboard was in the other view. The one that's left gets it.
+        let (result, commands, tree) = run_arrange(
             tree,
             Arrange::Solo {
                 fullscreen: true,
@@ -2659,7 +2662,11 @@ pub(super) mod tests {
             },
         );
         assert_eq!(result.unwrap().unwrap().slots.len(), 1);
-        assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
+        assert_eq!(
+            commands,
+            ["[con_id=101] focus", "[con_id=101] fullscreen enable"]
+        );
+        assert_eq!(tree.focused_id(), Some(101));
     }
 
     #[test]

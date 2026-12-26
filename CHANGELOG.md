@@ -171,6 +171,11 @@
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
   cause.
+- **The last words reach Google Drive when you close the terminal window.** With a box such as
+  Settings open, WrOS could stop before its last sync. Your words were saved on the computer, and
+  went to Drive the next time you opened the project.
+- **Letters typed just before a keyboard is unplugged stay.** On a slow moment, the last few could go
+  missing when no other keyboard was connected.
 - **Menus keep up with the pointer** (#297). WrOS redrew the screen after every small movement,
   so the highlight trailed behind on slower laptops. It now catches up with all the movements
   that are waiting, then redraws once.

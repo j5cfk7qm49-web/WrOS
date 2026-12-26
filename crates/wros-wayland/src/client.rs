@@ -1412,15 +1412,17 @@ impl ClientState {
         let state = self;
         let keys = caps.contains(wl_seat::Capability::Keyboard);
         let pointer = caps.contains(wl_seat::Capability::Pointer);
-        if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
-            // Preserve unrelated input and lifecycle events in delivery order.
+        if !pointer && state.pointer.is_some() {
+            // What the pointer did last goes with it, so that no button stays down. What was
+            // typed stays, also when the keyboard goes: it's the writer's words.
             state.before_detach.extend(state.table.drain_events());
-            state.before_detach.retain(|event| match event {
-                WindowEvent::Key { .. } => keys,
-                WindowEvent::PointerMove { .. }
-                | WindowEvent::PointerButton { .. }
-                | WindowEvent::PointerScroll { .. } => pointer,
-                _ => true,
+            state.before_detach.retain(|event| {
+                !matches!(
+                    event,
+                    WindowEvent::PointerMove { .. }
+                        | WindowEvent::PointerButton { .. }
+                        | WindowEvent::PointerScroll { .. }
+                )
             });
         }
         if keys {
@@ -1865,6 +1867,38 @@ mod tests {
         assert!(p.state.seat.is_some() && p.state.seat.as_ref() != Some(&seat));
         registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 6 });
         assert!(p.state.seat.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_typed_before_the_keyboard_went_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let (keys, pointer) = (wl_seat::Capability::Keyboard, wl_seat::Capability::Pointer);
+        for left in [pointer, wl_seat::Capability::empty()] {
+            p.state.set_devices(&seat, keys | pointer, &qh);
+            p.state.table.handle_keyboard_enter(id);
+            p.state.table.drain_events();
+            let none = Modifiers::default();
+            p.state.table.handle_key(0x61, Some("a".into()), none, true);
+            p.state.set_devices(&seat, left, &qh);
+            let mut events = std::mem::take(&mut p.state.before_detach);
+            events.append(&mut p.state.table.drain_events());
+            assert!(
+                matches!(
+                    &events[..],
+                    [WindowEvent::Key { text: Some(text), .. }, WindowEvent::FocusLost { .. }]
+                        if text == "a"
+                ),
+                "{events:?}"
+            );
+        }
         Ok(())
     }
 

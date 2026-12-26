@@ -524,6 +524,14 @@ fn main() -> Result<()> {
     if let Some(words) = app.parting_words() {
         let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{words}\n").as_bytes());
     }
+    // Dropping the terminal panics too, when it can't show the cursor in one that's gone.
+    let terminal = match terminal.show_cursor() {
+        Ok(()) => Some(terminal),
+        Err(_) => {
+            std::mem::forget(terminal);
+            None
+        }
+    };
     if sync_after_close {
         drop(terminal);
         // Give the closed desk the same upper bound as a waiting power action.

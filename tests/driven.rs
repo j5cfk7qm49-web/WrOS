@@ -693,6 +693,23 @@ fn closing_the_terminal_window_finishes_the_last_drive_sync() {
     assert!(drive.contains(LAST_WORDS.trim()), "Drive has the words too");
 }
 
+/// With a box open there's no cursor to give back, and nowhere left to say so.
+#[test]
+fn closing_the_terminal_window_with_a_box_open_finishes_the_last_drive_sync() {
+    let (home, mut app) = typed_during_a_sync("closed-window-box");
+    app.activate("open-settings");
+    app.choose("System");
+    app.until("System", |s, _| s.contains("Settings › System"));
+    app.close_terminal();
+    let book = home.dir.join("book");
+    wait_for("the words on this computer", || saved(&book).then_some(()));
+    std::fs::remove_file(home.dir.join("hold")).unwrap();
+    let left = app.exit();
+    assert!(left.success(), "{left}");
+    let drive = std::fs::read_to_string(home.dir.join("drive")).unwrap();
+    assert!(drive.contains(LAST_WORDS.trim()), "Drive has the words too");
+}
+
 #[test]
 fn being_told_to_stop_leaves_the_last_sync_for_the_next_start() {
     for window_closed_first in [false, true] {
@@ -901,27 +918,36 @@ fn the_wayland_window_draws_and_saves_unicode_without_a_terminal_reader() {
     }
     drop(keys.stdin.take());
     assert!(keys.wait().unwrap().success());
-    fn contains(dir: &Path) -> bool {
+    /// The saved scene, from the words the driver typed.
+    fn typed(dir: &Path) -> Option<String> {
         std::fs::read_dir(dir)
             .unwrap()
             .filter_map(Result::ok)
-            .any(|entry| {
+            .find_map(|entry| {
                 let path = entry.path();
                 if path.is_dir() {
-                    contains(&path)
-                } else {
-                    path.extension().is_some_and(|e| e == "md")
-                        && std::fs::read_to_string(path)
-                            .unwrap()
-                            .contains("Window Café Ω. colemak é ")
+                    return typed(&path);
                 }
+                let text = path
+                    .extension()
+                    .is_some_and(|e| e == "md")
+                    .then(|| std::fs::read_to_string(path).unwrap())?;
+                let start = text.find("Window Café Ω. ")?;
+                Some(text[start..].chars().take(40).collect())
             })
     }
     let deadline = Instant::now() + WAIT;
-    while !contains(&home.dir.join("book")) {
+    loop {
+        let typed = typed(&home.dir.join("book"));
+        if typed
+            .as_ref()
+            .is_some_and(|t| t.starts_with("Window Café Ω. colemak é "))
+        {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
-            "Colemak and compose input did not reach the saved scene"
+            "Colemak and compose input did not reach the saved scene: {typed:?}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
