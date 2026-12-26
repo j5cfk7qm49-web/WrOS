@@ -17,7 +17,7 @@ Two draft pull requests, both to stay drafts until RC37 is out:
 
 ## Question for the owner
 
-**May the five places in `docs/` that name the deleted engine or its test list be changed in #310?** Without that its check stays red. My pick is yes, with the patch below. `tools/check-wros.py` passes with it.
+**May the four places in `docs/` that name the deleted engine or its test list be changed in #310?** Without that its check stays red. My pick is yes, with the patch below. `tools/check-wros.py` passes with it.
 
 ## Looked wrong, left alone
 
