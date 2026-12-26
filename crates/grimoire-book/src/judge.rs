@@ -12,8 +12,8 @@ use crate::doc::{Book, Kind, Scene, State, Text, style};
 use crate::fresh_id;
 use crate::ids::spans;
 use anyhow::{Context, Result, anyhow, bail};
-use grimoire_core::merge;
 use grimoire_core::typst_text::to_working;
+use grimoire_core::{merge, sources};
 use loro::{ContainerTrait, ID, LoroDoc, VersionVector};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -60,20 +60,17 @@ pub fn is_file(unit: &str) -> bool {
 /// How the app was left standing, or a count it keeps, and not something
 /// anybody wrote: the last one will do.
 fn only_state(name: &str) -> bool {
-    let Some(own) = name.strip_prefix(".grimoire/") else {
-        return false;
-    };
-    own.starts_with("writingdeck/ledger")
+    name.starts_with(".grimoire/writingdeck/ledger")
         || matches!(
-            own,
-            "progress.toml"
-                | "days.txt"
-                | "writingdeck/journal.json"
-                | "writingdeck/layout.json"
-                | "writingdeck/shell.json"
-                | "writingdeck/shortcuts.json"
-                | "writingdeck/tutorial.json"
-                | "writingdeck/workspaces.json"
+            name,
+            ".grimoire/progress.toml"
+                | ".grimoire/days.txt"
+                | ".grimoire/writingdeck/journal.json"
+                | ".grimoire/writingdeck/layout.json"
+                | ".grimoire/writingdeck/shell.json"
+                | ".grimoire/writingdeck/shortcuts.json"
+                | ".grimoire/writingdeck/tutorial.json"
+                | ".grimoire/writingdeck/workspaces.json"
         )
 }
 
@@ -133,8 +130,8 @@ fn predict(b: &Text, m: &Text, t: &Text) -> Option<String> {
     }
     let ((bg, bp), (mg, mp), (tg, tp)) = (parts(b), parts(m), parts(t));
     let mut out = String::new();
-    for i in 0..bg.len() {
-        out.push_str(either(Some(&bg[i]), mg.get(i)?, tg.get(i)?)?);
+    for (i, gap) in bg.iter().enumerate() {
+        out.push_str(either(Some(gap), mg.get(i)?, tg.get(i)?)?);
         let Some(was) = bp.get(i) else { break };
         let (mine, theirs) = (mp.get(i)?, tp.get(i)?);
         if mine != was && theirs != was {
@@ -271,12 +268,35 @@ fn details(b: Option<&Scene>, m: &Scene, t: &Scene) -> Option<Scene> {
 }
 
 /// A small file changed on both devices, where no line was changed on both.
-fn small_file(b: Option<&String>, m: &str, t: &str) -> Option<String> {
+fn small_file(name: &str, b: Option<&String>, m: &str, t: &str) -> Option<String> {
+    if name == sources::FILENAME {
+        // By their keys: two new ones often stand on the same line.
+        let list = |s: &str| sources::Sources::parse(s).ok();
+        let all = sources::Sources::merge(&list(b?)?, &list(m)?, &list(t)?);
+        return all.ok()?.to_json().ok();
+    }
     let pieces = merge::three_way(b?, m, t);
     (merge::clashes(&pieces) == 0)
         .then(|| merge::assemble(&pieces, &[]))
         // A list in JSON can merge by lines and still be no list.
         .filter(|s| !m.starts_with('{') || serde_json::from_str::<serde_json::Value>(s).is_ok())
+}
+
+/// The sources of both, and mine where both changed the same one. One that was
+/// taken out on one side and changed on the other stays.
+fn both_sources(b: &str, m: &str, t: &str) -> Option<String> {
+    let list = |s: &str| sources::Sources::parse(s).ok();
+    let (b, mut m, mut t) = (list(b)?, list(m)?, list(t)?);
+    let clash = sources::Sources::merge(&b, &m, &t).err();
+    for key in clash.unwrap_or_default() {
+        let one = m.get(&key).or(t.get(&key))?.clone();
+        for side in [&mut m, &mut t] {
+            side.remove(&key);
+            side.add(one.clone()).ok()?;
+        }
+    }
+    let all = sources::Sources::merge(&b, &m, &t).ok()?;
+    all.to_json().ok()
 }
 
 impl Trial {
@@ -326,10 +346,15 @@ impl Trial {
             } else {
                 Some(m.clone().or(t.clone()))
             };
+            // Before its first source, a project has no list.
+            let b = b.or_else(|| {
+                let none = name == sources::FILENAME && self.base.is_some();
+                none.then(|| "[]".to_string())
+            });
             let new = match (one, &m, &t) {
                 (Some(one), _, _) => one,
-                (None, Some(m), Some(t)) if small_file(b.as_ref(), m, t).is_some() => {
-                    small_file(b.as_ref(), m, t)
+                (None, Some(m), Some(t)) if small_file(name, b.as_ref(), m, t).is_some() => {
+                    small_file(name, b.as_ref(), m, t)
                 }
                 _ if only_state(name) => self.merged.files.get(name).cloned(),
                 _ => {
@@ -356,7 +381,13 @@ impl Trial {
             if is_file(unit) {
                 let mut file = side.files.get(unit).cloned();
                 if pick == Pick::Both {
-                    file = file.or_else(|| self.theirs.files.get(unit).cloned());
+                    let theirs = self.theirs.files.get(unit);
+                    let base = self.base.as_ref().and_then(|b| b.files.get(unit));
+                    let base = base.map_or("[]", |b| b.as_str());
+                    if let (sources::FILENAME, Some(m), Some(t)) = (unit.as_str(), &file, theirs) {
+                        file = both_sources(base, m, t).or(file);
+                    }
+                    file = file.or_else(|| theirs.cloned());
                 }
                 out.files.extend(file.map(|f| (unit.clone(), f)));
                 continue;

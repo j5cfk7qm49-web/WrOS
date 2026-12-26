@@ -43,7 +43,7 @@
 **Interfaces:**
 - Produces: `workflow_dispatch` input `checks`, a space-separated list, or `all` for every check defined with `vmTest` in `flake.nix`.
 
-- [ ] **Step 1: Write the failing tests** in `test_vm_workflow.py`. `VM_CHECKS` is every name matching `^\s*([a-z0-9-]+) = vmTest ` in `flake.nix`. `plan(requested)` runs the workflow's plan step with `bash`, as `test_update_workflow.py` runs its steps, and returns the parsed `checks` list.
+- [ ] **Step 1: Write the failing tests** in `test_vm_workflow.py`. `VM_CHECKS` is every name matching `^\s*([a-z0-9-]+) = vmTest ` in `flake.nix`, and there must be as many as `flake.nix` has lines with ` = vmTest `, so that no name is missed. `plan(requested)` runs the workflow's plan step with `bash`, as `test_update_workflow.py` runs its steps, and returns the parsed `checks` list.
 
 ```python
 CORE = ['boot-unlock-login', 'wayland-session', 'desk-session', 'wayland-lock',
@@ -65,10 +65,11 @@ def test_an_unknown_check_is_refused_by_name(self):
 
 def test_a_newer_merge_waits_for_the_running_one(self):
     self.assertIn('cancel-in-progress: false', WORKFLOW)
+    # And the group line itself: every merge in one group, each run by hand in a group of its own.
 ```
 
 - [ ] **Step 2:** Run `python3 os/tests/test_vm_workflow.py -v`. Expected: FAIL.
-- [ ] **Step 3: Change the workflow.** Push trigger `branches: [development]`; `DEFAULT_CHECKS` is `CORE`; `cancel-in-progress: false`. The plan step expands `all` and refuses names missing from `flake.nix`. The warm job builds the drivers from the plan step's output instead of repeating the list.
+- [ ] **Step 3: Change the workflow.** Push trigger `branches: [development]`; `DEFAULT_CHECKS` is `CORE`; `cancel-in-progress: false`. Of the merges waiting for a running test only the newest is tested, which is enough: it contains the others. The plan step expands `all` and refuses names missing from `flake.nix`. The warm job builds the drivers from the plan step's output instead of repeating the list.
 - [ ] **Step 4:** Run the test again. Expected: 4 tests, OK. Then `nix build .#checks.x86_64-linux.python-suite`.
 - [ ] **Step 5: Update the three documents.** The core set runs on each merge, `all` at the end of each slice and before release, and `gh workflow run nix-vm.yml --ref <branch> -f checks="..."` replaces `ci/vm-*`. A failed run stops the next merge until it is fixed or shown to be flaky. Show the owner the `ROADMAP.md` line first.
 - [ ] **Step 6:** Commit `Run the core VM tests after every merge (#285)`. After merging, confirm that the run on `development` has seven VM jobs, and record its total time in #285.
@@ -200,7 +201,7 @@ def test_no_personal_paths_or_secrets(self):
     for path in RELEASE.iterdir():
         text = path.read_text(encoding='utf-8')
         self.assertNotRegex(text, r'/mnt/[a-z]/Users/|[A-Z]:\\Users\\|/home/\w+', path.name)
-        self.assertNotRegex(text, r'PRIVATE KEY|client_secret"?\s*[:=]\s*"', path.name)
+        self.assertNotRegex(text, r"""PRIVATE KEY|GOCSPX-|client_secret["']?\s*[:=]\s*["']?[\w-]""", path.name)
 
 def test_a_script_without_its_settings_stops_first(self):
     # an empty HOME, and a PATH whose nix, sudo, gpg and rm only record that they ran

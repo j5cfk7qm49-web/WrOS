@@ -518,7 +518,10 @@ impl App {
             next.deck.carry_import_worker(&mut self.deck);
         }
         next.import_media = std::mem::take(&mut self.import_media);
-        self.carry_sync_when_switching(&mut next, here);
+        // Its last sync waits until the book file has what was written last.
+        let book = self.book_file.take();
+        let book = book.map(|book| book.leave(crate::book_file::WAIT));
+        self.carry_sync_when_switching(&mut next, here, book);
         std::mem::swap(&mut next.music, &mut self.music);
         std::mem::swap(&mut next.viz, &mut self.viz);
         std::mem::swap(&mut next.pomo, &mut self.pomo);
@@ -536,9 +539,6 @@ impl App {
         // soon as that's in (the load `App::with` started is kept).
         if self.speller.is_some() && next.speller.is_none() {
             next.speller = self.speller.take();
-        }
-        if let Some(book) = self.book_file.take() {
-            drop(book.leave());
         }
         let parting = self.parting_words();
         let left = std::mem::replace(self, next).project.root;

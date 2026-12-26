@@ -132,6 +132,7 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
         Route::BackupDestinations => accounts::backup_destination_rows(app),
         Route::BackupKey => accounts::backup_key_rows(app),
         Route::BackupQueue => accounts::backup_queue_rows(app),
+        Route::BringBack => app.bring_back_rows(),
         Route::BackupForm => accounts::backup_form_rows(app),
         Route::RecoveryView => update_flow::recovery_rows(app),
         Route::Timezones => system::timezone_rows(app),

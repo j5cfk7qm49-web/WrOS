@@ -1,0 +1,161 @@
+//! Forgetting what a project said before.
+use super::*;
+use grimoire_book::forget;
+use std::time::Instant;
+
+const RARE: &str = "zanzibar";
+
+/// A project that said a rare word once, and has a dated copy and Trash of it.
+fn talkative(tag: &str) -> Desk {
+    let root = book(tag, true);
+    crate::book_file::give(&root).unwrap();
+    for at in [
+        ".grimoire/history/x/2026-12-24_080000.md",
+        ".grimoire/trash/Cut.md",
+    ] {
+        let path = root.join(at);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, RARE).unwrap();
+    }
+    Desk::open(root, 120, 40)
+}
+
+fn until(d: &mut Desk, what: &str, mut done: impl FnMut(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(&d.app) {
+        assert!(Instant::now() < end, "{what}: {}", d.app.msg);
+        d.app.tick_forget();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    d.draw();
+}
+
+fn rare(root: &Path) -> usize {
+    let mut left = vec![root.to_path_buf()];
+    let mut n = 0;
+    while let Some(at) = left.pop() {
+        if at.is_dir() {
+            left.extend(fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            let bytes = fs::read(at).unwrap();
+            n += usize::from(bytes.windows(RARE.len()).any(|w| w == RARE.as_bytes()));
+        }
+    }
+    n
+}
+
+#[test]
+fn history_is_forgotten_only_after_the_name_is_typed() {
+    let mut d = talkative("forget");
+    let root = d.app.project.root.clone();
+    let name = crate::books::title_of_folder(&root);
+    let scene = fs::read(first_scene(&root)).unwrap();
+    d.menu(&["Project", "This project", "Forget history…"]);
+    assert!(d.shows("FORGET HISTORY"));
+    assert!(d.shows("1 dated copy") && d.shows("the Trash (1)"));
+    assert!(d.shows("Stays: "));
+    // Without a word typed, `Enter` never begins, even for a project with no title.
+    d.app.project.meta.title.clear();
+    d.key(KeyCode::Enter);
+    assert!(d.app.forgetting.is_none(), "it began with no name");
+    d.typed("Another name");
+    d.key(KeyCode::Enter);
+    assert!(d.app.forgetting.is_none(), "it began with a wrong name");
+    assert!(d.app.msg.contains("exactly"), "{}", d.app.msg);
+    d.key(KeyCode::Esc);
+    assert_eq!(rare(&root), 2);
+    d.menu(&["Project", "This project", "Forget history…"]);
+    d.typed(&name);
+    d.key(KeyCode::Enter);
+    assert!(d.app.forgetting.is_some(), "{}", d.app.msg);
+    until(&mut d, "forgetting", |app| app.forgetting.is_none());
+    assert!(d.app.msg.contains("begins here"), "{}", d.app.msg);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert_eq!(rare(&root), 0);
+    assert_eq!(d.app.project.root, root);
+    assert_eq!(fs::read(first_scene(&root)).unwrap(), scene);
+    // The outline doesn't show what was in the Trash.
+    let trash = root.join(".grimoire/trash");
+    assert!(
+        d.app
+            .project
+            .nodes
+            .iter()
+            .all(|n| !n.path.starts_with(&trash) || n.path == trash)
+    );
+    assert_eq!(forget::count(&root), 1);
+}
+
+#[test]
+fn the_trash_stays_if_the_writer_says_so() {
+    let mut d = talkative("forget-keep");
+    let root = d.app.project.root.clone();
+    d.app.open_forget();
+    d.draw();
+    assert!(d.shows("[x] Clear the Trash (1) too"));
+    d.key(KeyCode::Tab);
+    d.draw();
+    assert!(d.shows("[ ] Clear the Trash (1) too"));
+    d.typed(&crate::books::title_of_folder(&root));
+    d.key(KeyCode::Enter);
+    until(&mut d, "forgetting", |app| app.forgetting.is_none());
+    assert!(root.join(".grimoire/trash/Cut.md").is_file());
+    assert_eq!(rare(&root), 1);
+}
+
+#[test]
+fn nothing_is_forgotten_while_words_wait_for_a_decision() {
+    let mut d = talkative("forget-first");
+    let root = d.app.project.root.clone();
+    d.app.deck.shell.backup.sync.pending = vec![crate::sync_service::Pending {
+        path: "notes/Map.md".into(),
+        ..Default::default()
+    }];
+    d.app.open_forget();
+    d.draw();
+    assert!(d.shows("notes/Map.md was changed here and on Google Drive"));
+    d.key(KeyCode::Enter);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(d.app.forgetting.is_none());
+    assert_eq!(rare(&root), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn google_drive_is_cleared_once_it_answers() {
+    let mut d = talkative("forget-drive");
+    let root = d.app.project.root.clone();
+    fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("wros-sync");
+    let answer = |text: &str| {
+        let text = format!(
+            "import json, sys\nopen({:?}, 'a').write(sys.stdin.read() + '\\n')\nprint('{text}')\n",
+            dir.path().join("log")
+        );
+        fs::write(&script, text).unwrap();
+    };
+    answer(r#"{"ok": false, "error": "offline"}"#);
+    let set = |app: &mut App| {
+        app.deck.shell.backup.sync.script = Some(script.clone());
+        app.deck.shell.backup.status.google_connected = true;
+        app.deck.shell.backup.forget = Default::default();
+    };
+    set(&mut d.app);
+    crate::book_file::forget(&root, false).unwrap();
+    let asked = || fs::read_to_string(dir.path().join("log")).map_or(0, |l| l.lines().count());
+    until(&mut d, "the first try", |app| {
+        asked() == 1 && !app.deck.shell.backup.forget.is_running()
+    });
+    assert!(forget::drive_has_the_past(&root), "it was never cleared");
+    answer(r#"{"ok": true, "data": {"cleared": true}}"#);
+    set(&mut d.app);
+    until(&mut d, "the second try", |_| {
+        !forget::drive_has_the_past(&root)
+    });
+    let log = fs::read_to_string(dir.path().join("log")).unwrap();
+    assert!(log.contains(r#""op":"forget""#), "{log}");
+    assert_eq!(asked(), 2);
+    let said = d.app.deck.shell.notices.latest().unwrap_or_default();
+    assert!(said.contains("none of this project's old words"), "{said}");
+}

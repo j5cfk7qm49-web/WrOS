@@ -10,14 +10,16 @@
 //!
 //! `docs/superpowers/specs/2026-12-24-rc37-book-storage-design.md` has the why.
 
+pub mod alone;
 pub mod convert;
 mod doc;
+pub mod forget;
 mod ids;
 pub mod judge;
 pub mod store;
 pub mod working;
 
-pub use doc::{Book, Kind, Scene, State, Taken, Text};
+pub use doc::{Book, Kind, Newer, Scene, State, Taken, Text};
 pub use judge::{Judged, Pick, Trial};
 pub use working::Working;
 

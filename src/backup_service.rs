@@ -566,14 +566,40 @@ pub(crate) fn execute_in<T: serde::de::DeserializeOwned>(
         &env,
         cancelled,
         progress,
-        &unavailable(),
-        "Backup cancelled; no completed restore or verification claimed. Refresh snapshots before retrying.",
+        &Terms::usual(
+            &unavailable(),
+            "Backup cancelled; no completed restore or verification claimed. Refresh snapshots before retrying.",
+        ),
     )?;
     let response: Response<T> = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     if response.ok {
         response.data.ok_or_else(unavailable)
     } else {
         Err(response.error.unwrap_or_else(unavailable))
+    }
+}
+
+/// What a helper is given, and what is said when it doesn't answer.
+pub(crate) struct Terms<'a> {
+    pub unavailable: &'a str,
+    /// Also when its time is up.
+    pub cancelled: &'a str,
+    pub time: Duration,
+    /// The longest answer, in bytes.
+    pub answer: u64,
+    /// The laptop doesn't shut down while it works.
+    pub holds: bool,
+}
+
+impl<'a> Terms<'a> {
+    pub(crate) fn usual(unavailable: &'a str, cancelled: &'a str) -> Self {
+        Self {
+            unavailable,
+            cancelled,
+            time: Duration::from_secs(1900),
+            answer: 2 * 1024 * 1024,
+            holds: true,
+        }
     }
 }
 
@@ -585,13 +611,12 @@ pub(crate) fn run_helper(
     env: &[(&str, std::path::PathBuf)],
     cancelled: &AtomicBool,
     progress: Option<Shared>,
-    unavailable: &str,
-    cancelled_message: &str,
+    terms: &Terms,
 ) -> Result<Vec<u8>, String> {
-    let unavailable = || unavailable.to_owned();
+    let unavailable = || terms.unavailable.to_owned();
     let installed_session = crate::installed_session()
         && script.parent() == Some(std::path::Path::new(wros_sys::paths::LIBEXEC_DIR));
-    let mut command = helper_command(installed_session);
+    let mut command = helper_command(installed_session && terms.holds);
     for (key, value) in env {
         command.env(key, value);
     }
@@ -648,20 +673,18 @@ pub(crate) fn run_helper(
         });
     }
     let stdout = child.stdout.take().ok_or_else(unavailable)?;
+    let most = terms.answer;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout
-            .take(2 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        stdout.take(most + 1).read_to_end(&mut bytes).map(|_| bytes)
     });
     let start = Instant::now();
     let status = loop {
-        if cancelled.load(Ordering::Relaxed) || start.elapsed() >= Duration::from_secs(1900) {
+        if cancelled.load(Ordering::Relaxed) || start.elapsed() >= terms.time {
             terminate(&mut child);
             // A descendant may still own stdout. Do not let joining its
             // reader turn cancellation into another unbounded wait.
-            return Err(cancelled_message.into());
+            return Err(terms.cancelled.into());
         }
         match child.try_wait() {
             Ok(Some(status)) if reader.is_finished() => break status,
@@ -676,7 +699,7 @@ pub(crate) fn run_helper(
         .join()
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?;
-    if bytes.len() > 2 * 1024 * 1024 {
+    if bytes.len() as u64 > most {
         return Err(unavailable());
     }
     // Expected helper failures carry an explanatory error response. Keep it
@@ -692,8 +715,8 @@ pub(crate) fn run_helper(
     Ok(bytes)
 }
 
-fn helper_command(installed_session: bool) -> Command {
-    if installed_session && cfg!(target_os = "linux") {
+fn helper_command(holds: bool) -> Command {
+    if holds && cfg!(target_os = "linux") {
         let mut command = Command::new(wros_sys::paths::SYSTEMD_INHIBIT);
         command.args([
             "--what=shutdown",
@@ -829,8 +852,7 @@ mod tests {
                 &[],
                 &AtomicBool::new(false),
                 None,
-                "unavailable",
-                "cancelled"
+                &Terms::usual("unavailable", "cancelled")
             )
             .is_err()
         );
@@ -843,8 +865,7 @@ mod tests {
                 &[],
                 &AtomicBool::new(false),
                 None,
-                "unavailable",
-                "cancelled"
+                &Terms::usual("unavailable", "cancelled")
             )
             .unwrap(),
             format!("{reply}\n").as_bytes()
@@ -877,8 +898,7 @@ mod tests {
             &[],
             &cancelled,
             None,
-            "unavailable",
-            "cancelled",
+            &Terms::usual("unavailable", "cancelled"),
         );
         cancel.join().unwrap();
         assert_eq!(result, Err("cancelled".into()));

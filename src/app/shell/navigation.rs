@@ -72,6 +72,7 @@ const MENU: &[(Route, &[Route])] = &[
             Route::BackupDestinations,
             Route::BackupKey,
             Route::BackupQueue,
+            Route::BringBack,
         ],
     ),
 ];
@@ -104,6 +105,7 @@ pub(crate) fn page_label(route: Route) -> &'static str {
         Route::BackupDestinations => "Where backups go",
         Route::BackupKey => "Recovery key",
         Route::BackupQueue => "Offline queue",
+        Route::BringBack => "Bring back from Google Drive",
         _ => "",
     }
 }
