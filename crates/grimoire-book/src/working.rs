@@ -3,12 +3,12 @@
 //! Every folder under `manuscript/` with scenes in it is one chapter. Every
 //! other `.md` file (a character, a note, a dedication) is a page. Small files
 //! that aren't prose go along as they are. What can't be read as text, a link
-//! to somewhere else and a sync program's own copies stay in the folder and out
-//! of the book; [`Working::left`] names them.
+//! to somewhere else (a folder's too) and a sync program's own copies stay in
+//! the folder and out of the book; [`Working::left`] names them.
 
 use crate::doc::{Kind, Scene, State, Taken, Text, chapter};
 use crate::{Book, fresh_id};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use grimoire_core::typst_text::{to_working, turn};
 use grimoire_core::{project, sources, sync};
 use sha2::{Digest, Sha256};
@@ -65,6 +65,9 @@ const FILES: [&str; 6] = [
 ];
 /// And everything in here.
 const DESK: &str = ".grimoire/writingdeck";
+
+/// Why something behind a link isn't in the book.
+const LINK: &str = "a link to somewhere else";
 
 /// The biggest file that goes along as it is.
 const SMALL: u64 = 1024 * 1024;
@@ -184,7 +187,13 @@ impl Reader {
         {
             return Ok(Some(page.clone()));
         }
-        let bytes = fs::read(&path).with_context(|| format!("reading {at}"))?;
+        // A pipe that took its place since would be waited for.
+        let bytes = match sync::probe(&path) {
+            sync::Probe::Bytes(bytes) => Ok(bytes),
+            sync::Probe::Missing => Err(ErrorKind::NotFound.into()),
+            sync::Probe::Unreadable(e) => Err(e),
+        };
+        let bytes = bytes.with_context(|| format!("reading {at}"))?;
         let Ok(raw) = String::from_utf8(bytes) else {
             out.left.push((at.into(), "not text in UTF-8".into()));
             return Ok(None);
@@ -200,6 +209,14 @@ impl Reader {
 /// The names in a folder, and whether each is a folder. Links are never
 /// followed: what they lead to isn't the project's.
 fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, bool)>> {
+    if is_link(&root.join(place)) {
+        if place == "manuscript" {
+            // Without it every chapter would count as deleted.
+            bail!("the manuscript folder is {LINK}. Put the folder itself in its place");
+        }
+        out.left.push((place.into(), LINK.into()));
+        return Ok(Vec::new());
+    }
     let list = match fs::read_dir(root.join(place)) {
         Ok(list) => list,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -219,14 +236,25 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
         }
         let kind = entry.file_type()?;
         if kind.is_symlink() {
-            out.left
-                .push((format!("{place}/{name}"), "a link to somewhere else".into()));
+            out.left.push((format!("{place}/{name}"), LINK.into()));
+            continue;
+        }
+        if !kind.is_dir() && !kind.is_file() {
+            // A pipe or the like: whoever reads one may wait for ever.
+            if name.ends_with(".md") {
+                let why = "isn't an ordinary file".to_string();
+                out.left.push((format!("{place}/{name}"), why));
+            }
             continue;
         }
         all.push((name, kind.is_dir()));
     }
     all.sort();
     Ok(all)
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
 }
 
 /// Could [`Reader`] have found this file? A book from elsewhere may name any.
@@ -269,6 +297,10 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
             }
             return Ok(());
         }
+        if meta.is_symlink() {
+            out.left.push((at.into(), LINK.into()));
+            return Ok(());
+        }
         let skip = |end: &str| at.ends_with(end);
         if !meta.is_file() || skip(".lock") || skip(".tmp") || grimoire_core::atomic::is_temp(&path)
         {
@@ -291,10 +323,35 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         }
         Ok(())
     }
+    let mut links: Vec<&str> = Vec::new();
     for at in FILES.into_iter().chain([DESK]) {
-        walk(root, at, out)?;
+        let mut above = at.match_indices('/').map(|(i, _)| &at[..i]);
+        let Some(link) = above.find(|dir| is_link(&root.join(dir))) else {
+            walk(root, at, out)?;
+            continue;
+        };
+        match fs::metadata(root.join(link)) {
+            // As above: one that can't be looked at just now isn't gone.
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("reading {link}"));
+            }
+            _ if links.contains(&link) => {}
+            _ => links.push(link),
+        }
+    }
+    for link in links {
+        out.left.push((link.into(), LINK.into()));
     }
     Ok(())
+}
+
+/// What a scene's or a page's file has besides its words. One that nobody
+/// described still gets a file.
+pub(crate) fn details(state: &State, id: &str) -> Scene {
+    state.scenes.get(id).cloned().unwrap_or_else(|| Scene {
+        file: format!("99-Found-{id}.md"),
+        ..Scene::default()
+    })
 }
 
 /// What a project's folder holds when the book says `state`.
@@ -304,10 +361,7 @@ pub fn working(state: &State) -> Working {
         ..Working::default()
     };
     let page = |id: &str, typst: &str| Page {
-        details: state.scenes.get(id).cloned().unwrap_or_else(|| Scene {
-            file: format!("99-Found-{id}.md"),
-            ..Scene::default()
-        }),
+        details: details(state, id),
         typst: typst.to_string(),
     };
     for (id, t) in state.texts.iter().filter(|(_, t)| !t.gone) {
@@ -368,6 +422,8 @@ struct Known {
     pages: Vec<(String, String, String)>,
     /// Each chapter: its ID and its folder.
     chapters: Vec<(String, String)>,
+    /// What was deleted: is it a page, its place, and its ID.
+    gone: HashMap<(bool, String), String>,
 }
 
 impl Known {
@@ -376,8 +432,15 @@ impl Known {
             scenes: Vec::new(),
             pages: Vec::new(),
             chapters: Vec::new(),
+            gone: HashMap::new(),
         };
-        for (id, t) in state.texts.iter().filter(|(_, t)| !t.gone) {
+        for (id, t) in &state.texts {
+            if t.gone {
+                // Of two in one place, every device takes the same.
+                let place = (t.kind == Kind::Page, t.place.clone());
+                out.gone.entry(place).or_insert_with(|| id.clone());
+                continue;
+            }
             if t.kind == Kind::Page {
                 let page = (id.clone(), t.place.clone(), t.page().to_string());
                 out.pages.push(page);
@@ -392,6 +455,14 @@ impl Known {
             }
         }
         out
+    }
+
+    /// The ID of a text the book doesn't have now. One that is back in its old
+    /// place is the same text again: two devices that both put it back would
+    /// have two of it otherwise.
+    fn id_at(&self, kind: Kind, place: &str) -> String {
+        let place = (kind == Kind::Page, place.to_string());
+        self.gone.get(&place).cloned().unwrap_or_else(fresh_id)
     }
 
     /// The ID of every scene in the folder: one that moved or was renamed
@@ -425,9 +496,12 @@ impl Known {
     fn find_pages(&self, now: &Working) -> Vec<String> {
         let old: Vec<(&str, &str)> = self.pages.iter().map(|p| (&*p.1, &*p.2)).collect();
         let new: Vec<(&str, &str)> = now.pages.iter().map(|(at, p)| (&**at, &*p.typst)).collect();
-        pair(&old, &new)
-            .into_iter()
-            .map(|m| m.map_or_else(fresh_id, |o| self.pages[o].0.clone()))
+        let found = pair(&old, &new).into_iter().zip(&new);
+        found
+            .map(|(m, (at, _))| match m {
+                Some(o) => self.pages[o].0.clone(),
+                None => self.id_at(Kind::Page, at),
+            })
             .collect()
     }
 
@@ -459,8 +533,10 @@ impl Known {
                 out[f] = id.to_string();
             }
         }
-        for id in out.iter_mut().filter(|id| id.is_empty()) {
-            *id = fresh_id();
+        for (id, folder) in out.iter_mut().zip(&now.folders) {
+            if id.is_empty() {
+                *id = self.id_at(Kind::Chapter, &folder.place);
+            }
         }
         out
     }

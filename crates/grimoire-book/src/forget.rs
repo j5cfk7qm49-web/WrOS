@@ -11,6 +11,7 @@ use crate::working::working;
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
 use grimoire_core::milestones::{MilestoneStore, VariantStore};
+use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use grimoire_core::{sessions, timeline};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -63,12 +64,27 @@ pub fn drive_has_the_past(root: &Path) -> bool {
 }
 
 pub fn drive_is_clear(root: &Path) -> Result<()> {
-    let Some(mut note) = done(root) else {
-        return Ok(());
-    };
-    note.drive = true;
+    drive_is_clear_of(root, count(root)).map(|_| ())
+}
+
+/// Google Drive was asked when the past had been forgotten this often
+/// ([`count`]). `false`: it was forgotten again since, here or in another
+/// window, so Drive may have what went then and has to be asked again.
+pub fn drive_is_clear_of(root: &Path, times: u64) -> Result<bool> {
     let path = root.join(DIR).join(DONE);
-    atomic::write(&path, &serde_json::to_vec(&note)?).context("noting that Google Drive is clear")
+    let Ok(was) = fs::read(&path) else {
+        return Ok(false);
+    };
+    let Ok(mut note) = serde_json::from_slice::<Note>(&was) else {
+        return Ok(false);
+    };
+    if note.number + 1 != times {
+        return Ok(false);
+    }
+    note.drive = true;
+    let seen = Some(Fingerprint::of_bytes(&was));
+    let saved = save_guarded(&path, &serde_json::to_string(&note)?, seen);
+    Ok(saved.context("noting that Google Drive is clear")? == SaveOutcome::Written)
 }
 
 /// What there is to forget in the folder.
@@ -84,38 +100,118 @@ pub struct Past {
 
 /// Every file below, the hidden ones too. A link counts as one file.
 fn below(path: &Path) -> Vec<PathBuf> {
+    look_below(path, &mut Vec::new())
+}
+
+/// [`below`], and what kept it from looking everywhere.
+fn look_below(path: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                dirs.push(entry.path());
-            } else {
-                out.push(entry.path());
+        match look_in(&dir, &mut dirs, &mut out) {
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                let what = format!("looking through {}", dir.display());
+                wrong.push(anyhow::Error::new(e).context(what));
             }
+            _ => {}
         }
     }
     out
 }
 
-/// `01-Harbour.changed-1.typ`: a copy somebody wrote in, put aside by WrOS.
-fn is_put_aside(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let number = name
-        .strip_suffix(".typ")
-        .and_then(|n| n.rsplit_once(".changed-"));
-    number.is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+/// What one folder holds: folders to look through, and everything else.
+fn look_in(dir: &Path, dirs: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            dirs.push(entry.path());
+        } else {
+            out.push(entry.path());
+        }
+    }
+    Ok(())
 }
 
-fn put_aside(root: &Path) -> Vec<PathBuf> {
-    let mut all = below(&root.join(COPIES));
-    all.retain(|p| is_put_aside(p));
-    let books = below(&root.join(DIR));
-    all.extend(books.into_iter().filter(|p| {
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        name.ends_with(".damaged.wros")
-    }));
+/// What's behind a link isn't the project's, so nothing is cleared there.
+fn no_link(root: &Path, at: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for part in at.split('/') {
+        path.push(part);
+        if path.is_symlink() {
+            let link = path.strip_prefix(root).unwrap_or(&path).display();
+            bail!(
+                "{link} is a link to somewhere else, and WrOS clears nothing there. Put the folder itself in its place"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The folders where single files go and others stay, or which hold those.
+fn folders(keep_drafts: bool) -> [&'static str; 3] {
+    let drafts = if keep_drafts {
+        DRAFTS[0]
+    } else {
+        ".grimoire/writingdeck"
+    };
+    [COPIES, DIR, drafts]
+}
+
+/// `01-Harbour.changed-1.typ`: a copy somebody wrote in, put aside by WrOS. Or
+/// `01-Harbour (from laptop, 2026-12-24 08-00).typ`: one that was in its place
+/// for an instant while another program saved there.
+fn is_put_aside(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let Some(name) = name.strip_suffix(".typ") else {
+        return false;
+    };
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    if let Some((_, n)) = name.rsplit_once(".changed-") {
+        return number(n);
+    }
+    let from = name.rsplit_once(" (from ").map(|(_, from)| from);
+    let when = from.and_then(|from| Some(from.rsplit_once(", ")?.1.split_once(')')?));
+    when.is_some_and(|(when, more)| {
+        when.len() == 16
+            && when.split([' ', '-']).all(number)
+            && (more.is_empty() || more.strip_prefix(' ').is_some_and(number))
+    })
+}
+
+fn put_aside(root: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for dir in [COPIES, DIR] {
+        match no_link(root, dir) {
+            Ok(()) => all.extend(look_below(&root.join(dir), wrong)),
+            Err(e) => wrong.push(e),
+        }
+    }
+    let copies = root.join(COPIES);
+    all.retain(|p| {
+        if p.starts_with(&copies) {
+            is_put_aside(p)
+        } else {
+            p.to_string_lossy().ends_with(".damaged.wros")
+        }
+    });
     all
+}
+
+/// The histories in the Trash that were inside the project once.
+fn moved_out(root: &Path) -> Result<Vec<PathBuf>> {
+    no_link(root, DRAFTS[0])?;
+    let mut out = Vec::new();
+    let all = match fs::read_dir(root.join(DRAFTS[0])) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
+        all => all.context("looking through the Trash")?,
+    };
+    for entry in all {
+        let entry = entry.context("looking through the Trash")?;
+        if entry.file_name().to_string_lossy().starts_with(MOVED_OUT) {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
 }
 
 /// What is there to forget?
@@ -123,7 +219,7 @@ pub fn past(root: &Path) -> Past {
     let [trash, ..] = DRAFTS;
     Past {
         dated_copies: below(&root.join(PAST[0])).len(),
-        put_aside: put_aside(root).len(),
+        put_aside: put_aside(root, &mut Vec::new()).len(),
         trash: fs::read_dir(root.join(trash)).map_or(0, |all| {
             all.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
@@ -167,6 +263,9 @@ impl Store {
         if !self.is_current()? {
             bail!("the book file is behind the project's folder");
         }
+        for at in folders(keep_drafts) {
+            no_link(self.root(), at)?;
+        }
         let note = Note {
             number: self.book.number().0,
             keep_drafts,
@@ -199,29 +298,30 @@ impl Store {
         }
         // The one before it is the old one, or it is the new one already.
         self.forget_the_one_before()?;
+        // What can go goes. If anything can't, all of this comes again at the
+        // next opening.
+        let mut wrong: Vec<anyhow::Error> = Vec::new();
         if !sessions::history_in_book(&root) {
-            timeline::forget(&root)?;
+            wrong.extend(timeline::forget(&root).err());
         }
-        for at in put_aside(&root) {
-            clear(&at)?;
-        }
-        for at in PAST {
-            clear(&root.join(at))?;
-        }
+        let mut gone = put_aside(&root, &mut wrong);
+        gone.extend(PAST.map(|at| root.join(at)));
         if note.keep_drafts {
-            for entry in fs::read_dir(root.join(DRAFTS[0]))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if entry.file_name().to_string_lossy().starts_with(MOVED_OUT) {
-                    clear(&entry.path())?;
-                }
+            match moved_out(&root) {
+                Ok(all) => gone.extend(all),
+                Err(e) => wrong.push(e),
             }
         } else {
             for at in DRAFTS {
-                clear(&root.join(at))?;
+                match no_link(&root, at.rsplit_once('/').map_or(at, |(dir, _)| dir)) {
+                    Ok(()) => gone.push(root.join(at)),
+                    Err(e) => wrong.push(e),
+                }
             }
+        }
+        wrong.extend(gone.iter().filter_map(|at| clear(at).err()));
+        if let Some(e) = wrong.into_iter().next() {
+            return Err(e);
         }
         fs::rename(&path, path.with_file_name(DONE)).context("finishing to forget")?;
         atomic::sync_parent(&path);
@@ -425,5 +525,75 @@ mod tests {
         store.forget(false).unwrap();
         assert!(!root.join(PAST[0]).exists());
         assert!(away.path().join("mine.md").exists());
+    }
+
+    #[test]
+    fn only_copies_that_wros_put_aside_go() {
+        for (name, goes) in [
+            ("01-Harbour.changed-12.typ", true),
+            ("01-Harbour (from laptop, 2026-12-24 08-00).typ", true),
+            ("01-Harbour (from laptop, 2026-12-24 08-00) 2.typ", true),
+            ("01-Harbour.typ", false),
+            ("01-Harbour.changed-.typ", false),
+            ("A letter (from Ada, my sister).typ", false),
+            ("A letter (from Ada, 2026-12-24 08-00) copy.typ", false),
+        ] {
+            assert_eq!(is_put_aside(Path::new(name)), goes, "{name}");
+        }
+    }
+
+    /// What it couldn't look through may still have the old words.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_looked_through_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = talkative(&root);
+        let shut = root.join("typst/shut");
+        put(&root, "typst/shut/Tide.changed-1.typ", RARE);
+        let mode = |mode: u32| {
+            fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        if fs::read_dir(&shut).is_ok() {
+            return; // Root reads everything.
+        }
+        let done = store.forget(false);
+        mode(0o755);
+        assert!(done.is_err(), "it said that all was forgotten");
+        assert!(is_under_way(&root));
+        // The rest is gone already.
+        assert_eq!(rare(&root), ["typst/shut/Tide.changed-1.typ"]);
+        drop(store);
+        drop(Store::open(&root).unwrap());
+        assert_eq!(rare(&root), Vec::<String>::new());
+        assert!(!is_under_way(&root) && drive_has_the_past(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_cleared_in_a_linked_folder() {
+        for (at, file) in [
+            (DRAFTS[0], ".git-moved-out-2026"),
+            (COPIES, "Mine.changed-1.typ"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = talkative(&root);
+            let away = dir.path().join("away");
+            fs::rename(root.join(at), &away).unwrap();
+            let mine = away.join(format!("{file}/mine.txt"));
+            let mine = if at == COPIES { away.join(file) } else { mine };
+            fs::create_dir_all(mine.parent().unwrap()).unwrap();
+            fs::write(&mine, "Mine.").unwrap();
+            std::os::unix::fs::symlink(&away, root.join(at)).unwrap();
+            let done = store.forget(true);
+            assert!(mine.exists(), "{at}: it cleared outside the project");
+            let e = done.unwrap_err().to_string();
+            assert!(e.contains(at) && e.contains("link"), "{e}");
+            // It says so before it begins.
+            assert!(!is_under_way(&root) && count(&root) == 0);
+        }
     }
 }

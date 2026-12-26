@@ -29,7 +29,7 @@ use crate::working::{
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
-use grimoire_core::sync::{Fingerprint, save_guarded};
+use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,13 +194,47 @@ fn read_book(path: &Path) -> Result<Book> {
     Book::read(from_file(&file)?)
 }
 
+/// Which project this folder's book file is of. `None` if it can't be read.
+pub(crate) fn project_of(root: &Path) -> Option<String> {
+    let dir = root.join(DIR);
+    let mut books = [BOOK, BEFORE].into_iter();
+    books.find_map(|name| Some(read_book(&dir.join(name)).ok()?.project()))
+}
+
+/// Did a newer WrOS write a piece of these changes? Asked before anything on
+/// the disk changes, whatever became of the book they belong to.
+fn has_newer(mut changes: &[u8]) -> bool {
+    loop {
+        if is_newer(changes) {
+            return true;
+        }
+        let Ok((_, len)) = unwrapped(changes) else {
+            return false;
+        };
+        changes = &changes[len..];
+    }
+}
+
+/// The changes that were saved after the book, unless a newer WrOS wrote one.
+fn changes_of(root: &Path) -> Result<Vec<u8>> {
+    let changes = bytes_at(&root.join(DIR).join(CHANGES)).context(SHUT)?;
+    let changes = changes.unwrap_or_default();
+    if has_newer(&changes) {
+        return Err(Newer).context(SHUT);
+    }
+    Ok(changes)
+}
+
 impl Store {
     /// Make the book file of a project that has none, from its folder.
     pub fn create(root: &Path) -> Result<Store> {
+        // Two windows may both want to: whoever comes second finds the book.
+        let lock = lock(root)?;
         if is_there(root) {
             bail!("this project has a book file already");
         }
-        Store::from_folder(root, lock(root)?)
+        changes_of(root)?;
+        Store::from_folder(root, lock)
     }
 
     fn from_folder(root: &Path, lock: Alone) -> Result<Store> {
@@ -254,6 +288,7 @@ impl Store {
         if is_newer(&first_bytes(&before).context(SHUT)?) {
             return Err(Newer).context(SHUT);
         }
+        let changes = changes_of(root)?;
         let mut notice = None;
         let (book, whole) = match read_book(&dir.join(BOOK)) {
             Ok(book) => (book, true),
@@ -268,18 +303,12 @@ impl Store {
             },
             Err(e) => return Err(e).context(SHUT),
         };
-        let changes = bytes_at(&dir.join(CHANGES)).context(SHUT)?;
-        let changes = changes.unwrap_or_default();
         let mut rest = &changes[..];
         let mut torn = false;
         while !rest.is_empty() {
-            let (bytes, len) = match unwrapped(rest) {
-                Ok(piece) => piece,
-                Err(e) if e.is::<Newer>() => return Err(e).context(SHUT),
-                Err(_) => {
-                    torn = true;
-                    break;
-                }
+            let Ok((bytes, len)) = unwrapped(rest) else {
+                torn = true;
+                break;
             };
             // Changes that build on the damaged file don't fit the one before
             // it. The folder has their words.
@@ -351,7 +380,12 @@ impl Store {
                     // `Conflict`: somebody wrote in it just now. Their words stay.
                     save_guarded(&file, text, seen)?;
                 }
-                None => fs::remove_file(&file)?,
+                None => {
+                    // As above, for whoever writes in it just now.
+                    if let Some(now) = now {
+                        remove_same(&file, &mark_of(&now))?;
+                    }
+                }
             }
         }
         let gone = note.keys().filter(|at| ours(at));
@@ -610,6 +644,7 @@ impl Store {
                     marks.extend(before.map(|b| (at, b.clone())));
                     continue;
                 };
+                let mut seen = there.as_deref().map(Fingerprint::of_bytes);
                 let there = there.map(|b| mark_of(&b));
                 if there.is_some() && there.as_ref() != before && there.as_ref() != Some(&mark) {
                     // Somebody worked in it. It waits until they were asked.
@@ -620,19 +655,26 @@ impl Store {
                     // A book made again has new IDs for the same words.
                     if !fs::read_to_string(&path).is_ok_and(|old| same_words(&old, &new)) {
                         set_aside(&path)?;
+                        seen = None;
                     }
                 }
                 if let Some(dir) = path.parent() {
                     fs::create_dir_all(dir)?;
                 }
-                atomic::write(&path, new.as_bytes())?;
+                if save_guarded(&path, &new, seen)? != SaveOutcome::Written {
+                    // Somebody saved in it just now. They're asked too.
+                    marks.extend(before.map(|b| (at, b.clone())));
+                    continue;
+                }
             }
             marks.insert(at, mark);
         }
         for (at, mark) in &self.seen.copies {
             let path = self.root.join(at);
-            if !marks.contains_key(at) && fs::read(&path).is_ok_and(|b| mark_of(&b) == *mark) {
-                fs::remove_file(&path)?;
+            if !marks.contains_key(at)
+                && fs::read(&path).is_ok_and(|b| mark_of(&b) == *mark)
+                && remove_same(&path, mark)?
+            {
                 // Folders with nothing left in them go too.
                 let mut dir = path.parent();
                 while let Some(d) = dir.filter(|d| *d != self.root) {
@@ -747,6 +789,23 @@ fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Remove a file that still says this. Another program can save in it between
+/// a look and the end of it, so it's moved out of the way first, and what was
+/// moved is looked at. `false`: somebody wrote in it, and it's back.
+fn remove_same(path: &Path, mark: &str) -> Result<bool> {
+    let away = atomic::temp_path(path);
+    fs::rename(path, &away)?;
+    if fs::read(&away).is_ok_and(|b| mark_of(&b) == mark) {
+        fs::remove_file(&away)?;
+        return Ok(true);
+    }
+    atomic::publish_new(&away, path).with_context(|| {
+        let (path, away) = (path.display(), away.display());
+        format!("another program keeps saving {path}. An earlier version of it is {away}")
+    })?;
+    Ok(false)
 }
 
 fn same_words(a: &str, b: &str) -> bool {

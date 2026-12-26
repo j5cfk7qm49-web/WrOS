@@ -12,13 +12,16 @@
 
 use crate::fresh_id;
 use crate::ids::{Edit, edits, follow, spans};
+use crate::working::details;
 use anyhow::{Context, Result, anyhow};
+use grimoire_core::typst_text::turn;
 use loro::{
     Container, ContainerTrait, ExpandType, ExportMode, LoroDoc, LoroMap, LoroText, LoroValue,
     StyleConfig, StyleConfigMap, TextDelta, ValueOrContainer, VersionVector,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use typst_syntax::SyntaxKind;
 
 /// What this version writes. One that is newer is never guessed at.
 pub const FORMAT: i64 = 1;
@@ -76,10 +79,7 @@ impl Text {
         let mut at = 0;
         for line in self.typst.split_inclusive('\n') {
             let bare = line.trim_end_matches('\n');
-            if let Some(id) = bare
-                .strip_prefix("#scene(\"")
-                .and_then(|r| r.strip_suffix("\")"))
-            {
+            if let Some(id) = scene_in(bare) {
                 marks.push((at, at + bare.len(), id));
             }
             at += line.len();
@@ -104,6 +104,56 @@ impl Text {
     pub fn page(&self) -> &str {
         self.typst.strip_prefix("\n\n").unwrap_or(&self.typst)
     }
+}
+
+/// The scene that begins with this line, if one does.
+fn scene_in(line: &str) -> Option<&str> {
+    line.strip_prefix("#scene(\"")?.strip_suffix("\")")
+}
+
+/// In an example or a comment, a line can look like one that begins a scene.
+/// Those are found without asking Typst, so such a piece is kept as text, the
+/// way the page itself keeps it.
+fn without_false_scenes(typst: &str) -> String {
+    // With something behind it, a comment that never ends goes past the end.
+    // Real scenes may stand in that one.
+    let root = typst_syntax::parse(&format!("{typst}\n\n."));
+    let mut out = String::new();
+    let mut from = 0;
+    let mut nodes = vec![(0, &root)];
+    while let Some((at, node)) = nodes.pop() {
+        let end = at + node.len();
+        if !matches!(node.kind(), SyntaxKind::Raw | SyntaxKind::BlockComment) {
+            let mut at = end;
+            for child in node.children().rev() {
+                at -= child.len();
+                nodes.push((at, child));
+            }
+            continue;
+        }
+        let Some(piece) = typst.get(at..end) else {
+            continue;
+        };
+        if piece.lines().any(|l| scene_in(l).is_some()) {
+            out.push_str(&typst[from..at]);
+            out.push_str(&as_text(piece));
+            from = end;
+        }
+    }
+    out.push_str(&typst[from..]);
+    out
+}
+
+/// A piece of Typst as text that Typst doesn't read: what the page shows for
+/// it is a block of source.
+fn as_text(piece: &str) -> String {
+    let itself = turn(piece);
+    if itself.kept == [piece] {
+        return itself.typst;
+    }
+    let most = piece.split(|c| c != '`').map(str::len).max();
+    let ticks = "`".repeat(most.unwrap_or_default().max(2) + 1);
+    turn(&format!("{ticks}typst\n{piece}\n{ticks}")).typst
 }
 
 /// A chapter's text from its scenes: each one's line, and its words.
@@ -505,9 +555,68 @@ impl Book {
         if typst_syntax::parse(&words).diagnosis().errors {
             return Err(anyhow!("Typst finds a mistake in it"));
         }
+        let words = without_false_scenes(&words);
+        if typst_syntax::parse(&words).diagnosis().errors {
+            return Err(anyhow!(
+                "a line in one of its examples looks like the beginning of a scene. Put a space before that line"
+            ));
+        }
+        let words = self.own_scenes(id, words)?;
         self.write_texts(&[(id.to_string(), words)], HashSet::new())?;
         self.doc.commit();
         Ok(())
+    }
+
+    /// The words of a changed copy, where each scene in it is one of its own.
+    /// One that came from another chapter's copy keeps its name and its
+    /// details, but it takes no other one's file, and it's a new scene while
+    /// the other chapter still has it.
+    fn own_scenes(&self, id: &str, mut words: String) -> Result<String> {
+        let state = self.state();
+        let now = state.texts.get(id);
+        let now = now.context("a text of the book is missing")?;
+        if now.kind == Kind::Page {
+            return Ok(words);
+        }
+        let ids = |typst: &str| -> Vec<String> {
+            let lines = typst.lines().filter_map(scene_in);
+            lines.map(String::from).collect()
+        };
+        let new = ids(&words);
+        if new.iter().collect::<HashSet<_>>().len() < new.len() {
+            return Err(anyhow!(
+                "one scene is in it twice. Take one of the two out, with the line above it that begins with #scene"
+            ));
+        }
+        let here = ids(&now.typst);
+        let others = state.texts.iter().filter(|(k, t)| *k != id && !t.gone);
+        let elsewhere: HashSet<String> = others.flat_map(|(_, t)| ids(&t.typst)).collect();
+        let (stay, come): (Vec<&String>, Vec<&String>) = new.iter().partition(|s| here.contains(s));
+        let mut used: HashSet<String> = stay
+            .into_iter()
+            .map(|s| details(&state, s).file.to_lowercase())
+            .collect();
+        for scene in come {
+            let mut scene_details = details(&state, scene);
+            let stem = scene_details.file.trim_end_matches(".md").to_string();
+            let mut n = 1;
+            while !used.insert(scene_details.file.to_lowercase()) {
+                n += 1;
+                scene_details.file = format!("{stem}-{n}.md");
+            }
+            if !elsewhere.contains(scene) {
+                self.describe(scene, &scene_details)?;
+                continue;
+            }
+            let own = fresh_id();
+            self.describe(&own, &scene_details)?;
+            let lines = words.split('\n').map(|line| match scene_in(line) {
+                Some(there) if there == scene => format!("#scene(\"{own}\")"),
+                _ => line.to_string(),
+            });
+            words = lines.collect::<Vec<_>>().join("\n");
+        }
+        Ok(words)
     }
 
     /// Make the texts say `want`, by ID, with small edits, so that what another
