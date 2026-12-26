@@ -103,7 +103,7 @@ These boxes write to the project's `project.toml` and change only the lines they
 
 ## PDF
 
-Tick **PDF** for the same pages as the Word file, ready to print or send. WrOS makes it by itself, with nothing to install. A long book can take a minute on a small laptop, and you can go on writing meanwhile. The classic format is set in Liberation Mono and the modern one in Liberation Serif, which are as wide as Courier New and Times New Roman.
+Tick **PDF** for the same pages as the Word file, ready to print or send. WrOS makes it by itself, with nothing to install. A long book can take a minute on a small laptop, and you can go on writing meanwhile. The classic format is set in Liberation Mono and the modern one in Liberation Serif, which are as wide as Courier New and Times New Roman. If some of your words can't be put on its pages, WrOS makes no PDF and says so. The Word file still has them all.
 
 From the command line: `grimoire export --docx --pdf --chapters 1-3` (or `--words 10000`, `--parts 1,3`, `--epub`, `--md`).
 

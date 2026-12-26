@@ -163,6 +163,10 @@
   desk and the plain console stay as they were. If your settings still name one of the old screens,
   WrOS opens the desk, or the console if the desk can't start.
 
+- **A footnote in an essay's PDF starts on the page of its number** (#313). It could start at the
+  foot of the page before, when the line with the number had just moved to the next one. A quotation
+  with a long footnote could also lose the line where the page turns. Export the essay again to put
+  it right: your project and the Word file were never touched by this.
 - **The screen no longer turns blue at sign-in and after an unlock** (#196, #201). Clearing the
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the

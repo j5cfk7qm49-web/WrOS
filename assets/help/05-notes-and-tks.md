@@ -29,6 +29,8 @@ In the navigator, **Enter** selects the original reference and **d** moves to th
 The manuscript **Word** export supports real page footnotes; **PDF** has
 the same pages. **EPUB** supports linked notes with
 return links. Paperback also supports footnotes, set at the foot of each page.
+On paper a note starts at the foot of the page its number is on, and a long one goes
+on at the foot of the next.
 
 Manuscript notes support text paragraphs, emphasis, code and readable link
 targets. Each reference receives a consecutive numbered note; repeated labels
