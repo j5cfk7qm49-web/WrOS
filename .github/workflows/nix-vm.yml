@@ -105,17 +105,21 @@ jobs:
         run: |
           nix build -L .#grimoire .#wros-greeter .#wros-boot .#wros-installer .#wros-branding
           nix build -L .#nixosConfigurations.wros.config.system.build.toplevel
-      - name: Build each requested test's VM systems and driver, so test runners only download
+      - name: Build the systems inside each requested test's VMs, so test runners only download
         env:
           NAMES: ${{ steps.plan.outputs.names }}
         run: |
           set -eu
-          # A check that is not a VM test has no driver.
+          # Not the tests' drivers: those bring a whole disk image for each VM that boots like a
+          # laptop. Images aren't cached, and those of all the tests don't fit on one runner.
+          # A check that is not a VM test has no VMs.
+          systems='t: toString (map (vm: vm.system.build.toplevel.drvPath + "^out") (builtins.attrValues (t.nodes or {})))'
           targets=()
           for c in $NAMES; do
-            if nix eval --raw ".#checks.x86_64-linux.$c.driver.drvPath" > /dev/null 2>&1; then
-              targets+=(".#checks.x86_64-linux.$c.driver")
-            fi
+            found=$(nix eval --raw ".#checks.x86_64-linux.$c" --apply "$systems")
+            for system in $found; do
+              case " ${targets[*]-} " in *" $system "*) ;; *) targets+=("$system") ;; esac
+            done
           done
           if [ ${#targets[@]} -gt 0 ]; then nix build -L "${targets[@]}"; fi
 

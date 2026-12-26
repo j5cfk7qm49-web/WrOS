@@ -18,7 +18,8 @@ CORE = ['boot-unlock-login', 'wayland-session', 'desk-session', 'wayland-lock',
 
 
 def step(name):
-    return WORKFLOW.split('- name: ' + name, 1)[1].split('\n      - ', 1)[0]
+    """A step's own lines: they are indented further than its dash."""
+    return re.split(r'\n(?= {0,6}\S)', WORKFLOW.split('- name: ' + name, 1)[1])[0]
 
 
 def plan(requested, folder=ROOT):
@@ -83,9 +84,40 @@ class VmWorkflow(unittest.TestCase):
         # Only runs in one group wait for each other: all merges share one, and a run by hand has its own.
         self.assertIn("group: nix-vm-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}\n", WORKFLOW)
 
-    def test_the_drivers_built_first_are_the_planned_ones(self):
-        self.assertIn('NAMES: ${{ steps.plan.outputs.names }}',
-                      step("Build each requested test's VM systems and driver"))
+    def test_the_job_before_the_tests_builds_their_systems_and_no_disk_image(self):
+        """A test's driver brings a disk image for each VM that boots like a laptop. Images aren't
+        cached, and those of all the tests together filled the runner's disk."""
+        prepare = step("Build the systems inside each requested test's VMs")
+        self.assertIn('NAMES: ${{ steps.plan.outputs.names }}', prepare)
+        script = textwrap.dedent(prepare.split('run: |\n', 1)[1])
+        # Stands in for nix: two-vms has two VMs, no-vm has none, and broken can't be evaluated.
+        nix = textwrap.dedent("""\
+            nix() {
+              echo "$*" >> calls
+              case "$*" in
+                eval*no-vm*) ;;
+                eval*broken*) return 1 ;;
+                eval*two-vms*) echo '/nix/store/a.drv^out /nix/store/b.drv^out' ;;
+                eval*) echo '/nix/store/a.drv^out' ;;
+              esac
+            }
+            """)
+
+        def run(names):
+            with tempfile.TemporaryDirectory(prefix='wros-vm-warm-') as tmp:
+                done = subprocess.run([shutil.which('bash'), '-e', '-c', nix + script], cwd=tmp,
+                                      env={**os.environ, 'NAMES': names}, capture_output=True, text=True)
+                calls = (Path(tmp) / 'calls').read_text().splitlines()
+            self.assertFalse([c for c in calls if 'driver' in c])
+            return done.returncode, [c for c in calls if c.startswith('build')]
+
+        # A system that two tests share is asked for once.
+        self.assertEqual(run('one-vm two-vms no-vm'),
+                         (0, ['build -L /nix/store/a.drv^out /nix/store/b.drv^out']))
+        self.assertEqual(run('no-vm'), (0, []))
+        code, built = run('one-vm broken')
+        self.assertNotEqual(code, 0, "a test that can't be evaluated has to stop the run")
+        self.assertEqual(built, [])
 
 
 if __name__ == '__main__':
