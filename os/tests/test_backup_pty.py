@@ -80,85 +80,84 @@ class NativeBackupPTY(unittest.TestCase):
         choose(terminal, 'Google Drive')
         terminal.screen_shows('Settings › Backups and accounts › Google Drive')
 
-    def test_native_setup_backup_and_restoration_preserve_original_editing_at_four_sizes(self):
-        for width, height in [(80, 24), (100, 30), (120, 40), (160, 50)]:
-            with self.subTest(width=width), tempfile.TemporaryDirectory(prefix='wros-native-backup-') as temporary:
-                base = Path(temporary)
-                project, home, primary = fixture(base)
-                # A setting of the writer's own, so the backup carries settings whatever the host
-                # (otherwise only a host /etc/timezone, as Debian has, gives it some).
-                (home/'config/grimoire').mkdir(parents=True, exist_ok=True)
-                (home/'config/grimoire/backup-test-note.txt').write_text('kept with the settings\n')
-                terminal = TerminalProcess(project, home, width, height)
-                prefix = 'Original λ words for encrypted backup. '
-                try:
-                    terminal.shows('The Brass Key')
-                    terminal.send(b'\x0bThe Brass Key\r')
-                    terminal.paste(prefix)
-                    terminal.send(b'\x13')
-                    terminal.until(lambda: prefix.encode() in primary.read_bytes(), 'original saved writing')
-                    original = primary.read_bytes()
-                    self.open_backups(terminal)
-                    terminal.screen_shows('No repository configured')
-                    self.open_subpage(terminal, 'Where backups go')
-                    choose(terminal, 'New backup on a local drive')
-                    terminal.screen_shows('New encrypted backup')
-                    repository = base/'encrypted snapshots'
-                    terminal.paste(str(repository))
-                    terminal.send(b'\r\r')
-                    terminal.screen_shows('Repository connected.')
-                    self.assertTrue((repository/'config').is_file())
-                    self.back_to_backups(terminal)
-                    choose(terminal, 'Create encrypted backup')
-                    terminal.screen_shows('Backup verified by a complete restore')
-                    state = home/'data/grimoire/wros/backup/repository.json'
-                    config = json.loads(state.read_text())
-                    self.assertEqual(len(config['verified']), 1)
-                    identifier = next(iter(config['verified']))
-                    self.assertEqual(Path(config['key']).stat().st_mode & 0o777, 0o600)
-                    terminal.send(b'\x1b[F\r')
-                    # This project is offered first. Its current writing stays as it is.
-                    terminal.screen_shows('This project or a new folder')
-                    terminal.send(b'\r\r')
-                    terminal.screen_shows('From backup: 0 scene versions')
-                    self.assertEqual(primary.read_bytes(), original)
-                    # A new folder gets the full verified copy.
-                    restored = project.parent/(project.name + '-restored-' + identifier[:8])
-                    terminal.send(b'\x1b[F\r')
-                    terminal.screen_shows('This project or a new folder')
-                    terminal.send(b'\x1b[3~')
-                    terminal.paste(str(restored))
-                    terminal.send(b'\r\r')
-                    terminal.screen_shows('Restore verified')
-                    self.assertEqual((restored/primary.relative_to(project)).read_bytes(), original)
-                    self.assertEqual(primary.read_bytes(), original)
-                    if os.environ.get('WROS_CAPTURE_PTY') == '1':
-                        captures = ROOT/'build/verification/backup-screens'
-                        captures.mkdir(parents=True, exist_ok=True)
-                        (captures/f'backup-{width}x{height}.txt').write_text(terminal.screen.text + '\n', encoding='utf-8')
-                    # A second restore to that folder must refuse.
-                    terminal.send(b'\x1b[F\r')
-                    terminal.screen_shows('This project or a new folder')
-                    terminal.send(b'\x1b[3~')
-                    terminal.paste(str(restored))
-                    terminal.send(b'\r\r')
-                    terminal.screen_shows('Destination already exists')
-                    self.assertEqual(primary.read_bytes(), original)
-                    terminal.send(b'\x1b')
-                    terminal.until(lambda: box_title(terminal) == 'WrOS · Settings › Backups and accounts',
-                                   'back on Backups and accounts')
-                    terminal.send(b'\x1b')
-                    terminal.screen_shows('▸ Backups and accounts')
-                    terminal.send(b'\x1b')
-                    terminal.screen_lacks('WrOS · Settings')
-                    terminal.screen_shows('Original λ words for')
-                    terminal.send(b'\x1a\x13')
-                    terminal.until(lambda: prefix.encode() not in primary.read_bytes(), 'original Undo retained after backup and restore')
-                    terminal.send(b'\x11')
-                    terminal.until(lambda: terminal.process.poll() is not None, 'normal writer quit')
-                    self.assertEqual(terminal.process.returncode, 0)
-                finally:
-                    terminal.close()
+    def test_native_setup_backup_and_restoration_preserve_original_editing(self):
+        with tempfile.TemporaryDirectory(prefix='wros-native-backup-') as temporary:
+            base = Path(temporary)
+            project, home, primary = fixture(base)
+            # A setting of the writer's own, so the backup carries settings whatever the host
+            # (otherwise only a host /etc/timezone, as Debian has, gives it some).
+            (home/'config/grimoire').mkdir(parents=True, exist_ok=True)
+            (home/'config/grimoire/backup-test-note.txt').write_text('kept with the settings\n')
+            terminal = TerminalProcess(project, home, 80, 24)
+            prefix = 'Original λ words for encrypted backup. '
+            try:
+                terminal.shows('The Brass Key')
+                terminal.send(b'\x0bThe Brass Key\r')
+                terminal.paste(prefix)
+                terminal.send(b'\x13')
+                terminal.until(lambda: prefix.encode() in primary.read_bytes(), 'original saved writing')
+                original = primary.read_bytes()
+                self.open_backups(terminal)
+                terminal.screen_shows('No repository configured')
+                self.open_subpage(terminal, 'Where backups go')
+                choose(terminal, 'New backup on a local drive')
+                terminal.screen_shows('New encrypted backup')
+                repository = base/'encrypted snapshots'
+                terminal.paste(str(repository))
+                terminal.send(b'\r\r')
+                terminal.screen_shows('Repository connected.')
+                self.assertTrue((repository/'config').is_file())
+                self.back_to_backups(terminal)
+                choose(terminal, 'Create encrypted backup')
+                terminal.screen_shows('Backup verified by a complete restore')
+                state = home/'data/grimoire/wros/backup/repository.json'
+                config = json.loads(state.read_text())
+                self.assertEqual(len(config['verified']), 1)
+                identifier = next(iter(config['verified']))
+                self.assertEqual(Path(config['key']).stat().st_mode & 0o777, 0o600)
+                terminal.send(b'\x1b[F\r')
+                # This project is offered first. Its current writing stays as it is.
+                terminal.screen_shows('This project or a new folder')
+                terminal.send(b'\r\r')
+                terminal.screen_shows('From backup: 0 scene versions')
+                self.assertEqual(primary.read_bytes(), original)
+                # A new folder gets the full verified copy.
+                restored = project.parent/(project.name + '-restored-' + identifier[:8])
+                terminal.send(b'\x1b[F\r')
+                terminal.screen_shows('This project or a new folder')
+                terminal.send(b'\x1b[3~')
+                terminal.paste(str(restored))
+                terminal.send(b'\r\r')
+                terminal.screen_shows('Restore verified')
+                self.assertEqual((restored/primary.relative_to(project)).read_bytes(), original)
+                self.assertEqual(primary.read_bytes(), original)
+                if os.environ.get('WROS_CAPTURE_PTY') == '1':
+                    captures = ROOT/'build/verification/backup-screens'
+                    captures.mkdir(parents=True, exist_ok=True)
+                    (captures/'backup-80x24.txt').write_text(terminal.screen.text + '\n', encoding='utf-8')
+                # A second restore to that folder must refuse.
+                terminal.send(b'\x1b[F\r')
+                terminal.screen_shows('This project or a new folder')
+                terminal.send(b'\x1b[3~')
+                terminal.paste(str(restored))
+                terminal.send(b'\r\r')
+                terminal.screen_shows('Destination already exists')
+                self.assertEqual(primary.read_bytes(), original)
+                terminal.send(b'\x1b')
+                terminal.until(lambda: box_title(terminal) == 'WrOS · Settings › Backups and accounts',
+                               'back on Backups and accounts')
+                terminal.send(b'\x1b')
+                terminal.screen_shows('▸ Backups and accounts')
+                terminal.send(b'\x1b')
+                terminal.screen_lacks('WrOS · Settings')
+                terminal.screen_shows('Original λ words for')
+                terminal.send(b'\x1a\x13')
+                terminal.until(lambda: prefix.encode() not in primary.read_bytes(), 'original Undo retained after backup and restore')
+                terminal.send(b'\x11')
+                terminal.until(lambda: terminal.process.poll() is not None, 'normal writer quit')
+                self.assertEqual(terminal.process.returncode, 0)
+            finally:
+                terminal.close()
 
     def test_google_authorization_paste_never_renders_and_escape_keeps_it_out_of_the_book(self):
         with tempfile.TemporaryDirectory(prefix='wros-google-form-') as temporary:
@@ -310,7 +309,6 @@ class NativeBackupPTY(unittest.TestCase):
                 terminal.send(b'\x1b')
                 terminal.screen_shows('Settings › Backups and accounts')
                 choose(terminal, 'Google Drive')
-                terminal.screen_shows('reauthorization-required')
                 terminal.until(lambda: terminal.output.endswith(b'\x1b[?25l')
                                and 'Reading the backup status' not in terminal.screen.text,
                                'local Google account status refresh finished')

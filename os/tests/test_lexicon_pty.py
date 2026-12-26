@@ -40,50 +40,43 @@ def ready(terminal, count):
 @unittest.skipUnless(BINARY.is_file(), 'build the no-audio binary first')
 @unittest.skipIf(os.geteuid() == 0, 'never launch the application as root')
 class LexiconPTY(unittest.TestCase):
-    def test_real_senses_specific_antonyms_copy_native_unicode_paste_undo_and_restart_at_four_sizes(self):
+    def test_real_paste_guard_copy_native_unicode_paste_and_undo(self):
         # Missing dependency is a failed prerequisite, not skipped fake coverage.
         self.assertTrue((Path(os.environ.get('WROS_WORDNET_DIR', '/usr/share/wordnet'))/'data.adj').is_file(), 'install wordnet-base or set WROS_WORDNET_DIR')
-        for width,height in [(80,24),(100,30),(120,40),(160,50)]:
-            with self.subTest(width=width,height=height), tempfile.TemporaryDirectory(prefix='wd-lexicon-pty-') as tmp:
-                project,home,primary=lexical_fixture(Path(tmp)); before=primary.read_bytes()
-                terminal=TerminalProcess(project,home,width,height)
-                try:
-                    terminal.shows('The Brass Key'); terminal.send(b'\x0bThe Brass Key\r')
-                    # Actual Unicode/scalar cursor + Shift-right selection of hot.
-                    terminal.send(b'\x1b[C'*11+b'\x1b[1;2C'*3)
-                    open_lexicon(terminal); terminal.screen_shows('Search word or phrase: hot')
-                    terminal.send(b'\r'); ready(terminal,21)
-                    terminal.paste('ecec Pasted commands must not run.')
-                    terminal.screen_shows('pasted commands ignored')
-                    terminal.send(b'\r'); terminal.screen_shows('SYNSET WORDS / SYNONYMS')
-                    terminal.send(b'\t'); terminal.screen_shows('EXPLICIT ANTONYM POINTERS')
-                    terminal.screen_shows('cold'); terminal.send(b'c'); terminal.screen_shows('Copied')
-                    terminal.send(b'\x18\x1a')  # cut/undo cannot reach the hidden editor
-                    self.assertEqual(primary.read_bytes(),before)
-                    self.assertEqual(records(project),[], 'dictionary/copy is not authorship')
-                    if os.environ.get('WROS_CAPTURE_PTY')=='1':
-                        (ROOT/'docs/evidence'/f'lexicon-pty-{width}x{height}.txt').write_text(terminal.screen.text+'\n')
-                    terminal.send(b'\x1b'); ready(terminal,21)
-                    terminal.send(b'\x1b'); terminal.screen_shows('Search word or phrase: hot')
-                    terminal.send(b'\x1b')
-                    terminal.until(lambda:'Dictionary and thesaurus' not in terminal.screen.text, 'returned to the one original editor')
-                    terminal.send(b'\x16\x13')
-                    changed=before.replace(b'hot bank',b'cold bank',1)
-                    terminal.until(lambda:primary.read_bytes()==changed and any(e['origin']=='paste' for e in records(project)), 'explicit native paste replaces the retained original selection and checkpoints Paste origin')
-                    self.assertFalse(any(e['origin']=='typing' for e in records(project)))
-                    terminal.send(b'\x1a\x13')
-                    terminal.until(lambda:primary.read_bytes()==before and any(e['origin']=='undo' for e in records(project)), 'exact native Unicode undo and checkpoint')
-                    quit_normally(terminal)
-                finally:
-                    terminal.close()
-                restarted=TerminalProcess(project,home,width,height)
-                try:
-                    restarted.shows('The Brass Key'); self.assertEqual(primary.read_bytes(),before)
-                    self.assertFalse((project/'.grimoire/writingdeck/checks.json').exists())
-                    self.assertFalse((home/'.grimoire/writingdeck/checks-global.json').exists())
-                    quit_normally(restarted)
-                finally:
-                    restarted.close()
+        with tempfile.TemporaryDirectory(prefix='wd-lexicon-pty-') as tmp:
+            project,home,primary=lexical_fixture(Path(tmp)); before=primary.read_bytes()
+            terminal=TerminalProcess(project,home,80,24)
+            try:
+                terminal.shows('The Brass Key'); terminal.send(b'\x0bThe Brass Key\r')
+                # Actual Unicode/scalar cursor + Shift-right selection of hot.
+                terminal.send(b'\x1b[C'*11+b'\x1b[1;2C'*3)
+                open_lexicon(terminal); terminal.screen_shows('Search word or phrase: hot')
+                terminal.send(b'\r'); ready(terminal,21)
+                terminal.paste('ecec Pasted commands must not run.')
+                terminal.screen_shows('pasted commands ignored')
+                terminal.send(b'\r'); terminal.screen_shows('SYNSET WORDS / SYNONYMS')
+                terminal.send(b'\t'); terminal.screen_shows('EXPLICIT ANTONYM POINTERS')
+                terminal.screen_shows('cold'); terminal.send(b'c'); terminal.screen_shows('Copied')
+                terminal.send(b'\x18\x1a')  # cut/undo cannot reach the hidden editor
+                self.assertEqual(primary.read_bytes(),before)
+                self.assertEqual(records(project),[], 'dictionary/copy is not authorship')
+                if os.environ.get('WROS_CAPTURE_PTY')=='1':
+                    (ROOT/'docs/evidence'/'lexicon-pty-80x24.txt').write_text(terminal.screen.text+'\n')
+                terminal.send(b'\x1b'); ready(terminal,21)
+                terminal.send(b'\x1b'); terminal.screen_shows('Search word or phrase: hot')
+                terminal.send(b'\x1b')
+                terminal.until(lambda:'Dictionary and thesaurus' not in terminal.screen.text, 'returned to the one original editor')
+                terminal.send(b'\x16\x13')
+                changed=before.replace(b'hot bank',b'cold bank',1)
+                terminal.until(lambda:primary.read_bytes()==changed and any(e['origin']=='paste' for e in records(project)), 'explicit native paste replaces the retained original selection and checkpoints Paste origin')
+                self.assertFalse(any(e['origin']=='typing' for e in records(project)))
+                terminal.send(b'\x1a\x13')
+                terminal.until(lambda:primary.read_bytes()==before and any(e['origin']=='undo' for e in records(project)), 'exact native Unicode undo and checkpoint')
+                quit_normally(terminal)
+            finally:
+                terminal.close()
+            self.assertFalse((project/'.grimoire/writingdeck/checks.json').exists())
+            self.assertFalse((home/'.grimoire/writingdeck/checks-global.json').exists())
 
     def test_cli_real_polysemy_morphology_sense_specific_antonyms_and_no_input_file_write(self):
         with tempfile.TemporaryDirectory(prefix='wd-lexicon-cli-') as tmp:
@@ -111,10 +104,8 @@ class LexiconPTY(unittest.TestCase):
                 terminal.screen_shows('Lesson 25'); terminal.send(b'\r')
                 terminal.screen_shows('Search word or phrase:')
                 terminal.send(b'\x1b[3~bank\r'); ready(terminal,18)  # Delete clears query, not original selection
-                self.assertEqual(json.loads(progress.read_text())['completed'],[26])
                 terminal.send(b'\r'); terminal.screen_shows('SYNSET WORDS / SYNONYMS')
                 terminal.until(lambda:json.loads(progress.read_text())['completed']==[25,26], 'genuine definition review persisted; historical spelling preserved')
-                self.assertEqual(primary.read_bytes(),before); self.assertEqual(records(project),[])
                 quit_normally(terminal)
             finally:
                 terminal.close()

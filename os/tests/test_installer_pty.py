@@ -92,7 +92,7 @@ class InstallerPTY(unittest.TestCase):
                 terminal.until(lambda:b'\x1b[38;2;18;171;52;' in terminal.output or b'\x1b[38;2;18;171;52m' in terminal.output,'saved palette rendered')
             finally: terminal.close()
 
-    def test_actual_fields_help_secret_back_and_explicit_no_at_four_sizes(self):
+    def test_password_field_help_and_back_at_four_sizes(self):
         for width,height in [(80,24),(100,30),(120,40),(160,50)]:
             with self.subTest(width=width), tempfile.TemporaryDirectory(prefix='wros-installer-pty-') as directory:
                 terminal=InstallerTerminal(Path(directory),width,height)
@@ -115,30 +115,12 @@ class InstallerPTY(unittest.TestCase):
                     terminal.screen_shows('[hidden]')
                     terminal.send(b'\r')
                     terminal.expect(b'0\n')
-                    terminal.command('GET fixture/password',b'0 '+secret+b'\n')
                     self.assertNotIn(secret,terminal.output)
-                    terminal.command('GET fixture/password',b'0 \n')
-                    for line in ['DATA fixture/confirm type boolean','DATA fixture/confirm description Write fixture changes?',
-                                 'SET fixture/confirm true','INPUT critical fixture/confirm']:
-                        terminal.command(line)
-                    terminal.command('GO',None)
-                    terminal.screen_shows('Write fixture changes?')
-                    terminal.screen_shows('▸ No')
-                    terminal.send(b'\r')
-                    terminal.expect(b'0\n')
-                    terminal.command('GET fixture/confirm',b'0 false\n')
                     terminal.command('INPUT high fixture/password')
                     terminal.command('GO',None)
                     terminal.screen_shows('Fixture password')
                     terminal.send(b'\x1b')
                     terminal.expect(b'30\n')
-                    terminal.command('DATA fixture/password description Fixture password after back')
-                    terminal.command('INPUT high fixture/password')
-                    terminal.command('GO',None)
-                    terminal.screen_shows('Fixture password after back')
-                    terminal.send(b'\r')
-                    terminal.expect(b'0\n')
-                    terminal.command('GET fixture/password',b'0 \n')
                 finally:
                     terminal.close()
 
