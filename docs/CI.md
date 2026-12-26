@@ -14,7 +14,8 @@ runs up to rc17 remain in the repository's Actions history.
 ## VM tests
 
 [Nix VM](../.github/workflows/nix-vm.yml) runs the tests that boot WrOS in a virtual
-machine, each on its own runner. Every push to `development` runs a core set:
+machine, each on its own runner. Every push to `development` runs a core set (of pushes that wait for a
+running one, only the newest: it contains the others):
 `boot-unlock-login`, `wayland-session`, `desk-session`, `wayland-lock`,
 `brain-backup`, `update-goback` and `update-apply-fails`. The result comes after the
 merge, so the next merge waits until a failure is fixed or shown to be flaky. When two

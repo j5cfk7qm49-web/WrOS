@@ -381,6 +381,16 @@ class ReleaseScripts(Scripts):
                 (self.root / 'copy/earlier').touch()
         self.assertFalse((self.root / 'copy/.wros-copy').exists())
 
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid(), 'root can write everywhere')
+    def test_a_folder_whose_note_has_no_place_says_what_to_do(self):
+        shut = self.root / 'shut'
+        (shut / 'copy').mkdir(parents=True)
+        shut.chmod(0o555)
+        self.addCleanup(shut.chmod, 0o755)
+        done = self.bash('-c', f'. "{(RELEASE / "sync-src.sh").as_posix()}"; empty_folder "$1"', 'bash', shut / 'copy')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f'nothing can be written beside {shut.resolve().as_posix()}/copy: name a folder in another place', done.stderr)
+
     @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
     def test_a_release_is_one_by_every_name_its_folder_has(self):
         """A copy that stopped before its first file left an empty folder, and a release then went there."""

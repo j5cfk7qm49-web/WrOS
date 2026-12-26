@@ -30,8 +30,10 @@ note_of() {
   folder=$(realpath -m -- "$1") && echo "$folder.wros-copy"
 }
 note_folder() {  # FOLDER [KIND]
-  local id
-  id=$(folder_id "$1") && echo "$id${2:+ $2}" > "$(note_of "$1")"
+  local id note
+  id=$(folder_id "$1") && note=$(note_of "$1") || return 1
+  { echo "$id${2:+ $2}" > "$note"; } 2>/dev/null ||
+    { echo "nothing can be written beside ${note%.wros-copy}: name a folder in another place" >&2; return 1; }
 }
 has_history() {
   local git=$1/.git
