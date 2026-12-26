@@ -710,7 +710,9 @@ mod tests {
                 Engine::Proselint,
                 &Runtime {
                     python: path,
-                    wall_ms: 2000,
+                    // Both end by themselves. On a busy machine two seconds isn't always
+                    // enough to start a shell, and then the wall time answers instead.
+                    wall_ms: 60_000,
                 },
                 None,
                 Arc::new(AtomicBool::new(false)),
