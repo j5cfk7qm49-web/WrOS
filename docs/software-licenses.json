@@ -29,7 +29,7 @@
     },
     {
       "name": "ahash",
-      "version": "0.8.15",
+      "version": "0.8.17",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/tkaitchuck/ahash",
       "used_in_linux_no_audio_build": true,
@@ -71,7 +71,7 @@
     },
     {
       "name": "allocator-api2",
-      "version": "0.2.21",
+      "version": "0.2.22",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/zakarumych/allocator-api2",
       "used_in_linux_no_audio_build": true,
@@ -124,7 +124,7 @@
     },
     {
       "name": "ammonia",
-      "version": "4.2.5",
+      "version": "4.2.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-ammonia/ammonia",
       "used_in_linux_no_audio_build": true,
@@ -143,7 +143,7 @@
     },
     {
       "name": "android_system_properties",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/nical/android_system_properties",
       "used_in_linux_no_audio_build": false,
@@ -257,7 +257,7 @@
     },
     {
       "name": "anyhow",
-      "version": "1.0.104",
+      "version": "1.0.105",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/anyhow",
       "used_in_linux_no_audio_build": true,
@@ -383,7 +383,7 @@
     },
     {
       "name": "arrayvec",
-      "version": "0.7.8",
+      "version": "0.7.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/bluss/arrayvec",
       "used_in_linux_no_audio_build": true,
@@ -486,25 +486,6 @@
       "retained_upstream_notice_source": null
     },
     {
-      "name": "atomic",
-      "version": "0.6.1",
-      "declared_license": "Apache-2.0/MIT",
-      "repository": "https://github.com/Amanieu/atomic-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
       "name": "atomic-polyfill",
       "version": "1.0.3",
       "declared_license": "MIT OR Apache-2.0",
@@ -571,7 +552,7 @@
     },
     {
       "name": "autocfg",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/cuviper/autocfg",
       "used_in_linux_no_audio_build": true,
@@ -879,7 +860,7 @@
     },
     {
       "name": "bon",
-      "version": "3.10.3",
+      "version": "3.11.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/elastio/bon",
       "used_in_linux_no_audio_build": true,
@@ -898,7 +879,7 @@
     },
     {
       "name": "bon-macros",
-      "version": "3.10.3",
+      "version": "3.11.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/elastio/bon",
       "used_in_linux_no_audio_build": true,
@@ -931,8 +912,31 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "bstr",
+      "version": "1.14.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/BurntSushi/bstr",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "COPYING",
+          "sha256": "68653aaa727a2bfa31b7a751e31701ce33c49d695c12dd291a07d1c54da4c14b"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "6b7374c39a57e57fc2c38eb529c4c88340152b10f51dd5ae2d819dfa67f61715"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "bumpalo",
-      "version": "3.20.3",
+      "version": "3.20.4",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/fitzgen/bumpalo",
       "used_in_linux_no_audio_build": true,
@@ -1425,7 +1429,7 @@
     },
     {
       "name": "bytes",
-      "version": "1.12.1",
+      "version": "1.12.2",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/bytes",
       "used_in_linux_no_audio_build": true,
@@ -1534,7 +1538,7 @@
     },
     {
       "name": "cc",
-      "version": "1.4.5",
+      "version": "1.16.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/cc-rs",
       "used_in_linux_no_audio_build": true,
@@ -1547,21 +1551,6 @@
         {
           "file": "LICENSE-MIT",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "cesu8",
-      "version": "1.1.0",
-      "declared_license": "Apache-2.0/MIT",
-      "repository": "https://github.com/emk/cesu8-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "COPYRIGHT-RUST.txt",
-          "sha256": "5ca77347e58205d3b543c04a9c5bdd11d20a9f3108a7b246640edffa999b5f35"
         }
       ],
       "retained_upstream_notice_source": null
@@ -1587,7 +1576,7 @@
     },
     {
       "name": "cfg-if",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/cfg-if",
       "used_in_linux_no_audio_build": true,
@@ -1674,7 +1663,7 @@
     },
     {
       "name": "chrono",
-      "version": "0.4.45",
+      "version": "0.4.46",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/chronotope/chrono",
       "used_in_linux_no_audio_build": true,
@@ -1787,7 +1776,7 @@
     },
     {
       "name": "clap",
-      "version": "4.6.7",
+      "version": "4.6.10",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/clap-rs/clap",
       "used_in_linux_no_audio_build": true,
@@ -1806,7 +1795,7 @@
     },
     {
       "name": "clap_builder",
-      "version": "4.6.7",
+      "version": "4.6.10",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/clap-rs/clap",
       "used_in_linux_no_audio_build": true,
@@ -1825,7 +1814,7 @@
     },
     {
       "name": "clap_derive",
-      "version": "4.6.7",
+      "version": "4.6.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/clap-rs/clap",
       "used_in_linux_no_audio_build": true,
@@ -1979,21 +1968,6 @@
       "retained_upstream_notice_source": null
     },
     {
-      "name": "combine",
-      "version": "4.6.8",
-      "declared_license": "MIT",
-      "repository": "https://github.com/Marwes/combine",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE",
-          "sha256": "9bbc1b3dc4674a9ebb12c2a62f54fe3c08672539717f8d05828f684b6cc419a3"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
       "name": "comemo",
       "version": "0.5.1",
       "declared_license": "MIT OR Apache-2.0",
@@ -2114,7 +2088,7 @@
     },
     {
       "name": "console",
-      "version": "0.16.7",
+      "version": "0.16.8",
       "declared_license": "MIT",
       "repository": "https://github.com/console-rs/console",
       "used_in_linux_no_audio_build": false,
@@ -2204,6 +2178,29 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "constant_time_eq",
+      "version": "0.6.2",
+      "declared_license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "repository": "https://codeberg.org/cesarb/constant_time_eq",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-CC0",
+          "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        },
+        {
+          "file": "LICENSE-MIT0",
+          "sha256": "9a3aeb3f63659c4c6302d315e1d98784d1e8559858a47ff9562e091bb922d28d"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "constcat",
       "version": "0.6.1",
       "declared_license": "MIT OR Apache-2.0",
@@ -2254,7 +2251,7 @@
     },
     {
       "name": "cookie",
-      "version": "0.18.2",
+      "version": "0.18.4",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/SergioBenitez/cookie-rs",
       "used_in_linux_no_audio_build": false,
@@ -2402,7 +2399,7 @@
     },
     {
       "name": "cpal",
-      "version": "0.17.3",
+      "version": "0.18.2",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/RustAudio/cpal",
       "used_in_linux_no_audio_build": false,
@@ -2436,7 +2433,7 @@
     },
     {
       "name": "cpufeatures",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/RustCrypto/utils",
       "used_in_linux_no_audio_build": true,
@@ -2455,7 +2452,7 @@
     },
     {
       "name": "crc32fast",
-      "version": "1.5.2",
+      "version": "1.5.6",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/srijs/rust-crc32fast",
       "used_in_linux_no_audio_build": true,
@@ -3240,7 +3237,7 @@
     },
     {
       "name": "deranged",
-      "version": "0.5.8",
+      "version": "0.5.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/jhpratt/deranged",
       "used_in_linux_no_audio_build": true,
@@ -3568,7 +3565,7 @@
     },
     {
       "name": "drm",
-      "version": "0.14.1",
+      "version": "0.15.0",
       "declared_license": "MIT",
       "repository": "https://github.com/Smithay/drm-rs",
       "used_in_linux_no_audio_build": true,
@@ -3724,7 +3721,7 @@
     },
     {
       "name": "either",
-      "version": "1.18.0",
+      "version": "1.19.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rayon-rs/either",
       "used_in_linux_no_audio_build": true,
@@ -3789,7 +3786,7 @@
     },
     {
       "name": "embassy-time-driver",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/embassy-rs/embassy",
       "used_in_linux_no_audio_build": false,
@@ -3913,7 +3910,7 @@
     },
     {
       "name": "encoding_rs",
-      "version": "0.8.41",
+      "version": "0.8.44",
       "declared_license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
       "repository": "https://github.com/hsivonen/encoding_rs",
       "used_in_linux_no_audio_build": false,
@@ -4103,7 +4100,7 @@
     },
     {
       "name": "equivalent",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/indexmap-rs/equivalent",
       "used_in_linux_no_audio_build": true,
@@ -4122,7 +4119,7 @@
     },
     {
       "name": "errno",
-      "version": "0.3.14",
+      "version": "0.3.15",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/lambda-fairy/rust-errno",
       "used_in_linux_no_audio_build": true,
@@ -4414,7 +4411,7 @@
     },
     {
       "name": "find-msvc-tools",
-      "version": "0.1.12",
+      "version": "0.1.18",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/cc-rs",
       "used_in_linux_no_audio_build": true,
@@ -4433,7 +4430,7 @@
     },
     {
       "name": "finl_unicode",
-      "version": "1.4.0",
+      "version": "1.5.1",
       "declared_license": "(MIT OR Apache-2.0) AND Unicode-DFS-2016",
       "repository": "https://github.com/dahosek/finl_unicode",
       "used_in_linux_no_audio_build": false,
@@ -4475,7 +4472,7 @@
     },
     {
       "name": "flate2",
-      "version": "1.1.10",
+      "version": "1.1.11",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/flate2-rs",
       "used_in_linux_no_audio_build": true,
@@ -4728,7 +4725,7 @@
     },
     {
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/servo/rust-url",
       "used_in_linux_no_audio_build": true,
@@ -5027,7 +5024,7 @@
     },
     {
       "name": "generator",
-      "version": "0.8.13",
+      "version": "0.8.17",
       "declared_license": "MIT/Apache-2.0",
       "repository": "https://github.com/Xudong-Huang/generator-rs.git",
       "used_in_linux_no_audio_build": false,
@@ -5147,7 +5144,7 @@
     },
     {
       "name": "getrandom",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-random/getrandom",
       "used_in_linux_no_audio_build": true,
@@ -5680,7 +5677,7 @@
     },
     {
       "name": "hashbrown",
-      "version": "0.17.1",
+      "version": "0.17.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/hashbrown",
       "used_in_linux_no_audio_build": true,
@@ -5699,7 +5696,7 @@
     },
     {
       "name": "hashlink",
-      "version": "0.12.2",
+      "version": "0.12.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/djc/hashlink",
       "used_in_linux_no_audio_build": true,
@@ -6093,7 +6090,7 @@
     },
     {
       "name": "http",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/hyperium/http",
       "used_in_linux_no_audio_build": true,
@@ -6161,7 +6158,7 @@
     },
     {
       "name": "hyper",
-      "version": "1.13.0",
+      "version": "1.13.1",
       "declared_license": "MIT",
       "repository": "https://github.com/hyperium/hyper",
       "used_in_linux_no_audio_build": false,
@@ -6176,7 +6173,7 @@
     },
     {
       "name": "hyper-rustls",
-      "version": "0.27.10",
+      "version": "0.27.11",
       "declared_license": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/hyper-rustls",
       "used_in_linux_no_audio_build": false,
@@ -6199,7 +6196,7 @@
     },
     {
       "name": "hyper-util",
-      "version": "0.1.21",
+      "version": "0.1.22",
       "declared_license": "MIT",
       "repository": "https://github.com/hyperium/hyper-util",
       "used_in_linux_no_audio_build": false,
@@ -6617,7 +6614,7 @@
     },
     {
       "name": "imbl",
-      "version": "7.0.2",
+      "version": "7.1.0",
       "declared_license": "MPL-2.0+",
       "repository": "https://github.com/jneem/imbl",
       "used_in_linux_no_audio_build": true,
@@ -6647,7 +6644,7 @@
     },
     {
       "name": "indexmap",
-      "version": "2.14.2",
+      "version": "2.15.0",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/indexmap-rs/indexmap",
       "used_in_linux_no_audio_build": true,
@@ -6666,7 +6663,7 @@
     },
     {
       "name": "indoc",
-      "version": "2.0.7",
+      "version": "2.0.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/indoc",
       "used_in_linux_no_audio_build": true,
@@ -6700,7 +6697,7 @@
     },
     {
       "name": "instability",
-      "version": "0.3.13",
+      "version": "0.3.14",
       "declared_license": "MIT",
       "repository": "https://github.com/ratatui/instability",
       "used_in_linux_no_audio_build": true,
@@ -6862,8 +6859,27 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "itertools",
+      "version": "0.16.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/rust-itertools/itertools",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "itoa",
-      "version": "1.0.18",
+      "version": "1.0.19",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/itoa",
       "used_in_linux_no_audio_build": true,
@@ -6882,21 +6898,22 @@
     },
     {
       "name": "jni",
-      "version": "0.21.1",
-      "declared_license": "MIT/Apache-2.0",
+      "version": "0.22.5",
+      "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/jni-rs/jni-rs",
       "used_in_linux_no_audio_build": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960"
-        }
-      ],
+      "notice_files": [],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "jni-macros",
+      "version": "0.22.5",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/jni-rs/jni-rs",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [],
       "retained_upstream_notice_source": null
     },
     {
@@ -6949,7 +6966,7 @@
     },
     {
       "name": "jobserver",
-      "version": "0.1.35",
+      "version": "0.1.36",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/jobserver-rs",
       "used_in_linux_no_audio_build": false,
@@ -6968,7 +6985,7 @@
     },
     {
       "name": "js-sys",
-      "version": "0.3.105",
+      "version": "0.3.108",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys",
       "used_in_linux_no_audio_build": false,
@@ -7002,7 +7019,7 @@
     },
     {
       "name": "kasuari",
-      "version": "0.4.12",
+      "version": "0.4.14",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/ratatui/kasuari",
       "used_in_linux_no_audio_build": true,
@@ -7050,7 +7067,7 @@
     },
     {
       "name": "kurbo",
-      "version": "0.13.1",
+      "version": "0.13.2",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/linebender/kurbo",
       "used_in_linux_no_audio_build": true,
@@ -7084,7 +7101,7 @@
     },
     {
       "name": "lazy_static",
-      "version": "1.5.0",
+      "version": "1.5.1",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang-nursery/lazy-static.rs",
       "used_in_linux_no_audio_build": false,
@@ -7096,7 +7113,7 @@
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720"
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "retained_upstream_notice_source": null
@@ -7137,7 +7154,7 @@
     },
     {
       "name": "libc",
-      "version": "0.2.189",
+      "version": "0.2.192",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/libc",
       "used_in_linux_no_audio_build": true,
@@ -7205,7 +7222,7 @@
     },
     {
       "name": "liblzma-sys",
-      "version": "0.4.9",
+      "version": "0.4.11",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/portable-network-archive/liblzma-rs",
       "used_in_linux_no_audio_build": false,
@@ -7269,7 +7286,7 @@
     },
     {
       "name": "line-clipping",
-      "version": "0.3.8",
+      "version": "0.3.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/ratatui/line-clipping",
       "used_in_linux_no_audio_build": true,
@@ -7353,33 +7370,6 @@
     },
     {
       "name": "linux-raw-sys",
-      "version": "0.4.15",
-      "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
-      "repository": "https://github.com/sunfishcode/linux-raw-sys",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "COPYRIGHT",
-          "sha256": "3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "file": "LICENSE-Apache-2.0_WITH_LLVM-exception",
-          "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "linux-raw-sys",
       "version": "0.9.4",
       "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
       "repository": "https://github.com/sunfishcode/linux-raw-sys",
@@ -7437,7 +7427,7 @@
     },
     {
       "name": "litrs",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/LukasKalbertodt/litrs",
       "used_in_linux_no_audio_build": true,
@@ -7475,7 +7465,7 @@
     },
     {
       "name": "log",
-      "version": "0.4.34",
+      "version": "0.4.35",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/log",
       "used_in_linux_no_audio_build": true,
@@ -7675,7 +7665,7 @@
     },
     {
       "name": "lru",
-      "version": "0.18.4",
+      "version": "0.18.5",
       "declared_license": "MIT",
       "repository": "https://github.com/jeromefroe/lru-rs.git",
       "used_in_linux_no_audio_build": true,
@@ -7728,9 +7718,9 @@
     },
     {
       "name": "mac_address",
-      "version": "1.1.8",
+      "version": "1.2.2",
       "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/rep-nop/mac_address",
+      "repository": "https://github.com/repnop/mac_address",
       "used_in_linux_no_audio_build": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "notice_files": [
@@ -7772,7 +7762,7 @@
     },
     {
       "name": "mach2",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "declared_license": "BSD-2-Clause OR MIT OR Apache-2.0",
       "repository": "https://github.com/JohnTitor/mach2",
       "used_in_linux_no_audio_build": false,
@@ -7926,7 +7916,7 @@
     },
     {
       "name": "memchr",
-      "version": "2.8.3",
+      "version": "2.8.4",
       "declared_license": "Unlicense OR MIT",
       "repository": "https://github.com/BurntSushi/memchr",
       "used_in_linux_no_audio_build": true,
@@ -8117,7 +8107,7 @@
     },
     {
       "name": "mio",
-      "version": "1.2.3",
+      "version": "1.2.6",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/mio",
       "used_in_linux_no_audio_build": true,
@@ -8147,7 +8137,7 @@
     },
     {
       "name": "moxcms",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "declared_license": "BSD-3-Clause OR Apache-2.0",
       "repository": "https://github.com/awxkee/moxcms.git",
       "used_in_linux_no_audio_build": true,
@@ -8160,44 +8150,6 @@
         {
           "file": "LICENSE.md",
           "sha256": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "multiversion",
-      "version": "0.9.0",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/calebzulawski/multiversion",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "multiversion-macros",
-      "version": "0.9.0",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/calebzulawski/multiversion",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9"
         }
       ],
       "retained_upstream_notice_source": null
@@ -8374,6 +8326,21 @@
     {
       "name": "nix",
       "version": "0.29.0",
+      "declared_license": "MIT",
+      "repository": "https://github.com/nix-rust/nix",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE",
+          "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "nix",
+      "version": "0.32.0",
       "declared_license": "MIT",
       "repository": "https://github.com/nix-rust/nix",
       "used_in_linux_no_audio_build": false,
@@ -8692,7 +8659,7 @@
     },
     {
       "name": "num_threads",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/jhpratt/num_threads",
       "used_in_linux_no_audio_build": true,
@@ -8726,7 +8693,7 @@
     },
     {
       "name": "objc2",
-      "version": "0.6.4",
+      "version": "0.6.5",
       "declared_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "used_in_linux_no_audio_build": false,
@@ -9055,7 +9022,7 @@
     },
     {
       "name": "pdfium-render",
-      "version": "0.9.7",
+      "version": "0.9.8",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/ajrcarey/pdfium-render",
       "used_in_linux_no_audio_build": true,
@@ -9108,7 +9075,7 @@
     },
     {
       "name": "pest",
-      "version": "2.9.1",
+      "version": "2.9.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/pest-parser/pest",
       "used_in_linux_no_audio_build": false,
@@ -9127,7 +9094,7 @@
     },
     {
       "name": "pest_derive",
-      "version": "2.9.1",
+      "version": "2.9.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/pest-parser/pest",
       "used_in_linux_no_audio_build": false,
@@ -9146,7 +9113,7 @@
     },
     {
       "name": "pest_generator",
-      "version": "2.9.1",
+      "version": "2.9.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/pest-parser/pest",
       "used_in_linux_no_audio_build": false,
@@ -9165,7 +9132,7 @@
     },
     {
       "name": "pest_meta",
-      "version": "2.9.1",
+      "version": "2.9.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/pest-parser/pest",
       "used_in_linux_no_audio_build": false,
@@ -9174,6 +9141,25 @@
         {
           "file": "LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "pest_stack_guard",
+      "version": "1.0.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/pest-parser/pest_stack_guard",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "9b40875025d726c3e2f46fdd88c062462dd0f86d4e6e1deb8da067e0ef337cd8"
         },
         {
           "file": "LICENSE-MIT",
@@ -9462,7 +9448,7 @@
     },
     {
       "name": "pin-project-lite",
-      "version": "0.2.17",
+      "version": "0.2.19",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/taiki-e/pin-project-lite",
       "used_in_linux_no_audio_build": true,
@@ -9659,7 +9645,7 @@
     },
     {
       "name": "powerfmt",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/jhpratt/powerfmt",
       "used_in_linux_no_audio_build": true,
@@ -9769,7 +9755,7 @@
     },
     {
       "name": "prettyplease",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/prettyplease",
       "used_in_linux_no_audio_build": true,
@@ -9826,7 +9812,7 @@
     },
     {
       "name": "proc-macro2",
-      "version": "1.0.107",
+      "version": "1.0.108",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/proc-macro2",
       "used_in_linux_no_audio_build": true,
@@ -9929,26 +9915,7 @@
     },
     {
       "name": "pxfm",
-      "version": "0.1.30",
-      "declared_license": "BSD-3-Clause OR Apache-2.0",
-      "repository": "https://github.com/awxkee/pxfm",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE.md",
-          "sha256": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5"
-        },
-        {
-          "file": "LICENSE.md",
-          "sha256": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "pxfm",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "declared_license": "BSD-3-Clause OR Apache-2.0",
       "repository": "https://github.com/awxkee/pxfm",
       "used_in_linux_no_audio_build": true,
@@ -10132,7 +10099,7 @@
     },
     {
       "name": "r-efi",
-      "version": "6.0.0",
+      "version": "7.2.0",
       "declared_license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
       "repository": "https://github.com/r-efi/r-efi",
       "used_in_linux_no_audio_build": false,
@@ -10142,7 +10109,7 @@
     },
     {
       "name": "rand",
-      "version": "0.10.4",
+      "version": "0.10.5",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-random/rand",
       "used_in_linux_no_audio_build": true,
@@ -10150,7 +10117,7 @@
       "notice_files": [
         {
           "file": "COPYRIGHT",
-          "sha256": "90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5"
+          "sha256": "b45e2cf53cd85e1c44330bdaf8dea7102f3703a113c849009b058bb43d6e2d86"
         },
         {
           "file": "LICENSE-APACHE",
@@ -10715,7 +10682,7 @@
     },
     {
       "name": "regex",
-      "version": "1.13.1",
+      "version": "1.13.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/regex",
       "used_in_linux_no_audio_build": true,
@@ -10734,7 +10701,7 @@
     },
     {
       "name": "regex-automata",
-      "version": "0.4.18",
+      "version": "0.4.19",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/regex",
       "used_in_linux_no_audio_build": true,
@@ -10753,7 +10720,7 @@
     },
     {
       "name": "regex-syntax",
-      "version": "0.8.11",
+      "version": "0.8.12",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/regex",
       "used_in_linux_no_audio_build": true,
@@ -10897,7 +10864,7 @@
     },
     {
       "name": "rodio",
-      "version": "0.22.2",
+      "version": "0.23.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/RustAudio/rodio",
       "used_in_linux_no_audio_build": false,
@@ -10944,7 +10911,7 @@
     },
     {
       "name": "roxmltree",
-      "version": "0.21.1",
+      "version": "0.21.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/RazrFalcon/roxmltree",
       "used_in_linux_no_audio_build": true,
@@ -11041,7 +11008,7 @@
     },
     {
       "name": "rustc-hash",
-      "version": "2.1.3",
+      "version": "2.1.5",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/rust-lang/rustc-hash",
       "used_in_linux_no_audio_build": true,
@@ -11079,34 +11046,7 @@
     },
     {
       "name": "rustix",
-      "version": "0.38.44",
-      "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
-      "repository": "https://github.com/bytecodealliance/rustix",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "COPYRIGHT",
-          "sha256": "377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "file": "LICENSE-Apache-2.0_WITH_LLVM-exception",
-          "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "rustix",
-      "version": "1.1.4",
+      "version": "1.1.7",
       "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
       "repository": "https://github.com/bytecodealliance/rustix",
       "used_in_linux_no_audio_build": true,
@@ -11133,7 +11073,7 @@
     },
     {
       "name": "rustls",
-      "version": "0.23.44",
+      "version": "0.23.49",
       "declared_license": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/rustls",
       "used_in_linux_no_audio_build": true,
@@ -11156,7 +11096,7 @@
     },
     {
       "name": "rustls-pki-types",
-      "version": "1.15.1",
+      "version": "1.16.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rustls/pki-types",
       "used_in_linux_no_audio_build": true,
@@ -11175,7 +11115,7 @@
     },
     {
       "name": "rustls-webpki",
-      "version": "0.103.15",
+      "version": "0.103.17",
       "declared_license": "ISC",
       "repository": "https://github.com/rustls/webpki",
       "used_in_linux_no_audio_build": true,
@@ -11244,29 +11184,6 @@
     {
       "name": "safe_arch",
       "version": "0.7.4",
-      "declared_license": "Zlib OR Apache-2.0 OR MIT",
-      "repository": "https://github.com/Lokathor/safe_arch",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE-APACHE.md",
-          "sha256": "e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb"
-        },
-        {
-          "file": "LICENSE-MIT.md",
-          "sha256": "e57011537d230b14e790f6666dc00816f7b371ebbd7da8a12491e51086fec278"
-        },
-        {
-          "file": "LICENSE-ZLIB.md",
-          "sha256": "c43b9a9b1387ed53d2c49263838261129a010e280e3a174a792242c3e2c98db9"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "safe_arch",
-      "version": "1.2.0",
       "declared_license": "Zlib OR Apache-2.0 OR MIT",
       "repository": "https://github.com/Lokathor/safe_arch",
       "used_in_linux_no_audio_build": true,
@@ -11433,7 +11350,7 @@
     },
     {
       "name": "serde",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/serde",
       "used_in_linux_no_audio_build": true,
@@ -11529,7 +11446,7 @@
     },
     {
       "name": "serde_core",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/serde",
       "used_in_linux_no_audio_build": true,
@@ -11548,7 +11465,7 @@
     },
     {
       "name": "serde_derive",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/serde",
       "used_in_linux_no_audio_build": true,
@@ -11567,7 +11484,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.151",
+      "version": "1.0.157",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/json",
       "used_in_linux_no_audio_build": true,
@@ -11624,7 +11541,7 @@
     },
     {
       "name": "serde_spanned",
-      "version": "1.1.1",
+      "version": "1.1.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": true,
@@ -11632,7 +11549,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -11790,6 +11707,25 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "signal-hook",
+      "version": "0.4.6",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/vorner/signal-hook",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "signal-hook-mio",
       "version": "0.2.5",
       "declared_license": "MIT OR Apache-2.0",
@@ -11810,7 +11746,7 @@
     },
     {
       "name": "signal-hook-registry",
-      "version": "1.4.8",
+      "version": "1.4.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/vorner/signal-hook",
       "used_in_linux_no_audio_build": true,
@@ -11843,6 +11779,25 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "simd_cesu8",
+      "version": "1.2.1",
+      "declared_license": "Apache-2.0 OR MIT",
+      "repository": "https://github.com/seancroach/simd_cesu8",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "simdutf8",
       "version": "0.1.5",
       "declared_license": "MIT OR Apache-2.0",
@@ -11864,6 +11819,21 @@
     {
       "name": "similar",
       "version": "2.7.0",
+      "declared_license": "Apache-2.0",
+      "repository": "https://github.com/mitsuhiko/similar",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "similar",
+      "version": "3.3.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/mitsuhiko/similar",
       "used_in_linux_no_audio_build": true,
@@ -11897,8 +11867,8 @@
     },
     {
       "name": "siphasher",
-      "version": "1.0.3",
-      "declared_license": "MIT/Apache-2.0",
+      "version": "1.0.6",
+      "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/jedisct1/rust-siphash",
       "used_in_linux_no_audio_build": true,
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -11906,6 +11876,14 @@
         {
           "file": "COPYING",
           "sha256": "c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
         }
       ],
       "retained_upstream_notice_source": null
@@ -11980,9 +11958,9 @@
     },
     {
       "name": "smallvec",
-      "version": "1.16.1",
+      "version": "1.16.7",
       "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/servo/rust-smallvec",
+      "repository": "https://github.com/smallvec/smallvec",
       "used_in_linux_no_audio_build": true,
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "notice_files": [
@@ -12037,7 +12015,7 @@
     },
     {
       "name": "socket2",
-      "version": "0.6.5",
+      "version": "0.6.7",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/socket2",
       "used_in_linux_no_audio_build": false,
@@ -12528,7 +12506,7 @@
     },
     {
       "name": "syn",
-      "version": "3.0.5",
+      "version": "3.0.10",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/syn",
       "used_in_linux_no_audio_build": true,
@@ -12547,7 +12525,7 @@
     },
     {
       "name": "sync_wrapper",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/Actyx/sync_wrapper",
       "used_in_linux_no_audio_build": false,
@@ -12556,21 +12534,6 @@
         {
           "file": "LICENSE",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "synstructure",
-      "version": "0.13.2",
-      "declared_license": "MIT",
-      "repository": "https://github.com/mystor/synstructure",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "LICENSE",
-          "sha256": "219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59"
         }
       ],
       "retained_upstream_notice_source": null
@@ -12637,7 +12600,7 @@
     },
     {
       "name": "tachyonfx",
-      "version": "0.25.2",
+      "version": "0.25.3",
       "declared_license": "MIT",
       "repository": "https://github.com/ratatui/tachyonfx",
       "used_in_linux_no_audio_build": true,
@@ -12652,7 +12615,7 @@
     },
     {
       "name": "tar",
-      "version": "0.4.46",
+      "version": "0.4.47",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/composefs/tar-rs",
       "used_in_linux_no_audio_build": false,
@@ -12781,7 +12744,7 @@
     },
     {
       "name": "termprofile",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/aschey/termprofile",
       "used_in_linux_no_audio_build": true,
@@ -12868,7 +12831,7 @@
     },
     {
       "name": "thiserror",
-      "version": "2.0.20",
+      "version": "2.0.24",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/thiserror",
       "used_in_linux_no_audio_build": true,
@@ -12906,7 +12869,7 @@
     },
     {
       "name": "thiserror-impl",
-      "version": "2.0.20",
+      "version": "2.0.24",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/thiserror",
       "used_in_linux_no_audio_build": true,
@@ -13084,7 +13047,7 @@
     },
     {
       "name": "tokio",
-      "version": "1.54.1",
+      "version": "1.55.0",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/tokio",
       "used_in_linux_no_audio_build": false,
@@ -13171,7 +13134,7 @@
     },
     {
       "name": "toml",
-      "version": "1.1.6+spec-1.1.0",
+      "version": "1.2.3+spec-1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": true,
@@ -13179,7 +13142,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -13228,7 +13191,7 @@
     },
     {
       "name": "toml_datetime",
-      "version": "1.1.1+spec-1.1.0",
+      "version": "1.1.3+spec-1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": true,
@@ -13236,7 +13199,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -13266,7 +13229,7 @@
     },
     {
       "name": "toml_edit",
-      "version": "0.25.15+spec-1.1.0",
+      "version": "0.25.22+spec-1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": false,
@@ -13274,7 +13237,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -13285,7 +13248,7 @@
     },
     {
       "name": "toml_parser",
-      "version": "1.1.3+spec-1.1.0",
+      "version": "1.1.7+spec-1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": true,
@@ -13293,7 +13256,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -13323,7 +13286,7 @@
     },
     {
       "name": "toml_writer",
-      "version": "1.1.2+spec-1.1.0",
+      "version": "1.2.0+spec-1.1.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/toml-rs/toml",
       "used_in_linux_no_audio_build": true,
@@ -13331,7 +13294,7 @@
       "notice_files": [
         {
           "file": "LICENSE-APACHE",
-          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
         },
         {
           "file": "LICENSE-MIT",
@@ -13462,7 +13425,7 @@
     },
     {
       "name": "tracing",
-      "version": "0.1.44",
+      "version": "0.1.45",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "used_in_linux_no_audio_build": true,
@@ -13477,7 +13440,7 @@
     },
     {
       "name": "tracing-attributes",
-      "version": "0.1.31",
+      "version": "0.1.32",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "used_in_linux_no_audio_build": true,
@@ -13492,7 +13455,7 @@
     },
     {
       "name": "tracing-core",
-      "version": "0.1.36",
+      "version": "0.1.37",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "used_in_linux_no_audio_build": true,
@@ -13522,7 +13485,7 @@
     },
     {
       "name": "tracing-subscriber",
-      "version": "0.3.23",
+      "version": "0.3.24",
       "declared_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "used_in_linux_no_audio_build": false,
@@ -13694,7 +13657,26 @@
     },
     {
       "name": "typed-path",
-      "version": "0.12.3",
+      "version": "0.12.4",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/chipsenkbeil/typed-path",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "typed-path",
+      "version": "0.13.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/chipsenkbeil/typed-path",
       "used_in_linux_no_audio_build": true,
@@ -14187,7 +14169,7 @@
     },
     {
       "name": "ucd-trie",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/BurntSushi/ucd-generate",
       "used_in_linux_no_audio_build": false,
@@ -14377,7 +14359,7 @@
     },
     {
       "name": "unicode-ident",
-      "version": "1.0.24",
+      "version": "1.0.27",
       "declared_license": "(MIT OR Apache-2.0) AND Unicode-3.0",
       "repository": "https://github.com/dtolnay/unicode-ident",
       "used_in_linux_no_audio_build": true,
@@ -14419,8 +14401,8 @@
     },
     {
       "name": "unicode-normalization",
-      "version": "0.1.25",
-      "declared_license": "MIT OR Apache-2.0",
+      "version": "0.1.26",
+      "declared_license": "(MIT OR Apache-2.0) AND Unicode-3.0",
       "repository": "https://github.com/unicode-rs/unicode-normalization",
       "used_in_linux_no_audio_build": true,
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -14436,6 +14418,10 @@
         {
           "file": "LICENSE-MIT",
           "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+        },
+        {
+          "file": "LICENSE-UNICODE",
+          "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
         }
       ],
       "retained_upstream_notice_source": null
@@ -14488,7 +14474,7 @@
     },
     {
       "name": "unicode-segmentation",
-      "version": "1.13.3",
+      "version": "1.14.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/unicode-rs/unicode-segmentation",
       "used_in_linux_no_audio_build": true,
@@ -14553,7 +14539,7 @@
     },
     {
       "name": "unicode-width",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/unicode-rs/unicode-width",
       "used_in_linux_no_audio_build": true,
@@ -14618,7 +14604,7 @@
     },
     {
       "name": "unindent",
-      "version": "0.2.4",
+      "version": "0.2.5",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/indoc",
       "used_in_linux_no_audio_build": false,
@@ -14705,7 +14691,7 @@
     },
     {
       "name": "ureq",
-      "version": "3.4.1",
+      "version": "3.5.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/algesten/ureq",
       "used_in_linux_no_audio_build": true,
@@ -14724,7 +14710,7 @@
     },
     {
       "name": "ureq-proto",
-      "version": "0.6.2",
+      "version": "0.7.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/algesten/ureq-proto",
       "used_in_linux_no_audio_build": true,
@@ -14743,7 +14729,7 @@
     },
     {
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/servo/rust-url",
       "used_in_linux_no_audio_build": true,
@@ -14842,7 +14828,7 @@
     },
     {
       "name": "utf8_iter",
-      "version": "1.0.4",
+      "version": "1.1.0",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/hsivonen/utf8_iter",
       "used_in_linux_no_audio_build": true,
@@ -14907,7 +14893,7 @@
     },
     {
       "name": "uuid",
-      "version": "1.26.1",
+      "version": "1.30.0",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/uuid-rs/uuid",
       "used_in_linux_no_audio_build": true,
@@ -15119,7 +15105,7 @@
     },
     {
       "name": "walkdir",
-      "version": "2.5.0",
+      "version": "2.5.1",
       "declared_license": "Unlicense/MIT",
       "repository": "https://github.com/BurntSushi/walkdir",
       "used_in_linux_no_audio_build": true,
@@ -15203,7 +15189,7 @@
     },
     {
       "name": "wasm-bindgen",
-      "version": "0.2.128",
+      "version": "0.2.131",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen",
       "used_in_linux_no_audio_build": false,
@@ -15222,7 +15208,7 @@
     },
     {
       "name": "wasm-bindgen-futures",
-      "version": "0.4.78",
+      "version": "0.4.81",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures",
       "used_in_linux_no_audio_build": false,
@@ -15241,7 +15227,7 @@
     },
     {
       "name": "wasm-bindgen-macro",
-      "version": "0.2.128",
+      "version": "0.2.131",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro",
       "used_in_linux_no_audio_build": false,
@@ -15260,7 +15246,7 @@
     },
     {
       "name": "wasm-bindgen-macro-support",
-      "version": "0.2.128",
+      "version": "0.2.131",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support",
       "used_in_linux_no_audio_build": false,
@@ -15279,7 +15265,7 @@
     },
     {
       "name": "wasm-bindgen-shared",
-      "version": "0.2.128",
+      "version": "0.2.131",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared",
       "used_in_linux_no_audio_build": false,
@@ -15528,7 +15514,7 @@
     },
     {
       "name": "web-sys",
-      "version": "0.3.105",
+      "version": "0.3.108",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys",
       "used_in_linux_no_audio_build": false,
@@ -15585,7 +15571,7 @@
     },
     {
       "name": "webpki-roots",
-      "version": "1.0.9",
+      "version": "1.0.12",
       "declared_license": "CDLA-Permissive-2.0",
       "repository": "https://github.com/rustls/webpki-roots",
       "used_in_linux_no_audio_build": true,
@@ -15825,7 +15811,7 @@
     },
     {
       "name": "wide",
-      "version": "1.7.1",
+      "version": "1.8.0",
       "declared_license": "Zlib OR Apache-2.0 OR MIT",
       "repository": "https://github.com/Lokathor/wide",
       "used_in_linux_no_audio_build": true,
@@ -16005,25 +15991,6 @@
     },
     {
       "name": "windows-core",
-      "version": "0.100.0",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-core",
       "version": "0.58.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
@@ -16119,25 +16086,6 @@
     },
     {
       "name": "windows-implement",
-      "version": "0.100.0",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-implement",
       "version": "0.58.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
@@ -16158,25 +16106,6 @@
     {
       "name": "windows-implement",
       "version": "0.60.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-interface",
-      "version": "0.100.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16271,6 +16200,25 @@
     },
     {
       "name": "windows-link",
+      "version": "0.101.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/microsoft/windows-rs",
+      "used_in_linux_no_audio_build": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "windows-link",
       "version": "0.2.1",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
@@ -16310,25 +16258,6 @@
     {
       "name": "windows-numerics",
       "version": "0.3.1",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-result",
-      "version": "0.100.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16423,25 +16352,6 @@
     },
     {
       "name": "windows-strings",
-      "version": "0.100.0",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-strings",
       "version": "0.4.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
@@ -16480,7 +16390,7 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.45.0",
+      "version": "0.101.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16519,25 +16429,6 @@
     {
       "name": "windows-sys",
       "version": "0.61.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows-targets",
-      "version": "0.42.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16613,25 +16504,6 @@
     },
     {
       "name": "windows_aarch64_gnullvm",
-      "version": "0.42.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_aarch64_gnullvm",
       "version": "0.52.6",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
@@ -16651,45 +16523,7 @@
     },
     {
       "name": "windows_aarch64_msvc",
-      "version": "0.42.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_aarch64_msvc",
       "version": "0.52.6",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_i686_gnu",
-      "version": "0.42.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16746,45 +16580,7 @@
     },
     {
       "name": "windows_i686_msvc",
-      "version": "0.42.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_i686_msvc",
       "version": "0.52.6",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_x86_64_gnu",
-      "version": "0.42.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16822,45 +16618,7 @@
     },
     {
       "name": "windows_x86_64_gnullvm",
-      "version": "0.42.2",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_x86_64_gnullvm",
       "version": "0.52.6",
-      "declared_license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "used_in_linux_no_audio_build": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "file": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ],
-      "retained_upstream_notice_source": null
-    },
-    {
-      "name": "windows_x86_64_msvc",
-      "version": "0.42.2",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/microsoft/windows-rs",
       "used_in_linux_no_audio_build": false,
@@ -16913,7 +16671,7 @@
     },
     {
       "name": "winnow",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "declared_license": "MIT",
       "repository": "https://github.com/winnow-rs/winnow",
       "used_in_linux_no_audio_build": true,
@@ -17139,7 +16897,7 @@
     },
     {
       "name": "xattr",
-      "version": "1.6.1",
+      "version": "1.7.0",
       "declared_license": "MIT OR Apache-2.0",
       "repository": "https://github.com/Stebalien/xattr",
       "used_in_linux_no_audio_build": false,
@@ -17370,7 +17128,7 @@
     },
     {
       "name": "zerofrom-derive",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "declared_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_in_linux_no_audio_build": true,
@@ -17385,7 +17143,7 @@
     },
     {
       "name": "zeroize",
-      "version": "1.9.0",
+      "version": "1.9.2",
       "declared_license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/RustCrypto/utils",
       "used_in_linux_no_audio_build": true,
@@ -17398,6 +17156,25 @@
         {
           "file": "LICENSE-MIT",
           "sha256": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
+      "name": "zeroize_derive",
+      "version": "1.5.0",
+      "declared_license": "Apache-2.0 OR MIT",
+      "repository": "https://github.com/RustCrypto/utils",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
         }
       ],
       "retained_upstream_notice_source": null
@@ -17478,8 +17255,23 @@
       "retained_upstream_notice_source": null
     },
     {
+      "name": "zip",
+      "version": "9.10.1",
+      "declared_license": "MIT",
+      "repository": "https://github.com/zip-rs/zip2",
+      "used_in_linux_no_audio_build": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "notice_files": [
+        {
+          "file": "LICENSE",
+          "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
+        }
+      ],
+      "retained_upstream_notice_source": null
+    },
+    {
       "name": "zlib-rs",
-      "version": "0.6.7",
+      "version": "0.6.10",
       "declared_license": "Zlib",
       "repository": "https://github.com/trifectatechfoundation/zlib-rs",
       "used_in_linux_no_audio_build": true,
@@ -17524,7 +17316,7 @@
     },
     {
       "name": "zune-core",
-      "version": "0.5.4",
+      "version": "0.5.6",
       "declared_license": "MIT OR Apache-2.0 OR Zlib",
       "repository": "https://github.com/etemesi254/zune-image",
       "used_in_linux_no_audio_build": true,
@@ -17547,7 +17339,7 @@
     },
     {
       "name": "zune-jpeg",
-      "version": "0.5.15",
+      "version": "0.5.19",
       "declared_license": "MIT OR Apache-2.0 OR Zlib",
       "repository": "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg",
       "used_in_linux_no_audio_build": true,
@@ -17589,13 +17381,15 @@
     "dasp_sample@0.11.0",
     "dispatch2@0.3.1",
     "embassy-time@0.4.0",
-    "embassy-time-driver@0.2.2",
+    "embassy-time-driver@0.2.3",
     "gl_generator@0.14.0",
     "gpu-alloc@0.6.2",
     "gpu-alloc-types@0.3.1",
     "gpu-descriptor@0.3.2",
     "gpu-descriptor-types@0.2.0",
     "hexf-parse@0.2.1",
+    "jni@0.22.5",
+    "jni-macros@0.22.5",
     "jni-sys-macros@0.4.1",
     "khronos_api@3.1.0",
     "macerator-macros@0.1.5",
@@ -17604,7 +17398,7 @@
     "ndk@0.9.0",
     "ndk-context@0.1.1",
     "ndk-sys@0.6.0+11769913",
-    "objc2@0.6.4",
+    "objc2@0.6.5",
     "objc2-audio-toolbox@0.3.2",
     "objc2-avf-audio@0.3.2",
     "objc2-core-audio@0.3.2",
@@ -17616,7 +17410,7 @@
     "profiling@1.0.18",
     "pulp-wasm-simd-flag@0.1.1",
     "r-efi@5.3.0",
-    "r-efi@6.0.0",
+    "r-efi@7.2.0",
     "ratatui-termina@0.1.0",
     "rsqlite-vfs@0.2.0",
     "spirv@0.3.0+sdk-1.3.268.0",
