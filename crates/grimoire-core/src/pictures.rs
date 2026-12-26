@@ -491,6 +491,65 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_was_cut_short_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let photo = dir.path().join("harbour.png");
+        for whole in [samples::png(2, 2), samples::jpeg(20, 10, 6)] {
+            for end in 0..whole.len() {
+                fs::write(&photo, &whole[..end]).unwrap();
+                assert!(read(&photo).is_err(), "{end} of {}", whole.len());
+                assert!(bring(&root, &photo).is_err(), "{end} of {}", whole.len());
+            }
+            let why = read(&photo).unwrap_err().to_string();
+            assert!(why.contains("isn't whole"), "{why}");
+            assert!(!root.join(FOLDER).exists());
+            // Some phones put things of their own after the picture.
+            let more = [&whole[..], b"more"].concat();
+            for good in [whole, more] {
+                fs::write(&photo, &good).unwrap();
+                assert_eq!(read(&photo).unwrap().bytes, good);
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_put_in_at_the_same_moment_each_get_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos: Vec<(PathBuf, Vec<u8>)> = (1..=6)
+            .map(|width| {
+                let folder = dir.path().join(format!("camera-{width}"));
+                fs::create_dir_all(&folder).unwrap();
+                let (at, bytes) = (folder.join("harbour.png"), samples::png(width, 1));
+                fs::write(&at, &bytes).unwrap();
+                (at, bytes)
+            })
+            .collect();
+        for round in 0..20 {
+            let root = dir.path().join(format!("project-{round}"));
+            fs::create_dir_all(root.join(FOLDER)).unwrap();
+            let ready = std::sync::Barrier::new(photos.len());
+            let names: Vec<String> = std::thread::scope(|s| {
+                let put = |at: &Path| {
+                    ready.wait();
+                    bring(&root, at).unwrap()
+                };
+                let putting: Vec<_> = photos
+                    .iter()
+                    .map(|(at, _)| s.spawn(move || put(at)))
+                    .collect();
+                putting.into_iter().map(|p| p.join().unwrap()).collect()
+            });
+            for ((_, bytes), name) in photos.iter().zip(&names) {
+                assert!(fs::read(root.join(name)).unwrap() == *bytes, "{names:?}");
+            }
+            let there = fs::read_dir(root.join(FOLDER)).unwrap().count();
+            assert_eq!(there, photos.len(), "nothing else is left behind");
+        }
+    }
+
+    #[test]
     fn a_scene_cannot_name_a_file_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("book");

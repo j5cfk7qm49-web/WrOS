@@ -584,6 +584,25 @@ mod tests {
     }
 
     #[test]
+    fn a_remark_in_a_list_over_several_lines_takes_no_name_with_it() {
+        for front in [
+            "aliases: [\n  Wren, # old name\n  Ada\n]\n",
+            "aliases: [ # her names\n  Wren, # old, and new]\n  Ada\n]\n",
+            "aliases:\n  [Wren, # old name\n  Ada]\n",
+        ] {
+            assert_eq!(super::list(front, "aliases"), ["Wren", "Ada"], "{front}");
+        }
+        // Not one in quotes, or in the words of a name.
+        let front = "aliases: [\n  \"Ada # two\", # and, more\n  Room #3,\n  \
+                     'It''s K' # last, for now\n]\n";
+        assert_eq!(
+            super::list(front, "aliases"),
+            ["Ada # two", "Room #3", "It's K"]
+        );
+        assert_eq!(super::list("a: [Wren, #ada]\n", "a"), ["Wren", "#ada"]);
+    }
+
+    #[test]
     fn keys_of_other_apps_keep_the_front_matter_out_of_the_prose() {
         for front in [
             "date created: Sunday, December 20th 2026, 9:10:11 pm\n",

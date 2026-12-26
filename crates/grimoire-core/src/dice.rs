@@ -46,6 +46,21 @@ pub fn many(seeds: u64, play: impl Fn(u64, &mut Dice) + Sync) {
     });
 }
 
+/// Do `work`, and fail when it isn't done by then. For work that once grew with the square of the
+/// text: the limit is far above what a busy machine needs, and far below what that took.
+pub fn ends_within(seconds: u64, work: impl FnOnce() + Send + 'static) {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    let limit = std::time::Duration::from_secs(seconds);
+    assert!(
+        ended.recv_timeout(limit).is_ok(),
+        "it failed, or took over {seconds} s"
+    );
+}
+
 /// Letters that have tripped a writing app before: accents in one piece and
 /// in two, wide letters, right-to-left ones, emoji made of several, quotes of
 /// both kinds, and the marks Markdown gives a meaning.

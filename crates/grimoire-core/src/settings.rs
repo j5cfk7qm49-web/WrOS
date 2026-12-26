@@ -251,6 +251,26 @@ mod tests {
     }
 
     #[test]
+    fn a_remark_after_a_value_is_no_part_of_it() {
+        let text = "spellcheck = false # mine\n\
+             icons = true # yes\n\
+             line_width = 60 # narrow\n\
+             formatting = false # show the signs\n\
+             headings = \"book\" # as printed\n\
+             outline_beside = false\t# more room\n\
+             voice = \"/voices/#1 low.onnx\" # the \"low\" one\n\
+             spelling = en_GB # not en_US\n\
+             voice_speed = 1.5 # quick\n";
+        let s = Settings::parse(text);
+        assert!(!s.spellcheck && s.icons && !s.formatting && !s.outline_beside);
+        assert_eq!((s.line_width, s.headings), (60, Headings::Book));
+        assert_eq!(s.voice, "/voices/#1 low.onnx");
+        assert_eq!((s.spelling.as_str(), s.voice_speed), ("en_GB", 1.5));
+        // Without quotes, a sign inside a name is the name's.
+        assert_eq!(Settings::parse("voice = low#1\n").voice, "low#1");
+    }
+
+    #[test]
     fn every_setting_survives_a_save() {
         let s = Settings {
             spellcheck: false,

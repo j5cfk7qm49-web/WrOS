@@ -241,6 +241,31 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_of_very_many_codes_is_still_one() {
+        let accents = chars(&format!("a{}", "\u{301}".repeat(64)));
+        assert_eq!((after(&accents, 0), before(&accents, 65)), (65, 0));
+        for letter in [
+            format!("a{}", "\u{301}".repeat(200)),
+            format!("👩{}", "\u{200d}👩".repeat(100)),
+            format!("क{}", "\u{94d}क".repeat(100)),
+            "❤\u{fe0f}".repeat(100),
+            "कु".repeat(100),
+        ] {
+            let line = format!("b{letter}c");
+            let s = chars(&line);
+            let mut start = 0;
+            for g in line.graphemes(true) {
+                let end = start + g.chars().count();
+                for at in start..end {
+                    assert_eq!((start_of(&s, at), after(&s, at)), (start, end), "{line:?}");
+                }
+                assert_eq!(before(&s, end), start, "{line:?}");
+                start = end;
+            }
+        }
+    }
+
+    #[test]
     fn a_row_of_flags_is_taken_two_halves_at_a_time() {
         let s: Vec<char> = "🇫🇷".repeat(100).chars().collect();
         for at in 0..s.len() {

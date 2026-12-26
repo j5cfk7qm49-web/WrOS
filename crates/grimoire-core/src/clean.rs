@@ -1036,6 +1036,24 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_goes_on_still_does_after_an_empty_one_above_it_goes() {
+        let now = join("", "one\\");
+        assert_eq!((now.line.as_str(), now.x), ("one\\", 0));
+        assert_eq!(join("", "> one\\").line, "> one\\");
+        // The other way round it has nothing to go on to.
+        assert_eq!(join("one\\", "").line, "one");
+    }
+
+    #[test]
+    fn a_very_long_paragraph_is_deleted_quickly() {
+        crate::dice::ends_within(15, || {
+            let text = format!("Kept {}kept", "word ".repeat(40_000));
+            let now = delete(&text, 5, 5 + 200_000);
+            assert_eq!((now.line.as_str(), now.x), ("Kept kept", 5));
+        });
+    }
+
+    #[test]
     fn words_change_their_look() {
         let now = |s: &str, cells: Range<usize>, which, on| style(s, cells, which, on).0;
         assert_eq!(now("She was here", 4..7, ITALIC, true), "She *was* here");

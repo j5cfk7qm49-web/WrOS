@@ -433,6 +433,50 @@ mod tests {
         assert_eq!(names, ["Zoe\u{308} Quill", "Quill", "Zoe\u{308}"]);
     }
 
+    /// Every name in turn, the longest first, where no other is yet.
+    fn slowly(line: &str, e: &[Entry]) -> Vec<(usize, usize, usize)> {
+        let mut names: Vec<(usize, &String)> = Vec::new();
+        for (i, entry) in e.iter().enumerate() {
+            names.extend(entry.names.iter().map(|n| (i, n)));
+        }
+        let long = |n: &str| Reading::of(n, true).signs.len();
+        names.sort_by_key(|(_, n)| Reverse(long(n)));
+        let mut want: Vec<(usize, usize, usize)> = Vec::new();
+        for (i, name) in names {
+            for (from, to) in search::matches_with(line, name, Default::default()) {
+                if want.iter().all(|&(a, b, _)| to <= a || b <= from) {
+                    want.push((from, to, i));
+                }
+            }
+        }
+        want.sort();
+        want
+    }
+
+    #[test]
+    fn of_two_names_as_long_the_first_in_the_line_counts() {
+        let line = "Ada Quill Pen";
+        for names in [["Quill Pen", "Ada Quill"], ["Ada Quill", "Quill Pen"]] {
+            let e = [entry("Ada", &names)];
+            assert_eq!(spans(line, &e), [(0, 9, 0)]);
+            assert_eq!(slowly(line, &e), [(0, 9, 0)]);
+        }
+        // Of two notes, the first one's.
+        let (pen, ada) = (entry("Pen", &["Quill Pen"]), entry("Ada", &["Ada Quill"]));
+        let e = [pen, ada];
+        assert_eq!(spans(line, &e), [(4, 13, 0)]);
+        assert_eq!(slowly(line, &e), [(4, 13, 0)]);
+    }
+
+    #[test]
+    fn a_paragraph_full_of_names_is_read_quickly() {
+        crate::dice::ends_within(15, || {
+            let found = spans(&"Wren ".repeat(100_000), &[entry("Wren", &["Wren"])]);
+            assert_eq!(found.len(), 100_000);
+            assert_eq!(found[99_999], (499_995, 499_999, 0));
+        });
+    }
+
     #[test]
     fn names_are_found_quickly_and_all_of_them() {
         const WORDS: [&str; 16] = [
@@ -467,22 +511,7 @@ mod tests {
                         )
                     })
                     .collect();
-                // Every name in turn, the longest first, where no other is yet.
-                let mut names: Vec<(usize, &String)> = Vec::new();
-                for (i, entry) in e.iter().enumerate() {
-                    names.extend(entry.names.iter().map(|n| (i, n)));
-                }
-                let long = |n: &str| Reading::of(n, true).signs.len();
-                names.sort_by_key(|(_, n)| Reverse(long(n)));
-                let mut want: Vec<(usize, usize, usize)> = Vec::new();
-                for (i, name) in names {
-                    for (from, to) in search::matches_with(&line, name, Default::default()) {
-                        if want.iter().all(|&(a, b, _)| to <= a || b <= from) {
-                            want.push((from, to, i));
-                        }
-                    }
-                }
-                want.sort();
+                let want = slowly(&line, &e);
                 assert_eq!(spans(&line, &e), want, "{seed}/{step}: {line:?} {e:?}");
             }
         });

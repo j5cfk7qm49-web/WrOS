@@ -816,6 +816,74 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_goes_in_after_a_percent_sign_that_hides_nothing() {
+        const MAP: &str = "![Map](pictures/map.png)";
+        for (before, at) in [
+            // In source the signs are the source's own.
+            ("```typst\n#x %%\n```\nTwo.", 3),
+            // One with no partner ends with its line.
+            ("One %% stray\nTwo.", 1),
+        ] {
+            let mut e = page(before);
+            e.place(at, 0);
+            assert!(e.insert_paragraph(MAP), "{before}");
+            assert_eq!(e.text(), format!("{before}\n\n{MAP}"));
+        }
+    }
+
+    #[test]
+    fn copying_in_source_takes_only_what_is_selected() {
+        let mut e = page("```\nabcdef\n```");
+        e.select((1, 2), (1, 4));
+        assert_eq!(e.selected_text().as_deref(), Some("cd"));
+        // From prose into source, and from source into prose.
+        let mut e = page("one *two*\n```\nabcdef\n```\nand more");
+        e.select((0, 4), (2, 3));
+        assert_eq!(e.selected_text().as_deref(), Some("*two*\n```\nabc"));
+        e.select((2, 3), (4, 3));
+        assert_eq!(e.selected_text().as_deref(), Some("def\n```\nand"));
+    }
+
+    #[test]
+    fn undo_goes_back_to_where_two_paragraphs_were_joined() {
+        let mut e = page("one\ntwo");
+        e.place(1, 0);
+        e.backspace();
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("onetwo", 0, 3));
+        assert!(e.undo());
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("one\ntwo", 1, 0));
+        e.place(0, 3);
+        e.delete();
+        assert_eq!(e.text(), "onetwo");
+        assert!(e.undo());
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("one\ntwo", 0, 3));
+    }
+
+    #[test]
+    fn deleting_an_empty_line_keeps_the_new_line_in_the_next_paragraph() {
+        for from_above in [true, false] {
+            let mut e = page("\none\\\ntwo");
+            if from_above {
+                e.delete();
+            } else {
+                e.place(1, 0);
+                e.backspace();
+            }
+            assert_eq!(e.text(), "one\\\ntwo");
+        }
+    }
+
+    #[test]
+    fn a_long_text_with_marks_in_every_line_is_laid_out_quickly() {
+        let e = page("```\n*x*\n```\n*y*");
+        assert_eq!(screen(&e, 9), ["```", "*x*", "```", "y"]);
+        crate::dice::ends_within(15, || {
+            let e = page(&format!("```\nx\n```{}", "\n*a*".repeat(40_000)));
+            assert_eq!(e.layout(20).len(), 40_003);
+        });
+    }
+
+    #[test]
     fn the_cursor_and_the_mouse_go_by_what_is_seen() {
         let mut e = page("She *was* **very** tired of it");
         let rows = e.layout(13);

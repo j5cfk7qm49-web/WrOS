@@ -1128,6 +1128,39 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn a_long_row_of_hyphens_goes_in_whole() {
+        for (with, want) in [
+            ("----", "a----b"),
+            ("-- and -----", "a— and -----b"),
+            ("-, --, ---", "a-, —, —b"),
+        ] {
+            assert_eq!(replace_all("a—b", "--", with, Opts::LOOSE).0, want);
+        }
+    }
+
+    #[test]
+    fn very_many_replacements_in_one_paragraph_are_quick() {
+        crate::dice::ends_within(15, || {
+            let all = [("a ", "a", "b", "b "), ("‘a’ ", "'a'", "'b'", "‘b’ ")];
+            for (line, find, with, want) in all {
+                let line = line.repeat(50_000);
+                let (out, n) = replace_all(&line, find, with, Opts::LOOSE);
+                assert_eq!(n, 50_000);
+                assert!(out == want.repeat(50_000), "{find}");
+            }
+        });
+        // A quote still looks at the words after it: the apostrophe of a word
+        // cut short is no opening quote.
+        for (line, want) in [
+            ("“the” twas dark", "’twas dark"),
+            ("“the” *twas dark", "’*twas dark"),
+            ("“the” was dark", "‘was dark"),
+        ] {
+            assert_eq!(replace_all(line, "\"the\" ", "'", Opts::LOOSE).0, want);
+        }
+    }
+
     /// How a text reads, said a second time and simply.
     fn plain(text: &str, capitals: bool) -> String {
         let text: String = text.nfc().collect();
