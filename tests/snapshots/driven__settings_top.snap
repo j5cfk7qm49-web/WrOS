@@ -10,6 +10,7 @@ expression: settings_box(&app.screen())
 │  Updates and recovery ›                              │
 │  Music ›                                             │
 │                                                      │
-│                                                      │
+│WrOS has a new format for this project · Project ›    │
+│This project › Where this project is kept             │
 │↑↓ choose  Enter open  Esc back  F1 help              │
 └──────────────────────────────────────────────────────┘
