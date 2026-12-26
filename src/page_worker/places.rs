@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_breaks_inside_a_word_ends_where_the_next_begins() {
+        let places = laid(&["Thelampwentout"]);
+        let caret = places.caret(at(0, 5)).unwrap();
+        assert_eq!((caret.left, caret.baseline), (0.0, 35.0));
+        assert_eq!(places.at(0, 0.0, 35.0), Some(at(0, 5)));
+        // Up and Down go through every row, at either side.
+        for x in [0.0, 500.0] {
+            let mut now = at(0, 0);
+            for (step, baseline) in [(1, 35.0), (1, 55.0), (-1, 35.0), (-1, 15.0)] {
+                now = places.row_from(now, step, x).unwrap();
+                let caret = places.caret(now).unwrap();
+                assert_eq!(caret.baseline, baseline, "{x}: {now:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_selection_is_a_band_in_each_row() {
         let places = laid(&["The lamp", "went out"]);
         let bands = places.between(at(0, 4), at(1, 2));

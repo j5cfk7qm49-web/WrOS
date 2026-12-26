@@ -1657,3 +1657,33 @@ mod auto_backup_tests {
         assert!(!auto.failing_for_a_day(wall + Duration::from_secs(48 * 3600)));
     }
 }
+
+#[cfg(test)]
+mod closing_tests {
+    use super::SyncState;
+    use crate::book_file::{self, BookFile};
+    use grimoire_book::store::Store;
+    use grimoire_core::project::Template;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_sync_that_waits_for_the_book_file_stops_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("The Lamp");
+        Template::Blank.scaffold(&root, None).unwrap();
+        book_file::give(&root).unwrap();
+        // Its thread tries for seconds to get at the book file.
+        let _held = Store::open(&root).unwrap();
+        let mut book = BookFile::start(&root).unwrap();
+        let turn = book.take_in_now(book_file::WAIT);
+        let mut sync = SyncState {
+            script: Some(dir.path().join("no-such-helper")),
+            ..SyncState::default()
+        };
+        sync.queue_final(&root, None, Some(turn));
+        assert!(sync.job.is_some());
+        let from = Instant::now();
+        drop(sync);
+        assert!(from.elapsed() < Duration::from_secs(2));
+    }
+}

@@ -481,6 +481,28 @@ class Sync(unittest.TestCase):
                 self.assertEqual((self.typst_files(self.book), self.typst_files(self.remote)), (here, there))
                 self.assertEqual([p for p in json.loads(state.read_text()) if p.startswith('typst/')], [])
 
+    def test_a_link_among_the_typst_copies_never_stops_the_sync(self):
+        sign = {'typst/wros.typ': 'Helpers.'}
+        self.service.enable(str(self.book))
+        self.sync()
+        for name in ('only Drive has the sign', 'only the marker says so'):
+            with self.subTest(name):
+                if name.startswith('only Drive'):
+                    self.write_files(self.remote, sign)
+                else:
+                    shutil.rmtree(self.remote / 'typst')
+                    shutil.rmtree(self.book / 'typst')
+                    self.write_files(self.book, sign)
+                    self.sync()
+                    shutil.rmtree(self.book / 'typst')
+                # This folder stays out of the sync, so anything can be in it.
+                (self.book / 'typst').mkdir()
+                (self.book / 'typst/assets').symlink_to(self.drive, target_is_directory=True)
+                (self.book / 'notes/ideas.md').write_text(f'Ideas, {name}.')
+                result = self.sync()
+                self.assertEqual((result['status'], result['uploaded'], result['downloaded']), ('synced', 1, 0))
+                self.assertEqual((self.remote / 'notes/ideas.md').read_text(), f'Ideas, {name}.')
+
     def test_what_an_earlier_sync_left_among_the_typst_copies_stays_there(self):
         parked = 'typst/notes/ideas (from Drive, 2026-11-16 21-40).typ'
         files = {'typst/wros.typ': 'Helpers.', 'typst/notes/ideas.typ': 'Ideas.', parked: 'Ideas from Drive.',
@@ -2290,6 +2312,31 @@ class Copies(unittest.TestCase):
                 self.put()
         self.assertEqual(raised.exception.kind, 'offline')
         self.assertEqual(self.files(), [])
+
+    def test_other_files_of_one_name_go_once_the_new_one_has_arrived(self):
+        path, size, sha256 = self.source()
+        name = 'projects/a/red/book-1.wros'
+        request = {'op': 'copy-put', 'path': path, 'name': name, 'size': size, 'sha256': sha256, 'others': 2}
+        there = json.dumps({'Size': size, 'Hashes': {'sha256': sha256}}).encode()
+        for arrives in (True, False):
+            asked = []
+
+            def rclone(*arguments, **kwargs):
+                asked.append(arguments)
+                if arrives:
+                    return mock.Mock(returncode=0, stdout=there, stderr=b'')
+                return mock.Mock(returncode=1, stdout=b'', stderr=b'dial tcp: no such host')
+
+            with self.subTest(arrives), mock.patch.object(self.service, 'rclone', side_effect=rclone):
+                said = module.copies(self.service, request)
+                steps = [arguments[0] for arguments in asked]
+                if not arrives:
+                    self.assertEqual((said['trouble'], steps), ('offline', ['copyto']))
+                    continue
+                self.assertEqual(said, {})
+                self.assertEqual(steps, ['copyto', 'lsjson', 'deletefile', 'deletefile', 'moveto'])
+                final = asked[-1][2]
+                self.assertEqual([arguments[1] for arguments in asked[2:4]], [final, final])
 
     def test_what_an_upload_left_behind_goes_after_a_day(self):
         folder = self.there / 'projects/a/red'

@@ -370,6 +370,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_book_that_changes_while_it_is_put_away_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Library");
+        fs::create_dir_all(library.join("files")).unwrap();
+        let got = dir.path().join("got");
+        fs::write(&got, "pages about lamps").unwrap();
+        let sum = Mark::of(&got).unwrap().sha256;
+        // What is there already is looked at after the new one. A pipe holds
+        // that up until the new one has changed.
+        let there = library.join("files").join(&sum);
+        let made = std::process::Command::new("mkfifo").arg(&there).status();
+        assert!(made.unwrap().success());
+        let (pipe, file) = (there.clone(), got.clone());
+        let change = std::thread::spawn(move || {
+            let held = fs::File::options().write(true).open(pipe).unwrap();
+            fs::write(file, "pages about boats").unwrap();
+            drop(held);
+        });
+        let taken = shelve(&got, &sum, &library).unwrap();
+        change.join().unwrap();
+        assert!(!taken);
+        assert!(!there.is_file());
+    }
+
+    #[test]
     fn an_empty_brain_has_nothing_to_copy() {
         let desk = Desk {
             dir: tempfile::tempdir().unwrap(),

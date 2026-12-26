@@ -875,6 +875,35 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuild_never_brings_back_what_was_forgotten() {
+        with_book("a_rebuild_never_brings_back_what_was_forgotten", |root| {
+            let out = tempfile::tempdir().unwrap();
+            let bundles = drive_bundles(root, out.path());
+            fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+            // Forgotten here, and Google Drive couldn't be cleared yet.
+            fs::create_dir_all(root.join(".grimoire/book")).unwrap();
+            let forgot = r#"{"number":0,"keep_drafts":false,"drive":false}"#;
+            fs::write(root.join(".grimoire/book/forgot.json"), forgot).unwrap();
+            assert!(forget::drive_has_the_past(root));
+            let repo = sessions::outside_dir(root).unwrap();
+            fs::write(repo.join("HEAD"), "broken\n").unwrap();
+
+            let worker = Timeline::start_with(root.to_path_buf(), fake_fetch(root.into(), bundles));
+            let versions = worker
+                .scene_versions(root.join("draft.md"))
+                .recv_timeout(TEST_WAIT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                versions.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+                ["The second draft.\n"]
+            );
+            assert!(worker.last_record_ok());
+            worker.finish();
+        });
+    }
+
+    #[test]
     fn records_run_off_the_calling_thread() {
         with_book("records_run_off_the_calling_thread", |root| {
             let (timeline, release) = block_upload(root);

@@ -126,3 +126,35 @@ fn a_copy_changed_outside_is_asked_about() {
         scenes(app).contains("another program")
     });
 }
+
+#[test]
+fn a_change_from_drive_waits_until_the_move_is_over() {
+    let mut d = Desk::open(book("format-merge", true), 120, 40);
+    let root = d.app.project.root.clone();
+    d.app.open_new_format();
+    // A sync that was still running brings a change while the box is open.
+    let page = |text: &str| format!("---\ntitle: Scene One\n---\n\n{text}\n");
+    let scene = first_scene(&root);
+    let copy = scene.with_file_name("01-Scene-One (from Drive, 2026-11-02 09-30).md");
+    let base = root.join(".sync-merge-base.md");
+    fs::write(&scene, page("First, mine.\n\nSecond.")).unwrap();
+    fs::write(&copy, page("First.\n\nSecond, theirs.")).unwrap();
+    fs::write(&base, page("First.\n\nSecond.")).unwrap();
+    d.app.reload_tree().unwrap();
+    let at = |p: &Path| p.strip_prefix(&root).unwrap().display().to_string();
+    d.app.deck.shell.backup.sync.pending = vec![crate::sync_service::Pending {
+        path: at(&scene),
+        parked: at(&copy),
+        merge_base: Some(base.to_string_lossy().into_owned()),
+    }];
+    d.key(KeyCode::Enter);
+    assert!(d.app.moving.is_some(), "{}", d.app.msg);
+    d.app.tick_sync();
+    assert!(copy.exists(), "it was merged while the project was copied");
+    // It's merged once nothing copies the project any more.
+    d.app.moving = None;
+    d.app.tick_sync();
+    assert!(!copy.exists(), "{}", d.app.msg);
+    let text = fs::read_to_string(&scene).unwrap();
+    assert_eq!(text, page("First, mine.\n\nSecond, theirs."));
+}

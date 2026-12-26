@@ -331,3 +331,32 @@ fn says_the_same(a: &Working, b: &Working) -> bool {
     };
     raw(a) == raw(b) && a.files == b.files && chapters(a) == chapters(b)
 }
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cant_be_read_to_its_end_is_named() {
+        // The kernel opens this folder of a program that ended, and then can't
+        // list it.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        let root = PathBuf::from(format!("/proc/{}", ended.id()));
+        let over = || {
+            let stat = fs::read_to_string(root.join("stat")).unwrap();
+            stat.rsplit(") ").next().unwrap().starts_with('Z')
+        };
+        while !over() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (mut out, mut left) = (Vec::new(), Vec::new());
+        walk(&root, "net/", &mut out, &mut left);
+        ended.wait().unwrap();
+        let names: Vec<_> = left.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["net/"]);
+        assert!(left[0].why.is_some());
+    }
+}
