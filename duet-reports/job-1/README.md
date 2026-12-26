@@ -78,6 +78,8 @@ pinned prose Python runtime and 3 a PDF library. The others came from how I ran 
   it tests. Unchanged code fails the same way under `nohup`.
 - `cli_restore_bundle_then_outline_list_works_…` (303): the source folder was read-only.
 
+**GitHub:** all eight checks pass on d56c5c8a. On 04fbc2c8 seven pass, both Rust suites included, and the Nix build was still running at 04:35 UTC.
+
 **Merging:** no conflict between 303 and 304, or of either with `development` at de81cfac, 308 (79a7d7bb) or 312 (24af2653).
 All four merge onto `development` one after the other. That tree has 620 Brain tests passed and none failed
 (`--features bench-hooks`), and Clippy is clean for Brain and the benchmark crate. For that run 303 was one small step older:
@@ -85,7 +87,7 @@ since then only a comment was added and one test was limited to Linux.
 
 ## Not checked
 
-- No Nix build and no VM test here.
+- No VM test. Nix wasn't run here either, only by GitHub's own checks on the two pull requests.
 - I didn't run your four tests on `development`, so I can't confirm that it passes 1 and 4.
 - Non-Linux targets. I ran the generation tests with the portable fallback switched on, on Linux. It can't tell a folder that
   was deleted and made again by somebody else from the one it opened.
