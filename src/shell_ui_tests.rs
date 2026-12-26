@@ -5427,7 +5427,11 @@ fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
     let dir = copy_stub(&mut desk);
     desk.app.deck.shell.backup.copies.now();
     desk.app.tick_deck();
-    assert!(!dir.join("asked").exists(), "nobody said yes");
+    // One that had begun wouldn't have asked Drive for anything yet.
+    assert!(
+        !desk.app.deck.shell.backup.copies.is_running(),
+        "nobody said yes"
+    );
     assert!(desk.app.final_copy_done());
     desk.app.open_settings();
     desk.app.deck.shell.nav.open(Route::Backups);
@@ -5468,6 +5472,7 @@ fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
     std::fs::remove_file(dir.join("asked")).unwrap();
     desk.app.deck.shell.backup.copies.now();
     desk.app.tick_deck();
+    assert!(!desk.app.deck.shell.backup.copies.is_running());
     assert!(!dir.join("asked").exists());
 }
 
