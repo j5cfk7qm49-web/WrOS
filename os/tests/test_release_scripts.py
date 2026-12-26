@@ -514,7 +514,7 @@ class ReleaseScripts(Scripts):
 
     def test_the_update_check_takes_folder_names_with_a_quote_in_them(self):
         (self.root / 'baselines/rc36').mkdir(parents=True)
-        engine = self.root / 'tag/os/scripts/wros-update-engine.py'
+        engine = self.root / 'tag/nixos/scripts/wros_update_common.py'
         engine.parent.mkdir(parents=True)
         engine.write_text("GPGV = '/usr/bin/gpgv'\n", encoding='utf-8', newline='\n')
         (self.root / "o'brien").mkdir()
@@ -549,8 +549,8 @@ def fetch_online(*, cache, **_):
     return {'status': 'fetched', 'version': '0.1.0~rc37', 'path': str(cache)}
 """
         tag = self.root / 'tag'
-        for path in ('os/scripts/wros-update-engine.py', 'nixos/scripts/wros-update-engine.py'):
-            (tag / path).parent.mkdir(parents=True)
+        for path in ('nixos/scripts/wros_update_common.py', 'nixos/scripts/wros-update-engine.py'):
+            (tag / path).parent.mkdir(parents=True, exist_ok=True)
             (tag / path).write_text(engine, encoding='utf-8')
         (tag / 'os/config/update-trust').mkdir(parents=True)
         for name in ('wros-archive-keyring.gpg', 'update-signers'):
@@ -578,6 +578,13 @@ def fetch_online(*, cache, **_):
         done = check()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('cache/nar/x.nar.zst', done.stdout)
+        # Releases before the split have the signature check in the Debian engine; without one, nothing is checked.
+        archive.write_bytes(b'firmware')
+        (tag / 'os/scripts').mkdir()
+        (tag / 'nixos/scripts/wros_update_common.py').rename(tag / 'os/scripts/wros-update-engine.py')
+        self.assertEqual(check().returncode, 0)
+        (tag / 'os/scripts/wros-update-engine.py').unlink()
+        self.assertNotEqual(check().returncode, 0)
 
     @unittest.skipUnless(os.name == 'posix', 'needs symbolic links')
     def test_another_folder_behind_the_same_link_is_not_a_copy(self):
@@ -815,7 +822,7 @@ class Sign(Scripts):
         self.bundle = self.out / 'unsigned/closure-manifest.json'
         commit = self.tree('commit', lock='the-commit-s-own')
         for name, text in (('tools/build-nixos-update-bundle.py', "GPG = 'gpg'"),
-                           ('os/scripts/wros-update-engine.py', "'/usr/bin/gpgv'"),
+                           ('nixos/scripts/wros_update_common.py', "'/usr/bin/gpgv'"),
                            ('os/config/update-trust/update-signers', 'ABCD')):
             (commit / name).parent.mkdir(parents=True, exist_ok=True)
             (commit / name).write_text(text + '\n', encoding='utf-8', newline='\n')
@@ -885,6 +892,15 @@ esac''')
         self.assertSigned(done)
         self.assertIn('checks: only good', done.stdout)
         self.assertEqual(self.ran()[:2], ['tools:full-1', 'the-commit-s-own'])
+
+    def test_the_check_of_the_signed_files_uses_the_pinned_gpgv_or_stops(self):
+        commit = self.root / 'commit'
+        (commit / 'os/scripts').mkdir(exist_ok=True)
+        # Before the split, the signature check was in the Debian engine.
+        (commit / 'nixos/scripts/wros_update_common.py').rename(commit / 'os/scripts/wros-update-engine.py')
+        self.assertSigned(self.sign())
+        (commit / 'os/scripts/wros-update-engine.py').unlink()
+        self.assertNotEqual(self.sign().returncode, 0)
 
     def test_anything_else_is_refused(self):
         self.assertRefused('is commit full-1, not full-2', '2')

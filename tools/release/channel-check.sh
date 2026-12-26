@@ -23,8 +23,12 @@ for v in ${HOLDS:-}; do roots+=" $(readlink -f "$WROS_BASELINES/rc$v")"; done
 nix-store -qR $roots | while read -r p; do mkdir -p "$work/store/$(basename "$p")"; done
 echo "fake store: $(ls "$work/store" | wc -l) paths (rc$LAPTOP and HOLDS=${HOLDS:-none})"
 gpgv=$(nix-shell -p gnupg --run 'command -v gpgv')
-sed -i "s#'/usr/bin/gpgv'#'$gpgv'#" "$work/src/os/scripts/wros-update-engine.py"
-grep -q "'$gpgv'" "$work/src/os/scripts/wros-update-engine.py"
+# Where the signature check is; in older releases, it is in the second file.
+checks=("$work/src/nixos/scripts/wros_update_common.py" "$work/src/os/scripts/wros-update-engine.py")
+for file in "${checks[@]}"; do
+  [ ! -f "$file" ] || sed -i "s#'/usr/bin/gpgv'#'$gpgv'#" "$file"
+done
+grep -qs "'$gpgv'" "${checks[@]}"
 # The paths go through the environment: in the command itself, a quote in one would end it.
 # shellcheck disable=SC2016
 work=$work serve=$serve LAPTOP=$LAPTOP NEW=$NEW nix-shell -p python3 gnupg \

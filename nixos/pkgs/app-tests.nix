@@ -79,7 +79,7 @@ let
     mkdir -p "$HOME"
     patchShebangs --build os/scripts nixos/scripts tools os/tests >/dev/null
     # The shared updater uses an absolute path to gpgv, as on the installed system.
-    substituteInPlace os/scripts/wros-update-engine.py \
+    substituteInPlace nixos/scripts/wros_update_common.py \
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv"
     substituteInPlace nixos/scripts/wros-update-engine.py \
       --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"

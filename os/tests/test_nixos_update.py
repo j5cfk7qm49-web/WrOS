@@ -52,17 +52,20 @@ class NixosUpdateEngineTests(unittest.TestCase):
         cls.engine.TRUSTED_UID = os.geteuid()
         cls.engine._base.TRUSTED_UID = os.geteuid()
 
-    def test_constants_match_debian_engine(self):
+    def test_the_limits_and_addresses_an_update_is_held_to(self):
         base = self.engine._base
-        for name in (
-            'MAX_VALIDITY',
-            'MAX_STAGED_AGE',
-            'CLOCK_SKEW',
-            'BOOT_CLOCK_SKEW',
-            'PROBATION_FAILED_LOGINS',
-        ):
-            self.assertEqual(getattr(self.engine, name), getattr(base, name), name)
-        self.assertEqual(self.engine.LAUNCHER_VERBS, (*base.LAUNCHER_VERBS, 'firmware'))
+        for name, value in {
+            'MAX_VALIDITY': timedelta(days=30),
+            'MAX_STAGED_AGE': timedelta(days=30),
+            'CLOCK_SKEW': timedelta(minutes=5),
+            'BOOT_CLOCK_SKEW': timedelta(hours=1),
+            'PROBATION_FAILED_LOGINS': 2,
+        }.items():
+            self.assertEqual(getattr(self.engine, name), value, name)
+        for name in ('MAX_VALIDITY', 'CLOCK_SKEW'):
+            self.assertEqual(getattr(base, name), getattr(self.engine, name), name)
+        self.assertEqual(self.engine.LAUNCHER_VERBS, (
+            'stage', 'cancel', 'repair', 'media', 'fetch', 'apply', 'rollback', 'healthy', 'firmware'))
         self.assertEqual(base.ONLINE_URL, 'https://j5cfk7qm49-web.github.io/WrOS/updates/')
         self.assertEqual(self.engine.ONLINE_URL, 'https://j5cfk7qm49-web.github.io/WrOS/nixos-updates/')
         self.assertEqual(self.engine.PINNED_SUITES, ('wros-nixos-updates',))

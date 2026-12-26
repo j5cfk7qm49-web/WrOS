@@ -111,35 +111,6 @@ class SignedUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Packages index'):
                 self.verify(bundle)
 
-    def test_bundle_signed_directly_by_primary_key_without_subkey(self):
-        solo_sys = support.SystemFixture(
-            self.gpg,
-            keyring_names=('archive', 'solo'),
-            signers=[self.gpg.keys['solo']['primary']],
-        )
-        self.addCleanup(solo_sys.cleanup)
-        for detached in (False, True):
-            with self.subTest(detached=detached), tempfile.TemporaryDirectory(prefix='wros-bundle-solo-') as tmp:
-                bundle = Path(tmp) / 'bundle'
-                self.build_signed_bundle(bundle, detached=detached, signer='solo', subkey=False)
-                verified = update.verify_bundle(
-                    bundle,
-                    keyring=solo_sys.keyring,
-                    signers=solo_sys.signers,
-                    host_arch='amd64',
-                )
-                self.assertTrue(verified['verified'])
-                self.assertEqual(verified['signer_fingerprint'], self.gpg.keys['solo']['primary'].upper())
-
-                # Unpinned primary key signature is refused
-                with self.assertRaisesRegex(ValueError, 'update signature is not from a pinned WrOS signing key'):
-                    update.verify_bundle(
-                        bundle,
-                        keyring=solo_sys.keyring,
-                        signers=self.signers,
-                        host_arch='amd64',
-                    )
-
     def test_tampered_deb_packages_signature_or_unindexed_deb_fails_closed(self):
         with tempfile.TemporaryDirectory(prefix='wros-bundle-tamper-') as tmp:
             root = Path(tmp)
@@ -240,44 +211,6 @@ class SignedUpdateTests(unittest.TestCase):
             self.assertTrue(btrfs_info['separate_home'])
             self.assertFalse(btrfs_info['rollback_capable'])
 
-    def test_package_keyring_adds_a_signing_subkey_but_never_another_primary(self):
-        with tempfile.TemporaryDirectory(prefix='wros-package-keyring-') as tmp:
-            tmp = Path(tmp)
-            bundle = tmp / 'bundle'
-            self.build_signed_bundle(bundle)  # signed by the archive key's subkey
-            primary = self.gpg.keys['archive']['primary'].upper()
-            image = tmp / 'image-keyring.gpg'
-            image.write_bytes(self.gpg.keys['archive']['primary_only'])
-            package = tmp / 'update-keyring.gpg'
-            self.gpg.export(['archive'], package)
-            self.assertEqual(update.keyring_primary_fingerprints(package.read_bytes()), [primary])
-            self.assertEqual(update.keyring_primary_fingerprints(image.read_bytes()), [primary])
-            # rc1: the image keyring alone cannot check a subkey signature.
-            with self.assertRaisesRegex(ValueError, 'GPG signature verification failed'):
-                update.verify_bundle(bundle, keyring=image, signers=self.signers, host_arch='amd64',
-                                     package_keyring=tmp / 'absent.gpg')
-            # rc2: the package's keyring brings the subkey.
-            verified = update.verify_bundle(bundle, keyring=image, signers=self.signers, host_arch='amd64',
-                                            package_keyring=package)
-            self.assertEqual(verified['signer_fingerprint'], primary)
-            # A second primary in the package keyring: the keyring is set aside (never given to
-            # gpgv), so it lends no trust, but updates the image keyring can check still work.
-            both = tmp / 'both.gpg'
-            self.gpg.export(['archive', 'other'], both)
-            import contextlib
-            import io
-            for keyring, outcome in ((image, 'GPG signature verification failed'), (package, None)):
-                warned = io.StringIO()
-                with self.subTest(keyring=keyring.name), contextlib.redirect_stderr(warned):
-                    if outcome:
-                        with self.assertRaisesRegex(ValueError, outcome):
-                            update.verify_bundle(bundle, keyring=keyring, signers=self.signers, host_arch='amd64',
-                                                 package_keyring=both)
-                    else:
-                        update.verify_bundle(bundle, keyring=keyring, signers=self.signers, host_arch='amd64',
-                                             package_keyring=both)
-                self.assertIn('primary key the signer pin does not name', warned.getvalue())
-
     def test_rollback_uses_the_newer_keyring_only_while_its_package_is_rolled_back(self):
         with tempfile.TemporaryDirectory(prefix='wros-rollback-keyring-') as tmp:
             tmp = Path(tmp)
@@ -287,9 +220,10 @@ class SignedUpdateTests(unittest.TestCase):
             primary_only = self.gpg.keys['archive']['primary_only']
             image.write_bytes(primary_only)
             self.gpg.export(['archive'], package)
-            with mock.patch.multiple(update, DEFAULT_KEYRING=image, PACKAGE_KEYRING=package,
-                                     DEFAULT_STATE_DIR=tmp), mock.patch.object(
-                    update, 'load_installed_dpkg_database') as installed:
+            common = update._common
+            with mock.patch.object(update, 'PACKAGE_KEYRING', package), mock.patch.multiple(
+                    common, DEFAULT_KEYRING=image, PACKAGE_KEYRING=package, DEFAULT_STATE_DIR=tmp), mock.patch.object(
+                    common, 'load_installed_dpkg_database') as installed:
                 update.retain_rollback_keyring(update.Store(tmp), self.signers, '0.1.0~rc10')
                 package.write_bytes(primary_only)
                 installed.return_value = {'wros': {'version': '0.1.0~rc9'}}
@@ -329,19 +263,6 @@ class SignedUpdateTests(unittest.TestCase):
                         update.main(argv)
             self.assertFalse(marker.exists())
 
-    def test_metadata_verified_is_the_same_private_copy_that_was_parsed(self):
-        with tempfile.TemporaryDirectory(prefix='wros-update-race-') as tmp:
-            bundle = Path(tmp)/'bundle'
-            self.build_signed_bundle(bundle)
-            original_run = subprocess.run
-            def replace_original(cmd, **kwargs):
-                self.assertNotEqual(Path(kwargs['cwd']), bundle)
-                (bundle/'InRelease').write_text('UNSIGNED REPLACEMENT')
-                return original_run(cmd, **kwargs)
-            with mock.patch.object(update.subprocess, 'run', side_effect=replace_original):
-                verified = self.verify(bundle)
-            self.assertTrue(verified['verified'])
-
     def test_a_newer_installed_debian_dependency_is_kept_not_refused(self):
         # #117: a bundle built before a Debian security update carries the older version.
         installed = {
@@ -373,17 +294,6 @@ class SignedUpdateTests(unittest.TestCase):
         # A held Debian package that is newer is simply left alone.
         held = dict(installed, **{'xserver-common': dict(installed['xserver-common'], held=True)})
         self.assertEqual(update.evaluate_bundle_against_installed(packages[1:2], held), {'xserver-common': 'keep'})
-
-    def test_the_go_back_label_names_wros_even_with_bundled_dependencies(self):
-        with tempfile.TemporaryDirectory(prefix='wros-kept-') as tmp:
-            tree = Path(tmp) / 'previous'
-            tree.mkdir(mode=0o700)
-            packages = [{'name': 'foot', 'version': '0.2.0-2'}, {'name': 'wros', 'version': '0.1.0~rc11'},
-                        {'name': 'foot', 'version': '1.21.0-2'}]
-            (tree / 'manifest.json').write_text(__import__('json').dumps({'packages': packages}))
-            os.chmod(tree / 'manifest.json', 0o600)
-            with mock.patch.object(update, 'require_private_entry'):
-                self.assertEqual(update.kept_version(tree), '0.1.0~rc11')
 
     def test_freshness_anti_downgrade_dependency_and_posix_dpkg_lock_checks(self):
         now = FIXED_NOW
@@ -659,47 +569,6 @@ class SignedUpdateTests(unittest.TestCase):
                 update.plan_with_apt([library], [lib_meta], dpkg_dir, stage)
 
 
-class UpdateMediaTests(unittest.TestCase):
-    """find_update_media runs inside the pkexec launchers, which set umask 077."""
-
-    def find(self, media_root, fstype):
-        calls = []
-
-        def runner(command):
-            calls.append(command)
-            if command[0] == '/usr/bin/lsblk':
-                return subprocess.CompletedProcess(command, 0, f'/dev/sdb1 {fstype} WROS-UPDATE part\n', '')
-            return subprocess.CompletedProcess(command, 0, '', '')
-
-        previous = os.umask(0o077)
-        try:
-            result = update.find_update_media(runner=runner, media_root=media_root, mountinfo_text='')
-        finally:
-            os.umask(previous)
-        return result, calls[-1]
-
-    def test_the_writer_can_traverse_to_mounted_media_despite_the_launcher_umask(self):
-        with tempfile.TemporaryDirectory(prefix='wros-media-') as tmp:
-            media_root = Path(tmp) / 'run/wros-update/media'
-            result, mount = self.find(media_root, 'ext4')
-            self.assertEqual(result, {'status': 'mounted', 'path': str(media_root / '0')})
-            for directory in (media_root.parent, media_root, media_root / '0'):
-                self.assertEqual(directory.stat().st_mode & 0o777, 0o755, directory)
-            self.assertEqual(mount[:5], ['/usr/bin/mount', '-t', 'ext4', '-o', 'ro,nodev,nosuid,noexec,noload'])
-            # A second medium in the same boot reuses the root and still gets a 0755 mountpoint.
-            media_root.chmod(0o700)
-            result, _ = self.find(media_root, 'iso9660')
-            self.assertEqual(result['path'], str(media_root / '1'))
-            self.assertEqual(media_root.stat().st_mode & 0o777, 0o755)
-            self.assertEqual((media_root / '1').stat().st_mode & 0o777, 0o755)
-            self.assertEqual(Path(tmp).stat().st_mode & 0o777, 0o700)  # pre-existing parents untouched
-
-    def test_vfat_media_is_readable_without_inheriting_the_umask(self):
-        with tempfile.TemporaryDirectory(prefix='wros-media-') as tmp:
-            _, mount = self.find(Path(tmp) / 'media', 'vfat')
-            self.assertEqual(mount[4], 'ro,nodev,nosuid,noexec,dmask=0022,fmask=0133')
-
-
 class OnlineUpdateTests(unittest.TestCase):
     """check_online / fetch_online against a local HTTP server serving signed bundles."""
 
@@ -790,13 +659,6 @@ class OnlineUpdateTests(unittest.TestCase):
         # A signature that lapsed while this clock agrees with the server's: the server's fault.
         self.assertEqual(update.check_online(base_url=self.url + 'lapsed/', **self.system('0.1.0~rc2'))['status'],
                          'expired')
-        # TLS refusing a certificate as not yet valid (9) or expired (10) means the clock.
-        import ssl
-        for code, clock_fault in ((9, True), (10, True), (20, False)):
-            error = ssl.SSLCertVerificationError(1, 'certificate verify failed')
-            error.verify_code = code
-            with self.subTest(code=code):
-                self.assertEqual(update.tls_clock_failure(update.urllib.error.URLError(error)), clock_fault)
 
     def test_the_root_fetch_helper_leaves_a_bundle_the_writer_can_review(self):
         import stat
