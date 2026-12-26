@@ -676,9 +676,7 @@ pkgs.testers.runNixOSTest {
                 f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=75,
             )
             lid(closed=False)
-            # Nobody types in the tenth of a second in which the kernel, the keyboard and the
-            # screen wake up. A second later every key has to arrive.
-            time.sleep(1)
+            # At once, while the screen comes back on: nothing typed may go missing (#315).
             desk.send_chars(PASSWORD + "\n")
             desk.wait_until_fails(LOCKER, timeout=30)
             assert writer_pids() == app

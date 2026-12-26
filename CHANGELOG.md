@@ -192,6 +192,9 @@
 - **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
   Small screens keep the small row beside the clock.
 
+- **You can type your password before the screen is back on.** Letters typed while the screen
+  comes back on after a sleep no longer go missing (#315).
+
 - **The time shows once at sign-in and on the lock screen.** The small grey time above the large one
   is gone.
 
