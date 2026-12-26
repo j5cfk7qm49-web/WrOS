@@ -527,6 +527,21 @@ mod tests {
         assert!(away.path().join("mine.md").exists());
     }
 
+    #[test]
+    fn only_copies_that_wros_put_aside_go() {
+        for (name, goes) in [
+            ("01-Harbour.changed-12.typ", true),
+            ("01-Harbour (from laptop, 2026-12-24 08-00).typ", true),
+            ("01-Harbour (from laptop, 2026-12-24 08-00) 2.typ", true),
+            ("01-Harbour.typ", false),
+            ("01-Harbour.changed-.typ", false),
+            ("A letter (from Ada, my sister).typ", false),
+            ("A letter (from Ada, 2026-12-24 08-00) copy.typ", false),
+        ] {
+            assert_eq!(is_put_aside(Path::new(name)), goes, "{name}");
+        }
+    }
+
     /// What it couldn't look through may still have the old words.
     #[cfg(unix)]
     #[test]

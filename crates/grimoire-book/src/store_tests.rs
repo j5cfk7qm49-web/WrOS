@@ -336,6 +336,17 @@ fn an_example_of_a_scenes_line_begins_no_scene() {
     }
 }
 
+#[test]
+fn a_file_somebody_wrote_in_since_isnt_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Later.md");
+    fs::write(&path, "Written since.").unwrap();
+    assert!(!remove_same(&path, &mark_of(b"As it was.")).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"Written since.");
+    assert!(remove_same(&path, &mark_of(b"Written since.")).unwrap());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// Another program saves in a copy after WrOS looked at it, and before the new
 /// copy is in its place.
 #[cfg(target_os = "linux")]
