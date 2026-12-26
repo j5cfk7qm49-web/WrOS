@@ -135,16 +135,20 @@ pkgs.testers.runNixOSTest {
             ipc = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + shlex.quote(command)
             wayland.succeed("su -s /bin/sh writer -c " + shlex.quote(ipc))
 
+        # The first start's welcome page lies over every workspace. Enter is "Start writing".
+        wayland.send_key("ret")
+        time.sleep(1)
         writer_sway("workspace 2; output * bg #000000 solid_color")
         time.sleep(2)
         backlight = "/run/test-backlight/vm/brightness"
         status = night_light(wayland, "automatic", True, False)
         assert status["automatic"] and status["brightness_available"] and not status["webcam"], status
-        # The black sample sets the baseline. A white frame adds 30%, and
-        # returning to black restores it. grim sends its PPM sample over stdout.
+        # The black sample sets the baseline. A screen all white would add 30%, which is 65. The
+        # bars keep 48 of the 800 rows on every workspace, so it is 64. Returning to black
+        # restores it. grim sends its PPM sample over stdout.
         wayland.succeed(f"grep -Fxq 50 {backlight}")
         writer_sway("output * bg #ffffff solid_color")
-        wayland.wait_until_succeeds(f"grep -Fxq 65 {backlight}", timeout=20)
+        wayland.wait_until_succeeds(f"grep -Fxq 64 {backlight}", timeout=20)
         writer_sway("output * bg #000000 solid_color")
         wayland.wait_until_succeeds(f"grep -Fxq 50 {backlight}", timeout=20)
         wayland.fail(WLUMA_PROCESS)

@@ -22,6 +22,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
+    import subprocess
     import tempfile
 
     PASSWORD = "writer-secret-password"
@@ -168,6 +169,31 @@ pkgs.testers.runNixOSTest {
             time.sleep(0.3)
         desk.screenshot("desk-session-ocr-failure")
         raise AssertionError(f"screen did not show {pattern!r}: {readings}")
+
+    def wait_tabs(timeout=45):
+        # The names of the views in one tile, on the second row of the screen: " Write " is dark
+        # on gold and " Outline " light on the bar's grey. No reading of the whole screen has
+        # both, so each is read from its own cells of 8x16. The bold W can read as an H.
+        names = {"56x16+0+16": r"^[WH]rite$", "72x16+56+16": r"^Outline$"}
+        deadline = time.monotonic() + timeout
+        found = {}
+        while time.monotonic() < deadline:
+            with tempfile.TemporaryDirectory() as tmp:
+                frame = Path(tmp) / "tabs.ppm"
+                desk.send_monitor_command(f"screendump {frame}")
+                for cells in names:
+                    pixels = subprocess.check_output([
+                        "magick", str(frame), "-crop", cells, "+repage",
+                        "-scale", "300%", "-depth", "8", "ppm:-",
+                    ])
+                    found[cells] = subprocess.check_output(
+                        ["tesseract", "stdin", "stdout", "--psm", "7"], input=pixels,
+                    ).decode().strip()
+            if all(re.search(pattern, found[cells]) for cells, pattern in names.items()):
+                return
+            time.sleep(0.3)
+        desk.screenshot("desk-session-tabs-failure")
+        raise AssertionError(f"the tabs don't read Write and Outline: {found}")
 
     def find_action(text):
         desk.send_key("ctrl-k")
@@ -497,7 +523,7 @@ pkgs.testers.runNixOSTest {
         # Tabs: one window, the names of both views at its top. Again twice: side by side.
         desk.send_key("ctrl-alt-t")
         wait_solo()
-        wait_ocr(r"Write +Outline")
+        wait_tabs()
         desk.send_key("ctrl-alt-t")
         desk.send_key("ctrl-alt-t")
         wait_pair("splith", 0.50, 0)
