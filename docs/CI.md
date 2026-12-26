@@ -28,6 +28,9 @@ gh workflow run nix-vm.yml --ref my-branch -f checks="import-book epub-reader"
 gh workflow run nix-vm.yml --ref development -f checks=all
 ```
 
+One job first builds the systems inside the tests' virtual machines and caches them. A
+disk image isn't cached, so each test that needs one makes its own.
+
 Run `all` at the end of each part of a big release candidate, and before release. A name
 that `flake.nix` doesn't have fails the run. Virtual machines don't replace the checks on
 a real laptop.
