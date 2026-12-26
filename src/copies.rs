@@ -986,9 +986,24 @@ mod tests {
             "No complete copy yet · in the old format, so not copied: The Old One"
         );
         red.copier.agree(false).unwrap();
+        red.copier.now();
         assert!(!red.copier.is_due(Instant::now() + LATER));
         assert!(red.copier.last_one_done() && !red.copier.last_one_is_due());
         assert!(!Copier::new(&red.dir.path().join("state")).agreed());
+    }
+
+    #[test]
+    fn a_project_that_moved_is_passed_over() {
+        let mut red = Laptop::new();
+        let old = red.project("The Old One");
+        fs::remove_dir_all(old.join(".grimoire/book")).unwrap();
+        fs::remove_dir_all(old.join("typst")).unwrap();
+        fs::write(old.join(".grimoire/moved-to-new-format.json"), "{}").unwrap();
+        assert!(has_moved(&old));
+        let new = red.project("The New One");
+        red.run();
+        assert_eq!(red.copier.kept.things.get(&old), None);
+        assert!(red.copier.kept.things.contains_key(&new));
     }
 
     #[test]
@@ -1017,7 +1032,8 @@ mod tests {
         let mut red = Laptop::new();
         red.project("The Lamp");
         let lock = File::create(red.dir.path().join("state/copies.lock")).unwrap();
-        lock.try_lock().unwrap();
+        // A test beside this one starts programs, so closing the file isn't enough.
+        let lock = Alone::new(lock).unwrap();
         red.run();
         assert_eq!(red.asked(), Vec::<String>::new());
         drop(lock);
