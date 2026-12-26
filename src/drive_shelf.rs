@@ -232,6 +232,19 @@ print(json.dumps({'ok': True, 'data': data}))
     }
 
     #[test]
+    fn it_says_how_many_other_files_have_the_name() {
+        let (dir, shelf) = stand_in();
+        let from = dir.path().join("from");
+        fs::write(&from, "Wren lit the lamp.").unwrap();
+        let mark = Mark::of(&from).unwrap();
+        let name = "projects/ab/cd/book-1.wros";
+        shelf.put_over(&from, name, &mark, 2).unwrap();
+        let asked = fs::read_to_string(dir.path().join("asked")).unwrap();
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked["others"], 2);
+    }
+
+    #[test]
     fn each_trouble_keeps_its_kind() {
         let (dir, shelf) = stand_in();
         let says = |what: &str| fs::write(dir.path().join("says"), what).unwrap();
