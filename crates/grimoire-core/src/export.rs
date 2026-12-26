@@ -4477,7 +4477,9 @@ mod tests {
                 assert!(printed.contains(&note), "{what}: {printed}");
                 assert_eq!(printed.replacen(&note, "", 1), words, "{what}");
                 if crate::pdf::has_typst() {
-                    let pdf = d.join(format!("{what}.pdf"));
+                    // Where a project's exports go: the project is the folder above.
+                    fs::create_dir_all(d.join("exports")).unwrap();
+                    let pdf = d.join("exports").join(format!("{what}.pdf"));
                     crate::pdf::print(pages, &Pictures::default(), &pdf).unwrap();
                     assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
                 }
@@ -5667,7 +5669,7 @@ mod tests {
         put(
             &d,
             "manuscript/01-Act-One/02-Chapter-Two/01-Scene-One.md",
-            "\"Later\"[^c] in the book -- he didn't say...\n\n[^c]: Third & \"last\".\n",
+            "\"Later\"[^c] was in the whole book -- he didn't say...\n\n[^c]: Third & \"last\".\n",
         );
         let p = Project::load(&d).unwrap();
         let (files, fodt) = paperback_files(&p, None);
@@ -5693,7 +5695,7 @@ mod tests {
         for text in [document, fodt.as_str()] {
             assert!(text.contains("\u{201c}Later\u{201d}"), "{text}");
             assert!(
-                text.contains(" in the book\u{2014}he didn\u{2019}t say\u{2026}"),
+                text.contains(" whole book\u{2014}he didn\u{2019}t say\u{2026}"),
                 "{text}"
             );
         }

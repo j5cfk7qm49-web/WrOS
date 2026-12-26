@@ -372,7 +372,7 @@ pub(crate) mod samples {
         out
     }
 
-    /// The start of a JPEG: enough to read its size, held as a camera says.
+    /// A JPEG of one grey, that any decoder can read, held as a camera says.
     pub fn jpeg(width: u16, height: u16, held: u16) -> Vec<u8> {
         let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
         let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
@@ -384,6 +384,20 @@ pub(crate) mod samples {
         out.extend(height.to_be_bytes());
         out.extend(width.to_be_bytes());
         out.extend([1, 1, 0x11, 0]);
+        out.extend([0xFF, 0xDB, 0, 67, 0]);
+        out.extend([1; 64]);
+        // One code of one bit in each table: "the same as before", and "no more here".
+        for table in [0, 0x10] {
+            out.extend([0xFF, 0xC4, 0, 20, table, 1]);
+            out.extend([0; 16]);
+        }
+        out.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+        let bits = usize::from(width.div_ceil(8)) * usize::from(height.div_ceil(8)) * 2;
+        out.extend(vec![0; bits / 8]);
+        if !bits.is_multiple_of(8) {
+            out.push(0xFF >> (bits % 8));
+        }
+        out.extend([0xFF, 0xD9]);
         out
     }
 }
@@ -425,7 +439,8 @@ mod tests {
         assert_eq!((upright.width, upright.height, upright.turn), (300, 400, 1));
         // A file that stops early is no picture, and no crash.
         let whole = samples::jpeg(400, 300, 6);
-        for end in 0..whole.len() - 6 {
+        let size = whole.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        for end in 0..size + 7 {
             assert_eq!(facts(&whole[..end]), None, "{end}");
         }
         assert_eq!(facts(b"GIF89a"), None);

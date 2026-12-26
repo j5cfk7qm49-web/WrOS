@@ -184,7 +184,7 @@ fn the_paperbacks_pictures_stand_outside_a_paragraph() {
     let pages = crate::export_print::typeset(&b, &print, &face).unwrap();
     let how = pages.lines().find(|l| l.starts_with("#let sPicture("));
     let how = how.expect("how a picture is set");
-    assert!(!how.contains("par("), "{how}");
+    assert!(how.ends_with("; it })"), "{how}");
     assert!(pages.contains("#image("), "{pages}");
     fs::remove_dir_all(&d).unwrap();
 }
