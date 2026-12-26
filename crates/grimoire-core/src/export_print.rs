@@ -38,10 +38,12 @@ use std::path::{Path, PathBuf};
 
 use crate::clean::Side;
 use crate::export::{
-    Block, Book, Pictures, Piece, blocks, chapter_heading, docx_words, pack, xml_escape,
+    Block, Book, Pictures, Piece, blocks, book_typography, chapter_heading, docx_words, pack,
+    xml_escape,
 };
 use crate::project::{EbookMeta, PaperbackMeta};
 use crate::prose::inline;
+use crate::typeset::SpacedHyphen;
 
 /// A paperback's page size, in inches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +225,8 @@ const NOTE_CLOSE: char = '\u{E001}';
 #[derive(Default)]
 struct Notes {
     list: Vec<Note>,
+    /// How a hyphen between spaces is set.
+    hyphen: SpacedHyphen,
     pictures: Pictures,
     /// The most a picture may take, in points.
     room: (f64, f64),
@@ -278,7 +282,8 @@ impl Notes {
             let Some(definition) = analysis.definitions.get(&key) else {
                 bail!("resolve missing or duplicate footnotes before exporting the paperback");
             };
-            self.list.push(note_paras(&definition.content));
+            let note = book_typography(&definition.content, self.hyphen);
+            self.list.push(note_paras(&note));
             edits.push((
                 reference.offset..reference.end_offset,
                 format!("{NOTE_OPEN}{}{NOTE_CLOSE}", self.list.len()),
@@ -289,7 +294,8 @@ impl Notes {
         for (range, with) in edits {
             out.replace_range(range, &with);
         }
-        Ok(out)
+        // `prose` left this text as it was typed, for its footnotes' names.
+        Ok(book_typography(&out, self.hyphen).into_owned())
     }
 }
 
@@ -688,6 +694,7 @@ fn build(b: &Book, pr: &Print) -> Result<(Vec<Section>, Vec<Note>)> {
     let (top, bottom, inside, outside) = margins(estimate_pages(b, layout, pr.back.len()));
     let mut notes = Notes {
         list: Vec::new(),
+        hyphen: b.look.spaced_hyphen,
         pictures: b.pictures.clone(),
         room: (
             (width - inside - outside) * 72.0,

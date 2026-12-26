@@ -165,6 +165,30 @@ fn a_picture_from_the_web_stays_as_it_was_typed() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+/// A picture in a paragraph is left out, with only a warning.
+#[test]
+fn the_paperbacks_pictures_stand_outside_a_paragraph() {
+    let d = with_pictures("pictures-typst", PLAIN);
+    let p = Project::load(&d).unwrap();
+    let mut b = book(&p, None, Scope::Whole).unwrap();
+    b.pictures = Pictures::of(&d, [PLAIN], None).unwrap();
+    let print = crate::export_print::Print {
+        layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+        back: Vec::new(),
+        meta: &p.meta.ebook,
+    };
+    let face = crate::export_print::Face {
+        family: "Libertinus Serif".into(),
+        small_caps: false,
+    };
+    let pages = crate::export_print::typeset(&b, &print, &face).unwrap();
+    let how = pages.lines().find(|l| l.starts_with("#let sPicture("));
+    let how = how.expect("how a picture is set");
+    assert!(!how.contains("par("), "{how}");
+    assert!(pages.contains("#image("), "{pages}");
+    fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn typst_prints_the_picture() {
     if !crate::pdf::has_typst() {

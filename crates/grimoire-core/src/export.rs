@@ -925,9 +925,7 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
             return trimmed;
         }
     }
-    // A picture's line has the name of a file in it.
-    let as_typed = |l: &str| is_scene_break(l) || (l.contains("![") && alone(l).is_some());
-    let typeset = match typeset::body(&trimmed, hyphen, as_typed) {
+    let typeset = match book_typography(&trimmed, hyphen) {
         Cow::Owned(o) => Some(o),
         Cow::Borrowed(_) => None,
     };
@@ -935,6 +933,13 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
         Some(o) => Cow::Owned(o),
         None => trimmed,
     }
+}
+
+/// Curly quotes, dashes and ellipses in a scene's text.
+pub(crate) fn book_typography(text: &str, hyphen: typeset::SpacedHyphen) -> Cow<'_, str> {
+    // A picture's line has the name of a file in it.
+    let as_typed = |l: &str| is_scene_break(l) || (l.contains("![") && alone(l).is_some());
+    typeset::body(text, hyphen, as_typed)
 }
 
 /// Chapter folders named for what they are take no number and keep their own
@@ -5662,7 +5667,7 @@ mod tests {
         put(
             &d,
             "manuscript/01-Act-One/02-Chapter-Two/01-Scene-One.md",
-            "Later[^c] in the book.\n\n[^c]: Third & last.\n",
+            "\"Later\"[^c] in the book -- he didn't say...\n\n[^c]: Third & \"last\".\n",
         );
         let p = Project::load(&d).unwrap();
         let (files, fodt) = paperback_files(&p, None);
@@ -5680,7 +5685,18 @@ mod tests {
         }
         assert!(notes.contains("First note, with "), "{notes}");
         assert!(notes.contains("It has two paragraphs."), "{notes}");
-        assert!(notes.contains("Third &amp; last."), "{notes}");
+        assert!(
+            notes.contains("Third &amp; \u{201c}last\u{201d}."),
+            "{notes}"
+        );
+        // The quotes, the dash and the dots of a book, in a scene with a note too.
+        for text in [document, fodt.as_str()] {
+            assert!(text.contains("\u{201c}Later\u{201d}"), "{text}");
+            assert!(
+                text.contains(" in the book\u{2014}he didn\u{2019}t say\u{2026}"),
+                "{text}"
+            );
+        }
         assert!(text_of(&files, "[Content_Types].xml").contains("wordprocessingml.footnotes+xml"));
         assert!(text_of(&files, "word/_rels/document.xml.rels").contains("footnotes.xml"));
         assert!(text_of(&files, "word/styles.xml").contains("FootnoteText"));

@@ -24,7 +24,7 @@ pub(super) fn document(
     let title = typst_string(&b.title);
     let mut s = format!(
         "#set document(title: {title}{})\n\
-         #let head = align(top + right, pad(top: 36pt, [#{}#context counter(page).display(\"1\")]))\n\
+         #let head = align(top + right, pad(top: 36pt, [#{}#context (here().page() - locate(<story>).page() + 1)]))\n\
          #set page(width: {}pt, height: {}pt, margin: {}pt, header-ascent: 0pt)\n\
          #set text(font: \"{}\", size: 12pt, lang: \"en\", hyphenate: false, top-edge: {:.3}em, bottom-edge: -{FEET}em)\n\
          #set par(justify: false, leading: 0pt, spacing: 0pt)\n\
@@ -52,7 +52,9 @@ pub(super) fn document(
     for para in opening {
         paragraph(para, line, &notes, &mut s)?;
     }
-    s.push_str("#pagebreak(weak: true)\n#set page(header: head)\n#counter(page).update(1)\n");
+    // A header is read before the page under it, so a counter set there would
+    // only count from the next page on.
+    s.push_str("#pagebreak(weak: true)\n#set page(header: head)\n#metadata(none) <story>\n");
     for para in body {
         paragraph(para, line, &notes, &mut s)?;
     }
