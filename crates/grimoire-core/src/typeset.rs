@@ -38,7 +38,7 @@ const ELIDED: [&str; 22] = [
 
 /// Characters Markdown uses for emphasis and escapes: looked through, as if
 /// they weren't there, when deciding which way a quote faces.
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     matches!(c, '*' | '_' | '\\')
 }
 

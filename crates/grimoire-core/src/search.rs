@@ -364,7 +364,15 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     let paired = spaces.len() == with.chars().filter(|c| *c == ' ').count();
     let mut spaces = spaces.into_iter();
     let len = with.chars().count();
-    let text: Vec<char> = with.chars().chain(after.iter().copied()).collect();
+    // A quote looks at the word after it, and that can be the line's. All that
+    // counts is whether it's one of a few short ones, so no more is copied.
+    let ahead = if curly && with.contains(['"', '\'']) {
+        after.iter().take_while(|c| typeset::is_mark(**c)).count() + 16
+    } else {
+        0
+    };
+    let after = after.iter().take(ahead);
+    let text: Vec<char> = with.chars().chain(after.copied()).collect();
     let mut i = 0;
     while i < len {
         let c = text[i];
@@ -373,6 +381,12 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
             '.' if dots && run >= 3 => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),
+            // The end of a longer row is no dash of its own.
+            '-' => {
+                out.extend(&text[i..i + run]);
+                i += run;
+                continue;
+            }
             ' ' if paired => (spaces.next().unwrap_or(' '), 1),
             c => (c, 1),
         };

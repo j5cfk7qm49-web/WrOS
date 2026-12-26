@@ -7,7 +7,7 @@
 //! the index is rebuilt from the files whenever the tree is read.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::project::{Area, Kind, Project};
@@ -130,15 +130,17 @@ pub fn spans(line: &str, entries: &[Entry]) -> Vec<(usize, usize, usize)> {
         }
     }
     found.sort_by_key(|&(i, end, entry)| (Reverse(end - i), entry, i));
-    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    // By where each begins. None of them overlap, so the last one that begins
+    // before `end` is the only one that can be in the way.
+    let mut out: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
     for (i, end, entry) in found {
-        if out.iter().all(|&(from, to, _)| end <= from || to <= i) {
-            out.push((i, end, entry));
+        let near = out.range(..end).next_back();
+        if near.is_none_or(|(_, &(to, _))| to <= i) {
+            out.insert(i, (end, entry));
         }
     }
-    out.sort();
     out.into_iter()
-        .map(|(i, end, entry)| {
+        .map(|(i, (end, entry))| {
             let (start, end) = text.place(i, end);
             (start, end, entry)
         })
@@ -433,20 +435,22 @@ mod tests {
         assert_eq!(names, ["Zoe\u{308} Quill", "Quill", "Zoe\u{308}"]);
     }
 
-    /// Every name in turn, the longest first, where no other is yet.
+    /// Every name wherever it stands and no other is yet. The longest goes
+    /// first; of two as long the first note's, and then the first in the line.
     fn slowly(line: &str, e: &[Entry]) -> Vec<(usize, usize, usize)> {
-        let mut names: Vec<(usize, &String)> = Vec::new();
+        let mut all = Vec::new();
         for (i, entry) in e.iter().enumerate() {
-            names.extend(entry.names.iter().map(|n| (i, n)));
+            for name in &entry.names {
+                let long = Reading::of(name, true).signs.len();
+                let hits = search::matches_with(line, name, Default::default());
+                all.extend(hits.iter().map(|&(from, to)| (Reverse(long), i, from, to)));
+            }
         }
-        let long = |n: &str| Reading::of(n, true).signs.len();
-        names.sort_by_key(|(_, n)| Reverse(long(n)));
+        all.sort();
         let mut want: Vec<(usize, usize, usize)> = Vec::new();
-        for (i, name) in names {
-            for (from, to) in search::matches_with(line, name, Default::default()) {
-                if want.iter().all(|&(a, b, _)| to <= a || b <= from) {
-                    want.push((from, to, i));
-                }
+        for (_, i, from, to) in all {
+            if want.iter().all(|&(a, b, _)| to <= a || b <= from) {
+                want.push((from, to, i));
             }
         }
         want.sort();

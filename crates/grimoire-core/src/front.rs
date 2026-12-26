@@ -194,7 +194,11 @@ pub(crate) fn list(front: &str, key: &str) -> Vec<String> {
     if entry.value.is_empty() && lines_under(&entry).all(is_item) {
         return items_under(&entry).collect();
     }
-    let text = joined(&entry);
+    let lines = || lines_of(&entry);
+    let mut text = joined(&entry);
+    if text.starts_with('[') && lines().nth(1).is_some() {
+        text = without_remarks(lines());
+    }
     let items: Vec<String> = if text.starts_with('[') {
         let end = list_end(&text).map_or(text.len(), |end| end - 1);
         let items = commas(&text[1..end]).into_iter();
@@ -251,12 +255,50 @@ fn items_under<'a>(entry: &Entry<'a>) -> impl Iterator<Item = String> + use<'a> 
         .filter(|item| !item.is_empty())
 }
 
-fn joined(entry: &Entry) -> String {
+fn lines_of<'a>(entry: &Entry<'a>) -> impl Iterator<Item = &'a str> + use<'a> {
     std::iter::once(entry.value)
         .chain(lines_under(entry))
         .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+}
+
+fn joined(entry: &Entry) -> String {
+    lines_of(entry).collect::<Vec<_>>().join(" ")
+}
+
+/// The lines of a list in brackets as one, without the remark that a line has
+/// after its comma. A `#` after the words of an item is the writer's own, as in
+/// [`apart`], unless they are in quotes.
+fn without_remarks<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    // Nothing of an item is there yet, or its quotes have closed.
+    let mut between = true;
+    for line in lines {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut letters = line.chars();
+        while let Some(c) = letters.next() {
+            match quote {
+                Some(q) if c == q => {
+                    quote = None;
+                    between = true;
+                }
+                Some('"') if c == '\\' => {
+                    out.push(c);
+                    out.extend(letters.next());
+                    continue;
+                }
+                Some(_) => {}
+                None if between && c == '#' && out.ends_with([' ', '\t']) => break,
+                None if between && matches!(c, '"' | '\'') => quote = Some(c),
+                None if c == ',' || out.is_empty() => between = true,
+                None => between &= c.is_whitespace(),
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `|`, `>-`, `|2+`: the text of this key is on the lines under it.

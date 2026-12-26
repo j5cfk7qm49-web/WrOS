@@ -104,6 +104,19 @@ fn path() -> PathBuf {
         .join("settings.toml")
 }
 
+/// What a line sets: without its quotes, and without the remark after it. A
+/// `#` in quotes or in the middle of a word is the value's own.
+fn value(text: &str) -> &str {
+    let text = text.trim();
+    if let Some((quoted, _)) = text.strip_prefix('"').and_then(|t| t.split_once('"')) {
+        return quoted;
+    }
+    let remark = text
+        .match_indices('#')
+        .find(|(i, _)| *i == 0 || text[..*i].ends_with(char::is_whitespace));
+    remark.map_or(text, |(i, _)| text[..i].trim_end())
+}
+
 impl Settings {
     pub fn load() -> Settings {
         std::fs::read_to_string(path())
@@ -117,6 +130,7 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
+            let v = value(v);
             match k.trim() {
                 "spellcheck" => out.spellcheck = v.trim() != "false",
                 "icons" => out.icons = v.trim() == "true",
