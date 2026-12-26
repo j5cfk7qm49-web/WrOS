@@ -49,8 +49,8 @@ class LexiconPTY(unittest.TestCase):
                 terminal=TerminalProcess(project,home,width,height)
                 try:
                     terminal.shows('The Brass Key'); terminal.send(b'\x0bThe Brass Key\r')
-                    # Actual Unicode/scalar cursor + Shift-right selection of hot.
-                    terminal.send(b'\x1b[C'*11+b'\x1b[1;2C'*3)
+                    # The cursor goes by whole letters, so the e and its accent are one press. Then Shift-Right selects hot.
+                    terminal.send(b'\x1b[C'*10+b'\x1b[1;2C'*3)
                     open_lexicon(terminal); terminal.screen_shows('Search word or phrase: hot')
                     terminal.send(b'\r'); ready(terminal,21)
                     terminal.paste('ecec Pasted commands must not run.')
