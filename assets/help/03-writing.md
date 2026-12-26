@@ -44,7 +44,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 *Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
 
-If the file goes missing, the words stay and an export tells you which picture it needs.
+If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first.
 
 A citation, a footnote number and a picture each count as one thing. `Backspace` after one selects it, and a second `Backspace` removes it.
 
