@@ -1,0 +1,620 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::stand_in::{Break, StandIn};
+use crate::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// What a project holds: each file by its place.
+type Files = BTreeMap<String, Vec<u8>>;
+
+const BOOK: &str = ".grimoire/book/book.wros";
+
+fn files(all: &[(&str, &str)]) -> Files {
+    let all = all.iter();
+    all.map(|(at, text)| (at.to_string(), text.as_bytes().to_vec()))
+        .collect()
+}
+
+fn device(id: &str) -> Device {
+    Device {
+        id: id.into(),
+        name: format!("The {id} laptop"),
+    }
+}
+
+fn outgoing(dir: &Path, project: &Files, from: &str, time: usize) -> Outgoing {
+    let mut out = Vec::new();
+    for (n, (at, bytes)) in project.iter().enumerate() {
+        let path = dir.join(format!("{from}-{n}"));
+        fs::write(&path, bytes).unwrap();
+        out.push(Source {
+            name: at.clone(),
+            what: What::File(path),
+            own: (at == BOOK).then(|| "book.wros".to_string()),
+            must: None,
+        });
+    }
+    Outgoing {
+        kind: Kind::Project,
+        id: "the-lamp".into(),
+        title: "The Lamp".into(),
+        device: device(from),
+        book: 0,
+        time: format!("2026-12-25T{:02}:{:02}:00Z", time / 60, time % 60),
+        wros: "0.1.0-rc37".into(),
+        last: 0,
+        files: out,
+        left: Vec::new(),
+    }
+}
+
+fn try_copy(shelf: &StandIn, project: &Files, from: &str, time: usize) -> Result<Sent> {
+    let dir = tempfile::tempdir().unwrap();
+    let out = outgoing(dir.path(), project, from, time);
+    send(shelf, &out, &mut Marks::default(), &mut || true)
+}
+
+fn copy(shelf: &StandIn, project: &Files, from: &str, time: usize) -> Sent {
+    let sent = try_copy(shelf, project, from, time).unwrap();
+    assert_eq!(sent.untidy, None);
+    sent
+}
+
+/// The files of a copy, and those that were bad.
+fn bring(shelf: &StandIn, one: &Manifest) -> (Files, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("new");
+    let bad = fetch(shelf, one, &into, &mut |_| true).unwrap();
+    let mut out = Files::new();
+    for file in &one.files {
+        if let Ok(bytes) = fs::read(into.join(&file.name)) {
+            out.insert(file.name.clone(), bytes);
+        }
+    }
+    (out, bad.into_iter().map(|b| b.0).collect())
+}
+
+/// The newest copy of this device that has all its files.
+fn newest(shelf: &StandIn, from: &str) -> Option<Files> {
+    let all = look(shelf).unwrap().found.into_iter();
+    let mut mine = all.filter(|f| f.manifest.device.id == from && f.missing.is_empty());
+    mine.find_map(|f| {
+        let (files, bad) = bring(shelf, &f.manifest);
+        bad.is_empty().then_some(files)
+    })
+}
+
+fn lamp() -> Files {
+    files(&[
+        (BOOK, "Wren lit the lamp."),
+        ("notes/map.png", "a map"),
+        ("exports/The Lamp.pdf", "pages"),
+        ("notes/the same map.png", "a map"),
+    ])
+}
+
+fn lamp_later() -> Files {
+    files(&[
+        (BOOK, "Wren lit the old lamp."),
+        ("notes/map.png", "a better map"),
+        ("exports/The Lamp.pdf", "pages"),
+    ])
+}
+
+#[test]
+fn a_copy_comes_back_whole() {
+    let shelf = StandIn::default();
+    let sent = copy(&shelf, &lamp(), "red", 1);
+    assert_eq!(
+        (sent.number, sent.uploaded),
+        (1, 3),
+        "the same map goes once"
+    );
+    assert!(sent.waiting.is_empty());
+    let all = look(&shelf).unwrap();
+    assert!(all.refused.is_empty());
+    let one = &all.found[0];
+    assert_eq!(all.found.len(), 1);
+    assert_eq!(one.manifest.title, "The Lamp");
+    assert_eq!(one.manifest.device, device("red"));
+    assert!(one.missing.is_empty());
+    assert_eq!(bring(&shelf, &one.manifest), (lamp(), vec![]));
+}
+
+#[test]
+fn nothing_new_sends_nothing() {
+    for sums in [true, false] {
+        let shelf = StandIn::default();
+        shelf.sums.set(sums);
+        copy(&shelf, &lamp(), "red", 1);
+        let (puts, names) = (shelf.puts.get(), shelf.names());
+        let again = copy(&shelf, &lamp(), "red", 2);
+        assert_eq!((again.number, again.uploaded), (1, 0));
+        assert_eq!((shelf.puts.get(), shelf.names()), (puts, names));
+        // Only what's new is sent, and the copy before it stays.
+        let sent = copy(&shelf, &lamp_later(), "red", 3);
+        assert_eq!((sent.number, sent.uploaded), (2, 2));
+        assert_eq!(look(&shelf).unwrap().found.len(), 2);
+        let last = copy(&shelf, &files(&[(BOOK, "The end.")]), "red", 4);
+        assert_eq!(last.number, 3);
+        assert_eq!(look(&shelf).unwrap().found.len(), 2);
+        let text = shelf.names().join("\n");
+        assert_eq!(text.matches("/book-").count(), 2, "{text}");
+        assert_eq!(text.matches("/files/").count(), 2, "{text}");
+    }
+}
+
+#[test]
+fn cut_off_at_any_request_the_newest_copy_is_whole() {
+    for answer_lost in [false, true] {
+        for n in 1.. {
+            let shelf = StandIn::default();
+            shelf.sums.set(n % 2 == 0);
+            copy(
+                &shelf,
+                &files(&[(BOOK, "Before."), ("old.png", "old")]),
+                "red",
+                1,
+            );
+            copy(&shelf, &lamp(), "red", 2);
+            let how = if answer_lost {
+                Break::After
+            } else {
+                Break::Before
+            };
+            shelf.break_at(n, how(Trouble::Offline));
+            let sent = try_copy(&shelf, &lamp_later(), "red", 3);
+            if !shelf.mend() {
+                assert!(n > 9, "only {} requests", n - 1);
+                break;
+            }
+            let now = newest(&shelf, "red").unwrap();
+            match &sent {
+                Ok(sent) => {
+                    // The words were there. Only the clearing up was cut off.
+                    assert_eq!(sent.untidy, Some(Trouble::Offline), "request {n}");
+                    assert_eq!(now, lamp_later(), "request {n}");
+                }
+                Err(e) => {
+                    assert_eq!(*e, Trouble::Offline);
+                    let whole = now == lamp() || answer_lost && now == lamp_later();
+                    assert!(whole, "request {n}: {now:?}");
+                }
+            }
+            // The next one finishes it and clears up.
+            copy(&shelf, &lamp_later(), "red", 4);
+            assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
+            let clean = StandIn::default();
+            copy(&clean, &lamp(), "red", 2);
+            copy(&clean, &lamp_later(), "red", 3);
+            let count = |s: &StandIn, what: &str| {
+                let names = s.names();
+                names.iter().filter(|name| name.contains(what)).count()
+            };
+            for what in ["/copy-", "/book-", "/files/"] {
+                assert_eq!(count(&shelf, what), count(&clean, what), "{n}: {what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_or_missing_file_is_named_and_the_copy_before_is_whole() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp_later(), "red", 2);
+    let first = look(&shelf).unwrap().found[0].manifest.clone();
+    let book = first.files.iter().find(|f| f.name == BOOK).unwrap();
+    let at = format!("projects/the-lamp/{}", book.at);
+    let good = shelf.files.borrow()[&at].clone();
+    // The same length, other words: only the checksum tells.
+    let bad = vec![b"Wren lit the odd lamp.".to_vec()];
+    shelf.files.borrow_mut().insert(at.clone(), bad);
+    let (got, named) = bring(&shelf, &first);
+    assert_eq!(named, [BOOK]);
+    assert!(!got.contains_key(BOOK), "a bad file is never handed over");
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+    shelf.files.borrow_mut().remove(&at);
+    let all = look(&shelf).unwrap().found;
+    assert_eq!(all[0].missing, [BOOK]);
+    assert!(all[1].missing.is_empty());
+    assert_eq!(bring(&shelf, &first).1, [BOOK]);
+    // The next copy puts it right.
+    copy(&shelf, &lamp_later(), "red", 3);
+    assert_eq!(shelf.files.borrow()[&at], good);
+    // Another device cleared a picture away that this one had just named.
+    let map = first.files.iter().find(|f| f.name == "notes/map.png");
+    let map = format!("projects/the-lamp/{}", map.unwrap().at);
+    assert!(shelf.files.borrow_mut().remove(&map).is_some());
+    assert_eq!(look(&shelf).unwrap().found[0].missing, ["notes/map.png"]);
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 4).uploaded, 1);
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
+    // Two files of one name, and one of them wrong.
+    shelf.sums.set(true);
+    let mut two = good.clone();
+    two.insert(0, b"Wren lit the odd lamp.".to_vec());
+    shelf.files.borrow_mut().insert(at.clone(), two);
+    copy(&shelf, &lamp_later(), "red", 5);
+    assert_eq!(shelf.files.borrow()[&at], good);
+}
+
+#[test]
+fn a_damaged_list_is_refused_and_replaced() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp_later(), "red", 2);
+    let name = shelf.names().into_iter().rfind(|n| n.contains("/copy-"));
+    let name = name.unwrap();
+    for damage in [
+        |b: &mut Vec<u8>| b.truncate(20),
+        |b: &mut Vec<u8>| b.clear(),
+        |b: &mut Vec<u8>| {
+            // Still a list, with another title.
+            let text = String::from_utf8(b.clone()).unwrap();
+            *b = text.replace("The Lamp\"", "The Damp\"").into_bytes();
+        },
+    ] {
+        let good = shelf.files.borrow()[&name].clone();
+        damage(&mut shelf.files.borrow_mut().get_mut(&name).unwrap()[0]);
+        let all = look(&shelf).unwrap();
+        assert_eq!(all.found.len(), 1);
+        assert!(matches!(&all.refused[..], [(_, Trouble::Damaged(_))]));
+        assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+        shelf.files.borrow_mut().insert(name.clone(), good);
+    }
+    shelf.files.borrow_mut().get_mut(&name).unwrap()[0].clear();
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 3).number, 3);
+    assert!(!shelf.names().contains(&name));
+    assert!(look(&shelf).unwrap().refused.is_empty());
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
+}
+
+/// Put a list there as if some version of WrOS had written it.
+fn plant(shelf: &StandIn, from: &str, number: u64, list: &serde_json::Value) {
+    let bytes = serde_json::to_vec(list).unwrap();
+    let mark = &Mark::of_bytes(&bytes).sha256[..16];
+    let name = format!("projects/the-lamp/{from}/copy-{number:08}-{mark}.json");
+    shelf.files.borrow_mut().insert(name, vec![bytes]);
+}
+
+fn list_of(shelf: &StandIn) -> serde_json::Value {
+    let one = look(shelf).unwrap().found.remove(0).manifest;
+    serde_json::to_value(one).unwrap()
+}
+
+#[test]
+fn a_newer_format_is_refused_and_left_alone() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let later = serde_json::json!({ "format": 2, "all": "different" });
+    plant(&shelf, "red", 2, &later);
+    let before = shelf.files.borrow().clone();
+    assert_eq!(
+        try_copy(&shelf, &lamp_later(), "red", 3),
+        Err(Trouble::Newer)
+    );
+    assert_eq!(*shelf.files.borrow(), before);
+    let all = look(&shelf).unwrap();
+    assert_eq!(
+        all.refused,
+        [("projects/the-lamp/red".to_string(), Trouble::Newer)]
+    );
+    assert_eq!(all.found.len(), 1);
+    // Another device's newer copy may need any of the files they share.
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    plant(&shelf, "blue", 1, &later);
+    let shared = |s: &StandIn| {
+        let names = s.names().into_iter();
+        names.filter(|n| n.contains("/files/")).collect::<Vec<_>>()
+    };
+    let had = shared(&shelf);
+    for (n, words) in ["One.", "Two.", "Three."].into_iter().enumerate() {
+        let sent = try_copy(&shelf, &files(&[(BOOK, words)]), "red", n + 2).unwrap();
+        assert_eq!(sent.untidy, Some(Trouble::Newer));
+    }
+    assert_eq!(shared(&shelf), had);
+}
+
+#[test]
+fn a_list_never_leads_out_of_its_folder() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let good = list_of(&shelf);
+    let sum = "a".repeat(64);
+    let mut bad = Vec::new();
+    for name in ["../away", "/away", "notes/../../away", "notes//away", "."] {
+        let mut one = good.clone();
+        one["files"][0]["name"] = name.into();
+        bad.push(one);
+    }
+    // One file where another needs a folder, and one place twice.
+    for (a, b) in [("notes", "notes/map.png"), ("map.png", "map.png")] {
+        let mut one = good.clone();
+        one["files"][0]["name"] = a.into();
+        one["files"][1]["name"] = b.into();
+        bad.push(one);
+    }
+    for at in [
+        format!("blue/book-{sum}.wros"),
+        format!("files/../../../{sum}"),
+        format!("files/{}", "b".repeat(64)),
+        format!("../files/{sum}"),
+    ] {
+        let mut one = good.clone();
+        one["files"][0]["at"] = at.into();
+        one["files"][0]["sha256"] = sum.clone().into();
+        bad.push(one);
+    }
+    for (key, value) in [("id", "another"), ("kind", "brain"), ("id", "../..")] {
+        let mut one = good.clone();
+        one[key] = value.into();
+        bad.push(one);
+    }
+    for one in &bad {
+        let shelf = StandIn::default();
+        plant(&shelf, "red", 1, one);
+        let all = look(&shelf).unwrap();
+        assert!(all.found.is_empty(), "{one}");
+        assert!(matches!(&all.refused[..], [(_, Trouble::Damaged(_))]));
+    }
+    let mut out = lamp();
+    out.insert("../away".into(), b"words".to_vec());
+    assert!(try_copy(&StandIn::default(), &out, "red", 1).is_err());
+}
+
+#[test]
+fn a_full_place_says_so_and_keeps_the_copy_before() {
+    for room in 0..60 {
+        let shelf = StandIn::default();
+        copy(&shelf, &lamp(), "red", 1);
+        shelf.room.set(Some(room));
+        let sent = try_copy(&shelf, &lamp_later(), "red", 2);
+        assert_eq!(sent, Err(Trouble::Full), "{room} bytes");
+        assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+    }
+    for (trouble, says) in [
+        (Trouble::Full, "no room"),
+        (Trouble::Offline, "can't be reached"),
+        (Trouble::SignedOut, "sign in"),
+        (Trouble::Limited, "tries again later"),
+        (Trouble::Newer, "Update WrOS"),
+    ] {
+        assert!(trouble.to_string().contains(says), "{trouble}");
+    }
+}
+
+#[test]
+fn words_go_first_and_big_files_may_wait() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 1);
+    out.files.reverse();
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || false).unwrap();
+    let names: Vec<_> = sent.waiting.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    let one = look(&shelf).unwrap().found.remove(0);
+    assert_eq!(one.manifest.waiting, sent.waiting);
+    assert_eq!(
+        bring(&shelf, &one.manifest).0,
+        files(&[(BOOK, "Wren lit the lamp.")])
+    );
+    // One more each time.
+    let mut left = 1;
+    let mut one_more = || {
+        left -= 1;
+        left >= 0
+    };
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut one_more).unwrap();
+    assert_eq!((sent.number, sent.uploaded), (2, 1));
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    assert!(sent.waiting.is_empty());
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+}
+
+#[test]
+fn one_file_that_cant_be_read_doesnt_hold_up_the_words() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 1);
+    let map = out.files.iter_mut().find(|f| f.name == "notes/map.png");
+    map.unwrap().what = What::File(dir.path().join("gone"));
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    assert_eq!(sent.waiting.len(), 1);
+    assert_eq!(sent.waiting[0].name, "notes/map.png");
+    assert!(sent.waiting[0].why.is_some());
+    assert_eq!(newest(&shelf, "red").unwrap().len(), 3);
+    // The words themselves have to be there.
+    let book = out.files.iter_mut().find(|f| f.own.is_some());
+    book.unwrap().what = What::File(dir.path().join("gone"));
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || true);
+    assert!(matches!(sent, Err(Trouble::Here(_))), "{sent:?}");
+}
+
+#[test]
+fn a_file_is_read_again_only_when_it_changed() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let out = outgoing(dir.path(), &lamp(), "red", 1);
+    // Old enough to tell a change by its time.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let age = |path: &Path, time| {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    let paths: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+    let paths: Vec<_> = paths.into_iter().map(|e| e.unwrap().path()).collect();
+    paths.iter().for_each(|path| age(path, old));
+    let mut marks = Marks::default();
+    let first = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    // The same length and time: nobody looks inside.
+    let pages = paths.iter().find(|p| fs::read(p).unwrap() == b"pages");
+    fs::write(pages.unwrap(), "PAGES").unwrap();
+    age(pages.unwrap(), old);
+    let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    assert_eq!((sent.number, sent.uploaded), (first.number, 0));
+    // A new time: it's read.
+    age(pages.unwrap(), old + std::time::Duration::from_secs(5));
+    let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    assert_eq!((sent.number, sent.uploaded), (first.number + 1, 1));
+    // One that changed a moment ago is always read.
+    fs::write(pages.unwrap(), "pAges").unwrap();
+    let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    fs::write(pages.unwrap(), "paGes").unwrap();
+    let again = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    assert_eq!((sent.uploaded, again.uploaded), (1, 1));
+}
+
+#[test]
+fn devices_and_other_peoples_files_are_left_alone() {
+    let shelf = StandIn::default();
+    let own = "projects/the-lamp/red/my own.txt";
+    let mut mine = vec![own.to_string()];
+    mine.push("projects/the-lamp/files/holiday.png".into());
+    mine.push("projects/the-lamp/readme".into());
+    mine.push("projects/another/red/book.wros".into());
+    for at in &mine {
+        let bytes = vec![b"mine".to_vec()];
+        shelf.files.borrow_mut().insert(at.clone(), bytes);
+    }
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp(), "blue", 2);
+    for n in 3..6 {
+        let words = format!("Only words, {n}.");
+        copy(&shelf, &files(&[(BOOK, &words)]), "red", n);
+    }
+    assert_eq!(newest(&shelf, "blue").unwrap(), lamp());
+    let names = shelf.names();
+    assert!(mine.iter().all(|at| names.contains(at)), "{names:?}");
+}
+
+#[test]
+fn a_copy_from_before_the_past_was_forgotten_goes() {
+    let shelf = StandIn::default();
+    copy(&shelf, &files(&[(BOOK, "Quillon.")]), "red", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 2);
+    out.book = 1;
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    assert_eq!(sent.untidy, None);
+    let files = shelf.files.borrow();
+    let has = |b: &Vec<u8>| String::from_utf8_lossy(b).contains("Quillon");
+    assert!(!files.values().flatten().any(has));
+    drop(files);
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+}
+
+#[test]
+fn stopping_a_restore_leaves_what_was_there() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let one = look(&shelf).unwrap().found.remove(0).manifest;
+    let dir = tempfile::tempdir().unwrap();
+    let mut left = 2;
+    let got = fetch(&shelf, &one, &dir.path().join("new"), &mut |_| {
+        left -= 1;
+        left > 0
+    });
+    assert_eq!(got, Err(Trouble::Stopped));
+    // Never into a folder that has something already.
+    fs::write(dir.path().join("mine"), "mine").unwrap();
+    assert!(fetch(&shelf, &one, dir.path(), &mut |_| true).is_err());
+    assert_eq!(fs::read(dir.path().join("mine")).unwrap(), b"mine");
+    // Offline halfway is no damage.
+    shelf.break_at(2, Break::Before(Trouble::Offline));
+    let got = fetch(&shelf, &one, &dir.path().join("two"), &mut |_| true);
+    assert_eq!(got, Err(Trouble::Offline));
+}
+
+#[test]
+fn a_device_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let one = Device::here(&data, "Desk").unwrap();
+    assert_eq!(Device::here(&data, "Another name").unwrap(), one);
+    assert_eq!(one.id.len(), 32);
+    let other = Device::here(&dir.path().join("other"), "Desk").unwrap();
+    assert_ne!(other.id, one.id);
+}
+
+#[test]
+fn the_first_line_says_that_it_isnt_encrypted() {
+    let shelf = StandIn::default();
+    explain(&shelf).unwrap();
+    let text = shelf.files.borrow()["Read me.txt"][0].clone();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("aren't encrypted"), "{text}");
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+}
+
+/// Weeks of writing on up to three devices, with a place that is slow to say
+/// what it has and breaks off. At any time the newest copy of each device is
+/// one of the states it sent, and no older than the last that went well.
+#[test]
+fn random_weeks_never_lose_a_copy() {
+    for seed in 0..60 {
+        let mut dice = Dice(seed);
+        let shelf = StandIn::default();
+        shelf.sums.set(seed % 2 == 0);
+        shelf.slow.set(seed % 3 == 0);
+        let devices = ["red", "blue", "green"];
+        // For each device: what it has, all it tried to send, and the last
+        // that went well.
+        let mut have: Vec<(Files, Vec<Files>, usize, u64)> =
+            vec![(lamp(), Vec::new(), 0, 0); 1 + dice.below(3)];
+        for time in 1..40 {
+            let who = dice.below(have.len());
+            let (project, tried, good, last) = &mut have[who];
+            for _ in 0..1 + dice.below(3) {
+                let at = format!("notes/{}.png", dice.below(5));
+                match dice.below(4) {
+                    0 => drop(project.remove(&at)),
+                    // The same few pictures, on every device.
+                    1 | 2 => drop(project.insert(at, vec![b'x'; dice.below(4)])),
+                    _ => {
+                        let words = format!("Words of {who} at {time}.");
+                        project.insert(BOOK.into(), words.into_bytes());
+                    }
+                }
+            }
+            tried.push(project.clone());
+            if dice.below(2) == 0 {
+                let how = [Break::Before, Break::After][dice.below(2)];
+                shelf.break_at(1 + dice.below(12), how(Trouble::Offline));
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let mut out = outgoing(dir.path(), project, devices[who], time);
+            out.last = *last;
+            match send(&shelf, &out, &mut Marks::default(), &mut || true) {
+                Ok(sent) => (*good, *last) = (tried.len(), sent.number),
+                Err(e) => assert_eq!(e, Trouble::Offline),
+            }
+            shelf.mend();
+            // Twice, for a place that is slow.
+            look(&shelf).unwrap();
+            for (device, (_, tried, good, _)) in devices.iter().zip(&have) {
+                let Some(now) = newest(&shelf, device) else {
+                    assert_eq!(*good, 0, "seed {seed}, {time}: {device} has no copy");
+                    continue;
+                };
+                let since = &tried[good.saturating_sub(1)..];
+                assert!(
+                    since.contains(&now),
+                    "seed {seed}, {time}: {device}: {now:?}"
+                );
+            }
+        }
+    }
+}
