@@ -64,6 +64,8 @@ pub(crate) fn order_number(name: &str) -> Option<(usize, usize, &str)> {
         // `01. The Storm`, `3) The Storm`, `01TheStorm`.
         match after.strip_prefix(['.', ')']) {
             Some(r) if !r.starts_with(|c: char| c.is_ascii_digit()) => r,
+            // `0.5 Miles`
+            Some(_) if width == 1 && after.starts_with('.') => return None,
             _ if from_zero => after,
             _ => return None,
         }

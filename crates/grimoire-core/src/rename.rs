@@ -22,6 +22,8 @@ pub struct Renamed {
     /// Files somebody has to look at: a link in them could mean two notes, or
     /// they changed on disk just now.
     pub pending: Vec<PathBuf>,
+    /// Its conflict copies that kept their names, as another file has the new one.
+    pub left_behind: Vec<PathBuf>,
     /// The title as it was written: a scene's entry in the front matter. A folder's is its name.
     title: Option<String>,
     /// Every file with links, as it is now and as it was.
@@ -73,6 +75,7 @@ fn change(
         from: path.to_path_buf(),
         to: target.to_path_buf(),
         pending: Vec::new(),
+        left_behind: Vec::new(),
         title: written_title(path, folder),
         links: Vec::new(),
     };
@@ -81,7 +84,8 @@ fn change(
         Some(root) if !folder => links_by_name(root, path, target, &title, ordinary)?,
         _ => LinkNames::new(),
     };
-    let mut moved = put_there(path, target, folder)?;
+    let (mut moved, left_behind) = put_there(path, target, folder)?;
+    done.left_behind = left_behind;
     let own = as_they_were
         .iter()
         .find(|f| now_at(&f.file, &moved) == target);
@@ -164,11 +168,13 @@ fn put_title(
     }))
 }
 
-/// The file under its new name, and its conflict copies with it. Every move
-/// that was made, from and to.
-fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Vec<(PathBuf, PathBuf)>> {
+/// Every move that was made, from and to, and the copies that couldn't follow.
+type Moves = (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>);
+
+/// The file under its new name, and its conflict copies with it.
+fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Moves> {
     if target == path {
-        return Ok(Vec::new());
+        return Ok(Moves::default());
     }
     let parent = target.parent().context("that has no folder to sit in")?;
     // Capitals or accents apart from a neighbour is still a collision on a Mac,
@@ -193,14 +199,17 @@ fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Vec<(PathBuf, P
         project::rename_all(&[(path.to_path_buf(), target.to_path_buf())])?;
     }
     let mut moved = vec![(path.to_path_buf(), target.to_path_buf())];
+    let mut left_behind = Vec::new();
     let stem = stem_of(target);
     for (copy, c) in copies {
         let to = parent.join(format!("{stem}{}.md", c.suffix));
         if !to.exists() && review_notes::tracked_rename(&copy, &to).is_ok() {
             moved.push((copy, to));
+        } else if copy.exists() && !names::same_file(&copy, &to) {
+            left_behind.push(copy);
         }
     }
-    Ok(moved)
+    Ok((moved, left_behind))
 }
 
 /// Where a file is after the moves.

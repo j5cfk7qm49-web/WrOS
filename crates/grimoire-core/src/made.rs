@@ -125,6 +125,9 @@ fn entry(line: &str) -> Option<(Fingerprint, &str)> {
 /// A list that can't be written costs nothing: the next export takes the
 /// file for somebody's work and keeps it.
 fn remember(root: &Path, path: &Path, print: Fingerprint) {
+    if !crate::project::is_here(root) {
+        return;
+    }
     // The PDFs are made on a thread of their own.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);

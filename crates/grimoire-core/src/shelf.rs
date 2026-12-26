@@ -455,21 +455,25 @@ pub fn newest_copy(
     let origin = archive_origin(root).ok()?;
     // Copies from before the name was kept short have all of it.
     let leads = [file_name_for(title, root), safe_name(title, root)];
+    // `Ash 2026-10-01.zip`, `Ash 2026-10-01 2.ZIP`
+    let is_copy = |name: &str, lead: &str| {
+        let dated = name
+            .strip_prefix(lead)
+            .and_then(|n| n.strip_prefix(' '))
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, ext)| ext.eq_ignore_ascii_case("zip"));
+        dated.is_some_and(|(dated, _)| {
+            let (date, number) = dated.split_once(' ').unwrap_or((dated, "1"));
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+                && number.parse::<u64>().is_ok()
+        })
+    };
     fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            let Some(dated) = leads
-                .iter()
-                .find_map(|lead| n.strip_prefix(lead.as_str())?.strip_prefix(' '))
-                .and_then(|n| n.strip_suffix(".zip"))
-            else {
-                return false;
-            };
-            let (date, number) = dated.split_once(' ').unwrap_or((dated, "1"));
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
-                && number.parse::<u64>().is_ok()
+            leads.iter().any(|lead| is_copy(n.as_str(), lead.as_str()))
         })
         .filter_map(|e| {
             let zip = zip::ZipArchive::new(fs::File::open(e.path()).ok()?).ok()?;

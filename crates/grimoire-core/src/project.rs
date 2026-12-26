@@ -3133,7 +3133,9 @@ pub fn restore(root: &Path, trashed: &Path) -> Result<PathBuf> {
 /// it was: a scene taken out of a deleted chapter whose folder is gone goes to
 /// the top of the manuscript (or notes) instead, and the note says so.
 pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option<String>)> {
-    if !is_here(root) {
+    // The Trash can be all that's left of a project, and then it's there.
+    let in_trash = trashed.starts_with(trash_dir(root)) && trashed.symlink_metadata().is_ok();
+    if !in_trash && !is_here(root) {
         bail!(AWAY);
     }
     let top = trashed.parent() == Some(trash_dir(root).as_path());
@@ -3332,13 +3334,16 @@ pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
     if !is_here(root) {
         bail!(AWAY);
     }
+    anyhow::ensure!(is_safe_rel_path(rel), "it wasn't inside the project");
+    // Never through a link: the folder it leads to isn't the project's.
     let dir = rel
         .ancestors()
         .skip(1)
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| root.join(d))
-        .find(|d| d.is_dir())
+        .find(|d| d.is_dir() && reject_linked_ancestors(root, d, "restore").is_ok())
         .unwrap_or_else(|| root.join("manuscript"));
+    reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let stem = rel
         .file_stem()
