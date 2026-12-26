@@ -9,17 +9,11 @@ use grimoire_brain::graph::taxonomy::{
 };
 use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId};
 use grimoire_brain::loro_store::PagedLoroStore;
-use grimoire_brain::model::{Change, Edit, FieldId, Model, NodeId, OpId, Place};
+use grimoire_brain::model::{Change, Edit, FieldId, Model, OpId, Place};
 use grimoire_brain::schema::{FieldKind, FieldSpec};
 use grimoire_brain::storage::Journal;
 
-fn node(clock: u64) -> NodeId {
-    NodeId::Note(OpId { clock, device: 1 })
-}
-
-fn graph_op(clock: u64, device: u64) -> OperationId {
-    OperationId::Graph(GraphOpId { clock, device })
-}
+use crate::common::{node, operation};
 
 fn created_rel(clock: u64, device: u64, slot: u32) -> RelationId {
     RelationId::Created(Creation {
@@ -56,7 +50,7 @@ fn multiple_types_and_inferred_ancestry() {
     ] {
         state
             .apply_taxonomy(
-                graph_op(clock, 1),
+                operation(clock, 1),
                 &TaxonomyCommand::DefineType {
                     id: ty,
                     observed: BTreeSet::new(),
@@ -76,7 +70,7 @@ fn multiple_types_and_inferred_ancestry() {
             observed: BTreeSet::new(),
         };
         state.validate_local(&cmd).unwrap();
-        state.apply_taxonomy(graph_op(clock, 1), &cmd).unwrap();
+        state.apply_taxonomy(operation(clock, 1), &cmd).unwrap();
     }
 
     for (clock, target, member_of) in [
@@ -86,7 +80,7 @@ fn multiple_types_and_inferred_ancestry() {
     ] {
         state
             .apply_taxonomy(
-                graph_op(clock, 1),
+                operation(clock, 1),
                 &TaxonomyCommand::AddAssignment {
                     id: created_rel(clock, 1, 0),
                     relation: Relation::TypeMembership {
@@ -149,11 +143,11 @@ fn diamond_inheritance_deduplicates_ancestors_and_tracks_routes() {
             observed: BTreeSet::new(),
         };
         state.validate_local(&cmd).unwrap();
-        state.apply_taxonomy(graph_op(clock, 1), &cmd).unwrap();
+        state.apply_taxonomy(operation(clock, 1), &cmd).unwrap();
     }
     state
         .apply_taxonomy(
-            graph_op(5, 1),
+            operation(5, 1),
             &TaxonomyCommand::AddAssignment {
                 id: created_rel(5, 1, 0),
                 relation: Relation::TypeMembership {
@@ -186,7 +180,7 @@ fn diamond_inheritance_deduplicates_ancestors_and_tracks_routes() {
     let observed = state.observed_additions(branch_source);
     state
         .apply_taxonomy(
-            graph_op(6, 1),
+            operation(6, 1),
             &TaxonomyCommand::RemoveAssignment {
                 id: branch_source,
                 relation: Relation::TypeExtension {
@@ -218,9 +212,9 @@ fn membership_edits_converge_in_both_delivery_orders() {
     };
     let rel_id = RelationId::Legacy(relation);
 
-    let op_add1 = graph_op(1, 1);
-    let op_remove = graph_op(2, 2);
-    let op_concurrent_add = graph_op(2, 3);
+    let op_add1 = operation(1, 1);
+    let op_remove = operation(2, 2);
+    let op_concurrent_add = operation(2, 3);
 
     let add1 = TaxonomyCommand::AddAssignment {
         id: rel_id,
@@ -305,7 +299,7 @@ fn membership_edits_converge_in_both_delivery_orders() {
         .collect();
     resolved
         .apply_taxonomy(
-            graph_op(3, 1),
+            operation(3, 1),
             &TaxonomyCommand::RemoveAssignment {
                 id: rel_id,
                 relation,
@@ -418,21 +412,21 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
     let research_type = TypeId::Item(research);
     let graph_ops = [
         (
-            graph_op(10, 2),
+            operation(10, 2),
             TaxonomyCommand::DefineTag {
                 id: research,
                 observed: BTreeSet::new(),
             },
         ),
         (
-            graph_op(11, 2),
+            operation(11, 2),
             TaxonomyCommand::DefineTag {
                 id: tidal,
                 observed: BTreeSet::new(),
             },
         ),
         (
-            graph_op(12, 2),
+            operation(12, 2),
             TaxonomyCommand::AddAssignment {
                 id: created_rel(12, 2, 0),
                 relation: Relation::TagParentage {
@@ -443,7 +437,7 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
             },
         ),
         (
-            graph_op(13, 2),
+            operation(13, 2),
             TaxonomyCommand::AddAssignment {
                 id: created_rel(13, 2, 0),
                 relation: Relation::TagMembership { item, tag: tidal },
@@ -451,14 +445,14 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
             },
         ),
         (
-            graph_op(14, 2),
+            operation(14, 2),
             TaxonomyCommand::DefineType {
                 id: research_type,
                 observed: BTreeSet::new(),
             },
         ),
         (
-            graph_op(15, 2),
+            operation(15, 2),
             TaxonomyCommand::DefineType {
                 id: sub_type,
                 observed: BTreeSet::new(),
@@ -466,7 +460,7 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
         ),
         // A graph type may extend a legacy companion type while keeping it identifiable.
         (
-            graph_op(16, 2),
+            operation(16, 2),
             TaxonomyCommand::AddAssignment {
                 id: created_rel(16, 2, 0),
                 relation: Relation::TypeExtension {
@@ -477,7 +471,7 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
             },
         ),
         (
-            graph_op(17, 2),
+            operation(17, 2),
             TaxonomyCommand::AddAssignment {
                 id: created_rel(17, 2, 0),
                 relation: Relation::TypeMembership {
@@ -521,7 +515,7 @@ fn tags_types_and_legacy_companion_types_stay_independent() {
     );
     state
         .apply_taxonomy(
-            graph_op(18, 2),
+            operation(18, 2),
             &TaxonomyCommand::RemoveAssignment {
                 id: legacy_tag_rel_id,
                 relation: legacy_tag_rel,
@@ -547,8 +541,8 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
     let ty_b = TypeId::Item(b);
 
     // 1) Concurrent 2-node type-extension cycle: op1 (A -> B) vs op2 (B -> A), op2 > op1.
-    let op1 = graph_op(2, 1);
-    let op2 = graph_op(2, 2);
+    let op1 = operation(2, 1);
+    let op2 = operation(2, 2);
     let rel_ab = created_rel(2, 1, 0);
     let rel_ba = created_rel(2, 2, 0);
     let cmd_ab = TaxonomyCommand::AddAssignment {
@@ -629,7 +623,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
     };
     combined.validate_local(&tag_ab_cmd).unwrap();
     combined
-        .apply_taxonomy(graph_op(4, 1), &tag_ab_cmd)
+        .apply_taxonomy(operation(4, 1), &tag_ab_cmd)
         .unwrap();
     assert_eq!(combined.direct_tag_parents(a), BTreeSet::from([b]));
     assert!(combined.tag_cycle_conflicts().is_empty());
@@ -639,7 +633,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
     let observed_ba = combined.observed_additions(rel_ba);
     combined
         .apply_taxonomy(
-            graph_op(5, 1),
+            operation(5, 1),
             &TaxonomyCommand::RemoveAssignment {
                 id: rel_ba,
                 relation: Relation::TypeExtension {
@@ -656,7 +650,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
 
     // 2) 3-way concurrent cycle in TagParentage converges regardless of order.
     let t1 = (
-        graph_op(1, 1),
+        operation(1, 1),
         TaxonomyCommand::AddAssignment {
             id: created_rel(1, 1, 0),
             relation: Relation::TagParentage {
@@ -667,7 +661,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
         },
     );
     let t2 = (
-        graph_op(2, 2),
+        operation(2, 2),
         TaxonomyCommand::AddAssignment {
             id: created_rel(2, 2, 0),
             relation: Relation::TagParentage {
@@ -678,7 +672,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
         },
     );
     let t3 = (
-        graph_op(3, 3),
+        operation(3, 3),
         TaxonomyCommand::AddAssignment {
             id: created_rel(3, 3, 0),
             relation: Relation::TagParentage {
@@ -692,7 +686,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
     let reverse = replay_sequence(&[t3, t2, t1]);
     assert_eq!(forward, reverse);
     assert_eq!(forward.tag_cycle_conflicts().len(), 1);
-    assert_eq!(forward.tag_cycle_conflicts()[0].origin, graph_op(1, 1));
+    assert_eq!(forward.tag_cycle_conflicts()[0].origin, operation(1, 1));
     assert_eq!(
         forward.tag_cycle_conflicts()[0].blocking_path,
         vec![a, b, c, a]
@@ -702,7 +696,7 @@ fn concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independ
 
     // 3) Remote self-cycle arriving via replay is recorded as SelfCycle and never admitted.
     let self_cycle = replay_sequence(&[(
-        graph_op(9, 1),
+        operation(9, 1),
         TaxonomyCommand::AddAssignment {
             id: created_rel(9, 1, 0),
             relation: Relation::TagParentage {
@@ -726,10 +720,10 @@ fn definition_retirement_retains_assignments_and_surfaces_concurrent_define_reti
     let item = node(2);
     let rel_id = created_rel(2, 1, 0);
 
-    let op_define = graph_op(1, 1);
-    let op_assign = graph_op(2, 1);
-    let op_retire = graph_op(3, 1);
-    let op_concurrent_define = graph_op(3, 2);
+    let op_define = operation(1, 1);
+    let op_assign = operation(2, 1);
+    let op_retire = operation(3, 1);
+    let op_concurrent_define = operation(3, 2);
 
     let mut state = TaxonomyState::new();
     state
@@ -799,7 +793,7 @@ fn definition_retirement_retains_assignments_and_surfaces_concurrent_define_reti
         .collect();
     branch_a
         .apply_taxonomy(
-            graph_op(4, 1),
+            operation(4, 1),
             &TaxonomyCommand::RetireType {
                 id: ty,
                 observed: observed_all,
@@ -871,7 +865,7 @@ fn publication_envelope_round_trip_and_version_and_relation_guards() {
     // Reusing an existing RelationId for a different Relation is rejected.
     let err = state
         .apply_taxonomy(
-            graph_op(99, 7),
+            operation(99, 7),
             &TaxonomyCommand::AddAssignment {
                 id: rel_id,
                 relation: Relation::TagMembership {

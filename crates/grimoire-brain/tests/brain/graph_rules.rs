@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use grimoire_brain::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
-use grimoire_brain::graph::fields::{DiagnosticKind, FiniteNumber, Value};
+use grimoire_brain::graph::fields::{DiagnosticKind, Value};
 use grimoire_brain::graph::items::{ItemStatus, Parent, PlacementId};
 use grimoire_brain::graph::projection::{
     Cursor, IndexStatus, ProjectionError, ReadScope, ReadStamp, Revision,
@@ -28,28 +27,11 @@ use grimoire_brain::graph::query::{
     Relation, Rule, SavedDefinition, StandardQueryCompiler, Term, parse_and_bind,
 };
 use grimoire_brain::graph::taxonomy::TypeId;
-use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, OperationId};
+use grimoire_brain::graph::{GraphOpId, LibraryId, OperationId};
 use grimoire_brain::library::EditionKey;
 use grimoire_brain::model::{Builtin, FieldId, NodeId, OpId};
 
-fn node(clock: u64) -> NodeId {
-    NodeId::Note(OpId { clock, device: 1 })
-}
-
-fn creation(clock: u64, slot: u32) -> Creation {
-    Creation {
-        operation: GraphOpId { clock, device: 1 },
-        slot,
-    }
-}
-
-fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, d).expect("valid date")
-}
-
-fn num(v: f64) -> FiniteNumber {
-    FiniteNumber::try_from(v).expect("finite number")
-}
+use crate::common::{creation, date, node, num};
 
 fn make_stamp(frontier_clock: u64) -> ReadStamp {
     let mut frontier = BTreeSet::new();
@@ -104,10 +86,10 @@ fn build_graph_fixture() -> GraphFixture {
     let isolated = node(6);
     let deleted = node(7);
 
-    let kind_supports = EdgeKind::Named(creation(100, 0));
-    let kind_cites = EdgeKind::Named(creation(100, 1));
-    let field_score = FieldId::Graph(creation(200, 0));
-    let field_label = FieldId::Graph(creation(200, 1));
+    let kind_supports = EdgeKind::Named(creation(100, 1, 0));
+    let kind_cites = EdgeKind::Named(creation(100, 1, 1));
+    let field_score = FieldId::Graph(creation(200, 1, 0));
+    let field_label = FieldId::Graph(creation(200, 1, 1));
     let type_source = TypeId::Item(node(300));
     let type_interview = TypeId::Item(node(301));
     let type_field_interview = TypeId::Item(node(302));
@@ -186,56 +168,56 @@ fn build_graph_fixture() -> GraphFixture {
         ],
         edges: vec![
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 0)),
+                id: EdgeId::Created(creation(500, 1, 0)),
                 from: a,
                 kind: kind_supports,
                 to: b,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 1)),
+                id: EdgeId::Created(creation(500, 1, 1)),
                 from: b,
                 kind: kind_supports,
                 to: c,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 2)),
+                id: EdgeId::Created(creation(500, 1, 2)),
                 from: c,
                 kind: kind_supports,
                 to: a,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 3)),
+                id: EdgeId::Created(creation(500, 1, 3)),
                 from: a,
                 kind: kind_supports,
                 to: a,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 4)),
+                id: EdgeId::Created(creation(500, 1, 4)),
                 from: c,
                 kind: kind_supports,
                 to: d,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 5)),
+                id: EdgeId::Created(creation(500, 1, 5)),
                 from: d,
                 kind: kind_supports,
                 to: e,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 6)),
+                id: EdgeId::Created(creation(500, 1, 6)),
                 from: e,
                 kind: kind_supports,
                 to: deleted,
             },
             // Separate relation for mutual recursion & multi-clause tests
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 7)),
+                id: EdgeId::Created(creation(500, 1, 7)),
                 from: b,
                 kind: kind_cites,
                 to: d,
             },
             ReferenceEdge {
-                id: EdgeId::Created(creation(500, 8)),
+                id: EdgeId::Created(creation(500, 1, 8)),
                 from: d,
                 kind: kind_cites,
                 to: isolated,
@@ -243,22 +225,22 @@ fn build_graph_fixture() -> GraphFixture {
         ],
         placements: vec![
             ReferencePlacement {
-                id: PlacementId::Created(creation(600, 0)),
+                id: PlacementId::Created(creation(600, 1, 0)),
                 parent: Parent::Root,
                 child: a,
             },
             ReferencePlacement {
-                id: PlacementId::Created(creation(600, 1)),
+                id: PlacementId::Created(creation(600, 1, 1)),
                 parent: Parent::Item(a),
                 child: b,
             },
             ReferencePlacement {
-                id: PlacementId::Created(creation(600, 2)),
+                id: PlacementId::Created(creation(600, 1, 2)),
                 parent: Parent::Item(b),
                 child: c,
             },
             ReferencePlacement {
-                id: PlacementId::Created(creation(600, 3)),
+                id: PlacementId::Created(creation(600, 1, 3)),
                 parent: Parent::Item(c),
                 child: d,
             },
@@ -281,7 +263,7 @@ fn build_graph_fixture() -> GraphFixture {
 }
 
 fn build_dense_graph(node_count: usize) -> (ReferenceStore, NameCatalog, Vec<NodeId>) {
-    let kind_supports = EdgeKind::Named(creation(900, 0));
+    let kind_supports = EdgeKind::Named(creation(900, 1, 0));
     let mut catalog = NameCatalog::new();
     catalog.insert_edge_kind(kind_supports, "supports");
 
@@ -305,7 +287,7 @@ fn build_dense_graph(node_count: usize) -> (ReferenceStore, NameCatalog, Vec<Nod
         for step in 1..=4 {
             let j = (i + step) % node_count;
             edges.push(ReferenceEdge {
-                id: EdgeId::Created(creation(901, slot)),
+                id: EdgeId::Created(creation(901, 1, slot)),
                 from: nodes[i],
                 kind: kind_supports,
                 to: nodes[j],

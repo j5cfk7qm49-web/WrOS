@@ -1,18 +1,18 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
-use serde_json::json;
-use sha2::{Digest, Sha256};
-
 use grimoire_brain::graph::bundle::{
     BlobAvailability, BundleError, ExportOptions, ImportCandidate, ImportOutcome, RestoreOptions,
-    enumerate_required_blobs, enumerate_updates_since, export_library_dir, pin_replica,
-    pin_store_dir, plan_isolated_restore, resolve_media_inventory, restore_bundle_isolated,
-    validate_and_classify_import, validate_bundle, verify_blob_bytes,
+    checkpoint_receipt_sha256, enumerate_required_blobs, enumerate_updates_since,
+    export_library_dir, pin_replica, pin_store_dir, plan_isolated_restore, resolve_media_inventory,
+    restore_bundle_isolated, validate_and_classify_import, validate_bundle, verify_blob_bytes,
 };
 use grimoire_brain::graph::edges::{EDGE_PAYLOAD_VERSION, EdgeCommand, EdgeId, EdgeKind};
 use grimoire_brain::graph::fields::{
@@ -23,7 +23,7 @@ use grimoire_brain::graph::items::{
     PlacementId, Position,
 };
 use grimoire_brain::graph::publication::{
-    Command, Domain, ENVELOPE_VERSION, History, LegacyMember, Subchange,
+    Command, Domain, ENVELOPE_VERSION, GraphError, History, LegacyMember, Subchange,
 };
 use grimoire_brain::graph::query::{QUERY_VERSION, QueryDefinition, SavedDefinition};
 use grimoire_brain::graph::taxonomy::{
@@ -33,15 +33,18 @@ use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, Lifecycle, Operation
 use grimoire_brain::library::{Bibliography, Edition, EditionKey, Media, MediaKind};
 use grimoire_brain::loro_store::PagedLoroStore;
 use grimoire_brain::model::{Builtin, Change, Edit, FieldId, NodeId, OpId, Place};
-use grimoire_brain::replica::Replica;
+use grimoire_brain::replica::{Checkpoint, Replica};
 use grimoire_brain::review::{CardKey, Review, cards_for_text};
 use grimoire_brain::schema::{FieldKind, FieldSpec, SavedQuery};
-use grimoire_brain::storage::Journal;
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
-type Store = Journal<PagedLoroStore>;
+use crate::common::{Store, note_by, note_edit, op_by};
 
 const DEVICE_A: u64 = 101;
+
 const DEVICE_B: u64 = 202;
+
 const LIBRARY_ID: LibraryId = LibraryId(3616);
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -50,14 +53,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn sha256_array(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
-}
-
-fn op(device: u64, clock: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn note(device: u64, clock: u64) -> NodeId {
-    NodeId::Note(op(device, clock))
 }
 
 fn next_command(
@@ -173,7 +168,7 @@ fn build_rich_library() -> RichFixture {
     // 1. Today root + parent/child outline + tombstoned item + alias.
     store
         .append(Edit {
-            id: op(DEVICE_A, 1),
+            id: op_by(DEVICE_A, 1),
             dependencies: BTreeSet::new(),
             change: Change::Create {
                 node: today,
@@ -184,8 +179,8 @@ fn build_rich_library() -> RichFixture {
 
     store
         .append(Edit {
-            id: op(DEVICE_A, 2),
-            dependencies: [op(DEVICE_A, 1)].into(),
+            id: op_by(DEVICE_A, 2),
+            dependencies: [op_by(DEVICE_A, 1)].into(),
             change: Change::CreateWithText {
                 place: Place {
                     parent: Some(today),
@@ -199,12 +194,12 @@ fn build_rich_library() -> RichFixture {
 
     store
         .append(Edit {
-            id: op(DEVICE_A, 3),
-            dependencies: [op(DEVICE_A, 2)].into(),
+            id: op_by(DEVICE_A, 3),
+            dependencies: [op_by(DEVICE_A, 2)].into(),
             change: Change::CreateWithText {
                 place: Place {
                     parent: Some(today),
-                    after: Some(note(DEVICE_A, 2)),
+                    after: Some(note_by(DEVICE_A, 2)),
                 },
                 text: "Interview bullet".into(),
                 tag: None,
@@ -215,12 +210,12 @@ fn build_rich_library() -> RichFixture {
     // Tombstoned item (deleted in v1).
     store
         .append(Edit {
-            id: op(DEVICE_A, 4),
-            dependencies: [op(DEVICE_A, 3)].into(),
+            id: op_by(DEVICE_A, 4),
+            dependencies: [op_by(DEVICE_A, 3)].into(),
             change: Change::CreateWithText {
                 place: Place {
                     parent: Some(today),
-                    after: Some(note(DEVICE_A, 3)),
+                    after: Some(note_by(DEVICE_A, 3)),
                 },
                 text: "Deleted draft".into(),
                 tag: None,
@@ -229,10 +224,10 @@ fn build_rich_library() -> RichFixture {
         .unwrap();
     store
         .append(Edit {
-            id: op(DEVICE_A, 5),
-            dependencies: [op(DEVICE_A, 4)].into(),
+            id: op_by(DEVICE_A, 5),
+            dependencies: [op_by(DEVICE_A, 4)].into(),
             change: Change::Delete {
-                members: [note(DEVICE_A, 4)].into(),
+                members: [note_by(DEVICE_A, 4)].into(),
             },
         })
         .unwrap();
@@ -240,33 +235,33 @@ fn build_rich_library() -> RichFixture {
     // Plain link, then a removed plain link (tombstoned edge).
     store
         .append(Edit {
-            id: op(DEVICE_A, 6),
-            dependencies: [op(DEVICE_A, 5)].into(),
+            id: op_by(DEVICE_A, 6),
+            dependencies: [op_by(DEVICE_A, 5)].into(),
             change: Change::SetLink {
-                node: note(DEVICE_A, 3),
-                target: note(DEVICE_A, 2),
+                node: note_by(DEVICE_A, 3),
+                target: note_by(DEVICE_A, 2),
                 present: true,
             },
         })
         .unwrap();
     store
         .append(Edit {
-            id: op(DEVICE_A, 7),
-            dependencies: [op(DEVICE_A, 6)].into(),
+            id: op_by(DEVICE_A, 7),
+            dependencies: [op_by(DEVICE_A, 6)].into(),
             change: Change::SetLink {
-                node: note(DEVICE_A, 3),
-                target: note(DEVICE_A, 4),
+                node: note_by(DEVICE_A, 3),
+                target: note_by(DEVICE_A, 4),
                 present: true,
             },
         })
         .unwrap();
 
     // Legacy tag, schema field, value, and saved query.
-    let field_id = FieldId::Custom(op(DEVICE_A, 8));
+    let field_id = FieldId::Custom(op_by(DEVICE_A, 8));
     store
         .append(Edit {
-            id: op(DEVICE_A, 8),
-            dependencies: [op(DEVICE_A, 7)].into(),
+            id: op_by(DEVICE_A, 8),
+            dependencies: [op_by(DEVICE_A, 7)].into(),
             change: Change::DefineField {
                 tag: NodeId::Builtin(Builtin::Book),
                 field: field_id,
@@ -280,10 +275,10 @@ fn build_rich_library() -> RichFixture {
         .unwrap();
     store
         .append(Edit {
-            id: op(DEVICE_A, 9),
-            dependencies: [op(DEVICE_A, 8)].into(),
+            id: op_by(DEVICE_A, 9),
+            dependencies: [op_by(DEVICE_A, 8)].into(),
             change: Change::SetField {
-                node: note(DEVICE_A, 3),
+                node: note_by(DEVICE_A, 3),
                 field: field_id,
                 value: Some("Bayview".into()),
             },
@@ -291,10 +286,10 @@ fn build_rich_library() -> RichFixture {
         .unwrap();
     store
         .append(Edit {
-            id: op(DEVICE_A, 10),
-            dependencies: [op(DEVICE_A, 9)].into(),
+            id: op_by(DEVICE_A, 10),
+            dependencies: [op_by(DEVICE_A, 9)].into(),
             change: Change::SetSearch {
-                node: note(DEVICE_A, 2),
+                node: note_by(DEVICE_A, 2),
                 query: Some(SavedQuery::Text("Estuary".into())),
             },
         })
@@ -309,30 +304,30 @@ fn build_rich_library() -> RichFixture {
     // DEVICE_A and DEVICE_B produce two causal alternatives for that token.
     store
         .append(Edit {
-            id: op(DEVICE_A, 11),
-            dependencies: [op(DEVICE_A, 3)].into(),
+            id: op_by(DEVICE_A, 11),
+            dependencies: [op_by(DEVICE_A, 3)].into(),
             change: Change::EditText {
-                token: op(DEVICE_A, 3),
+                token: op_by(DEVICE_A, 3),
                 text: "Interview bullet (desk revision)".into(),
             },
         })
         .unwrap();
     let b_text = replica_b
         .append(Edit {
-            id: op(DEVICE_B, 11),
-            dependencies: [op(DEVICE_A, 3)].into(),
+            id: op_by(DEVICE_B, 11),
+            dependencies: [op_by(DEVICE_A, 3)].into(),
             change: Change::EditText {
-                token: op(DEVICE_A, 3),
+                token: op_by(DEVICE_A, 3),
                 text: "Interview bullet (field revision)".into(),
             },
         })
         .unwrap();
     let b_field = replica_b
         .append(Edit {
-            id: op(DEVICE_B, 12),
-            dependencies: [op(DEVICE_A, 8)].into(),
+            id: op_by(DEVICE_B, 12),
+            dependencies: [op_by(DEVICE_A, 8)].into(),
             change: Change::SetField {
-                node: note(DEVICE_A, 3),
+                node: note_by(DEVICE_A, 3),
                 field: field_id,
                 value: Some("Harbor".into()),
             },
@@ -340,10 +335,10 @@ fn build_rich_library() -> RichFixture {
         .unwrap();
     let b_query = replica_b
         .append(Edit {
-            id: op(DEVICE_B, 13),
-            dependencies: [op(DEVICE_A, 2)].into(),
+            id: op_by(DEVICE_B, 13),
+            dependencies: [op_by(DEVICE_A, 2)].into(),
             change: Change::SetSearch {
-                node: note(DEVICE_A, 2),
+                node: note_by(DEVICE_A, 2),
                 query: Some(SavedQuery::Text("Marsh".into())),
             },
         })
@@ -366,7 +361,7 @@ fn build_rich_library() -> RichFixture {
         name: "offline-archive.pdf".into(),
         kind: MediaKind::Pdf,
     });
-    let work_op = op(DEVICE_A, 14);
+    let work_op = op_by(DEVICE_A, 14);
     let work_edition = EditionKey {
         work: NodeId::Note(work_op),
         edition: work_op,
@@ -374,11 +369,11 @@ fn build_rich_library() -> RichFixture {
     store
         .append(Edit {
             id: work_op,
-            dependencies: [op(DEVICE_A, 10)].into(),
+            dependencies: [op_by(DEVICE_A, 10)].into(),
             change: Change::CreateWork {
                 place: Place {
                     parent: Some(today),
-                    after: Some(note(DEVICE_A, 3)),
+                    after: Some(note_by(DEVICE_A, 3)),
                 },
                 edition,
             },
@@ -386,7 +381,7 @@ fn build_rich_library() -> RichFixture {
         .unwrap();
 
     // 4. Persisted flashcard note + append-only review history.
-    let card_op = op(DEVICE_A, 15);
+    let card_op = op_by(DEVICE_A, 15);
     let card_note = NodeId::Note(card_op);
     let card_text = "Salinity threshold :: 15 ppt";
     let cards = cards_for_text(card_text, &[], card_op);
@@ -421,7 +416,7 @@ fn build_rich_library() -> RichFixture {
             .unwrap()
             .with_timezone(&offset);
     let review = Review::capture(card_key, 4, observed_at, None).unwrap();
-    let review_op = op(DEVICE_A, 16);
+    let review_op = op_by(DEVICE_A, 16);
     store
         .append(Edit {
             id: review_op,
@@ -449,9 +444,9 @@ fn build_rich_library() -> RichFixture {
                 ITEMS_PAYLOAD_VERSION,
                 &PlacementCommand::Place(Placement {
                     id: shared_placement_id,
-                    child: note(DEVICE_A, 3),
+                    child: note_by(DEVICE_A, 3),
                     position: Position {
-                        parent: Parent::Item(note(DEVICE_A, 2)),
+                        parent: Parent::Item(note_by(DEVICE_A, 2)),
                         after: None,
                         order: OrderKey(vec![1]),
                     },
@@ -463,7 +458,7 @@ fn build_rich_library() -> RichFixture {
                 Domain::Source,
                 1,
                 &json!({
-                    "item": note(DEVICE_A, 3),
+                    "item": note_by(DEVICE_A, 3),
                     "edition": work_edition,
                     "attachment_sha256": present_blob_hash,
                     "page": 3,
@@ -517,8 +512,8 @@ fn build_rich_library() -> RichFixture {
                 EDGE_PAYLOAD_VERSION,
                 &EdgeCommand::CreateEdge {
                     id: EdgeId::Created(edge_creation),
-                    from: note(DEVICE_A, 3),
-                    to: note(DEVICE_A, 2),
+                    from: note_by(DEVICE_A, 3),
+                    to: note_by(DEVICE_A, 2),
                     kind: EdgeKind::Named(kind_creation),
                     details: Some("field measurement confirms claim".into()),
                 },
@@ -536,8 +531,8 @@ fn build_rich_library() -> RichFixture {
                         slot: 3,
                     }),
                     relation: Relation::TypeMembership {
-                        item: note(DEVICE_A, 3),
-                        member_of: TypeId::Item(note(DEVICE_A, 2)),
+                        item: note_by(DEVICE_A, 3),
+                        member_of: TypeId::Item(note_by(DEVICE_A, 2)),
                     },
                     observed: BTreeSet::new(),
                 },
@@ -548,7 +543,7 @@ fn build_rich_library() -> RichFixture {
                 FIELDS_PAYLOAD_VERSION,
                 &FieldCommand::SetEntry {
                     id: field_entry_id,
-                    item: note(DEVICE_A, 3),
+                    item: note_by(DEVICE_A, 3),
                     field: field_id,
                     value: Some(StoredValue {
                         typed: Some(Value::FileHash(field_blob_digest)),
@@ -585,6 +580,67 @@ fn build_rich_library() -> RichFixture {
         review_op,
         work_edition,
     }
+}
+
+/// A graph command whose envelope is valid (version 1) but whose Items
+/// subchange is a payload version this build does not understand.
+fn future_items_command(history: &History, device: u64) -> Command {
+    let (id, dependencies) = history.next_graph(device).unwrap();
+    Command {
+        version: ENVELOPE_VERSION,
+        library: LIBRARY_ID,
+        id,
+        dependencies,
+        changes: vec![Subchange {
+            domain: Domain::Items,
+            version: 2,
+            payload: json!({"future": "items change"}),
+        }],
+        legacy: Vec::new(),
+    }
+}
+
+struct Library {
+    _root: tempfile::TempDir,
+    dir: PathBuf,
+}
+
+impl Library {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("live-library");
+        fs::create_dir_all(dir.join("store")).unwrap();
+        fs::create_dir_all(dir.join("files")).unwrap();
+        fs::write(dir.join("device-id"), format!("{DEVICE_A}\n")).unwrap();
+        Self { _root: root, dir }
+    }
+
+    fn store_dir(&self) -> PathBuf {
+        self.dir.join("store")
+    }
+
+    fn open(&self) -> Store {
+        Store::open(&self.store_dir(), DEVICE_A).unwrap()
+    }
+
+    fn work(&self) -> PathBuf {
+        let work = self.dir.parent().unwrap().join("work");
+        fs::create_dir_all(&work).unwrap();
+        work
+    }
+}
+
+fn rewrite_manifest(bundle: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+    edit(&mut manifest);
+    let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    fs::write(bundle.join("manifest.json"), &bytes).unwrap();
+    fs::write(
+        bundle.join("manifest.sha256"),
+        format!("{}\n", sha256_hex(&bytes)),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1037,7 +1093,7 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
     // 2. Bounded update enumeration after an earlier frontier.
     let mut local = PagedLoroStore::new(DEVICE_A).unwrap();
     let e1 = Edit {
-        id: op(DEVICE_A, 1),
+        id: op_by(DEVICE_A, 1),
         dependencies: BTreeSet::new(),
         change: Change::CreateWithText {
             place: Place::default(),
@@ -1050,8 +1106,8 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
 
     let mut peer = PagedLoroStore::restore(DEVICE_B, &early_pin.checkpoint).unwrap();
     let e2 = Edit {
-        id: op(DEVICE_B, 2),
-        dependencies: [op(DEVICE_A, 1)].into(),
+        id: op_by(DEVICE_B, 2),
+        dependencies: [op_by(DEVICE_A, 1)].into(),
         change: Change::CreateWithText {
             place: Place::default(),
             text: "Second note".into(),
@@ -1059,8 +1115,8 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
         },
     };
     let e3 = Edit {
-        id: op(DEVICE_B, 3),
-        dependencies: [op(DEVICE_B, 2)].into(),
+        id: op_by(DEVICE_B, 3),
+        dependencies: [op_by(DEVICE_B, 2)].into(),
         change: Change::CreateWithText {
             place: Place::default(),
             text: "Third note".into(),
@@ -1116,12 +1172,12 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
     assert!(matches!(
         waiting.outcome,
         ImportOutcome::WaitingForDependencies { ref missing_legacy, .. }
-            if missing_legacy.contains(&op(DEVICE_B, 2))
+            if missing_legacy.contains(&op_by(DEVICE_B, 2))
     ));
 
     // Reused ID with different payload -> ReusedIdConflict.
     let conflicting = Edit {
-        id: op(DEVICE_A, 1),
+        id: op_by(DEVICE_A, 1),
         dependencies: BTreeSet::new(),
         change: Change::CreateWithText {
             place: Place::default(),
@@ -1142,7 +1198,7 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
     assert_eq!(
         conflict.outcome,
         ImportOutcome::ReusedIdConflict {
-            id: OperationId::Legacy(op(DEVICE_A, 1))
+            id: OperationId::Legacy(op_by(DEVICE_A, 1))
         }
     );
 
@@ -1220,4 +1276,356 @@ fn authority_boundary_pin_enumerate_classify_and_media_resolution() {
         .find(|r| r.requirement.sha256 == fixture.missing_blob_hash)
         .unwrap();
     assert_eq!(missing_res.availability, BlobAvailability::Missing);
+}
+
+/// Finding 4906675875: the checkpoint receipt must cover parked pending
+/// updates, so stripping them is detected.
+#[test]
+fn r114_checkpoint_receipt_covers_pending_updates() {
+    let mut origin = PagedLoroStore::new(DEVICE_A).unwrap();
+    let first = Edit {
+        id: op_by(DEVICE_A, 1),
+        dependencies: BTreeSet::new(),
+        change: Change::CreateWithText {
+            place: Place::default(),
+            text: "First".into(),
+            tag: None,
+        },
+    };
+    let second = Edit {
+        id: op_by(DEVICE_A, 2),
+        dependencies: [op_by(DEVICE_A, 1)].into(),
+        change: Change::CreateWithText {
+            place: Place::default(),
+            text: "Second".into(),
+            tag: None,
+        },
+    };
+    let _first_bytes = origin.append(first).unwrap();
+    let second_bytes = origin.append(second).unwrap();
+
+    // A replica that received only the second update parks it as pending.
+    let mut parked = PagedLoroStore::new(DEVICE_B).unwrap();
+    parked.import(&second_bytes).unwrap();
+    let pinned = pin_replica(&parked).unwrap();
+    assert!(
+        pinned.checkpoint.pending.is_some(),
+        "fixture must carry a parked update"
+    );
+
+    let local = PagedLoroStore::new(DEVICE_B).unwrap();
+
+    // The full checkpoint with its receipt verifies.
+    let full = validate_and_classify_import(
+        &local,
+        &ImportCandidate::Checkpoint {
+            receipt_sha256: checkpoint_receipt_sha256(&pinned.checkpoint),
+            checkpoint: pinned.checkpoint.clone(),
+        },
+    );
+    assert!(full.verified_receipt, "{full:?}");
+
+    // Stripping the parked update must fail the same receipt.
+    let stripped = validate_and_classify_import(
+        &local,
+        &ImportCandidate::Checkpoint {
+            receipt_sha256: checkpoint_receipt_sha256(&pinned.checkpoint),
+            checkpoint: Checkpoint {
+                snapshot: pinned.checkpoint.snapshot.clone(),
+                pending: None,
+            },
+        },
+    );
+    assert!(!stripped.verified_receipt, "{stripped:?}");
+    assert!(matches!(stripped.outcome, ImportOutcome::Damaged { .. }));
+
+    // Tampering with the parked bytes fails it too.
+    let mut tampered_pending = pinned.checkpoint.pending.clone().unwrap();
+    tampered_pending.push(0);
+    let tampered = validate_and_classify_import(
+        &local,
+        &ImportCandidate::Checkpoint {
+            receipt_sha256: checkpoint_receipt_sha256(&pinned.checkpoint),
+            checkpoint: Checkpoint {
+                snapshot: pinned.checkpoint.snapshot.clone(),
+                pending: Some(tampered_pending),
+            },
+        },
+    );
+    assert!(!tampered.verified_receipt, "{tampered:?}");
+
+    // A checkpoint with no parked updates keeps its plain snapshot receipt,
+    // so receipts already sent for such checkpoints stay valid.
+    let plain = pin_replica(&origin).unwrap();
+    assert!(plain.checkpoint.pending.is_none());
+    assert_eq!(
+        checkpoint_receipt_sha256(&plain.checkpoint),
+        sha256_hex(&plain.checkpoint.snapshot)
+    );
+}
+
+/// Finding 4906675883: an import whose envelope is valid but whose domain
+/// payload version is unknown is `Unsupported`, never `Applied`.
+#[test]
+fn r114_import_classifies_unsupported_domain_payload() {
+    let mut local = PagedLoroStore::new(DEVICE_A).unwrap();
+    let history = local.graph_history().unwrap();
+    local.append(note_edit(&history, DEVICE_A, "Base")).unwrap();
+    let history = local.graph_history().unwrap();
+
+    let commands = vec![future_items_command(&history, DEVICE_B)];
+    let edits: Vec<Edit> = Vec::new();
+    let receipt = sha256_hex(&serde_json::to_vec(&(&edits, &commands)).unwrap());
+    let outcome = validate_and_classify_import(
+        &local,
+        &ImportCandidate::Operations {
+            receipt_sha256: receipt,
+            edits,
+            commands,
+        },
+    );
+    assert!(outcome.verified_receipt);
+    assert!(
+        matches!(outcome.outcome, ImportOutcome::Unsupported { .. }),
+        "{outcome:?}"
+    );
+    assert!(outcome.applied_frontier.is_none());
+    assert!(outcome.next_revision.is_none());
+}
+
+/// Finding 4906675918: restore must not activate a library whose journal holds
+/// a domain payload this build cannot replay. Read-only inspection still
+/// works and reports the blocker.
+#[test]
+fn r114_restore_blocks_unreplayable_domain_payload() {
+    let library = Library::new();
+    {
+        let mut store = library.open();
+        let history = store.graph_history().unwrap();
+        store.append(note_edit(&history, DEVICE_A, "Base")).unwrap();
+        let history = store.graph_history().unwrap();
+        let command = future_items_command(&history, DEVICE_A);
+        store.append_graph(&command, &[]).unwrap();
+        store.checkpoint().unwrap();
+    }
+    let work = library.work();
+    let bundle = work.join("bundle");
+    export_library_dir(&library.dir, &bundle, &ExportOptions::default()).unwrap();
+
+    // Inspection stays available.
+    let inspection = validate_bundle(&bundle).unwrap();
+    assert_eq!(inspection.library_id, Some(LIBRARY_ID));
+    assert_eq!(
+        inspection.unsupported_payloads,
+        vec![(Domain::Items, 2)],
+        "inspection reports the unreplayable payload"
+    );
+    let plan = plan_isolated_restore(&bundle, &RestoreOptions::default()).unwrap();
+    assert!(
+        plan.blockers.iter().any(|b| b.contains("Items")),
+        "{:?}",
+        plan.blockers
+    );
+
+    let destination = work.join("restored");
+    let result = restore_bundle_isolated(&bundle, &destination, &RestoreOptions::default());
+    assert!(
+        matches!(
+            result,
+            Err(BundleError::Graph(GraphError::UnsupportedPayload(
+                Domain::Items,
+                2
+            )))
+        ),
+        "{result:?}"
+    );
+    assert!(!destination.exists());
+}
+
+/// Finding 4906675940: an attachment the history requires but the inventory
+/// leaves out must block a strict restore like an explicit `Missing` entry.
+#[test]
+fn r114_inventory_omission_blocks_strict_restore() {
+    let library = Library::new();
+    let blob = b"%PDF-1.7\nomitted attachment\n%%EOF\n";
+    let blob_hash = sha256_hex(blob);
+    {
+        let mut store = library.open();
+        let mut bibliography = Bibliography::new();
+        bibliography.insert("id".into(), json!("work-114"));
+        bibliography.insert("type".into(), json!("book"));
+        bibliography.insert("title".into(), json!("Omitted Survey"));
+        let mut edition = Edition::new(bibliography, 1_733_900_000);
+        edition.files.push(Media {
+            sha256: blob_hash.clone(),
+            size: blob.len() as u64,
+            name: "omitted.pdf".into(),
+            kind: MediaKind::Pdf,
+        });
+        let history = store.graph_history().unwrap();
+        let (id, dependencies) = history.next_legacy(DEVICE_A).unwrap();
+        store
+            .append(Edit {
+                id,
+                dependencies,
+                change: Change::CreateWork {
+                    place: Place::default(),
+                    edition,
+                },
+            })
+            .unwrap();
+    }
+    let work = library.work();
+    let bundle = work.join("bundle");
+    // The blob is not on disk, so the exporter records it as Missing.
+    export_library_dir(&library.dir, &bundle, &ExportOptions::default()).unwrap();
+    rewrite_manifest(&bundle, |manifest| {
+        manifest["attachments"]["entries"] = json!([]);
+    });
+
+    let inspection = validate_bundle(&bundle).unwrap();
+    assert!(
+        inspection
+            .missing_blobs
+            .iter()
+            .any(|b| b.sha256 == blob_hash),
+        "an omitted required hash is reported missing: {:?}",
+        inspection.missing_blobs
+    );
+
+    let destination = work.join("strict");
+    let result = restore_bundle_isolated(
+        &bundle,
+        &destination,
+        &RestoreOptions {
+            device_id: None,
+            allow_missing_blobs: false,
+        },
+    );
+    assert!(
+        matches!(result, Err(BundleError::MissingBlobs { ref hashes, .. }) if hashes.contains(&blob_hash)),
+        "{result:?}"
+    );
+    assert!(!destination.exists());
+}
+
+/// Finding 4906675915: a disk pin must not read the checkpoint and journal
+/// while the writer holds the publication lock (it may be compacting).
+#[test]
+fn r114_disk_pin_waits_for_the_publication_lock() {
+    let library = Library::new();
+    {
+        let mut store = library.open();
+        let history = store.graph_history().unwrap();
+        store
+            .append(note_edit(&history, DEVICE_A, "Saved"))
+            .unwrap();
+    }
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .open(library.store_dir().join("publish.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let (sender, receiver) = mpsc::channel();
+    let store_dir = library.store_dir();
+    let reader = std::thread::spawn(move || {
+        let pinned = pin_store_dir(&store_dir).map(|pin| pin.frontier.legacy_edit_count);
+        let _ = sender.send(pinned);
+    });
+    let early = receiver.recv_timeout(Duration::from_millis(400));
+    assert!(
+        early.is_err(),
+        "the pin read the store while the writer held the publication lock"
+    );
+    lock.unlock().unwrap();
+    let pinned = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(pinned.unwrap(), 1);
+    reader.join().unwrap();
+}
+
+/// Finding 4906675893: a store export must take its checkpoint and its record
+/// stream from one read, so a save during export cannot split them.
+#[test]
+fn r114_store_export_is_consistent_while_a_writer_saves() {
+    let library = Library::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let stop = Arc::clone(&stop);
+        let store_dir = library.store_dir();
+        std::thread::spawn(move || {
+            let mut store = Store::open(&store_dir, DEVICE_A).unwrap();
+            let mut count = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                let history = store.graph_history().unwrap();
+                store
+                    .append(note_edit(&history, DEVICE_A, &format!("Note {count}")))
+                    .unwrap();
+                count += 1;
+            }
+            count
+        })
+    };
+    let work = library.work();
+    let mut failures = Vec::new();
+    for round in 0..40 {
+        let bundle = work.join(format!("bundle-{round}"));
+        match export_library_dir(&library.dir, &bundle, &ExportOptions::default()) {
+            Ok(_) => {
+                if let Err(error) = validate_bundle(&bundle) {
+                    failures.push(format!("round {round}: {error}"));
+                }
+            }
+            Err(error) => failures.push(format!("round {round} export: {error}")),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let saved = writer.join().unwrap();
+    assert!(saved > 0);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Finding 4906675929: a legacy-only library keeps one identity through
+/// export, restore, re-export and its first graph command, with no new file
+/// in the library: the identity comes from its oldest v1 edit.
+#[test]
+fn r114_legacy_only_restore_keeps_explicit_library_id() {
+    let library = Library::new();
+    let oldest = {
+        let mut store = library.open();
+        let history = store.graph_history().unwrap();
+        let edit = note_edit(&history, DEVICE_A, "Legacy only");
+        let id = edit.id;
+        store.append(edit).unwrap();
+        id
+    };
+    let derived = LibraryId::from_oldest_edit(oldest);
+    let work = library.work();
+
+    // An explicit ID that is not the library's own is refused.
+    let refused = export_library_dir(
+        &library.dir,
+        &work.join("bundle-wrong"),
+        &ExportOptions {
+            explicit_library_id: Some(LIBRARY_ID),
+            ..ExportOptions::default()
+        },
+    );
+    assert!(
+        matches!(refused, Err(BundleError::LibraryIdMismatch { .. })),
+        "{refused:?}"
+    );
+
+    let bundle = work.join("bundle");
+    let report = export_library_dir(&library.dir, &bundle, &ExportOptions::default()).unwrap();
+    assert_eq!(report.manifest.library_id, Some(derived));
+
+    let restored = work.join("restored");
+    let restore = restore_bundle_isolated(&bundle, &restored, &RestoreOptions::default()).unwrap();
+    assert_eq!(restore.library_id, Some(derived));
+
+    let again = work.join("bundle-again");
+    let report = export_library_dir(&restored, &again, &ExportOptions::default()).unwrap();
+    assert_eq!(report.manifest.library_id, Some(derived));
 }

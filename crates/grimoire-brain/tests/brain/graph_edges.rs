@@ -12,29 +12,23 @@ use grimoire_brain::graph::publication::{
     Command, Domain, ENVELOPE_VERSION, GraphError, History, LegacyMember, LegacyRole, Subchange,
 };
 use grimoire_brain::graph::{Creation, GraphOpId, LibraryId, Lifecycle, OperationId};
-use grimoire_brain::loro_store::PagedLoroStore;
 use grimoire_brain::model::{Change, Edit, Model, NodeId, OpId, Place};
 use grimoire_brain::review::cards_for_text;
-use grimoire_brain::storage::Journal;
 
-type Store = Journal<PagedLoroStore>;
+use crate::common::{Store, note_by, op_by};
 
 const DEV_A: u64 = 17;
-const DEV_B: u64 = 29;
-const DEV_C: u64 = 41;
-const DEV_D: u64 = 53;
-const LIBRARY: LibraryId = LibraryId(9303);
 
-fn op(device: u64, clock: u64) -> OpId {
-    OpId { clock, device }
-}
+const DEV_B: u64 = 29;
+
+const DEV_C: u64 = 41;
+
+const DEV_D: u64 = 53;
+
+const LIBRARY: LibraryId = LibraryId(9303);
 
 fn gop(device: u64, clock: u64) -> GraphOpId {
     GraphOpId { clock, device }
-}
-
-fn node(device: u64, clock: u64) -> NodeId {
-    NodeId::Note(op(device, clock))
 }
 
 fn creation(operation: GraphOpId, slot: u32) -> Creation {
@@ -43,7 +37,7 @@ fn creation(operation: GraphOpId, slot: u32) -> Creation {
 
 fn linear_edit(device: u64, clock: u64, prev: Option<OpId>, change: Change) -> Edit {
     Edit {
-        id: op(device, clock),
+        id: op_by(device, clock),
         dependencies: prev.into_iter().collect(),
         change,
     }
@@ -85,6 +79,10 @@ fn make_graph_command(
     }
 }
 
+fn operation_by(device: u64, clock: u64) -> OperationId {
+    OperationId::Graph(gop(device, clock))
+}
+
 #[test]
 fn parallel_edges_survive_rename_move_delete_and_restore() {
     let folder = tempfile::tempdir().unwrap();
@@ -93,19 +91,29 @@ fn parallel_edges_survive_rename_move_delete_and_restore() {
     // Create three items: Source (1), Target (2), Container (3).
     disk.append(create_note(DEV_A, 1, None, "Interview transcript"))
         .unwrap();
-    disk.append(create_note(DEV_A, 2, Some(op(DEV_A, 1)), "Estuary claim"))
-        .unwrap();
-    disk.append(create_note(DEV_A, 3, Some(op(DEV_A, 2)), "Archive folder"))
-        .unwrap();
-    let source = node(DEV_A, 1);
-    let target = node(DEV_A, 2);
-    let container = node(DEV_A, 3);
+    disk.append(create_note(
+        DEV_A,
+        2,
+        Some(op_by(DEV_A, 1)),
+        "Estuary claim",
+    ))
+    .unwrap();
+    disk.append(create_note(
+        DEV_A,
+        3,
+        Some(op_by(DEV_A, 2)),
+        "Archive folder",
+    ))
+    .unwrap();
+    let source = note_by(DEV_A, 1);
+    let target = note_by(DEV_A, 2);
+    let container = note_by(DEV_A, 3);
 
     // 1. Legacy plain link source -> target.
     disk.append(linear_edit(
         DEV_A,
         4,
-        Some(op(DEV_A, 3)),
+        Some(op_by(DEV_A, 3)),
         Change::SetLink {
             node: source,
             target,
@@ -167,7 +175,7 @@ fn parallel_edges_survive_rename_move_delete_and_restore() {
         id: next_v1,
         dependencies: deps,
         change: Change::EditText {
-            token: op(DEV_A, 1),
+            token: op_by(DEV_A, 1),
             text: "Renamed interview".into(),
         },
     })
@@ -178,7 +186,7 @@ fn parallel_edges_survive_rename_move_delete_and_restore() {
         id: next_v1,
         dependencies: deps,
         change: Change::EditText {
-            token: op(DEV_A, 2),
+            token: op_by(DEV_A, 2),
             text: "Renamed estuary claim".into(),
         },
     })
@@ -343,8 +351,8 @@ fn parallel_edges_survive_rename_move_delete_and_restore() {
 
 #[test]
 fn targeted_undo_affects_one_edge_id_and_preserves_concurrent_edits() {
-    let a = node(DEV_A, 1);
-    let b = node(DEV_A, 2);
+    let a = note_by(DEV_A, 1);
+    let b = note_by(DEV_A, 2);
 
     let mut graph = EdgeGraph::default();
     let op_kind = OperationId::Graph(gop(DEV_A, 1));
@@ -571,9 +579,9 @@ fn targeted_undo_affects_one_edge_id_and_preserves_concurrent_edits() {
 
 #[test]
 fn concurrent_details_and_properties_converge_and_preserve_unseen_alternatives() {
-    let a = node(DEV_A, 1);
-    let b = node(DEV_A, 2);
-    let c = node(DEV_A, 3);
+    let a = note_by(DEV_A, 1);
+    let b = note_by(DEV_A, 2);
+    let c = note_by(DEV_A, 3);
 
     let op1 = OperationId::Graph(gop(DEV_A, 1));
     let k1 = creation(gop(DEV_A, 1), 0);
@@ -773,10 +781,10 @@ fn concurrent_details_and_properties_converge_and_preserve_unseen_alternatives()
 
 #[test]
 fn unresolved_endpoints_keep_their_ids_across_missing_pending_and_deleted() {
-    let source = node(DEV_A, 1);
-    let missing = node(DEV_B, 99);
-    let pending = node(DEV_C, 42);
-    let deleted = node(DEV_A, 2);
+    let source = note_by(DEV_A, 1);
+    let missing = note_by(DEV_B, 99);
+    let pending = note_by(DEV_C, 42);
+    let deleted = note_by(DEV_A, 2);
 
     let mut graph = EdgeGraph::default();
     let op1 = OperationId::Graph(gop(DEV_A, 1));
@@ -888,19 +896,19 @@ fn original_endpoint_ids_stay_intact_and_aliases_resolve_separately() {
 
     // Create source (1), left (2), right (3).
     disk.append(create_note(DEV_A, 1, None, "Source")).unwrap();
-    disk.append(create_note(DEV_A, 2, Some(op(DEV_A, 1)), "Left"))
+    disk.append(create_note(DEV_A, 2, Some(op_by(DEV_A, 1)), "Left"))
         .unwrap();
-    disk.append(create_note(DEV_A, 3, Some(op(DEV_A, 2)), " right"))
+    disk.append(create_note(DEV_A, 3, Some(op_by(DEV_A, 2)), " right"))
         .unwrap();
-    let source = node(DEV_A, 1);
-    let left = node(DEV_A, 2);
-    let right = node(DEV_A, 3);
+    let source = note_by(DEV_A, 1);
+    let left = note_by(DEV_A, 2);
+    let right = note_by(DEV_A, 3);
 
     // Legacy plain link source -> right, and direct legacy link source -> left.
     disk.append(linear_edit(
         DEV_A,
         4,
-        Some(op(DEV_A, 3)),
+        Some(op_by(DEV_A, 3)),
         Change::SetLink {
             node: source,
             target: right,
@@ -911,7 +919,7 @@ fn original_endpoint_ids_stay_intact_and_aliases_resolve_separately() {
     disk.append(linear_edit(
         DEV_A,
         5,
-        Some(op(DEV_A, 4)),
+        Some(op_by(DEV_A, 4)),
         Change::SetLink {
             node: source,
             target: left,
@@ -1006,17 +1014,17 @@ fn legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps(
     let mut disk = Store::open(folder.path(), DEV_A).unwrap();
 
     disk.append(create_note(DEV_A, 1, None, "Origin")).unwrap();
-    let origin = node(DEV_A, 1);
+    let origin = note_by(DEV_A, 1);
 
     // NoteCards with added_links plus SetLink remove & re-add, plus an undone SetLink.
     let card_text = "Q? :: A";
-    let cards = cards_for_text(card_text, &[], op(DEV_A, 2));
+    let cards = cards_for_text(card_text, &[], op_by(DEV_A, 2));
     disk.append(linear_edit(
         DEV_A,
         2,
-        Some(op(DEV_A, 1)),
+        Some(op_by(DEV_A, 1)),
         Change::NoteCards {
-            node: node(DEV_A, 2),
+            node: note_by(DEV_A, 2),
             content: Box::new(Change::CreateWithText {
                 place: Place::default(),
                 text: card_text.into(),
@@ -1027,12 +1035,12 @@ fn legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps(
         },
     ))
     .unwrap();
-    let note2 = node(DEV_A, 2);
+    let note2 = note_by(DEV_A, 2);
 
     disk.append(linear_edit(
         DEV_A,
         3,
-        Some(op(DEV_A, 2)),
+        Some(op_by(DEV_A, 2)),
         Change::SetLink {
             node: origin,
             target: note2,
@@ -1043,7 +1051,7 @@ fn legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps(
     disk.append(linear_edit(
         DEV_A,
         4,
-        Some(op(DEV_A, 3)),
+        Some(op_by(DEV_A, 3)),
         Change::SetLink {
             node: origin,
             target: note2,
@@ -1054,9 +1062,9 @@ fn legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps(
     disk.append(linear_edit(
         DEV_A,
         5,
-        Some(op(DEV_A, 4)),
+        Some(op_by(DEV_A, 4)),
         Change::Undo {
-            target: op(DEV_A, 4),
+            target: op_by(DEV_A, 4),
         },
     ))
     .unwrap();
@@ -1135,8 +1143,8 @@ fn legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps(
 
 #[test]
 fn edge_validation_promotion_reservation_and_payload_versioning() {
-    let a = node(DEV_A, 1);
-    let b = node(DEV_A, 2);
+    let a = note_by(DEV_A, 1);
+    let b = note_by(DEV_A, 2);
 
     // Promotion identity reservation is deterministic and distinct per EdgeId.
     let legacy_id = EdgeId::Legacy { from: a, to: b };
@@ -1266,8 +1274,8 @@ fn edge_validation_promotion_reservation_and_payload_versioning() {
 
 #[test]
 fn delete_edge_concurrent_with_details_preserves_details_for_restore() {
-    let a = node(DEV_A, 1);
-    let b = node(DEV_A, 2);
+    let a = note_by(DEV_A, 1);
+    let b = note_by(DEV_A, 2);
 
     let mut graph = EdgeGraph::default();
     let op1 = OperationId::Graph(gop(DEV_A, 1));
@@ -1353,8 +1361,8 @@ fn delete_edge_concurrent_with_details_preserves_details_for_restore() {
 
 #[test]
 fn retire_and_restore_named_kind_keeps_existing_edges_readable() {
-    let a = node(DEV_A, 1);
-    let b = node(DEV_A, 2);
+    let a = note_by(DEV_A, 1);
+    let b = note_by(DEV_A, 2);
 
     let mut graph = EdgeGraph::default();
     let op1 = OperationId::Graph(gop(DEV_A, 1));
@@ -1428,8 +1436,8 @@ fn retire_and_restore_named_kind_keeps_existing_edges_readable() {
 
 #[test]
 fn pending_legacy_endpoint_in_snapshot_reports_pending_status() {
-    let local = node(DEV_A, 1);
-    let pending_op = op(DEV_C, 2);
+    let local = note_by(DEV_A, 1);
+    let pending_op = op_by(DEV_C, 2);
     let pending_node = NodeId::Note(pending_op);
 
     let mut model = Model::default();
@@ -1440,7 +1448,7 @@ fn pending_legacy_endpoint_in_snapshot_reports_pending_status() {
     model
         .insert(Edit {
             id: pending_op,
-            dependencies: [op(DEV_B, 1)].into(),
+            dependencies: [op_by(DEV_B, 1)].into(),
             change: Change::CreateWithText {
                 place: Place::default(),
                 text: "Not yet ready".into(),
@@ -1481,4 +1489,162 @@ fn pending_legacy_endpoint_in_snapshot_reports_pending_status() {
         outgoing[0].to.recovery_path(),
         Some(&RecoveryPath::AwaitDependencies { item: pending_node })
     );
+}
+
+/// 4906653549: one operation creates parallel edges A and B, an unfiltered
+/// Undo removes both, and a Redo filtered to A must restore only A.
+#[test]
+fn a_redo_filtered_to_one_edge_restores_only_that_edge() {
+    let mut graph = EdgeGraph::default();
+    let create = operation_by(DEV_A, 1);
+    let edge_a = EdgeId::Created(Creation {
+        operation: gop(DEV_A, 1),
+        slot: 0,
+    });
+    let edge_b = EdgeId::Created(Creation {
+        operation: gop(DEV_A, 1),
+        slot: 1,
+    });
+    let make = |id| EdgeCommand::CreateEdge {
+        id,
+        from: note_by(DEV_A, 1),
+        to: note_by(DEV_A, 2),
+        kind: EdgeKind::Plain,
+        details: None,
+    };
+    graph
+        .insert(create, BTreeSet::new(), vec![make(edge_a), make(edge_b)])
+        .unwrap();
+    let undo = operation_by(DEV_A, 2);
+    graph
+        .insert(
+            undo,
+            [create].into(),
+            vec![EdgeCommand::Undo {
+                target: create,
+                edge: None,
+            }],
+        )
+        .unwrap();
+    let redo_a = operation_by(DEV_A, 3);
+    graph
+        .insert(
+            redo_a,
+            [undo].into(),
+            vec![EdgeCommand::Undo {
+                target: undo,
+                edge: Some(edge_a),
+            }],
+        )
+        .unwrap();
+
+    let state = graph.replay().unwrap();
+    assert_eq!(state.edge(edge_a).unwrap().edge.lifecycle, Lifecycle::Live);
+    assert_eq!(
+        state.edge(edge_b).unwrap().edge.lifecycle,
+        Lifecycle::Removed,
+        "the filtered redo restored the other edge too"
+    );
+
+    // An unfiltered Redo still restores the whole operation.
+    let redo_all = operation_by(DEV_A, 4);
+    graph
+        .insert(
+            redo_all,
+            [redo_a].into(),
+            vec![EdgeCommand::Undo {
+                target: undo,
+                edge: None,
+            }],
+        )
+        .unwrap();
+    let state = graph.replay().unwrap();
+    assert_eq!(state.edge(edge_a).unwrap().edge.lifecycle, Lifecycle::Live);
+    assert_eq!(state.edge(edge_b).unwrap().edge.lifecycle, Lifecycle::Live);
+}
+
+/// 4906653556: details have concurrent alternatives A and B; a resolution
+/// that saw both replaces only A. Undoing it must bring back A and keep B.
+#[test]
+fn undoing_a_partial_resolution_keeps_the_untouched_alternative() {
+    let mut graph = EdgeGraph::default();
+    let create = operation_by(DEV_A, 1);
+    let edge = EdgeId::Created(Creation {
+        operation: gop(DEV_A, 1),
+        slot: 0,
+    });
+    graph
+        .insert(
+            create,
+            BTreeSet::new(),
+            vec![EdgeCommand::CreateEdge {
+                id: edge,
+                from: note_by(DEV_A, 1),
+                to: note_by(DEV_A, 2),
+                kind: EdgeKind::Plain,
+                details: None,
+            }],
+        )
+        .unwrap();
+    let set = |details: &str, resolves: BTreeSet<OperationId>| EdgeCommand::SetDetails {
+        id: edge,
+        details: Some(details.into()),
+        resolves,
+    };
+    let set_a = operation_by(DEV_A, 2);
+    let set_b = operation_by(DEV_B, 2);
+    graph
+        .insert(set_a, [create].into(), vec![set("A", BTreeSet::new())])
+        .unwrap();
+    graph
+        .insert(set_b, [create].into(), vec![set("B", BTreeSet::new())])
+        .unwrap();
+    let resolve = operation_by(DEV_C, 3);
+    graph
+        .insert(
+            resolve,
+            [set_a, set_b].into(),
+            vec![set("A revised", [set_a].into())],
+        )
+        .unwrap();
+    let before_undo: Vec<Option<String>> = graph
+        .replay()
+        .unwrap()
+        .edge(edge)
+        .unwrap()
+        .alternatives
+        .details
+        .iter()
+        .map(|v| v.value.clone())
+        .collect();
+    assert_eq!(
+        before_undo,
+        vec![Some("B".to_string()), Some("A revised".to_string())]
+    );
+
+    let undo = operation_by(DEV_C, 4);
+    graph
+        .insert(
+            undo,
+            [resolve].into(),
+            vec![EdgeCommand::Undo {
+                target: resolve,
+                edge: Some(edge),
+            }],
+        )
+        .unwrap();
+    let state = graph.replay().unwrap();
+    let record = state.edge(edge).unwrap();
+    let values: Vec<Option<&str>> = record
+        .alternatives
+        .details
+        .iter()
+        .map(|v| v.value.as_deref())
+        .collect();
+    assert_eq!(
+        values,
+        vec![Some("B"), Some("A")],
+        "the conflict with B was hidden"
+    );
+    assert!(record.has_details_conflict());
 }

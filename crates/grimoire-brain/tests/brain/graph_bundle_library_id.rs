@@ -7,36 +7,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::LibraryId;
 use grimoire_brain::graph::bundle::{
     BundleError, ExportOptions, RestoreOptions, export_library_dir, plan_isolated_restore,
     restore_bundle_isolated,
 };
-use grimoire_brain::graph::publication::History;
-use grimoire_brain::loro_store::PagedLoroStore;
-use grimoire_brain::model::{Change, Edit, NodeId, OpId, Place};
-use grimoire_brain::storage::Journal;
+use grimoire_brain::model::{NodeId, OpId};
+use sha2::{Digest, Sha256};
 
-type Store = Journal<PagedLoroStore>;
+use crate::common::{Store, note_edit};
 
 const DEVICE: u64 = 929;
-const OTHER_ID: LibraryId = LibraryId(4_906_675_929);
 
-fn note_edit(history: &History, text: &str) -> Edit {
-    let (id, dependencies) = history.next_legacy(DEVICE).unwrap();
-    Edit {
-        id,
-        dependencies,
-        change: Change::CreateWithText {
-            place: Place::default(),
-            text: text.to_owned(),
-            tag: None,
-        },
-    }
-}
+const OTHER_ID: LibraryId = LibraryId(4_906_675_929);
 
 fn new_library(root: &Path) -> PathBuf {
     let dir = root.join("live-library");
@@ -48,7 +32,7 @@ fn new_library(root: &Path) -> PathBuf {
 
 fn save_note(library: &Path, text: &str) -> OpId {
     let mut store = Store::open(&library.join("store"), DEVICE).unwrap();
-    let edit = note_edit(&store.graph_history().unwrap(), text);
+    let edit = note_edit(&store.graph_history().unwrap(), DEVICE, text);
     let id = edit.id;
     store.append(edit).unwrap();
     id

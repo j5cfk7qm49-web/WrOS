@@ -1,21 +1,18 @@
 #![cfg(test)]
+
 use chrono::NaiveDate;
 use grimoire_brain::model::{
     Builtin, Change, Edit, FieldId, Model, ModelError, NodeId, OpId, Place, Snapshot,
 };
 use grimoire_brain::schema::{FieldKind, FieldSpec, SavedQuery};
 
+use crate::common::{note, op};
+
 const A: u64 = 1;
+
 const B: u64 = 2;
+
 const C: u64 = 3;
-
-fn stamp(clock: u64, device: u64) -> OpId {
-    OpId { clock, device }
-}
-
-fn note(clock: u64, device: u64) -> NodeId {
-    NodeId::Note(stamp(clock, device))
-}
 
 fn edit(id: OpId, dependencies: &[OpId], change: Change) -> Edit {
     Edit {
@@ -90,11 +87,11 @@ fn renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text() 
         required: false,
     };
     let events = [
-        create(stamp(1, A), &[], page, None),
-        create(stamp(2, A), &[stamp(1, A)], target, None),
+        create(op(1, A), &[], page, None),
+        create(op(2, A), &[op(1, A)], target, None),
         edit(
-            stamp(3, A),
-            &[stamp(2, A)],
+            op(3, A),
+            &[op(2, A)],
             Change::SetTag {
                 node: page,
                 tag,
@@ -102,8 +99,8 @@ fn renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text() 
             },
         ),
         edit(
-            stamp(4, A),
-            &[stamp(3, A)],
+            op(4, A),
+            &[op(3, A)],
             Change::SetField {
                 node: page,
                 field: isbn,
@@ -111,8 +108,8 @@ fn renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text() 
             },
         ),
         edit(
-            stamp(5, A),
-            &[stamp(4, A)],
+            op(5, A),
+            &[op(4, A)],
             Change::DefineField {
                 tag,
                 field: isbn,
@@ -120,8 +117,8 @@ fn renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text() 
             },
         ),
         edit(
-            stamp(6, B),
-            &[stamp(5, A)],
+            op(6, B),
+            &[op(5, A)],
             Change::SetLink {
                 node: page,
                 target,
@@ -129,8 +126,8 @@ fn renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text() 
             },
         ),
         edit(
-            stamp(7, A),
-            &[stamp(6, B)],
+            op(7, A),
+            &[op(6, B)],
             Change::SetSearch {
                 node: page,
                 query: Some(SavedQuery::Tagged(tag)),
@@ -153,15 +150,15 @@ fn model_preserves_visible_and_recoverable_content() {
     let parent = note(1, A);
     let child = note(2, A);
     let outside = note(3, A);
-    let token = stamp(4, A);
+    let token = op(4, A);
     let base = [
-        create(stamp(1, A), &[], parent, None),
-        create(stamp(2, A), &[stamp(1, A)], child, Some(parent)),
-        create(stamp(3, A), &[stamp(2, A)], outside, None),
-        text(token, &[stamp(3, A)], child, None, "Original"),
+        create(op(1, A), &[], parent, None),
+        create(op(2, A), &[op(1, A)], child, Some(parent)),
+        create(op(3, A), &[op(2, A)], outside, None),
+        text(token, &[op(3, A)], child, None, "Original"),
     ];
-    let deletion = stamp(5, A);
-    let other_deletion = stamp(6, C);
+    let deletion = op(5, A);
+    let other_deletion = op(6, C);
     let deleted_subtree = replay(base.clone())
         .snapshot()
         .delete_subtree(parent)
@@ -170,7 +167,7 @@ fn model_preserves_visible_and_recoverable_content() {
     events.extend([
         edit(deletion, &[token], deleted_subtree.clone()),
         edit(
-            stamp(5, B),
+            op(5, B),
             &[token],
             Change::Move {
                 node: child,
@@ -181,8 +178,8 @@ fn model_preserves_visible_and_recoverable_content() {
             },
         ),
         edit(
-            stamp(6, B),
-            &[stamp(5, B)],
+            op(6, B),
+            &[op(5, B)],
             Change::EditText {
                 token,
                 text: "Edited elsewhere".into(),
@@ -197,10 +194,10 @@ fn model_preserves_visible_and_recoverable_content() {
     assert_eq!(hidden.parent(child), Some(outside));
     assert_eq!(hidden.body(child), Some("Edited elsewhere".into()));
 
-    events.push(edit(stamp(7, A), &[deletion], Change::Restore { deletion }));
+    events.push(edit(op(7, A), &[deletion], Change::Restore { deletion }));
     assert!(!assert_all_orders(&events).is_visible(child));
     events.push(edit(
-        stamp(8, A),
+        op(8, A),
         &[other_deletion],
         Change::Restore {
             deletion: other_deletion,
@@ -230,33 +227,29 @@ fn a_field_conflict_keeps_its_alternative_and_undo_is_local() {
             },
         )
     };
-    let first = stamp(2, A);
-    let second = stamp(2, B);
+    let first = op(2, A);
+    let second = op(2, B);
     let mut events = vec![
-        create(stamp(1, A), &[], id, None),
-        assignment(first, &[stamp(1, A)], "First"),
-        assignment(second, &[stamp(1, A)], "Second"),
+        create(op(1, A), &[], id, None),
+        assignment(first, &[op(1, A)], "First"),
+        assignment(second, &[op(1, A)], "Second"),
     ];
     let disputed = assert_all_orders(&events);
     assert_eq!(disputed.field(id, field), Some("Second"));
     assert_eq!(disputed.field_alternatives(id, field), [Some("First")]);
 
-    let resolution = stamp(3, A);
+    let resolution = op(3, A);
     events.push(assignment(resolution, &[first, second], "Resolved"));
     let resolved = assert_all_orders(&events);
     assert_eq!(resolved.field(id, field), Some("Resolved"));
     assert!(resolved.field_alternatives(id, field).is_empty());
 
-    let undo = edit(
-        stamp(4, A),
-        &[resolution],
-        Change::Undo { target: resolution },
-    );
+    let undo = edit(op(4, A), &[resolution], Change::Undo { target: resolution });
     events.push(undo);
     assert_eq!(assert_all_orders(&events).field(id, field), Some("Second"));
 
     let mut model = replay(events);
-    let foreign_undo = edit(stamp(5, A), &[second], Change::Undo { target: second });
+    let foreign_undo = edit(op(5, A), &[second], Change::Undo { target: second });
     assert_eq!(model.insert(foreign_undo), Err(ModelError::ForeignUndo));
     assert_eq!(model.snapshot().field(id, field), Some("Second"));
 }
@@ -266,15 +259,15 @@ fn split_and_join_follow_tokens_through_edits_and_undo() {
     let left = note(1, A);
     let right = note(4, A);
     let child = note(6, A);
-    let prefix = stamp(2, A);
-    let boundary = stamp(3, A);
-    let split = stamp(4, A);
-    let join = stamp(7, A);
+    let prefix = op(2, A);
+    let boundary = op(3, A);
+    let split = op(4, A);
+    let join = op(7, A);
     let tag = NodeId::Builtin(Builtin::Concept);
     let mut events = vec![
-        create(stamp(1, A), &[], left, None),
-        create(stamp(1, B), &[], tag, None),
-        text(prefix, &[stamp(1, A)], left, None, "left"),
+        create(op(1, A), &[], left, None),
+        create(op(1, B), &[], tag, None),
+        text(prefix, &[op(1, A)], left, None, "left"),
         text(boundary, &[prefix], left, Some(prefix), " right"),
         edit(
             split,
@@ -284,20 +277,20 @@ fn split_and_join_follow_tokens_through_edits_and_undo() {
                 right,
             },
         ),
-        text(stamp(5, B), &[boundary], left, Some(boundary), " plus"),
+        text(op(5, B), &[boundary], left, Some(boundary), " plus"),
         edit(
-            stamp(5, A),
-            &[split, stamp(1, B)],
+            op(5, A),
+            &[split, op(1, B)],
             Change::SetTag {
                 node: right,
                 tag,
                 present: true,
             },
         ),
-        create(stamp(6, A), &[stamp(5, A)], child, Some(right)),
-        edit(join, &[stamp(6, A)], Change::Join { left, right }),
+        create(op(6, A), &[op(5, A)], child, Some(right)),
+        edit(join, &[op(6, A)], Change::Join { left, right }),
         edit(
-            stamp(8, C),
+            op(8, C),
             &[boundary],
             Change::EditText {
                 token: boundary,
@@ -310,7 +303,7 @@ fn split_and_join_follow_tokens_through_edits_and_undo() {
     assert_eq!(merged.children(Some(left)), [child]);
     assert_eq!(merged.link_target(right), Some(left));
 
-    events.push(edit(stamp(9, A), &[join], Change::Undo { target: join }));
+    events.push(edit(op(9, A), &[join], Change::Undo { target: join }));
     let unjoined = assert_all_orders(&events);
     assert_eq!(unjoined.body(left), Some("left".into()));
     assert_eq!(unjoined.body(right), Some(" revised plus".into()));
@@ -322,24 +315,24 @@ fn split_and_join_follow_tokens_through_edits_and_undo() {
 fn delete_hides_a_concurrent_split_but_keeps_a_split_it_already_saw() {
     let left = note(1, A);
     let right = note(3, A);
-    let token = stamp(2, A);
-    let split = stamp(3, A);
+    let token = op(2, A);
+    let split = op(3, A);
     let mut events = vec![
-        create(stamp(1, A), &[], left, None),
-        text(token, &[stamp(1, A)], left, None, "split text"),
+        create(op(1, A), &[], left, None),
+        text(token, &[op(1, A)], left, None, "split text"),
         edit(split, &[token], Change::Split { at: token, right }),
     ];
     let delete_change = replay(events[..2].iter().cloned())
         .snapshot()
         .delete_subtree(left)
         .unwrap();
-    let deletion = stamp(4, B);
+    let deletion = op(4, B);
     events.push(edit(deletion, &[token], delete_change.clone()));
     let concurrent = assert_all_orders(&events);
     assert!(concurrent.children(None).is_empty());
     assert_eq!(concurrent.body(left), Some("split text".into()));
 
-    events.push(edit(stamp(5, B), &[deletion], Change::Restore { deletion }));
+    events.push(edit(op(5, B), &[deletion], Change::Restore { deletion }));
     let restored = assert_all_orders(&events);
     assert_eq!(restored.children(None), [left, right]);
     assert_eq!(restored.body(right), Some("split text".into()));
@@ -355,18 +348,18 @@ fn delete_hides_a_concurrent_split_but_keeps_a_split_it_already_saw() {
 fn duplicate_today_and_builtin_initialization_preserves_both_peers() {
     let page = NodeId::Today(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap());
     let tag = NodeId::Builtin(Builtin::Book);
-    let first = create(stamp(1, A), &[], page, None);
-    let second = create(stamp(1, B), &[], page, None);
+    let first = create(op(1, A), &[], page, None);
+    let second = create(op(1, B), &[], page, None);
     let events = [
         first.clone(),
         second.clone(),
-        text(stamp(2, A), &[first.id], page, None, "One"),
-        text(stamp(2, B), &[second.id], page, None, "Two"),
-        create(stamp(3, A), &[stamp(2, A)], tag, None),
-        create(stamp(3, B), &[stamp(2, B)], tag, None),
+        text(op(2, A), &[first.id], page, None, "One"),
+        text(op(2, B), &[second.id], page, None, "Two"),
+        create(op(3, A), &[op(2, A)], tag, None),
+        create(op(3, B), &[op(2, B)], tag, None),
         edit(
-            stamp(4, A),
-            &[stamp(3, A)],
+            op(4, A),
+            &[op(3, A)],
             Change::SetTag {
                 node: page,
                 tag,
@@ -374,8 +367,8 @@ fn duplicate_today_and_builtin_initialization_preserves_both_peers() {
             },
         ),
         edit(
-            stamp(4, B),
-            &[stamp(3, B)],
+            op(4, B),
+            &[op(3, B)],
             Change::SetTag {
                 node: page,
                 tag,
@@ -391,7 +384,7 @@ fn duplicate_today_and_builtin_initialization_preserves_both_peers() {
             .iter()
             .copied()
             .collect::<Vec<_>>(),
-        [stamp(2, B)]
+        [op(2, B)]
     );
     for event in &events {
         model.insert(event.clone()).unwrap();
@@ -403,7 +396,7 @@ fn duplicate_today_and_builtin_initialization_preserves_both_peers() {
     assert!(view.has_tag(page, tag));
 
     assert_eq!(
-        model.insert(create(stamp(1, C), &[first.id], tag, None)),
+        model.insert(create(op(1, C), &[first.id], tag, None)),
         Err(ModelError::InvalidDependency),
     );
     assert_eq!(
@@ -417,14 +410,14 @@ fn duplicate_today_and_builtin_initialization_preserves_both_peers() {
 fn undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles() {
     let first = note(1, A);
     let second = note(1, B);
-    let insertion = stamp(2, A);
+    let insertion = op(2, A);
     let mut events = vec![
-        create(stamp(1, A), &[], first, None),
-        create(stamp(1, B), &[], second, None),
-        text(insertion, &[stamp(1, A)], first, None, "Initial"),
+        create(op(1, A), &[], first, None),
+        create(op(1, B), &[], second, None),
+        text(insertion, &[op(1, A)], first, None, "Initial"),
         edit(
-            stamp(2, B),
-            &[stamp(1, A), stamp(1, B)],
+            op(2, B),
+            &[op(1, A), op(1, B)],
             Change::Move {
                 node: first,
                 place: Place {
@@ -434,8 +427,8 @@ fn undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles() {
             },
         ),
         edit(
-            stamp(2, C),
-            &[stamp(1, A), stamp(1, B)],
+            op(2, C),
+            &[op(1, A), op(1, B)],
             Change::Move {
                 node: second,
                 place: Place {
@@ -445,7 +438,7 @@ fn undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles() {
             },
         ),
         edit(
-            stamp(3, B),
+            op(3, B),
             &[insertion],
             Change::EditText {
                 token: insertion,
@@ -459,7 +452,7 @@ fn undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles() {
     assert_eq!(view.body(first), Some("A peer's edit".into()));
 
     events.push(edit(
-        stamp(4, A),
+        op(4, A),
         &[insertion],
         Change::Undo { target: insertion },
     ));

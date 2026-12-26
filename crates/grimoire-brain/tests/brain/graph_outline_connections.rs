@@ -1,19 +1,19 @@
 #![cfg(test)]
 #![cfg(feature = "runtime")]
-
 //! Brain session 11: connections, types, fields, conflicts and queries for the
 //! terminal Outline, on `PagedBrain`.
 
+use std::time::Duration;
+
 use chrono::NaiveDate;
-use grimoire_brain::bounded_store::{Direction, PagedBrain, edge_id_text};
+use grimoire_brain::bounded_store::{Direction, PagedBrain, QueryRun, QueryState, edge_id_text};
 use grimoire_brain::graph::edges::UnavailableEndpoint;
+use grimoire_brain::graph::fields::ValueKind;
 use grimoire_brain::model::{NodeId, Place};
 
-const DEVICE: u64 = 7;
+use crate::common::today;
 
-fn date() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
-}
+const DEVICE: u64 = 7;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -29,7 +29,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("store");
         let mut brain = PagedBrain::open(&root, DEVICE).unwrap();
-        let today = brain.ensure_today(date()).unwrap();
+        let today = brain.ensure_today(today()).unwrap();
         let claim = brain
             .create_note_with_text(
                 Place {
@@ -194,6 +194,8 @@ fn a_deleted_end_is_shown_by_its_id_with_how_to_get_it_back() {
     assert!(edge_id_text(change.edge).starts_with("edge:"));
 }
 
+// Types, fields, incomplete items and conflicts.
+
 #[test]
 fn a_connection_to_an_unknown_note_is_refused() {
     let mut f = Fixture::new();
@@ -216,10 +218,6 @@ fn a_relationship_needs_a_name() {
             .is_err()
     );
 }
-
-// Types, fields, incomplete items and conflicts.
-
-use grimoire_brain::graph::fields::ValueKind;
 
 #[test]
 fn rc36_maj_b_006_ambiguous_fields_never_pick_an_arbitrary_type() {
@@ -379,47 +377,80 @@ fn a_value_conflict_is_listed_and_resolved_by_keeping_one_version() {
 
 // Advanced queries.
 
-use grimoire_brain::bounded_store::{QueryRun, QueryState};
-use std::time::Duration;
-
 #[test]
-fn a_query_joins_a_relationship_and_returns_item_rows_by_title() {
-    let mut f = Fixture::new();
-    f.brain
-        .add_relationship(f.claim, f.source, Direction::Incoming, "supports", None)
-        .unwrap();
-    let mut run = QueryRun::new(
-        "return (?i) where edge(?e, ?i, @supports, @\"Remote work helps focus\").".to_owned(),
-    );
-    run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
-    let QueryState::Done { rows, truncated } = &run.state else {
-        panic!("expected rows, got {:?}", run.state);
-    };
-    assert!(!truncated);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(
-        rows[0].items,
-        vec![(f.source, "Survey of 400 writers".to_owned())]
-    );
-}
-
-#[test]
-fn a_query_by_type_and_field_finds_incomplete_notes() {
-    let mut f = Fixture::new();
-    f.brain.add_type(f.source, "Interview").unwrap();
-    f.brain
-        .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
-        .unwrap();
-    let mut run =
-        QueryRun::new("return (?i) where type(?i, @Interview), incomplete(?i).".to_owned());
-    run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
-    let QueryState::Done { rows, .. } = &run.state else {
-        panic!("expected rows, got {:?}", run.state);
-    };
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].items[0].0, f.source);
+fn a_query_returns_the_matching_note_by_title() {
+    /// Prepares the notes and gives back the one the query should find.
+    type Setup = fn(&mut Fixture) -> NodeId;
+    let cases: [(&str, Setup, &str, &str); 4] = [
+        (
+            "a relationship is followed",
+            |f| {
+                f.brain
+                    .add_relationship(f.claim, f.source, Direction::Incoming, "supports", None)
+                    .unwrap();
+                f.source
+            },
+            "return (?i) where edge(?e, ?i, @supports, @\"Remote work helps focus\").",
+            "Survey of 400 writers",
+        ),
+        (
+            "a type and its essential field find incomplete notes",
+            |f| {
+                f.brain.add_type(f.source, "Interview").unwrap();
+                f.brain
+                    .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+                    .unwrap();
+                f.source
+            },
+            "return (?i) where type(?i, @Interview), incomplete(?i).",
+            "Survey of 400 writers",
+        ),
+        (
+            "the word is in the note's second line",
+            |f| {
+                f.brain
+                    .create_note_with_text(
+                        Place {
+                            parent: Some(f.today),
+                            after: Some(f.source),
+                        },
+                        "Field notes\nThe lighthouse keeper kept a tide log",
+                    )
+                    .unwrap()
+            },
+            "return (?i) where text(?i, \"lighthouse\").",
+            "Field notes",
+        ),
+        (
+            "placed() sees live outline placements",
+            |f| {
+                f.brain
+                    .create_note_with_text(
+                        Place {
+                            parent: Some(f.claim),
+                            after: None,
+                        },
+                        "Tidal marsh erosion",
+                    )
+                    .unwrap()
+            },
+            "return (?i) where placed(?p, @\"Remote work helps focus\", ?i).",
+            "Tidal marsh erosion",
+        ),
+    ];
+    for (name, setup, query, title) in cases {
+        let mut f = Fixture::new();
+        let found = setup(&mut f);
+        let mut run = QueryRun::new(query.to_owned());
+        run.start(&mut f.brain).unwrap();
+        run.wait(Duration::from_secs(10));
+        let QueryState::Done { rows, truncated } = &run.state else {
+            panic!("{name}: expected rows, got {:?}", run.state);
+        };
+        assert!(!truncated, "{name}");
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0].items, vec![(found, title.to_owned())], "{name}");
+    }
 }
 
 #[test]
@@ -465,29 +496,6 @@ fn a_query_with_a_mistake_says_so_without_running() {
         panic!("expected a stop, got {:?}", run.state);
     };
     assert!(message.starts_with("This query can't run"));
-}
-
-#[test]
-fn a_text_query_finds_words_below_a_notes_first_line() {
-    let mut f = Fixture::new();
-    let note = f
-        .brain
-        .create_note_with_text(
-            Place {
-                parent: Some(f.today),
-                after: Some(f.source),
-            },
-            "Field notes\nThe lighthouse keeper kept a tide log",
-        )
-        .unwrap();
-    let mut run = QueryRun::new("return (?i) where text(?i, \"lighthouse\").".to_owned());
-    run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
-    let QueryState::Done { rows, .. } = &run.state else {
-        panic!("expected rows, got {:?}", run.state);
-    };
-    assert_eq!(rows.len(), 1, "the word is in the note's second line");
-    assert_eq!(rows[0].items, vec![(note, "Field notes".to_owned())]);
 }
 
 /// Measures how long starting a query takes on the caller's thread in a
@@ -557,28 +565,4 @@ fn resolving_a_value_conflict_leaves_an_unseen_concurrent_version_open() {
     let mut versions = remaining[0].versions.clone();
     versions.sort();
     assert_eq!(versions, vec!["settled", "withdrawn"]);
-}
-
-#[test]
-fn a_placed_query_sees_live_outline_placements() {
-    let mut f = Fixture::new();
-    let child = f
-        .brain
-        .create_note_with_text(
-            Place {
-                parent: Some(f.claim),
-                after: None,
-            },
-            "Tidal marsh erosion",
-        )
-        .unwrap();
-    let mut run =
-        QueryRun::new("return (?i) where placed(?p, @\"Remote work helps focus\", ?i).".to_owned());
-    run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
-    let QueryState::Done { rows, .. } = &run.state else {
-        panic!("expected rows, got {:?}", run.state);
-    };
-    assert_eq!(rows.len(), 1, "placed() must see live outline placements");
-    assert_eq!(rows[0].items[0].0, child);
 }

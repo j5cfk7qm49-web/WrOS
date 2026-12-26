@@ -1738,7 +1738,7 @@ fn lifecycle(live: bool) -> Lifecycle {
 }
 
 #[cfg(test)]
-mod r124_tests;
+mod step_tests;
 
 #[cfg(test)]
 mod rc36_tests {
