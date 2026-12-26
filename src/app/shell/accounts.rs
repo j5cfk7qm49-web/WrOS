@@ -402,6 +402,9 @@ pub(super) fn backup_rows(app: &App) -> Vec<Entry> {
     } else {
         "Google Drive is not connected"
     }));
+    if backup.status.google_connected || backup.copies.agreed() {
+        rows.extend(app.copy_rows());
+    }
     if backup.status.google_connected {
         if app.sync_enabled() {
             rows.push(Entry::new("Sync now", Choice::SyncNow));

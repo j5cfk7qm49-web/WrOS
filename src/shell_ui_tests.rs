@@ -2494,6 +2494,8 @@ fn a_scene_changed_by_another_program_is_taken_into_the_book_after_the_usual_wai
     let (mut desk, _) = with_book_file("outside-into-book");
     let scene = first_scene(&desk.root);
     std::fs::write(&scene, "Written by another program.\n").unwrap();
+    // It has to be the same twice: the other program may still be writing.
+    desk.app.look_at_the_disk();
     desk.app.look_at_the_disk();
     desk.app
         .tick_book_file(Instant::now() + Duration::from_secs(60));
@@ -5388,4 +5390,174 @@ fn signing_out_from_the_music_view_forgets_the_server() {
     assert!(cfg.server.is_empty() && cfg.api_key.is_empty() && cfg.user_id.is_empty());
     desk.draw();
     assert!(desk.shows("Sign in to Jellyfin…"));
+}
+
+/// The stand-in for Drive's copies, and how the page finds it.
+#[cfg(target_os = "linux")]
+fn copy_stub(desk: &mut Desk) -> std::path::PathBuf {
+    let dir = desk.root.join(".copy-stub");
+    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+    let sync = &mut desk.app.deck.shell.backup.sync;
+    (sync.script, sync.env) = (Some(script), env);
+    desk.app.deck.shell.backup.status.google_connected = true;
+    crate::book_file::give(&desk.root).unwrap();
+    desk.app.book_file = crate::book_file::BookFile::start(&desk.root);
+    dir
+}
+
+#[cfg(target_os = "linux")]
+fn wait_copies(desk: &mut Desk) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while desk.app.deck.shell.backup.copies.is_running() {
+        assert!(std::time::Instant::now() < end);
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    desk.draw();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-yes", true), 120, 60);
+    let dir = copy_stub(&mut desk);
+    desk.app.deck.shell.backup.copies.now();
+    desk.app.tick_deck();
+    assert!(!dir.join("asked").exists(), "nobody said yes");
+    assert!(desk.app.final_copy_done());
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::Backups);
+    desk.draw();
+    assert!(desk.shows("anyone in your Google account can read it."));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while desk.app.deck.shell.backup.copies.room().is_none() {
+        assert!(std::time::Instant::now() < end, "it was never added up");
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    desk.draw();
+    let rows = desk.rows().join("\n");
+    assert!(
+        rows.contains("That is about") && !rows.contains("about 0"),
+        "{rows}"
+    );
+    assert!(!dir.join("asked").exists(), "nobody said yes");
+    desk.key(KeyCode::Home);
+    desk.choose("Keep a complete copy of everything on Google Drive");
+    desk.draw();
+    assert!(
+        desk.shows("Complete copy: Copying"),
+        "{}",
+        desk.rows().join("\n")
+    );
+    wait_copies(&mut desk);
+    assert!(
+        desk.shows("Complete copy: Complete · last copy"),
+        "{}",
+        desk.rows().join("\n")
+    );
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-") && asked.contains("/copy-00000001-"));
+    desk.key(KeyCode::Home);
+    desk.choose("Stop keeping a complete copy");
+    assert!(desk.shows("Keep a complete copy of everything on Google Drive"));
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    desk.app.deck.shell.backup.copies.now();
+    desk.app.tick_deck();
+    assert!(!dir.join("asked").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_copies_the_last_words_first() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::quitting_copies_the_last_words_first") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-quit", true), 120, 60);
+    let dir = copy_stub(&mut desk);
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    desk.app.focus = Focus::Editor;
+    desk.typed("Zanzibar. ");
+    assert!(!desk.app.try_quit(), "the copy is under way");
+    assert!(desk.app.msg.contains("Copying your words to Google Drive"));
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-"), "{asked}");
+    // Drive that can't be reached doesn't keep anyone here.
+    let said = r#"{"ok":true,"data":{"trouble":"offline","why":"Why."}}"#;
+    std::fs::write(dir.join("says"), said).unwrap();
+    desk.typed("Again. ");
+    desk.app.tick_deck();
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nearly_empty_battery_waits_with_copying() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_nearly_empty_battery_waits_with_copying") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-battery", true), 120, 60);
+    let dir = copy_stub(&mut desk);
+    desk.app.deck.gauges.battery = Some(15);
+    desk.app.agree_to_copies(true);
+    assert!(!desk.app.deck.shell.backup.copies.is_running());
+    desk.app.deck.gauges.battery = Some(60);
+    desk.app.tick_copies();
+    assert!(desk.app.deck.shell.backup.copies.is_running());
+    wait_copies(&mut desk);
+    assert!(dir.join("asked").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_comes_back_from_the_page() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_project_comes_back_from_the_page") {
+        return;
+    }
+    let mut desk = Desk::open(book("bring-back", true), 120, 60);
+    copy_stub(&mut desk);
+    let wait = |desk: &mut Desk| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while desk.app.deck.shell.backup.back.is_busy() {
+            assert!(std::time::Instant::now() < end);
+            desk.app.tick_deck();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        desk.draw();
+    };
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::BringBack);
+    desk.choose("See which copies are on Google Drive");
+    wait(&mut desk);
+    assert!(desk.shows("There are no complete copies on Google Drive."));
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    desk.key(KeyCode::Home);
+    desk.choose("Look again");
+    wait(&mut desk);
+    let title = crate::books::title(&desk.root);
+    let row = desk.rows().into_iter().find(|r| r.contains(" · from "));
+    let row = row.unwrap_or_else(|| panic!("{}", desk.rows().join("\n")));
+    assert!(row.contains(&format!("{title} · ")), "{row}");
+    desk.key(KeyCode::Home);
+    desk.choose(&format!("{title} · "));
+    wait(&mut desk);
+    assert!(
+        desk.app.msg.starts_with("The project is back, in "),
+        "{}",
+        desk.app.msg
+    );
 }

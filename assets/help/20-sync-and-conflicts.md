@@ -66,6 +66,44 @@ rest. Rename them on Drive and sync again. If a scene with a very long name chan
 both sides, sync skips it too, because there's no room in the name to mark a copy. Give it
 a shorter name here and sync again.
 
+## A complete copy on Google Drive
+
+Sync puts your scenes on Drive as files you can read. The complete copy is for getting everything
+back: every project with its history, and all of Commonplace with its books, PDFs and recordings.
+Turn it on in *Settings › Backups and accounts › Backups*: choose *Keep a complete copy of
+everything on Google Drive*. It starts only after you say yes there.
+
+**The complete copy isn't encrypted.** Anyone who can open your Google account can read it. For a
+copy that only you can read, use the encrypted backups above. It also takes as much room on Drive
+as your files take here. The page says how much that is before you say yes.
+
+- WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
+  goes first, then Commonplace, then your other projects.
+- When you quit or shut down, WrOS sends your last words first, for three minutes at most.
+  Big files go on the next time you start WrOS.
+- It waits while the battery is at 20% or less.
+- The Backups page says when the last copy was made, and names files that can't be copied. If a copy
+  has been behind for a day, WrOS tells you.
+- *Copy everything now* looks right away. *Stop keeping a complete copy* leaves what is on Drive.
+- A project in the old format isn't copied. Move it first: see *Your projects*.
+
+The copy is in the folder `WrOS-Copy` on Drive. Leave its files as they are: WrOS checks each one,
+and a changed one can't be used.
+
+**To bring something back,** open Backups › *Bring back from Google Drive* and choose *See which
+copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
+project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
+two of each project, so if the newest is damaged, take the one before.
+
+- A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS
+  compares every word before the folder appears. Sync is off in it until you turn it on.
+- Commonplace comes back with its notes first, so you can use it at once. Its books, PDFs and
+  recordings follow in the background, and go on after a restart.
+- If Commonplace has notes already, they stay. The one from Drive goes beside it, into
+  *Commonplace from Google Drive* in Documents. To use that one instead, quit WrOS, give the
+  folder *Commonplace* another name, and name the new one *Commonplace*.
+- If a file is damaged on Drive, WrOS names it and brings back the rest.
+
 If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS
 can find words it can't safely put back. It keeps them beside the scene as
 *Scene (from WrOS, date)*, or *Recovered from an interrupted sync date* if it

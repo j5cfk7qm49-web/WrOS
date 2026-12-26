@@ -21,6 +21,18 @@ On WrOS, every project keeps a timeline of small saves, writing sessions and cha
 
 Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A long history opens with the newest hundred copies or so, and a `+` after the count means there are more. Go down to the last one and WrOS reads the next lot. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
 
+## Forget history
+
+Maybe a deleted sentence is nobody's business, not even in the past of your project. *Project › This project › Forget history…* clears what the project said before. What it says now stays, word for word. The project's history begins again from there.
+
+The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
+
+- **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
+- **Goes on Google Drive:** the project's folder in `WrOS-History`, and complete copies from before. If Drive can't be reached, WrOS tries again whenever the project is open, and tells you once it's done.
+- **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
+
+If words wait for a decision, like recovered ones or a sync conflict, settle those first. If the power goes halfway, WrOS finishes the next time you open the project. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
+
 ## Recovery
 
 If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:

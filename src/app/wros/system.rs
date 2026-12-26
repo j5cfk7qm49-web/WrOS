@@ -200,6 +200,7 @@ impl App {
         }
         self.tick_timeline(Instant::now(), now);
         self.tick_book_file(Instant::now());
+        self.tick_forget();
         self.deck.backup_mark = self.read_backup_mark();
         match self.deck.shell.backup.finished.take() {
             Some(backup::Finished::Restore) => self.observe_deck(tutorial::Event::BackupRestored),
@@ -223,6 +224,8 @@ impl App {
         if !self.deck.power_pending {
             self.tick_read();
             self.tick_sync();
+            self.tick_copies();
+            self.tick_bring_back();
             self.tick_commonplace_backup();
             self.tick_auto_backup();
         }

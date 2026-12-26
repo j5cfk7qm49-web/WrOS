@@ -6,7 +6,9 @@
 //! so only a last sync and closing wait for it, and not for long.
 
 use anyhow::Result;
+use grimoire_book::Newer;
 use grimoire_book::store::{Busy, Edited, Store, had_one, is_there};
+use grimoire_copy::Trouble;
 use grimoire_core::{atomic, history, project};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -27,7 +29,25 @@ enum Job {
     TakeIn(bool, Option<Arc<()>>),
     /// A plain copy that was changed outside: into the project, or not.
     Copy(Box<Edited>, bool),
+    /// Get a complete copy ready, if the files aren't as they were at the last
+    /// one.
+    Pack(String, Sender<Pack>),
 }
+
+/// A project that's ready to be copied to Drive.
+pub(crate) struct Packed {
+    pub id: String,
+    /// How often its past was forgotten.
+    pub number: u64,
+    /// How its files were.
+    pub stamp: String,
+    pub what: grimoire_copy::Project,
+    /// Some of the files are made for the copy, and are in here.
+    pub made: tempfile::TempDir,
+}
+
+/// `None` if there's nothing new.
+pub(crate) type Pack = grimoire_copy::Result<Option<Packed>>;
 
 #[derive(Debug)]
 pub(crate) enum Note {
@@ -157,6 +177,14 @@ impl BookFile {
         turn
     }
 
+    /// Get a complete copy ready, if there's something new since `last`. The
+    /// other end is dropped if the book file can't be used.
+    pub(crate) fn pack(&self, last: String) -> Receiver<Pack> {
+        let (ready, packed) = mpsc::channel();
+        let _ = self.jobs.send(Job::Pack(last, ready));
+        packed
+    }
+
     /// When to stop waiting. A thread that still owes an answer gets no more
     /// time: a folder that hangs is waited for once, not before the last sync
     /// and again after it.
@@ -194,7 +222,7 @@ fn keep_up(root: &Path, work: &Receiver<Job>, say: &Sender<Note>) {
     while let Ok(job) = work.recv() {
         let answered = match &job {
             Job::Copy(edited, _) => Some(edited.file.clone()),
-            Job::TakeIn(..) => None,
+            Job::TakeIn(..) | Job::Pack(..) => None,
         };
         let result = one(root, &mut store, job, say).and_then(|()| {
             let copies = match &store {
@@ -250,6 +278,13 @@ fn open(root: &Path) -> Result<Store> {
     Store::open(root)
 }
 
+/// Forget what the project said before. Its thread has to have ended.
+pub(crate) fn forget(root: &Path, keep_drafts: bool) -> Result<()> {
+    let mut store = open(root)?;
+    store.take_in(true)?;
+    store.forget(keep_drafts)
+}
+
 fn one(root: &Path, slot: &mut Option<Store>, job: Job, say: &Sender<Note>) -> Result<()> {
     if slot.is_none() {
         let mut store = open(root)?;
@@ -263,6 +298,10 @@ fn one(root: &Path, slot: &mut Option<Store>, job: Job, say: &Sender<Note>) -> R
         Job::TakeIn(files, waited_for) => {
             store.take_in(files)?;
             drop(waited_for);
+            Ok(())
+        }
+        Job::Pack(last, ready) => {
+            let _ = ready.send(pack(store, &last)?);
             Ok(())
         }
         Job::Copy(edited, false) => {
@@ -286,6 +325,47 @@ fn one(root: &Path, slot: &mut Option<Store>, job: Job, say: &Sender<Note>) -> R
             )));
             Ok(())
         }
+    }
+}
+
+/// Before anything is read, so that what's written meanwhile is new next time.
+fn pack(store: &mut Store, last: &str) -> Result<Pack> {
+    let stamp = grimoire_copy::stamp(store.root());
+    if stamp == last {
+        return Ok(Ok(None));
+    }
+    store.take_in(true)?;
+    let made = tempfile::tempdir()?;
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    Ok(
+        grimoire_copy::project(store, made.path(), &today).map(|what| {
+            Some(Packed {
+                id: store.book.project(),
+                number: store.book.number().0,
+                stamp,
+                what,
+                made,
+            })
+        }),
+    )
+}
+
+/// Get a project ready that isn't open here. `None` if another window has it.
+pub(crate) fn pack_closed(root: &Path, last: &str) -> Option<Pack> {
+    let here = |e: anyhow::Error| Trouble::Here(format!("{e:#}"));
+    if !last.is_empty() && grimoire_copy::stamp(root) == last {
+        return Some(Ok(None));
+    }
+    let store = if had_one(root) {
+        Store::create(root)
+    } else {
+        Store::open(root)
+    };
+    match store {
+        Ok(mut store) => Some(pack(&mut store, last).unwrap_or_else(|e| Err(here(e)))),
+        Err(e) if e.is::<Busy>() => None,
+        Err(e) if e.is::<Newer>() => Some(Err(Trouble::Newer)),
+        Err(e) => Some(Err(here(e))),
     }
 }
 
@@ -465,7 +545,7 @@ mod tests {
             book.tick(Instant::now());
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(book.copies, [edited.clone()]);
+        assert_eq!(book.copies, std::slice::from_ref(&edited));
         drop(other_window);
         book.settle(edited, true);
         hear(&mut book, "Took in");

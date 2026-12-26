@@ -170,7 +170,8 @@ impl App {
         if let Some(book) = self.book_file.take()
             && !book.finish(crate::book_file::WAIT)
         {
-            self.msg = "the project's folder doesn't answer · so the project stays where it is".into();
+            self.msg =
+                "the project's folder doesn't answer · so the project stays where it is".into();
             self.book_file = crate::book_file::BookFile::start(&from);
             return;
         }

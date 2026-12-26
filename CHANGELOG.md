@@ -66,6 +66,17 @@
 
   If a newer WrOS saved the book file, an older one from RC37 on leaves it alone and asks you to
   update. What you write meanwhile is saved in the project's folder.
+- **You can make a project forget its past.** *Project › This project › Forget history…* clears old
+  versions here and on Google Drive, and keeps every word the project says now. It lists what goes
+  and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
+- **WrOS can keep a complete copy of everything on Google Drive.** That is every project with its
+  history, and all of Commonplace with its books, PDFs and recordings. Turn it on in Settings ›
+  Backups and accounts › Backups. WrOS then sends what is new every ten minutes, and your last
+  words before it closes. On another laptop, *Bring back from Google Drive* on the same page gets a
+  project or Commonplace back, and never writes over anything that is there.
+
+  This copy is **not encrypted**: whoever can open your Google account can read it. The encrypted
+  backups work as before. RC36 leaves the copy on Drive alone, and doesn't bring it up to date.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical

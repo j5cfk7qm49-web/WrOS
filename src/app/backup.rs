@@ -184,6 +184,9 @@ pub struct Backups {
     pub notice: String,
     pub job: Option<service::Job>,
     pub sync: SyncState,
+    pub(crate) copies: crate::copies::Copier,
+    pub(crate) back: crate::bring_back::BringBack,
+    pub(crate) forget: super::overlays::forget::OnDrive,
     /// Keep each project's worker and replies until its project is reopened.
     shelved_sync: std::collections::BTreeMap<PathBuf, SyncState>,
     /// True once a backup-service reply has been read since `status_ok` was
@@ -597,12 +600,15 @@ impl Backups {
         news
     }
     pub fn new(root: &Path, background: bool) -> Self {
+        let state = if background {
+            grimoire_core::paths::data_dir().join("wros/backup")
+        } else {
+            root.join(".grimoire/backup-test-state")
+        };
         Self {
-            state: if background {
-                grimoire_core::paths::data_dir().join("wros/backup")
-            } else {
-                root.join(".grimoire/backup-test-state")
-            },
+            copies: crate::copies::Copier::new(&state),
+            back: crate::bring_back::BringBack::new(&state),
+            state,
             ..Self::default()
         }
     }
@@ -929,8 +935,18 @@ impl App {
             sync.queue_final(&previous, self.timeline.as_ref(), book);
         }
         sync.leaving = false;
+        // The same project, opened anew.
+        let same = previous == next.project.root;
         let next_backups = &mut next.deck.shell.backup;
+        // One that is running goes on. What was written last is copied next.
+        next_backups.copies = std::mem::take(&mut backups.copies);
+        next_backups.copies.now();
+        next_backups.back = std::mem::take(&mut backups.back);
         next_backups.shelved_sync = std::mem::take(&mut backups.shelved_sync);
+        if same {
+            next_backups.sync = sync;
+            return;
+        }
         next_backups.sync = next_backups
             .shelved_sync
             .remove(&next.project.root)
@@ -1004,6 +1020,7 @@ impl App {
             if !sync.has_work()
                 && sync.done.is_empty()
                 && self.deck.shell.backup.shelved_sync_running().is_none()
+                && self.final_copy_done()
             {
                 break;
             }

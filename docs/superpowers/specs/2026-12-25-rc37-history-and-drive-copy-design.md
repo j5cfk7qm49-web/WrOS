@@ -69,23 +69,28 @@ WrOS-Copy/
   Read me.txt                      what this is, that it isn't encrypted, and how to bring it back
   projects/<project id>/
     <device id>/
-      copy.json                    written last: it makes an upload count
+      copy-<number>-<mark>.json    the list, written last: it makes an upload count
       book-<checksum>.wros
     files/<checksum>               pictures, covers and anything else that isn't in the book file
   brain/<library id>/
     <device id>/
-      copy.json
+      copy-<number>-<mark>.json
       notes-<checksum>.snapshot    Brain's own checkpoint, and its pending part
       reading-<checksum>.json      places and bookmarks in books
     files/<checksum>               books, PDFs and audio
 ```
 
-`copy.json`: format (1), kind, the project's or library's ID, title, device ID and name, time, WrOS version, the book number, and for each file its
-name in the project, size and SHA-256.
+The list: format (1), number, kind, the project's or library's ID, title, device ID and name, time, WrOS version, the book number, and for each file its
+name in the project, size and SHA-256. Files that weren't sent yet are named in it too. Its own name holds the start of its checksum, so a
+damaged list is noticed, and a new one never replaces the one before.
 
-- **Order of an upload:** new files under a temporary name, each checked on Drive and then renamed; `copy.json` last. Until then the copy
-  before it counts. Afterwards everything the newest two `copy.json` don't name is deleted.
+- **Order of an upload:** new files under a temporary name, each checked on Drive and then renamed; the list last. Until then the copy
+  before it counts. Afterwards everything that the newest two lists of each device don't name is deleted.
+- **Two laptops within seconds of each other:** one may clear away a picture that the other has just named, because Drive is slow to show the
+  new list. The copy then says that the picture is missing, and that laptop's next copy sends it again, even if nothing else is new.
 - **Files named by their checksum** are sent once, and never change.
+- **WrOS's own small files** travel in packs: the dated copies of a day or a finished month in one file, and the rest together. A project has
+  thousands of them, and Drive takes a second for each.
 - **A device ID** is random, made on this laptop, and kept in the app's data folder, not in the project. A project that was restored or
   copied therefore never pretends to be another device.
 - Pictures are on Drive twice, in the readable folder and here. The readable one can be changed by hand, so a restore can't rely on it.
@@ -96,8 +101,8 @@ name in the project, size and SHA-256.
 /// Everything WrOS asks of a place that keeps copies.
 trait Shelf {
     fn list(&self, folder: &str) -> Result<Vec<Entry>>;          // name, size, checksum
-    fn put(&self, from: &Path, name: &str) -> Result<()>;        // whole or not at all
-    fn get(&self, name: &str, to: &Path) -> Result<()>;          // checked by the caller
+    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()>; // whole or not at all; mark: size and checksum
+    fn get(&self, name: &str, size: u64, to: &Path) -> Result<()>; // checked by the caller
     fn delete(&self, name: &str) -> Result<()>;                  // for good, not to a bin
 }
 ```
@@ -136,7 +141,7 @@ A laptop with only the old Drive folder of a project imports it as today.
 
 For later, and tested with simulated devices.
 
-- Before uploading, look at the other devices' `copy.json`. If a book is new, download it, and let the judge of the storage slice decide.
+- Before uploading, look at the other devices' lists. If a book is new, download it, and let the judge of the storage slice decide.
 - **It fits:** the book takes it in and writes the working files. The editor loads them and clears its undo. The dated copies have the version before.
 - **It asks:** the file waits in `.grimoire/book/waiting/`, the newest per device. A notice stays in the bar. The screen shows each chapter
   with *mine*, *theirs* or *both together*. The upload always carries this device's own book, never a half-answered merge.
@@ -145,7 +150,7 @@ For later, and tested with simulated devices.
 
 ## Forget history
 
-In the project's menu, and in *Scene history*. It isn't offered while something is unsettled: unsaved words, recovery copies, open
+In the project's menu (*This project*). It isn't offered while something is unsettled: unsaved words, recovery copies, open
 questions, a running backup or sync.
 
 The screen lists what will go, with counts, and what stays. The writer types the project's name to confirm.
@@ -157,11 +162,14 @@ The screen lists what will go, with counts, and what stays. The writer types the
 | The timeline here, and on Drive | The old folder from before the conversion |
 | The Trash, milestones and scene variants | Other devices, until they have been online |
 | Sync's own copies of the last agreed text | Anything other programs or people copied from Drive |
-| On Drive: old copies, dated folders, and earlier versions of the readable files | |
+| On Drive: old copies, dated folders and the timeline | Drive's own bin and the earlier versions of the readable files, which Google keeps for about 30 days |
 
 - Milestones, variants and the Trash can be kept with one switch. The list says how many there are.
 - **Order:** write down that a Forget is under way; make the new book without a past; check that it says exactly what the old one said; then clear.
   A power cut anywhere is finished at the next opening. Until Drive is reachable, the screen says *Drive still has old words*.
+- The note that a Forget is under way turns into one that says whether Drive is clear. It stays in the project (`.grimoire/book/forgot.json`), so
+  Drive is cleared whenever the project is open and Drive answers. Until then no timeline goes to Drive.
+- A project with a `.git` folder of its own is refused, because that history may be the writer's.
 - Afterwards the timeline begins anew.
 - The book gets a new number, so an older copy on Drive or another device can't bring the old words back.
 - Brain has no Forget in RC37. Its notes keep their past, and the help says so.

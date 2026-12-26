@@ -123,6 +123,10 @@ If a PDF's `files/` backup link goes missing while its filed copy in
 the backup link from that filed copy. If write permissions prevent this,
 WrOS can read the verified copy and tells you the link needs repair.
 
+The complete copy of your projects and of Commonplace is in `WrOS-Copy` on Google Drive, if you
+turned it on. Its files have long names made of letters and numbers, and only WrOS puts them
+together again. See *Sync & conflicts*.
+
 Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
 WrOS leaves the originals there. Commonplace keeps a receipt for each
 confirmed drop so you can see which copies you already have. Choosing

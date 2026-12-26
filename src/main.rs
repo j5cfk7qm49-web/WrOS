@@ -29,11 +29,14 @@ mod backup_service;
 mod battery;
 mod book_file;
 mod books;
+mod bring_back;
 mod catalogue;
 mod chime;
 #[cfg(target_os = "linux")]
 mod console_lock;
+mod copies;
 mod display;
+mod drive_shelf;
 #[cfg(target_os = "linux")]
 mod epub_image;
 mod gauges;

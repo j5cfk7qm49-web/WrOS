@@ -122,7 +122,7 @@ If a box opens while a layout edit waits, finish the box and try again.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off. If an open EPUB or PDF reading place can't be saved, WrOS refuses to switch projects or open a copy and keeps your current project open until the save works.
 
-- *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too.
+- *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too. *A complete copy on Google Drive* brings a project back with its history: see *Sync & conflicts*.
 - *Open a copy…* opens a project from a ZIP archive.
 - *New project…* starts a project of your own.
 - In `Ctrl-K`, type part of a project's name. Every project on the list is there as *Open the project …*.
