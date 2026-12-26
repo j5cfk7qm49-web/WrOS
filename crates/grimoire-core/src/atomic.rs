@@ -135,6 +135,33 @@ pub(crate) fn real(path: &Path) -> PathBuf {
     at
 }
 
+/// Open an ordinary file to read, and to write in as well when `write` is set. Another program can
+/// put something else at the same path, and a pipe would wait for ever for someone to write to it.
+pub(crate) fn open_ordinary(path: &Path, write: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(write);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    Ok(file)
+}
+
+/// What an ordinary file says ([`open_ordinary`]).
+pub(crate) fn read_ordinary(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_ordinary(path, false)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Who may read a file Grimoire makes.
 #[derive(Clone, Copy)]
 enum Rights<'a> {
@@ -310,11 +337,11 @@ fn stage_as(path: &Path, bytes: &[u8], rights: Rights) -> Result<(PathBuf, bool)
 fn give_rights(file: &fs::File, _tmp: &Path, path: &Path, rights: Rights, there: bool) -> bool {
     match rights {
         Rights::Same if there => {
-            fs::File::open(path).is_ok_and(|old| preserve_access(&old, file).is_ok())
+            open_ordinary(path, false).is_ok_and(|old| preserve_access(&old, file).is_ok())
         }
         Rights::Copy(like) if there => {
             // When this fails the copy stays closed to everyone else.
-            let _ = fs::File::open(like).and_then(|old| no_wider(&old, file));
+            let _ = open_ordinary(like, false).and_then(|old| no_wider(&old, file));
             true
         }
         _ => true,
@@ -545,11 +572,10 @@ pub(crate) fn write_inside(
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<bool> {
     let mut old = Vec::new();
-    let opened = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .and_then(|mut file| file.read_to_end(&mut old).map(|_| file));
+    let opened = open_ordinary(path, true).and_then(|mut file| {
+        file.read_to_end(&mut old)?;
+        Ok(file)
+    });
     let mut file = match opened {
         Ok(file) => file,
         Err(e) => {
@@ -949,7 +975,7 @@ pub(crate) fn swap_by_hand(
 ) -> io::Result<Replaced> {
     let keep = temp_path(path);
     let kept = link(path, &keep).is_ok();
-    let done = fs::read(path).and_then(|now| {
+    let done = read_ordinary(path).and_then(|now| {
         if !same(&now) {
             return Ok(Replaced::Changed);
         }

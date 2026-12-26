@@ -11,7 +11,7 @@
 //! is written and the caller is handed both versions to sort out — which is
 //! the one thing a writing app must never get wrong.
 
-use crate::atomic;
+use crate::atomic::{self, read_ordinary};
 use crate::names;
 use anyhow::{Context, Result};
 use std::collections::HashSet;
@@ -96,33 +96,6 @@ pub enum Probe {
     Bytes(Vec<u8>),
 }
 
-/// Open an ordinary file. Another program can put something else at the same path, and a pipe would
-/// wait for ever for someone to write to it.
-fn open_ordinary(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not an ordinary file",
-        ));
-    }
-    Ok(file)
-}
-
-fn read_ordinary(path: &Path) -> io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    open_ordinary(path)?.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 pub fn probe(path: &Path) -> Probe {
     match read_ordinary(path) {
         Ok(b) => Probe::Bytes(b),
@@ -166,8 +139,7 @@ pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Resul
         }
     };
     if now != seen {
-        let on_disk = fs::read_to_string(path).unwrap_or_default();
-        return Ok(SaveOutcome::Conflict { on_disk });
+        return Ok(conflict(path));
     }
     #[cfg(test)]
     BEFORE_PUBLISH.with(|cb| {
@@ -305,12 +277,23 @@ fn publish_guarded(
 
 /// What's on disk now, for a save that didn't happen.
 fn conflict(path: &Path) -> SaveOutcome {
-    let on_disk = read_ordinary(path).ok();
     SaveOutcome::Conflict {
-        on_disk: on_disk
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default(),
+        on_disk: text_now(path),
     }
+}
+
+/// The same for a rollback.
+fn unchanged(path: &Path) -> RollbackOutcome {
+    RollbackOutcome::Unchanged {
+        on_disk: text_now(path),
+    }
+}
+
+fn text_now(path: &Path) -> String {
+    let bytes = read_ordinary(path).ok();
+    bytes
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The first save of a scene: nothing was there. Anything that is now belongs to someone else.
@@ -457,7 +440,7 @@ type Held = (u64, u64, Vec<u8>);
 fn held(path: &Path) -> Option<Held> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    let mut file = open_ordinary(path).ok()?;
+    let mut file = atomic::open_ordinary(path, false).ok()?;
     let info = file.metadata().ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -516,43 +499,37 @@ pub fn rollback_guarded(path: &Path, text: &str, expected: Fingerprint) -> Resul
         }
     };
     if now != Some(expected) {
-        let on_disk = fs::read_to_string(path).unwrap_or_default();
-        return Ok(RollbackOutcome::Unchanged { on_disk });
+        return Ok(unchanged(path));
     }
     rollback_exchange(path, text, expected)
 }
 
 #[cfg(target_os = "linux")]
 fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<RollbackOutcome> {
-    let unchanged = || {
-        let on_disk = fs::read_to_string(path).unwrap_or_default();
-        Ok(RollbackOutcome::Unchanged { on_disk })
-    };
     let file = &atomic::real(path);
     let (tmp, alike) = atomic::stage_over(file, text.as_bytes())
         .with_context(|| format!("staging the rollback of {}", path.display()))?;
     if !alike {
         // Another account's file can only be written where it stands, and that isn't one step.
         let _ = fs::remove_file(&tmp);
-        return unchanged();
+        return Ok(unchanged(path));
     }
     if let Err(e) = atomic::exchange(&tmp, file) {
         let _ = fs::remove_file(&tmp);
         if atomic::cannot(&e) {
-            return unchanged();
+            return Ok(unchanged(path));
         }
         return Err(e).with_context(|| format!("exchanging rollback file for {}", path.display()));
     }
     // Make the swapped names durable before reporting the rollback, as the
     // conflict-copy publish does.
     atomic::sync_parent(file);
-    let prev =
-        fs::read(&tmp).with_context(|| format!("verifying exchanged file {}", tmp.display()))?;
+    let known = matches!(probe(&tmp), Probe::Bytes(b) if Fingerprint::of_bytes(&b) == expected);
     // Never delete or copy-then-delete the exchanged-out inode: an outside
     // writer may still hold an open descriptor to it. Move the inode itself
     // under a no-clobber conflict-copy name beside the scene.
     let preserved = on_show(&tmp, path, file);
-    if Fingerprint::of_bytes(&prev) == expected {
+    if known {
         return Ok(RollbackOutcome::Restored { kept: preserved });
     }
 
@@ -579,8 +556,7 @@ fn on_show(hidden: &Path, scene: &Path, file: &Path) -> PathBuf {
 
 #[cfg(not(target_os = "linux"))]
 fn rollback_exchange(path: &Path, _text: &str, _expected: Fingerprint) -> Result<RollbackOutcome> {
-    let on_disk = fs::read_to_string(path).unwrap_or_default();
-    Ok(RollbackOutcome::Unchanged { on_disk })
+    Ok(unchanged(path))
 }
 
 /// Keep the losing version rather than discarding it: write it beside the
