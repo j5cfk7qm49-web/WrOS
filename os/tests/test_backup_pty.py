@@ -309,6 +309,9 @@ class NativeBackupPTY(unittest.TestCase):
                 terminal.send(b'\x1b')
                 terminal.screen_shows('Settings › Backups and accounts')
                 choose(terminal, 'Google Drive')
+                # Only the answer to the page's status request shows this. While the request runs,
+                # Disconnect does nothing.
+                terminal.screen_shows('reauthorization-required')
                 terminal.until(lambda: terminal.output.endswith(b'\x1b[?25l')
                                and 'Reading the backup status' not in terminal.screen.text,
                                'local Google account status refresh finished')

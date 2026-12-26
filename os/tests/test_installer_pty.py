@@ -116,9 +116,11 @@ class InstallerPTY(unittest.TestCase):
                     terminal.send(b'\r')
                     terminal.expect(b'0\n')
                     self.assertNotIn(secret,terminal.output)
+                    # A new description, since the answered question stays on the screen until the next one.
+                    terminal.command('DATA fixture/password description Fixture password again')
                     terminal.command('INPUT high fixture/password')
                     terminal.command('GO',None)
-                    terminal.screen_shows('Fixture password')
+                    terminal.screen_shows('Fixture password again')
                     terminal.send(b'\x1b')
                     terminal.expect(b'30\n')
                 finally:
