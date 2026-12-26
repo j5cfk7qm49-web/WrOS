@@ -14,6 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(all(target_os = "linux", feature = "pty-qa"))]
+#[path = "support/program.rs"]
+mod program;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_grimoire");
 const WAIT: Duration = Duration::from_secs(15);
 /// Held while a terminal opens and while an app starts, so that no app starts with another's terminal.
@@ -257,10 +261,22 @@ impl App {
         wait_for("the app to leave", || self.child.try_wait().unwrap())
     }
 
-    fn title(&self) -> String {
-        node(&self.driver.tree(), &|n| n["id"] == "page")
-            .and_then(|page| page["label"].as_str().map(str::to_string))
-            .unwrap_or_default()
+    /// The Settings box under `title`, once all of it is drawn and it no longer changes. A frame
+    /// goes to the terminal and the tree to a socket, so either can be here first.
+    fn settings_box(&self, title: &str) -> String {
+        let end = Instant::now() + WAIT;
+        let mut last = String::new();
+        loop {
+            let now = settings_box(&self.screen());
+            let whole = now.starts_with(&format!("┌ {title} ─"))
+                && now.lines().last().is_some_and(|row| row.starts_with('└'));
+            if whole && now == last {
+                return now;
+            }
+            assert!(Instant::now() < end, "waited for {title}\n{now}");
+            last = now;
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -359,6 +375,13 @@ impl Driver {
     }
 }
 
+/// The open page's title in `tree`.
+fn title(tree: &serde_json::Value) -> String {
+    node(tree, &|n| n["id"] == "page")
+        .and_then(|page| page["label"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 /// The first node in `tree` that `wanted` accepts.
 fn node<'t>(
     tree: &'t serde_json::Value,
@@ -428,11 +451,9 @@ fn menu_and_dialog_actions_use_labels_without_publishing_the_draft_name() {
 #[cfg(all(target_os = "linux", feature = "pty-qa"))]
 #[test]
 fn lock_handoff_has_a_public_status_and_discards_queued_driver_actions() {
-    use std::os::unix::fs::PermissionsExt;
-
     let home = Home::new("lock-driver");
     let locker = home.dir.join("locker");
-    std::fs::write(
+    program::write(
         &locker,
         r#"#!/bin/sh
 exec timeout --foreground 20 sh -c '
@@ -441,9 +462,7 @@ exec timeout --foreground 20 sh -c '
     test "$gate" = release
 '
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&locker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let mut app = App::start_with(&home, 100, 30, |command| {
         command.env("WROS_QA_LOCK_HELPER", &locker);
     });
@@ -558,7 +577,7 @@ fn settings_pages_are_reached_by_name_and_drawn_as_their_snapshots() {
     app.until("Settings", |_, tree| {
         node(tree, &|n| n["id"] == "page").is_some()
     });
-    insta::assert_snapshot!("settings_top", settings_box(&app.screen()));
+    insta::assert_snapshot!("settings_top", app.settings_box("WrOS · Settings"));
 
     for (group, page) in [
         ("Backups and accounts", "Google Drive"),
@@ -569,8 +588,7 @@ fn settings_pages_are_reached_by_name_and_drawn_as_their_snapshots() {
         app.until(&opened, |s, _| s.contains(&opened));
         app.choose(page);
         let want = format!("Settings › {group} › {page}");
-        app.until(&want, |s, _| s.contains(&want));
-        assert!(app.title().contains(&want), "{}", app.title());
+        app.until(&want, |s, t| s.contains(&want) && title(t).contains(&want));
         app.send(b"\x1b");
         app.until("back in the group", |s, _| !s.contains(&want));
         app.send(b"\x1b");
@@ -580,10 +598,10 @@ fn settings_pages_are_reached_by_name_and_drawn_as_their_snapshots() {
         });
     }
     app.choose("Updates and recovery");
-    app.until("the Updates and recovery page", |s, _| {
-        s.contains("Settings › Updates and recovery")
-    });
-    insta::assert_snapshot!("updates_and_recovery", settings_box(&app.screen()));
+    insta::assert_snapshot!(
+        "updates_and_recovery",
+        app.settings_box("WrOS · Settings › Updates and recovery")
+    );
 }
 
 #[test]
@@ -600,7 +618,7 @@ fn a_narrow_console_lists_every_system_page() {
         "Battery and power",
         "Date and time",
     ] {
-        assert!(row(&app.driver.tree(), page).is_some(), "{page}");
+        app.until(page, |_, tree| row(tree, page).is_some());
     }
     assert!(app.screen().contains("Battery and power"));
 }
