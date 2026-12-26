@@ -184,7 +184,7 @@ impl App {
     fn put_back(&mut self, then: &Then) {
         let before = self.day_totals();
         let root = &self.project.root;
-        let path = match grimoire_core::project::scene_back(root, &then.path, &then.text) {
+        let path = match grimoire_core::project::bring_back(root, &then.path, &then.text) {
             Ok(path) => path,
             Err(e) => {
                 self.msg = format!("couldn't bring it back: {e:#}");
