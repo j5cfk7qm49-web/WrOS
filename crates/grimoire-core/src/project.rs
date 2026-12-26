@@ -3133,7 +3133,9 @@ pub fn restore(root: &Path, trashed: &Path) -> Result<PathBuf> {
 /// it was: a scene taken out of a deleted chapter whose folder is gone goes to
 /// the top of the manuscript (or notes) instead, and the note says so.
 pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option<String>)> {
-    if !is_here(root) {
+    // The Trash can be all that's left of a project, and then it's there.
+    let in_trash = trashed.starts_with(trash_dir(root)) && trashed.symlink_metadata().is_ok();
+    if !in_trash && !is_here(root) {
         bail!(AWAY);
     }
     let top = trashed.parent() == Some(trash_dir(root).as_path());
@@ -3332,13 +3334,16 @@ pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
     if !is_here(root) {
         bail!(AWAY);
     }
+    anyhow::ensure!(is_safe_rel_path(rel), "it wasn't inside the project");
+    // Never through a link: the folder it leads to isn't the project's.
     let dir = rel
         .ancestors()
         .skip(1)
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| root.join(d))
-        .find(|d| d.is_dir())
+        .find(|d| d.is_dir() && reject_linked_ancestors(root, d, "restore").is_ok())
         .unwrap_or_else(|| root.join("manuscript"));
+    reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let stem = rel
         .file_stem()
@@ -6610,6 +6615,41 @@ mod tests {
 
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn the_last_scene_comes_back_when_only_the_trash_is_left() {
+        let root = temp_dir("restore-only-trash");
+        let scene = root.join("manuscript/01-One.md");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(&scene, "The only scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        fs::remove_dir(root.join("manuscript")).unwrap();
+        assert!(!is_here(&root));
+        assert_eq!(restore(&root, &trashed).unwrap(), scene);
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "The only scene.\n");
+
+        // A project that isn't there at all is never made again.
+        fs::remove_dir_all(&root).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert_eq!(err.to_string(), AWAY);
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_never_comes_back_through_a_link() {
+        let root = temp_dir("bring-back-root");
+        let other = temp_dir("bring-back-other");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("manuscript/01-Chapter")).unwrap();
+        let was = Path::new("manuscript/01-Chapter/01-One.md");
+        let back = bring_back(&root, was, "As it was.\n").unwrap();
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        assert_eq!(back, root.join("manuscript/01-One.md"));
+        assert!(bring_back(&root, Path::new("../01-One.md"), "Out.\n").is_err());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
     }
 
     #[cfg(unix)]

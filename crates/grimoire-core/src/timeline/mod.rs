@@ -19,9 +19,8 @@ pub const EXCLUDED: &[&str] = &[
     ".grimoire/recovery/**",
     ".grimoire/retained-history/**",
     ".grimoire/sync.json",
-    // The book file and its plain copies hold the scenes' words again, and change at every save.
+    // The book file holds the scenes' words again, and changes at every save.
     ".grimoire/book/**",
-    "typst/**",
     "exports/**",
     "**/.wros-*/**",
     "**/* (from *",
@@ -29,6 +28,16 @@ pub const EXCLUDED: &[&str] = &[
     // never book content.
     ".grimoire/trash/.git-moved-out-*/**",
 ];
+
+/// Beside a book file, `typst/` holds the scenes' words again. In a project without one, a folder
+/// of that name is the writer's own.
+const PLAIN_COPIES: &str = "typst/**";
+
+fn excluded(root: &Path) -> Vec<&'static str> {
+    let copies = root.join(".grimoire/book").is_dir();
+    let copies = copies.then_some(PLAIN_COPIES);
+    EXCLUDED.iter().copied().chain(copies).collect()
+}
 
 pub enum Entry {
     Save,
@@ -95,7 +104,8 @@ fn configure_repository(root: &Path, repo: &Path) -> Result<()> {
     git(root, ["config", "--local", "core.fsyncMethod", "fsync"]).stdout()?;
     let info = repo.join("info");
     fs::create_dir_all(&info)?;
-    fs::write(info.join("exclude"), format!("{}\n", EXCLUDED.join("\n")))?;
+    let excluded = excluded(root).join("\n");
+    fs::write(info.join("exclude"), format!("{excluded}\n"))?;
     Ok(())
 }
 
@@ -104,12 +114,15 @@ fn configure_repository(root: &Path, repo: &Path) -> Result<()> {
 /// is refused.
 pub fn forget(root: &Path) -> Result<()> {
     let root = &std::path::absolute(root)?;
-    match sessions::store(root) {
-        Store::InBook => bail!("the project has a Git history of its own, in its .git folder"),
-        Store::Outside(repo) => {
+    if sessions::store(root) == Store::InBook {
+        bail!("the project has a Git history of its own, in its .git folder");
+    }
+    // Also one too damaged to open: the old words are still in it.
+    match sessions::outside_dir(root) {
+        Some(repo) if repo.try_exists()? && sessions::try_claims(&repo, root)? => {
             fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))
         }
-        Store::None => Ok(()),
+        _ => Ok(()),
     }
 }
 
@@ -145,7 +158,7 @@ pub fn record(root: &Path, entry: &Entry) -> Result<Option<String>> {
     .map(String::from)
     // What `stage` dropped from an older timeline isn't the writer's doing. It goes with their
     // next change, without counting.
-    .chain(included());
+    .chain(included(root));
     let diff = git(root, diff).stdout()?;
     if diff.is_empty() {
         return Ok(None);
@@ -404,10 +417,10 @@ fn add_session_labels(root: &Path, head: &str, versions: &mut [SceneVersion]) ->
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Pathspecs for the whole book except the excluded set.
-fn included() -> impl Iterator<Item = String> {
+fn included(root: &Path) -> impl Iterator<Item = String> {
     std::iter::once(".".into()).chain(
-        EXCLUDED
-            .iter()
+        excluded(root)
+            .into_iter()
             .map(|pattern| format!(":(exclude,glob){pattern}")),
     )
 }
@@ -419,13 +432,17 @@ fn stage(root: &Path, repo: &Path) -> Result<()> {
     let remove = ["rm", "--cached", "-r", "-f", "--ignore-unmatch", "-q", "--"]
         .into_iter()
         .map(String::from)
-        .chain(EXCLUDED.iter().map(|pattern| format!(":(glob){pattern}")));
+        .chain(
+            excluded(root)
+                .into_iter()
+                .map(|pattern| format!(":(glob){pattern}")),
+        );
     git(root, remove).index(Some(&index)).stdout()?;
 
     let add = ["add", "--all", "--force", "--"]
         .into_iter()
         .map(String::from)
-        .chain(included());
+        .chain(included(root));
     git(root, add).index(Some(&index)).stdout()?;
     Ok(())
 }
@@ -495,6 +512,48 @@ mod tests {
         fs::create_dir_all(root.join(".git")).unwrap();
         assert!(forget(&root).is_err());
         cleanup(&[&root]);
+    }
+
+    #[test]
+    fn a_damaged_timeline_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-damaged") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        // A copy of the project has the same id, and this isn't its timeline.
+        let copy = temp_dir("timeline-forget-copy");
+        let id = fs::read_to_string(root.join(".grimoire/project-id")).unwrap();
+        write(&copy, ".grimoire/project-id", &id);
+        forget(&copy).unwrap();
+        assert!(repo.exists());
+        forget(&root).unwrap();
+        assert!(!repo.exists(), "the old words are still there");
+        cleanup(&[&root, &copy]);
+    }
+
+    #[test]
+    fn a_typst_folder_of_the_writers_own_is_recorded() {
+        let Some(root) = book("timeline-own-typst") else {
+            return;
+        };
+        let mine = "typst/mine.typ";
+        write(&root, SCENE, "First draft.\n");
+        write(&root, mine, "One line.\n");
+        enable(&root).unwrap();
+        let recorded = || committed_files(&root).iter().any(|f| f == mine);
+        assert!(recorded());
+        write(&root, mine, "One line, and one more.\n");
+        assert!(record(&root, &Entry::Save).unwrap().is_some());
+
+        // Beside a book file it's where WrOS puts its plain copies.
+        write(&root, ".grimoire/book/book.wros", "The book.\n");
+        write(&root, SCENE, "Second draft.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert!(!recorded());
+        clean_book(&root);
     }
 
     fn committed_files(root: &Path) -> Vec<String> {
