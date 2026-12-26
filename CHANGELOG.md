@@ -155,6 +155,8 @@
 - **The help covers every page of Settings:** when the lid closes, a nearly empty battery, your
   password, Wi-Fi at school, setting up backups and Drive sync, and installing an update. Press `F1`
   there.
+- **The guide to backups is where the help says it is.** The help named a page that you couldn't open on
+  the laptop. The documents for people who build WrOS no longer come with it.
 - **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
 - **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
   write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical

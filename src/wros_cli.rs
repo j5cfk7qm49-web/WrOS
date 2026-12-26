@@ -149,6 +149,7 @@ pub fn command(mut args: impl Iterator<Item = String>) -> Result<()> {
             "audit Google Docs round-trip fidelity\n",
             "  grimoire wros version                    application/base identification\n\n",
             "Main UI: Esc or F10 menu bar, Ctrl-D focus.\n",
+            "On a WrOS computer these pages are in /run/current-system/sw/share/doc/wros:\n",
             "OS build and installation: docs/INSTALLATION.md\n",
             "Current limitations: docs/FEATURE_MATRIX.md"
         )),

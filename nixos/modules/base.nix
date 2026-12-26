@@ -81,8 +81,9 @@ in
   # mbrola-voices (645 MiB) and flite (60 MiB); read-aloud calls espeak-ng directly.
   services.speechd.enable = lib.mkForce false;
 
-  # Link /libexec and /share/wros into /run/current-system/sw (H4).
-  environment.pathsToLink = [ "/libexec" "/share/wros" ];
+  # Link /libexec and /share/wros into /run/current-system/sw (H4), and WrOS's notices and the
+  # few pages the help names: with documentation off, /share/doc isn't linked by itself.
+  environment.pathsToLink = [ "/libexec" "/share/wros" "/share/doc/wros" ];
 
   i18n.defaultLocale = "C.UTF-8";
 

@@ -148,7 +148,8 @@ too large, keep both copies and make an encrypted backup before reorganizing.
 If an older WrOS already made one larger than that, sync carries on as long as it
 doesn't grow. Settling copies and deleting files you don't need makes it smaller.
 Sync can't read a record over 64 MiB, and stops.
-Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
+The whole guide to backups is a file on this computer:
+/run/current-system/sw/share/doc/wros/docs/NATIVE_BACKUP.md
 
 A queued backup that passes its restore check on retry is kept as the latest
 verified copy. In Library, **Review drops…** returns to the first page if the
