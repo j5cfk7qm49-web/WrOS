@@ -1,5 +1,5 @@
 #![cfg(test)]
-#![cfg(all(feature = "qualification", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::process::Command;

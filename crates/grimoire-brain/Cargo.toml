@@ -11,15 +11,10 @@ workspace = true
 
 [features]
 runtime = ["dep:grimoire-core", "dep:rusqlite", "dep:tempfile"]
-qualification = ["runtime", "dep:automerge", "rusqlite/backup"]
-
-[[bin]]
-name = "brain-bench"
-path = "src/bin/brain-bench.rs"
-required-features = ["qualification"]
+# The few internals `grimoire-brain-bench` measures through `bench_hooks`. No dependencies.
+bench-hooks = ["runtime"]
 
 [dependencies]
-automerge = { version = "=0.12.0", default-features = false, optional = true }
 chrono = { workspace = true, features = ["serde", "std"] }
 fsrs = "=7.0.0"
 grimoire-core = { path = "../grimoire-core", optional = true }

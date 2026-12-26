@@ -69,6 +69,14 @@ class SourceReport(unittest.TestCase):
         for url in requested:
             self.assertIn(f'could not check: offline: {url}', output)
 
+    def test_every_pinned_store_is_listed(self):
+        def git(args):
+            raise OSError('offline')
+
+        output = tool.report(ROOT, offline, git)
+        for name in ('automerge', 'fsrs', 'loro', 'rusqlite'):
+            self.assertRegex(output, rf'(?m)^  {name}: \d+\.\d+\.\d+; check by hand$')
+
     def test_a_missing_upstream_remote_says_how_to_add_it(self):
         def git(args):
             self.assertEqual(args, ['remote', 'get-url', 'upstream'])

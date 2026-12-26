@@ -37,8 +37,9 @@ git merge --no-commit --no-ff upstream/main
   Update WrOS-only crates within their major version and Cargo's semver compatibility rules.
   Move nixpkgs to the head of its release branch and Rust to the newest stable release.
 - **Major bumps are a separate, deliberate step.** So is moving an exact pin (`=x.y.z`): the
-  Brain's stores (`fsrs`, `loro`, `automerge`, `rusqlite` in `crates/grimoire-brain`) are pinned
-  so their formats only change on purpose. A pinned crate's own family stays with it, so the
+  Brain's stores (`fsrs`, `loro`, `rusqlite` in `crates/grimoire-brain`) and the ones its benchmark
+  uses (`automerge`, `rusqlite` in `crates/grimoire-brain-bench`) are pinned so their formats only
+  change on purpose. A pinned crate's own family stays with it, so the
   `loro-*` crates are left at `loro`'s version. `tools/upstream-crates.py` without `--check`
   lists the crates to update; leave those families out of the `cargo update` call.
 - **Shared manifests stay in upstream's form.** That means the root package's dependency lists,

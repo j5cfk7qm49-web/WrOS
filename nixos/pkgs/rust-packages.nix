@@ -46,7 +46,7 @@ let
   # depends on, the vendored crossterm, its two font files, and the other workspace members'
   # manifests (Cargo reads every member's), with empty stand-ins for their sources. Grimoire's
   # code changing, or the release number, no longer rebuilds it.
-  otherMembers = [ "grimoire-core" "grimoire-app" "grimoire-brain" "wros-sys" "wros-greeter" "wros-input" "wros-installer" "wros-media-key" "wros-wayland" ];
+  otherMembers = [ "grimoire-core" "grimoire-app" "grimoire-brain" "grimoire-brain-bench" "wros-sys" "wros-greeter" "wros-input" "wros-installer" "wros-media-key" "wros-wayland" ];
   bootSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions ([
@@ -67,8 +67,6 @@ let
       mkdir -p crates/${member}/src
       touch crates/${member}/src/lib.rs
     '') otherMembers}
-    mkdir -p crates/grimoire-brain/src/bin
-    touch crates/grimoire-brain/src/bin/brain-bench.rs
   '';
 
   mkWrosRustPkg = { pname, cargoBuildFlags, buildFeatures ? [], pathEnv, postFixup ? "", doCheck ? false,
@@ -149,8 +147,7 @@ let
 
   brain-bench = mkWrosRustPkg {
     pname = "brain-bench";
-    buildFeatures = [ "grimoire-brain/qualification" ];
-    cargoBuildFlags = [ "-p" "grimoire-brain" "--bin" "brain-bench" ];
+    cargoBuildFlags = [ "-p" "grimoire-brain-bench" "--bin" "brain-bench" ];
     pathEnv = {};
   };
 

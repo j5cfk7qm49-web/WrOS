@@ -201,8 +201,10 @@ def manual_report(source: dict, root: Path) -> str:
     if pins == 'cargo':
         packages = tomllib.loads(text)['package']
         external = [pkg for pkg in packages if 'source' in pkg]
-        exact = tomllib.loads(read(root, 'crates/grimoire-brain/Cargo.toml'))['dependencies']
-        watched = {name for name, pin in exact.items()
+        # Brain's stores, and the ones only its benchmark compares them with.
+        exact = [entry for crate in ('grimoire-brain', 'grimoire-brain-bench') for entry in
+                 tomllib.loads(read(root, f'crates/{crate}/Cargo.toml'))['dependencies'].items()]
+        watched = {name for name, pin in exact
                    if (pin if isinstance(pin, str) else pin.get('version', '')).startswith('=')}
         watched.update(asset['package'] for asset in json.loads(read(root, 'docs/model-licenses.json'))['assets'])
         watched.add('blanket')  # Patched for deterministic builds in nixos/pkgs/rust-packages.nix.

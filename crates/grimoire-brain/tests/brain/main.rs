@@ -1,6 +1,7 @@
-//! Brain's tests as one program, so they link once. Three files stay outside: `benchmark.rs` and
-//! `writer_lock.rs` start processes, and a child can briefly hold another test's writer lock;
-//! `graph_query_text_no_copy.rs` replaces the allocator.
+//! Brain's tests as one program, so they link once. Two files stay outside: `writer_lock.rs`
+//! starts processes, and a child can briefly hold another test's writer lock;
+//! `graph_query_text_no_copy.rs` replaces the allocator. The benchmark's own test moved to
+//! `grimoire-brain-bench`.
 
 mod bounded_bundle;
 mod bounded_markdown;

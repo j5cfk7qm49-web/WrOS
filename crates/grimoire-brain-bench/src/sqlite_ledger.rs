@@ -9,12 +9,12 @@ use rusqlite::{Connection, OptionalExtension, Transaction, backup::Backup, param
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{Edit, Model, ModelError, NodeId, Snapshot};
-use crate::projection::{
+use grimoire_brain::bench_hooks::{
     Result, apply_text, create_view, flush_wal, has_stamp, op_key, open_database, read_note,
     replace_view, stamp_view,
 };
-use crate::replica::StoreError;
+use grimoire_brain::model::{Edit, Model, ModelError, NodeId, Snapshot};
+use grimoire_brain::replica::StoreError;
 
 const LEDGER_DB: &str = "ledger.sqlite";
 const BACKUPS: &str = "BACKUPS.json";
@@ -89,7 +89,7 @@ impl SqliteLedger {
         Ok(usize::try_from(count)?)
     }
 
-    pub(crate) fn prime_view(&mut self, snapshot: &Snapshot) -> Result<()> {
+    pub fn prime_view(&mut self, snapshot: &Snapshot) -> Result<()> {
         let revision = ledger_revision(&self.database)?;
         replace_view(&mut self.database, &revision.to_be_bytes(), snapshot)
     }
@@ -103,7 +103,7 @@ impl SqliteLedger {
     }
 
     pub fn append(&mut self, edit: Edit) -> Result<Vec<u8>> {
-        edit.validate().map_err(StoreError::from)?;
+        grimoire_brain::bench_hooks::validate(&edit).map_err(StoreError::from)?;
         if edit.id.device != self.device {
             return Err(StoreError::WrongDevice(edit.id).into());
         }
@@ -147,7 +147,7 @@ impl SqliteLedger {
 
     pub fn import(&mut self, bytes: &[u8]) -> Result<()> {
         let edit: Edit = serde_json::from_slice(bytes)?;
-        edit.validate().map_err(StoreError::from)?;
+        grimoire_brain::bench_hooks::validate(&edit).map_err(StoreError::from)?;
         // Canonical bytes make an identical record idempotent even when its
         // transport used different whitespace.
         self.save(&edit, &serde_json::to_vec(&edit)?, None)?;
@@ -197,21 +197,21 @@ impl SqliteLedger {
         Ok(true)
     }
 
-    pub(crate) fn seed_transaction(&mut self) -> Result<Transaction<'_>> {
+    pub fn seed_transaction(&mut self) -> Result<Transaction<'_>> {
         Ok(self.database.transaction()?)
     }
 
-    pub(crate) fn seed_edit(db: &Connection, edit: &Edit) -> Result<()> {
+    pub fn seed_edit(db: &Connection, edit: &Edit) -> Result<()> {
         insert_record(db, edit, &serde_json::to_vec(edit)?)
     }
 
-    pub(crate) fn seed_review(db: &Connection, id: u64, record: &str) -> Result<()> {
+    pub fn seed_review(db: &Connection, id: u64, record: &str) -> Result<()> {
         db.prepare_cached("INSERT INTO reviews VALUES (?1, ?2)")?
             .execute(params![id.to_be_bytes(), record])?;
         Ok(())
     }
 
-    pub(crate) fn wal_path(&self) -> PathBuf {
+    pub fn wal_path(&self) -> PathBuf {
         self.root.join("ledger.sqlite-wal")
     }
 

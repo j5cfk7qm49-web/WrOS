@@ -5,10 +5,16 @@ use automerge::{
     transaction::Transactable,
 };
 
-use crate::model::{Edit, Model, ModelError, OpId, Snapshot};
-use crate::replica::{Checkpoint, Engine, Replica, StoreError};
+use grimoire_brain::bench_hooks;
+use grimoire_brain::model::{Edit, Model, ModelError, OpId, Snapshot};
+use grimoire_brain::replica::{Checkpoint, Engine, Replica, StoreError};
 
 const SNAPSHOT: u8 = 1;
+
+/// Brain's `StoreError` can't name Automerge's error type now that Automerge lives here.
+fn backend(error: automerge::AutomergeError) -> StoreError {
+    StoreError::Backend(Box::new(error))
+}
 const UPDATE: u8 = 2;
 
 pub struct AutomergeStore {
@@ -34,7 +40,9 @@ impl Replica for AutomergeStore {
             return Err(StoreError::InvalidDocument);
         }
         Ok(Self {
-            doc: Automerge::load(payload)?.with_actor(actor(device)),
+            doc: Automerge::load(payload)
+                .map_err(backend)?
+                .with_actor(actor(device)),
             device,
         })
     }
@@ -44,14 +52,14 @@ impl Replica for AutomergeStore {
             Some((&UPDATE, payload)) => {
                 let change = AutomergeChange::from_bytes(payload.to_vec())
                     .map_err(|_| StoreError::InvalidDocument)?;
-                self.doc.apply_changes([change])?;
+                self.doc.apply_changes([change]).map_err(backend)?;
             }
             Some((&SNAPSHOT, payload)) => {
-                let imported = Automerge::load(payload)?;
+                let imported = Automerge::load(payload).map_err(backend)?;
                 if self.doc.is_empty() && !self.has_pending()? {
                     self.doc = imported.with_actor(actor(self.device));
                 } else {
-                    self.doc.load_incremental(payload)?;
+                    self.doc.load_incremental(payload).map_err(backend)?;
                 }
             }
             _ => return Err(StoreError::InvalidDocument),
@@ -109,7 +117,6 @@ impl Replica for AutomergeStore {
         Ok(model.snapshot())
     }
 
-    #[cfg(feature = "qualification")]
     fn edit_count(&self) -> Result<usize, StoreError> {
         Ok(self
             .doc
@@ -117,16 +124,16 @@ impl Replica for AutomergeStore {
             .count())
     }
 
-    #[cfg(feature = "qualification")]
     fn record_fixture_edit(&mut self, edit: Edit) -> Result<(), StoreError> {
         self.record(edit)?;
         Ok(())
     }
 
-    #[cfg(feature = "qualification")]
     fn record_fixture_review(&mut self, review: String, event: u64) -> Result<(), StoreError> {
         let mut transaction = self.doc.transaction();
-        transaction.put(ROOT, format!("r-{event:016x}"), review.into_bytes())?;
+        transaction
+            .put(ROOT, format!("r-{event:016x}"), review.into_bytes())
+            .map_err(backend)?;
         transaction.commit();
         Ok(())
     }
@@ -134,18 +141,23 @@ impl Replica for AutomergeStore {
 
 impl AutomergeStore {
     fn record(&mut self, edit: Edit) -> Result<Option<automerge::ChangeHash>, StoreError> {
-        edit.validate()?;
+        bench_hooks::validate(&edit)?;
         if edit.id.device != self.device {
             return Err(StoreError::WrongDevice(edit.id));
         }
         for &dependency in &edit.dependencies {
-            if self.doc.get(ROOT, edit_key(dependency))?.is_none() {
+            if self
+                .doc
+                .get(ROOT, edit_key(dependency))
+                .map_err(backend)?
+                .is_none()
+            {
                 return Err(StoreError::MissingDependency(dependency));
             }
         }
         let key = edit_key(edit.id);
         let record = serde_json::to_vec(&edit)?;
-        if let Some((existing, _)) = self.doc.get(ROOT, key.as_str())? {
+        if let Some((existing, _)) = self.doc.get(ROOT, key.as_str()).map_err(backend)? {
             return if existing.as_bytes() == Some(record.as_slice()) {
                 Ok(None)
             } else {
@@ -153,7 +165,7 @@ impl AutomergeStore {
             };
         }
         let mut transaction = self.doc.transaction();
-        transaction.put(ROOT, key, record)?;
+        transaction.put(ROOT, key, record).map_err(backend)?;
         Ok(transaction.commit().0)
     }
 }

@@ -100,14 +100,14 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
 
     // Building an aged fixture needs the same operations without exporting
     // and fsyncing a half-million individual benchmark setup messages.
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn record_fixture_edit(&mut self, edit: Edit) -> Result<(), StoreError> {
         self.record(edit)?;
         self.doc.commit();
         Ok(())
     }
 
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn record_fixture_review(&mut self, review: String, _event: u64) -> Result<(), StoreError> {
         self.doc
             .get_list("benchmark-review-events-v1")
@@ -115,7 +115,7 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
         Ok(())
     }
 
-    #[cfg(feature = "qualification")]
+    #[cfg(feature = "bench-hooks")]
     fn edit_count(&self) -> Result<usize, StoreError> {
         Ok(self.edit_maps()?.iter().map(LoroMap::len).sum())
     }

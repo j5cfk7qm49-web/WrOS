@@ -44,7 +44,7 @@ Run the card syntax, identity, grading, clock and rebuild checks in the pinned
 development shell. The desk tests drive the actual menu and keyboard routes.
 
 ~~~sh
-cargo test -p grimoire-brain --features qualification --locked
+cargo test -p grimoire-brain --features runtime --locked
 cargo test -p grimoire-tui --no-default-features --locked --bin grimoire study
 ~~~
 
@@ -56,8 +56,8 @@ notes, search database and Markdown files.
 
 ~~~sh
 cargo fmt --all -- --check
-cargo test -p grimoire-brain --features qualification --locked
-cargo clippy -p grimoire-brain --features qualification --all-targets --locked -- -D warnings
+cargo test -p grimoire-brain -p grimoire-brain-bench --locked
+cargo clippy -p grimoire-brain -p grimoire-brain-bench --all-targets --locked -- -D warnings
 nix build -L .#brain-bench
 ~~~
 
@@ -72,7 +72,7 @@ The terminal snapshots expect the uninstalled update-helper path.
 
 ~~~sh
 cargo clippy -p grimoire-brain -p grimoire-tui -p wros-input --all-targets \
-  --features grimoire-brain/qualification,wros-input/native --no-default-features \
+  --features wros-input/native --no-default-features \
   --locked -- -D warnings
 cargo test -p grimoire-tui --no-default-features --locked --bin grimoire
 cargo test -p wros-input --features native --locked

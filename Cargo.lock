@@ -3241,7 +3241,6 @@ dependencies = [
 name = "grimoire-brain"
 version = "0.9.1"
 dependencies = [
- "automerge",
  "chrono",
  "fsrs",
  "grimoire-core",
@@ -3254,6 +3253,20 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "grimoire-brain-bench"
+version = "0.9.1"
+dependencies = [
+ "automerge",
+ "chrono",
+ "grimoire-brain",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

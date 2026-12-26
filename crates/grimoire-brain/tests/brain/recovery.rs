@@ -1,8 +1,6 @@
 #![cfg(test)]
 use std::fs;
 
-#[cfg(feature = "qualification")]
-use grimoire_brain::automerge_store::AutomergeStore;
 use grimoire_brain::loro_store::LoroStore;
 use grimoire_brain::model::{Change, Edit, NodeId, OpId, Place};
 use grimoire_brain::replica::Replica;
@@ -97,12 +95,6 @@ fn interrupted_checkpoint_keeps_pending_update() {
     checkpoint_keeps_pending_update::<LoroStore>();
 }
 
-#[test]
-#[cfg(feature = "qualification")]
-fn interrupted_automerge_checkpoint_keeps_pending_update() {
-    checkpoint_keeps_pending_update::<AutomergeStore>();
-}
-
 fn checkpoint_keeps_pending_update<S: Replica>() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
@@ -177,12 +169,6 @@ fn checkpoint_keeps_pending_update<S: Replica>() {
 #[test]
 fn a_damaged_latest_checkpoint_uses_the_previous_one_and_replays_saves() {
     damaged_checkpoint_uses_previous::<LoroStore>();
-}
-
-#[test]
-#[cfg(feature = "qualification")]
-fn damaged_automerge_checkpoint_uses_previous() {
-    damaged_checkpoint_uses_previous::<AutomergeStore>();
 }
 
 fn damaged_checkpoint_uses_previous<S: Replica>() {
@@ -352,12 +338,6 @@ fn a_stopped_first_checkpoint_replays<S: Replica>() {
 #[test]
 fn a_first_checkpoint_stopped_at_any_point_replays_the_journal() {
     a_stopped_first_checkpoint_replays::<LoroStore>();
-}
-
-#[test]
-#[cfg(feature = "qualification")]
-fn a_stopped_first_automerge_checkpoint_replays_the_journal() {
-    a_stopped_first_checkpoint_replays::<AutomergeStore>();
 }
 
 #[test]

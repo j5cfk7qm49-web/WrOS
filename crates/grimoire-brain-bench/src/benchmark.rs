@@ -15,9 +15,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
-use crate::model::{Builtin, Change, Edit, FieldId, NodeId, OpId, Place, Snapshot};
-use crate::replica::{Engine, Replica};
-use crate::storage::Journal;
+use grimoire_brain::model::{Builtin, Change, Edit, FieldId, NodeId, OpId, Place, Snapshot};
+use grimoire_brain::replica::{Engine, Replica};
+use grimoire_brain::storage::Journal;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -876,7 +876,7 @@ impl BenchStore for PagedBrain {
         self.project()
     }
     fn prime_view(&mut self, snapshot: &Snapshot) -> Result<()> {
-        self.prime_view(snapshot)
+        bench_hooks::prime_view(self, snapshot)
     }
     fn note(&mut self, node: NodeId) -> Result<String> {
         self.note(node)?
@@ -890,7 +890,7 @@ impl BenchStore for PagedBrain {
         self.checkpoint()
     }
     fn journal_bytes(&self, root: &Path) -> io::Result<u64> {
-        Ok(directory_bytes(&root.join("journal"))? + optional_bytes(&self.wal_path())?)
+        Ok(directory_bytes(&root.join("journal"))? + optional_bytes(&bench_hooks::wal_path(self))?)
     }
 }
 
@@ -1019,5 +1019,7 @@ fn machine() -> Result<Machine> {
         cgroup_memory_limit: limit,
     })
 }
-use crate::bounded_store::{PagedBrain, SqliteLedger};
-use crate::loro_store::PagedLoroStore;
+use crate::sqlite_ledger::SqliteLedger;
+use grimoire_brain::bench_hooks;
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::loro_store::PagedLoroStore;
