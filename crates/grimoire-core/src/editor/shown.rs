@@ -534,8 +534,32 @@ impl Editor {
 
     /// The text without what is selected; undo and the count are the caller's.
     pub(super) fn cut_clean(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
-        if !self.clean || fences(&self.lines)[from.0..=to.0].contains(&true) {
+        if !self.clean {
             return false;
+        }
+        let source = fences(&self.lines);
+        let (a, b) = (source[from.0], source[to.0]);
+        if a && b {
+            return false;
+        }
+        if a || b {
+            // Source is cut to the letter, and what's left of prose keeps its marks whole.
+            let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
+            let mut line: String = if a {
+                first.chars().take(from.1).collect()
+            } else {
+                clean::delete(first, from.1, usize::MAX).line
+            };
+            let x = line.chars().count();
+            if b {
+                line.extend(last.chars().skip(to.1));
+            } else {
+                line.push_str(&clean::delete(last, 0, to.1).line);
+            }
+            self.lines.splice(from.0..=to.0, [line]);
+            (self.cy, self.cx) = (from.0, x);
+            self.edited();
+            return true;
         }
         let first = clean::delete(&self.lines[from.0], from.1, usize::MAX);
         let mut now = if from.0 == to.0 {

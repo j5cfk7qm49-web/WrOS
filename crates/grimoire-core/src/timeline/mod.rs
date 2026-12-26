@@ -117,13 +117,19 @@ pub fn forget(root: &Path) -> Result<()> {
     if sessions::store(root) == Store::InBook {
         bail!("the project has a Git history of its own, in its .git folder");
     }
-    // Also one too damaged to open: the old words are still in it.
-    match sessions::outside_dir(root) {
-        Some(repo) if repo.try_exists()? && sessions::try_claims(&repo, root)? => {
-            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))
+    let Some(repo) = sessions::outside_dir(root) else {
+        return Ok(());
+    };
+    // Also one too damaged to open, and those that a rebuild set aside: the old words are still in
+    // them. One that doesn't say whose it is stays, as it can be another copy's.
+    let mut all = bundles::set_aside(&repo)?;
+    all.push(repo);
+    for repo in all {
+        if repo.try_exists()? && sessions::try_claims(&repo, root)? {
+            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))?;
         }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 /// Whether the book has a usable, claimed repository outside its work tree.

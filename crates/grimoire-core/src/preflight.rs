@@ -328,15 +328,11 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
             _ => {}
         }
     }
-    let mut from = 0;
-    while let Some(open) = content[from..].find("%%").map(|i| from + i) {
-        match content[open + 2..].find("%%") {
-            Some(close) => from = open + 2 + close + 2,
-            None if code.iter().any(|r| r.contains(&open)) => from = open + 2,
-            None => return Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1),
-        }
-    }
-    None
+    let notes = crate::notes::note_ranges(content);
+    let (open, _) = notes.into_iter().find(|&(open, end)| {
+        !content[open + 2..end].ends_with("%%") && !code.iter().any(|r| r.contains(&open))
+    })?;
+    Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1)
 }
 
 fn safe_project_asset(root: &Path, relative: &str) -> bool {
