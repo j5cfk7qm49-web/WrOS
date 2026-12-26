@@ -48,6 +48,13 @@ ship under `share/doc/wros/` in the `wros-licenses` Nix store output. WrOS uses 
 exception); no Reserved Font Name is declared.
 [Unifont source and hashes](../assets/fonts/UNIFONT-SOURCE.md) · [OFL text](../assets/fonts/UNIFONT-OFL-1.1.txt)
 
+PDFs and the page beside a scene are laid out with Typst 0.15.1. The page helper, `wros-page`, carries the
+fonts of the `typst-assets` package unchanged: Libertinus Serif (OFL 1.1), New Computer Modern (GUST Font
+License; its 10-point Regular is GPL 3 or later with the font and distribution exceptions), DejaVu Sans Mono
+(Bitstream Vera) and the Foxit fonts of PDFium (BSD 3-Clause). Each file's hash and license is under
+`bundled_fonts` in [software-licenses.json](software-licenses.json), and the full texts are in the Rust notice
+bundle. No legal review of these has been done.
+
 ## M3b content review
 
 Lesson 13 now instructs an actual safe-demo secondary edit; its wording is original MIT project text, as are the unchanged two demo scenes. Regenerate the bundled tutorial/demo hashes after reviewing this catalog change. No evaluated third-party candidate has been promoted to bundled status by adding the document engine or these tests.

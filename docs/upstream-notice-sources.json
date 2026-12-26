@@ -290,6 +290,324 @@
           "sha256": "c744ffc7e120b22e6620b613298dc003a2613c0ae489ee414fb1d473f24f916f"
         }
       ]
+    },
+    {
+      "name": "comemo-macros",
+      "version": "0.5.1",
+      "package_vcs_commit": "0eaf0707f37032ad936d6d63bb60755fdd1d2cda",
+      "reason": "Crate archive omits the repository-root licenses; retained verbatim from the comemo archive of the same VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/comemo-LICENSE-MIT.txt",
+          "url": "https://raw.githubusercontent.com/typst/comemo/0eaf0707f37032ad936d6d63bb60755fdd1d2cda/LICENSE-MIT",
+          "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+        },
+        {
+          "file": "os/licenses/upstream/comemo-LICENSE-APACHE.txt",
+          "url": "https://raw.githubusercontent.com/typst/comemo/0eaf0707f37032ad936d6d63bb60755fdd1d2cda/LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "glidesort",
+      "version": "0.1.2",
+      "package_vcs_commit": "c4df9518ec23a424a867b3d50967f0aaafe3c0fd",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "typst",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-eval",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-html",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-layout",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-library",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-macros",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-realize",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-render",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-svg",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-syntax",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-timing",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "typst-utils",
+      "version": "0.15.1",
+      "package_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "Crate archive omits the repository-root license and notice; both retained verbatim from the packaged VCS revision.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "os/licenses/upstream/typst-NOTICE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/NOTICE",
+          "sha256": "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800f5fcb26"
+        }
+      ]
+    },
+    {
+      "name": "wasmi",
+      "version": "1.1.0",
+      "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "wasmi_collections",
+      "version": "1.1.0",
+      "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "wasmi_core",
+      "version": "1.1.0",
+      "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "wasmi_ir",
+      "version": "1.1.0",
+      "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
+    },
+    {
+      "name": "wasmparser",
+      "version": "0.239.0",
+      "package_vcs_commit": "35f8671bce74190ef0b00ce36c399b053b490374",
+      "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "files": [
+        {
+          "file": "os/licenses/upstream/typst-LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/typst/typst/9dfd3a08500b7896045f907433cf7b4b02434fad/LICENSE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        }
+      ]
     }
   ]
 }
