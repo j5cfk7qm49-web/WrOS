@@ -167,6 +167,23 @@
   so the highlight trailed behind on slower laptops. It now catches up with all the movements
   that are waiting, then redraws once.
 
+- **WrOS says when the laptop didn't sleep** (#298). It stays on and locked, with your writing
+  behind the lock, and you see a line about it after you unlock. While the lid is shut or the
+  battery is nearly empty, it asks for sleep again every half minute. Before, a refused sleep
+  closed the writing session, and one that failed later wasn't tried again.
+
+- **Closing a terminal finishes the last Drive sync** (#296). If you run WrOS in a terminal window
+  and close it, your words are saved and the last sync carries on in the background, for ten
+  minutes at most. Before, that sync was skipped until the next time you opened the project.
+
+- **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
+  Small screens keep the small row beside the clock.
+
+- **Pins:** a pin you had set to show only on the old Dashboard now shows beside your writing. The
+  Dashboard is gone, so those pins were only in the Pinboard.
+- **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
+  (#234), and a PDF that was edited after it was made shows its newest title and author (#246).
+
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
 - EPUB point notes now record whether WrOS supplied the source line. Older versions show the source but treat a note typed exactly like that line as empty. Existing notes keep their previous interpretation.

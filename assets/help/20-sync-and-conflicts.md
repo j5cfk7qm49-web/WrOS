@@ -68,8 +68,9 @@ minutes while the project is open. When you switch projects, the one you left ge
 final sync in the background. If it was already syncing when you left, the final
 pass runs next so Drive gets the words you just saved. In a project with a book file,
 the book file takes those words in first. Quit asks you to try again
-when sync finishes. If you close the window, the final sync can finish in the
-background. Restart and Shut down carry on by themselves after sync.
+when sync finishes. If you close the window, or the terminal WrOS runs in, the
+final sync can finish in the background, for ten minutes at most. Restart and
+Shut down carry on by themselves after sync.
 Sleep locks straight away while sync runs. Offline attempts do not prevent leaving.
 A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
 update the same Drive file, keeping its revision history. Google Docs round trips

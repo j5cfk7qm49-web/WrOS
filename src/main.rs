@@ -431,6 +431,10 @@ fn main() -> Result<()> {
     let project = Project::load(&root).context("loading project")?;
     let mut app = App::new(project)?;
     app.linux_console = std::env::var("TERM").as_deref() == Ok("linux");
+    #[cfg(feature = "test-driver")]
+    if let Some(helper) = std::env::var_os("WROS_TEST_SYNC_HELPER") {
+        app.deck.shell.backup.sync.script = Some(helper.into());
+    }
     if let Some(m) = opening_msg {
         app.msg = m;
     }
@@ -478,6 +482,8 @@ fn main() -> Result<()> {
         cfg!(target_os = "macos") && (display::graphical(&terminal) || cmd_is_reachable());
 
     shutdown::install();
+    let in_terminal = || std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let started_in_terminal = !display::graphical(&terminal) && in_terminal();
     let mut sync_after_close = false;
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(&mut terminal, &mut app, &mut sync_after_close)
@@ -498,16 +504,25 @@ fn main() -> Result<()> {
     };
 
     app.pins.flush();
-    // The terminal or the window failed: what couldn't be saved is kept.
-    let res = res.map_err(|e| {
-        let kept = app.rescue();
-        e.context(words_after_a_crash(kept))
-    });
+    let res = match res {
+        // A closed terminal can fail a read or a drawing before its signal arrives. It leaves as
+        // it would for the signal.
+        Err(_) if started_in_terminal && !in_terminal() => {
+            sync_after_close = save_on_the_way_out(&mut app);
+            Ok(())
+        }
+        // The terminal or the window failed: what couldn't be saved is kept.
+        res => res.map_err(|e| {
+            let kept = app.rescue();
+            e.context(words_after_a_crash(kept))
+        }),
+    };
     reset_terminal_modes(&mut std::io::stdout(), enhanced);
     let _ = display::suspend(&mut terminal);
-    ratatui::restore();
+    // `ratatui::restore` and `println!` panic when the terminal is gone.
+    let _ = ratatui::try_restore();
     if let Some(words) = app.parting_words() {
-        println!("{words}");
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{words}\n").as_bytes());
     }
     if sync_after_close {
         drop(terminal);
@@ -954,7 +969,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         }
         // Closing the window or being told to stop: save, then go.
         if shutdown::requested() {
-            save_or_rescue(app);
+            *sync_after_close = save_on_the_way_out(app);
             shutdown::done();
             return Ok(());
         }
@@ -1025,7 +1040,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
             // Music keys pressed while locked waited in the log; they don't all fire now.
             for _ in media_keys.iter().flat_map(|keys| keys.try_iter()) {}
-            app.on_unlocked();
+            app.on_unlocked(console_lock::slept_so_far());
         }
         #[cfg(target_os = "linux")]
         if std::mem::take(&mut app.deck.installer_requested) {
@@ -1197,11 +1212,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 return Err(e.into());
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                if app.deck.power_pending {
-                    save_or_rescue(app);
-                } else {
-                    *sync_after_close = app.prepare_sync_after_close();
-                }
+                *sync_after_close = save_on_the_way_out(app);
                 return Ok(());
             }
         };
@@ -2071,6 +2082,15 @@ fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
     // Keep the force-exit warning visible even at 80 columns.
     app.msg = format!("{m}Q again to quit anyway · {}", app.msg);
     false
+}
+
+/// The window is gone. True if a last Drive sync is queued: not when there's no time for one.
+fn save_on_the_way_out(app: &mut App) -> bool {
+    if app.deck.power_pending || shutdown::told_to_stop() {
+        save_or_rescue(app);
+        return false;
+    }
+    app.prepare_sync_after_close()
 }
 
 /// Leaving for any reason but a key (the window closed, the terminal broke):

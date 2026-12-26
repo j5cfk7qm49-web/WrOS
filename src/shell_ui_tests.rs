@@ -1683,7 +1683,7 @@ fn power_menu_lock_without_a_status_read_returns_to_the_editor() {
     assert_eq!(route(&desk), settings_route);
     assert!(!desk.app.deck.busy, "locking needs no system status read");
     assert!(desk.app.deck.lock_requested);
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(desk.app.overlay, Overlay::None);
     assert_eq!(desk.app.focus, Focus::Editor);
 }
@@ -1768,7 +1768,7 @@ fn power_sleep_returns_to_the_desk_and_pair_keys_work_after_unlock() {
 
     desk.app.deck.lock_requested = false;
     desk.app.deck.suspend_requested = false;
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(desk.app.overlay, Overlay::None);
     desk.press(KeyEvent::new(
         KeyCode::Tab,

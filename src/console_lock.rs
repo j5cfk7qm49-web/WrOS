@@ -260,11 +260,16 @@ fn wait_for_coverage(
 /// covers the desk, and refuses if it doesn't. This doesn't wait for that: see `slept_so_far`.
 pub fn sleep_behind_lock() {
     log_lock_event("asking for sleep behind the lock");
+    ask_for_sleep();
+}
+
+/// Refused or not, the laptop stays locked and the writing session goes on behind the lock.
+fn ask_for_sleep() {
     let asked = Command::new(wros_sys::paths::SYSTEMCTL)
         .arg("suspend")
         .status();
     if !asked.as_ref().is_ok_and(|status| status.success()) {
-        log_lock_event(&format!("sleep behind the lock was refused ({asked:?})"));
+        log_lock_event(&format!("sleep was refused ({asked:?})"));
     }
 }
 
@@ -339,20 +344,7 @@ fn wayland_lock_handoff(
             "lock screen covers the desk (+{}ms)",
             t0.elapsed().as_millis()
         ));
-        let susp_status = Command::new(wros_sys::paths::SYSTEMCTL)
-            .arg("suspend")
-            .status()
-            .context("requesting system suspend")?;
-        if !susp_status.success() {
-            log_lock_event(&format!(
-                "systemctl suspend refused ({susp_status}, +{}ms)",
-                t0.elapsed().as_millis()
-            ));
-            // Only this waiter ends here. The lock itself has its own supervisor.
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("System suspend was refused");
-        }
+        ask_for_sleep();
     }
     // The helper succeeds only after the real unlock, for Lock and for Sleep.
     let status = crate::display::wait_with(terminal, &mut child, locked)?;

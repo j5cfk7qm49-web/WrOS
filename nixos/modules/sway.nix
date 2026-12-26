@@ -65,8 +65,8 @@ let
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.grimoire"] fullscreen enable
-    exec "${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf"
-    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} WROS_GAMMA_RESET=${wrosPkgs.grimoire}/bin/grimoire ${wrosPkgs.paths.helperPaths.nightLight}"
+    exec "${pkgs.systemd}/bin/systemd-cat -t wros-swayidle ${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf"
+    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} WROS_GAMMA_RESET=${wrosPkgs.grimoire}/bin/grimoire ${pkgs.systemd}/bin/systemd-cat -t wros-night-light ${wrosPkgs.paths.helperPaths.nightLight}"
     exec ${writingClient}
   '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''

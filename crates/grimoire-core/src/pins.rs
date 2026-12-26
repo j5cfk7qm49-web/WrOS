@@ -18,12 +18,12 @@ use unicode_width::UnicodeWidthChar;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Scope {
+    #[serde(alias = "dashboard")]
     Always,
     #[default]
     Novel,
     Chapter,
     Scene,
-    Dashboard,
     Hidden,
 }
 impl Scope {
@@ -34,7 +34,6 @@ impl Scope {
             Scope::Novel => "Project",
             Scope::Chapter => "Chapter",
             Scope::Scene => "Scene",
-            Scope::Dashboard => "Dashboard",
             Scope::Hidden => "Hidden",
         }
     }
@@ -99,20 +98,13 @@ pub struct Pin {
     pub scroll: usize,
 }
 impl Pin {
-    pub fn visible(
-        &self,
-        document: Option<&Path>,
-        chapter: Option<&Path>,
-        dashboard: bool,
-    ) -> bool {
+    pub fn visible(&self, document: Option<&Path>, chapter: Option<&Path>) -> bool {
         self.life == Life::Active
             && match self.scope {
-                Scope::Always => true,
-                Scope::Novel => !dashboard,
-                Scope::Dashboard => dashboard,
+                Scope::Always | Scope::Novel => true,
                 Scope::Hidden => false,
-                Scope::Scene => !dashboard && self.context.as_deref() == document,
-                Scope::Chapter => !dashboard && self.context.as_deref() == chapter,
+                Scope::Scene => self.context.as_deref() == document,
+                Scope::Chapter => self.context.as_deref() == chapter,
             }
     }
 }
@@ -599,23 +591,48 @@ mod tests {
         assert!(f.0.join("notes/source.md").exists());
     }
     #[test]
-    fn scopes_are_explicit_and_dashboard_is_separate() {
+    fn a_pin_is_shown_where_its_scope_says() {
         let mut s = State::default();
         let id = s.add("notes/source.md".into()).unwrap();
         let p = s.pin_mut(id).unwrap();
-        assert!(p.visible(None, None, false));
-        assert!(!p.visible(None, None, true));
+        assert!(p.visible(None, None));
         p.scope = Scope::Scene;
         p.context = Some("manuscript/scene.md".into());
-        assert!(p.visible(Some(Path::new("manuscript/scene.md")), None, false));
-        assert!(!p.visible(Some(Path::new("notes/source.md")), None, false));
+        assert!(p.visible(Some(Path::new("manuscript/scene.md")), None));
+        assert!(!p.visible(Some(Path::new("notes/source.md")), None));
         p.scope = Scope::Chapter;
         p.context = Some("manuscript/chapter".into());
-        assert!(p.visible(None, Some(Path::new("manuscript/chapter")), false));
+        assert!(p.visible(None, Some(Path::new("manuscript/chapter"))));
         p.scope = Scope::Always;
-        assert!(p.visible(None, None, true));
+        assert!(p.visible(None, None));
         p.scope = Scope::Hidden;
-        assert!(!p.visible(None, None, false));
+        assert!(!p.visible(None, None));
+    }
+    /// WrOS had a Dashboard once. A pin that was only shown there doesn't keep
+    /// the others from opening.
+    #[test]
+    fn a_pin_from_the_old_dashboard_is_always_shown() {
+        let f = Fixture::new();
+        let mut s = Store::load(&f.0).unwrap();
+        s.update(|s| {
+            s.add("notes/source.md".into())?;
+            s.add("notes/source.md".into())
+        })
+        .unwrap();
+        let path = Store::path(&f.0);
+        let text = fs::read_to_string(&path).unwrap();
+        let old = text.replacen("\"scope\": \"novel\"", "\"scope\": \"dashboard\"", 1);
+        assert_ne!(old, text);
+        fs::write(&path, old).unwrap();
+        let mut s = Store::load(&f.0).unwrap();
+        let scopes: Vec<Scope> = s.state.pins.iter().map(|p| p.scope).collect();
+        assert_eq!(scopes, [Scope::Always, Scope::Novel]);
+        s.update(|s| {
+            s.pins[0].scroll = 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("dashboard"));
     }
     #[test]
     fn external_conflicts_rollback_memory_and_preserve_other_file() {

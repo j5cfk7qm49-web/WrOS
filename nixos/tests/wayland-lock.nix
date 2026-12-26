@@ -180,13 +180,14 @@ pkgs.testers.runNixOSTest {
         return width // cell_w, height // cell_h
 
     def logo_size(cols, rows):
-        # render_header reserves 14 rows for the form. Logo::height_for chooses
-        # the full logo, compact logo or the one-line wordmark below that limit.
-        if cols >= 35 and rows - 14 >= 17:
-            return 35, 17
-        if cols >= 19 and rows - 14 >= 11:
-            return 19, 11
-        return 4, 1
+        # render_header reserves 14 rows for the form. The header is as high as the full or the
+        # compact logo where that fits, with the tiles in it: large, or small if only those
+        # leave room for the clock.
+        available = rows - 14
+        height = 17 if cols >= 35 and available >= 17 else 11 if cols >= 19 and available >= 11 else 1
+        clock = available >= 9 and cols >= 11 + 3 + 40
+        tiles = 11 if clock and cols < 24 + 3 + 40 else 24
+        return tiles, max(height, min(9 if clock else 4, available))
 
     def matches_glyph(frame, x, y, scale, expected):
         width, height = 8 * scale, 16 * scale
@@ -360,8 +361,12 @@ pkgs.testers.runNixOSTest {
         # ink colours and the remaining raster is black outside the lock widgets.
         ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
                (70, 70, 84), (214, 173, 96), (75, 63, 44)}
-        if not set(zip(pixels[::3], pixels[1::3], pixels[2::3])) <= ink:
-            return False
+        # wros_shell::tile_colours for that theme. Only the logo has them.
+        tiles = {(74, 118, 248), (74, 248, 99), (248, 186, 74), (248, 74, 132)}
+        form = header_rows * cell_h * stride
+        for part, colours in ((pixels[:form], ink | tiles), (pixels[form:], ink)):
+            if not set(zip(part[::3], part[1::3], part[2::3])) <= colours:
+                return False
         for y in range(height):
             row = pixels[y * stride:(y + 1) * stride]
             cell_y = y // cell_h

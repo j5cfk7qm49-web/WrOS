@@ -10973,28 +10973,6 @@ fn wros_pins_scopes_follow_primary_context_not_the_secondary_note() {
 }
 
 #[test]
-fn a_pin_with_the_old_dashboard_scope_remains_available_in_pinboard() {
-    use grimoire_core::pins::Scope;
-    let (mut d, note) = secondary_book("old-dashboard-pin", 100, 30, true);
-    let id = pin_document(&mut d, &note);
-    d.app
-        .pins
-        .update(|s| {
-            s.pin_mut(id)?.scope = Scope::Dashboard;
-            Ok(())
-        })
-        .unwrap();
-    d.key(KeyCode::Esc);
-    assert!(d.app.pin_ids().is_empty());
-    d.menu(&["Tools", "Notes", "Pinboard"]);
-    assert_eq!(d.app.overlay, Overlay::Pins);
-    assert_eq!(d.app.pins.state().selected, Some(id));
-    assert!(d.shows("Secondary paragraph 0."));
-    d.key(KeyCode::Char('s'));
-    assert_eq!(d.app.pins.state().pins[0].scope, Scope::Always);
-}
-
-#[test]
 fn wros_pins_sidebar_list_scroll_is_distinct_from_per_card_scroll() {
     let (mut d, note) = secondary_book("pins-list-scroll", 160, 24, true);
     for _ in 0..9 {

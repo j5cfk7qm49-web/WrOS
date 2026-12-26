@@ -10,11 +10,14 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_grimoire");
 const WAIT: Duration = Duration::from_secs(15);
+/// Held while a terminal opens and while an app starts, so that no app starts with another's terminal.
+static STARTING: Mutex<()> = Mutex::new(());
 
 /// A temporary home with the tutorial's demo book in it.
 struct Home {
@@ -60,6 +63,9 @@ impl Drop for Home {
 struct App {
     child: Child,
     master: Arc<OwnedFd>,
+    /// Reads what the app draws until told to stop.
+    reader: Option<std::thread::JoinHandle<()>>,
+    closing: Arc<AtomicBool>,
     screen: Arc<Mutex<vt100::Parser>>,
     driver: Driver,
 }
@@ -76,6 +82,9 @@ impl App {
         configure: impl FnOnce(&mut Command),
     ) -> Self {
         let (mut master, mut slave) = (0, 0);
+        let opening = STARTING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let size = libc::winsize {
             ws_row: height,
             ws_col: width,
@@ -92,6 +101,12 @@ impl App {
             )
         };
         assert_eq!(opened, 0, "openpty");
+        // The app must not hold the other end of its own terminal, or closing it here does nothing.
+        assert_eq!(
+            unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+        drop(opening);
         let (master, slave) =
             unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
         let socket = home.dir.join("driver.sock");
@@ -118,19 +133,34 @@ impl App {
                 Ok(())
             });
         }
-        let child = command.spawn().unwrap();
+        let child = {
+            let _starting = STARTING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            command.spawn().unwrap()
+        };
         let master = Arc::new(master);
         let rows_cols = (
             std::num::NonZero::new(height).unwrap(),
             std::num::NonZero::new(width).unwrap(),
         );
         let screen = Arc::new(Mutex::new(vt100::Parser::new(rows_cols.0, rows_cols.1, 0)));
-        {
+        let closing = Arc::new(AtomicBool::new(false));
+        let reader = {
             let (master, screen) = (Arc::clone(&master), Arc::clone(&screen));
+            let closing = Arc::clone(&closing);
             std::thread::spawn(move || {
                 let mut buffer = [0u8; 65536];
                 let mut tail = Vec::new();
-                loop {
+                while !closing.load(Ordering::SeqCst) {
+                    let mut ready = libc::pollfd {
+                        fd: master.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    if unsafe { libc::poll(&mut ready, 1, 50) } == 0 {
+                        continue;
+                    }
                     let read = unsafe {
                         libc::read(master.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
                     };
@@ -151,12 +181,14 @@ impl App {
                     tail.drain(..keep);
                     screen.lock().unwrap().process(chunk);
                 }
-            });
-        }
+            })
+        };
         let driver = Driver::connect(&socket);
         let app = Self {
             child,
             master,
+            reader: Some(reader),
+            closing,
             screen,
             driver,
         };
@@ -203,6 +235,26 @@ impl App {
     fn activate(&mut self, id: &str) {
         self.until(id, |_, tree| node(tree, &|n| n["id"] == id).is_some());
         self.driver.act(id);
+    }
+
+    /// Closes the terminal window, as far as the app can tell.
+    fn close_terminal(&mut self) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.reader.take().unwrap().join().unwrap();
+        let nothing = std::fs::File::open("/dev/null").unwrap();
+        // The last copy of the master goes here, and the kernel hangs up.
+        drop(std::mem::replace(
+            &mut self.master,
+            Arc::new(nothing.into()),
+        ));
+    }
+
+    fn signal(&self, signal: i32) {
+        assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
+    }
+
+    fn exit(&mut self) -> std::process::ExitStatus {
+        wait_for("the app to leave", || self.child.try_wait().unwrap())
     }
 
     fn title(&self) -> String {
@@ -566,6 +618,104 @@ fn typed_words_reach_the_book_and_the_published_tree_carries_no_prose() {
     });
     let tree = app.driver.tree().to_string();
     assert!(!tree.contains("Typed through the terminal"), "{tree}");
+}
+
+fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + WAIT;
+    loop {
+        if let Some(found) = found() {
+            return found;
+        }
+        assert!(Instant::now() < end, "waited for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const LAST_WORDS: &str = "Typed before the window closed. ";
+
+/// A book that syncs to a stand-in Drive, open with words typed after the running pass read it.
+/// That pass ends, and the next can start, once `hold` is gone.
+fn typed_during_a_sync(tag: &str) -> (Home, App) {
+    let home = Home::new(tag);
+    let helper = home.dir.join("wros-sync");
+    std::fs::write(
+        &helper,
+        r#"import json, sys, time
+from pathlib import Path
+
+here = Path(__file__).parent
+book = Path(json.load(sys.stdin)['project'])
+words = ''.join(p.read_text() for p in sorted(book.rglob('*.md')) if '.grimoire' not in p.parts)
+(here / 'scanned').touch()
+while (here / 'hold').exists():
+    time.sleep(0.02)
+(here / 'drive').write_text(words)
+print('{"ok":true,"data":{"status":"synced","uploaded":1}}')
+"#,
+    )
+    .unwrap();
+    std::fs::write(home.dir.join("hold"), "").unwrap();
+    std::fs::create_dir_all(home.dir.join("book/.grimoire")).unwrap();
+    std::fs::write(home.dir.join("book/.grimoire/sync.json"), "{}").unwrap();
+    let app = App::start_with(&home, 100, 30, |command| {
+        command.env("WROS_TEST_SYNC_HELPER", &helper);
+    });
+    wait_for("the first sync", || {
+        home.dir.join("scanned").exists().then_some(())
+    });
+    app.send(b"\x0bThe Brass Key\r");
+    app.until("the scene", |s, _| s.contains("Brass Key"));
+    app.send(LAST_WORDS.as_bytes());
+    app.until("typed words", |s, _| s.contains(LAST_WORDS.trim()));
+    (home, app)
+}
+
+fn saved(folder: &Path) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return path.file_name().unwrap() != ".grimoire" && saved(&path);
+        }
+        std::fs::read_to_string(path).is_ok_and(|text| text.contains(LAST_WORDS.trim()))
+    })
+}
+
+#[test]
+fn closing_the_terminal_window_finishes_the_last_drive_sync() {
+    let (home, mut app) = typed_during_a_sync("closed-window");
+    app.close_terminal();
+    let book = home.dir.join("book");
+    wait_for("the words on this computer", || saved(&book).then_some(()));
+    std::fs::remove_file(home.dir.join("hold")).unwrap();
+    let left = app.exit();
+    assert!(left.success(), "{left}");
+    let drive = std::fs::read_to_string(home.dir.join("drive")).unwrap();
+    assert!(drive.contains(LAST_WORDS.trim()), "Drive has the words too");
+}
+
+#[test]
+fn being_told_to_stop_leaves_the_last_sync_for_the_next_start() {
+    for window_closed_first in [false, true] {
+        let (home, mut app) = typed_during_a_sync("told-to-stop");
+        let book = home.dir.join("book");
+        if window_closed_first {
+            app.close_terminal();
+            wait_for("the words on this computer", || saved(&book).then_some(()));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(app.child.try_wait().unwrap().is_none(), "it left mid-sync");
+        }
+        app.signal(libc::SIGTERM);
+        let left = app.exit();
+        assert!(
+            left.success(),
+            "{left}, window closed first: {window_closed_first}"
+        );
+        assert!(saved(&book));
+        assert!(
+            !home.dir.join("drive").exists(),
+            "nothing waited for the sync"
+        );
+    }
 }
 
 #[test]

@@ -106,6 +106,16 @@ pkgs.testers.runNixOSTest {
         print(f"Grimoire CPU over 20 s idle: {idle_cpu:.2f} s")
         assert idle_cpu < 1, f"Grimoire used {idle_cpu:.2f} CPU seconds while idle"
 
+    with subtest("The helpers' own lines are in the journal, and the writing app's aren't"):
+        wayland.wait_until_succeeds("journalctl -b -t wros-night-light -o cat | grep -q .", timeout=30)
+        for name, tag in (("swayidle", "wros-swayidle"), ("sunsetr", "wros-night-light")):
+            helper = wayland.succeed(f"pgrep -u writer -o -x {name}").strip()
+            output = wayland.succeed(f"readlink /proc/{helper}/fd/1").strip()
+            assert output.startswith("socket:"), f"{name} writes to {output}, not to {tag} in the journal"
+        # What the app prints can quote the writing, and the journal outlives a deleted page.
+        output = wayland.succeed(f"readlink /proc/{pid}/fd/1 /proc/{pid}/fd/2").split()
+        assert not any(name.startswith("socket:") for name in output), output
+
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)
         kms_gamma("with Night light running")

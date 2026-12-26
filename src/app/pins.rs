@@ -214,7 +214,7 @@ impl App {
             .state()
             .pins
             .iter()
-            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref(), false))
+            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref()))
             .filter(|p| {
                 self.deck
                     .state
@@ -683,7 +683,7 @@ impl App {
             Scope::Novel => Scope::Chapter,
             Scope::Chapter => Scope::Scene,
             Scope::Scene => Scope::Hidden,
-            Scope::Dashboard | Scope::Hidden => Scope::Always,
+            Scope::Hidden => Scope::Always,
         };
         let context = match next {
             Scope::Scene => scene,

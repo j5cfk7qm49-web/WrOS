@@ -313,8 +313,12 @@ pkgs.testers.runNixOSTest {
                 pixels[start:start + 48 * 3] = bytes(48 * 3)
             ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
                    (70, 70, 84), (214, 173, 96), (75, 63, 44)}
-            colours = set(zip(pixels[::3], pixels[1::3], pixels[2::3]))
-            assert len(colours) > 1 and colours <= ink, f"unexpected lock scanout colours: {colours}"
+            # The logo's four tiles, in the header's 17 rows of 16 pixels and nowhere else.
+            tiles = {(74, 118, 248), (74, 248, 99), (248, 186, 74), (248, 74, 132)}
+            form = 17 * 16 * width * 3
+            for part, allowed in ((pixels[:form], ink | tiles), (pixels[form:], ink)):
+                colours = set(zip(part[::3], part[1::3], part[2::3]))
+                assert len(colours) > 1 and colours <= allowed, f"unexpected lock scanout colours: {colours - allowed}"
 
     with subtest("Sign out and restore Write above Outline at 60:40 with Outline focused"):
         disk = build_encrypted_disk(
@@ -616,6 +620,42 @@ pkgs.testers.runNixOSTest {
             find_action("Scene One")
             type_draft("Resumed draft")
             saved("Resumed draft")
+
+            # Sleep can be refused. It stays locked and on, with the writing session behind it (#298).
+            def refused_sleep():
+                desk.succeed("systemd-run --unit=test-no-sleep systemd-inhibit --what=sleep --mode=block $(command -v sleep) infinity")
+                desk.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -w sleep | grep -w block", timeout=30)
+                power_row(1)
+                cursor = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+                desk.send_key("ret")
+                desk.wait_until_succeeds(
+                    f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'sleep was refused'", timeout=30,
+                )
+                wait_for_lock_form(desk.succeed(LOCKER + " -o").strip())
+                desk.succeed("systemctl stop test-no-sleep")
+                return cursor
+
+            app = writer_pids()
+            refused_sleep()
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            wait_ocr("didn.t sleep")
+            assert writer_pids() == app
+
+            # Shut, it sleeps as soon as it can. Then there's nothing to say.
+            cursor = refused_sleep()
+            desk.succeed(f"touch {release}")
+            lid(closed=True)
+            desk.wait_until_succeeds(
+                f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=75,
+            )
+            lid(closed=False)
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            assert writer_pids() == app
+            find_action("Scene One")
+            type_draft("Slept in the end")
+            saved("Slept in the end")
         finally:
             desk.succeed(f"touch {release}; rm -f {override}; systemctl daemon-reload")
   '';
