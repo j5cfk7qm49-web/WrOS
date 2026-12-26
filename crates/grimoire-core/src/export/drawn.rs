@@ -84,7 +84,7 @@ impl Pictures {
     }
 
     /// The parts of a Word file, with the pictures its pages name.
-    pub(crate) fn into_word(&self, parts: Vec<(String, String)>) -> Vec<(String, Vec<u8>)> {
+    pub(crate) fn word_parts(&self, parts: Vec<(String, String)>) -> Vec<(String, Vec<u8>)> {
         let used: Vec<Shown> = {
             let document = parts.iter().find(|(name, _)| name == "word/document.xml");
             self.numbered()

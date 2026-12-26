@@ -1,5 +1,9 @@
 //! The helper as the app starts it: its own process, spoken to over a socket.
 #![cfg(target_os = "linux")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper that cannot be spoken to fails the test"
+)]
 
 #[allow(dead_code)]
 #[path = "../../../src/page_worker/protocol.rs"]

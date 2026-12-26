@@ -1403,7 +1403,7 @@ fn docx(
         }
         files.push(("word/footnotes.xml".into(), docx_notes(notes)));
     }
-    pack(&b.pictures.into_word(files))
+    pack(&b.pictures.word_parts(files))
 }
 
 /// The footnote text and reference styles: smaller type, single-spaced.

@@ -2399,7 +2399,7 @@ fn docx_package(
         }
         entries.push(("word/footnotes.xml".into(), footnotes.xml()));
     }
-    let parts = footnotes.pictures.into_word(entries);
+    let parts = footnotes.pictures.word_parts(entries);
     Ok((pack(&parts)?, footnotes.len()))
 }
 
