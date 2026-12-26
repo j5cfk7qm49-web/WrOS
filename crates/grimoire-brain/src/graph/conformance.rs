@@ -232,6 +232,17 @@ pub fn assert_schema_and_values_conformance(
         lifecycle: Lifecycle::Live,
     };
 
+    // Only the removed type has this field, and no item has a value for it.
+    let field_removed_only = FieldId::Graph(creation(4, 0));
+    let def_removed_only = FieldDefinition {
+        id: field_removed_only,
+        name: "Season".into(),
+        kind: ValueKind::Text,
+        restrictions: Restrictions::default(),
+        choices: Vec::new(),
+        lifecycle: Lifecycle::Live,
+    };
+
     let bind_base = FieldBinding {
         owner: base_type,
         field: field_date_a,
@@ -252,6 +263,15 @@ pub fn assert_schema_and_values_conformance(
         owner: right_type,
         field: field_date_b,
         cardinality: Cardinality::Many,
+        essential: false,
+        shown: true,
+        restrictions: Restrictions::default(),
+    };
+
+    let bind_removed_only = FieldBinding {
+        owner: right_type,
+        field: field_removed_only,
+        cardinality: Cardinality::One,
         essential: false,
         shown: true,
         restrictions: Restrictions::default(),
@@ -481,9 +501,15 @@ pub fn assert_schema_and_values_conformance(
             FactChange::Field(field_date_a, Some(def_a.clone())),
             FactChange::Field(field_date_b, Some(def_b.clone())),
             FactChange::Field(field_score, Some(def_score.clone())),
+            FactChange::Field(field_removed_only, Some(def_removed_only.clone())),
             FactChange::Binding(base_type, field_date_a, Some(bind_base.clone())),
             FactChange::Binding(left_type, field_date_a, Some(bind_left.clone())),
             FactChange::Binding(right_type, field_date_b, Some(bind_right.clone())),
+            FactChange::Binding(
+                right_type,
+                field_removed_only,
+                Some(bind_removed_only.clone()),
+            ),
             FactChange::Entry(entry_a.id, Some(entry_a.clone())),
             FactChange::Entry(entry_b.id, Some(entry_b.clone())),
             FactChange::Entry(entry_score.id, Some(entry_score.clone())),
@@ -503,6 +529,9 @@ pub fn assert_schema_and_values_conformance(
     assert_eq!(read1.effective_types(interview)?, expected_types);
     assert!(read1.effective_types(unfiled_card_note)?.is_empty());
 
+    // `right_type` is removed: its bindings are left out, and so is a field
+    // that nothing but the removed type gives the item. A field the item has a
+    // value for stays, without the binding.
     let fields = read1.fields(interview)?;
     assert_eq!(fields.len(), 3);
     assert_eq!(fields[0].definition, def_a);
@@ -516,7 +545,7 @@ pub fn assert_schema_and_values_conformance(
     assert_eq!(fields[1].validation, val_score);
 
     assert_eq!(fields[2].definition, def_b);
-    assert_eq!(fields[2].bindings, vec![bind_right]);
+    assert!(fields[2].bindings.is_empty());
     assert_eq!(fields[2].entries, vec![entry_b]);
     assert_eq!(fields[2].validation, val_b);
 
@@ -551,11 +580,30 @@ pub fn assert_schema_and_values_conformance(
             FactChange::Review(review_op, Box::new(review)),
             item(deleted_card_note, ItemStatus::Live),
             FactChange::Edition(edition_key, None),
+            FactChange::Type(
+                right_type,
+                Some(TypeDefinition {
+                    id: right_type,
+                    lifecycle: Lifecycle::Live,
+                }),
+            ),
         ],
     })?;
 
     let read2 = index.open_read()?;
     assert_eq!(read2.edition(edition_key)?, None);
+    // The type is live again, so its bindings count again.
+    let fields = read2.fields(interview)?;
+    assert_eq!(fields.len(), 4);
+    let of = |id: FieldId| fields.iter().find(|read| read.definition.id == id);
+    assert_eq!(
+        of(field_date_b).map(|read| &read.bindings),
+        Some(&vec![bind_right])
+    );
+    assert_eq!(
+        of(field_removed_only).map(|read| &read.bindings),
+        Some(&vec![bind_removed_only])
+    );
     // At observed timestamp, card_live is scheduled in the future, while unfiled + restored are due.
     assert_eq!(
         read2.due_cards(observed.timestamp(), None)?,

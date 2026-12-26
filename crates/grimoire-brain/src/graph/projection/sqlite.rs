@@ -507,7 +507,14 @@ impl ReadRevision for SqliteRead {
     }
 
     fn fields(&self, item: NodeId) -> Result<Vec<FieldRead>, ProjectionError> {
-        let types = self.effective_type_set(item)?;
+        // A removed type keeps its place among the item's types, but binds no
+        // fields.
+        let mut types = BTreeSet::new();
+        for ty in self.effective_type_set(item)? {
+            if self.is_type_live(ty)? {
+                types.insert(ty);
+            }
+        }
         let item_key = encode_node_id(item);
         let mut field_ids = BTreeSet::new();
 
@@ -751,6 +758,16 @@ impl SqliteRead {
             }
         }
         Ok(visited)
+    }
+
+    fn is_type_live(&self, ty: TypeId) -> Result<bool, ProjectionError> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM graph_types WHERE id_key = ?1 AND live = 1)",
+            )
+            .map_err(sql_err)?
+            .query_row([encode_type_id(ty)], |row| row.get(0))
+            .map_err(sql_err)
     }
 }
 

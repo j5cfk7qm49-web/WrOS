@@ -336,6 +336,12 @@ impl ReferenceState {
         visited
     }
 
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        self.types
+            .get(&ty)
+            .is_some_and(|def| def.lifecycle == Lifecycle::Live)
+    }
+
     fn is_item_visible_for_review(&self, node: NodeId) -> bool {
         self.items
             .get(&node)
@@ -621,7 +627,10 @@ impl ReadRevision for ReferenceRead {
     }
 
     fn fields(&self, item: NodeId) -> Result<Vec<FieldRead>, ProjectionError> {
-        let types = self.state.effective_type_set(item);
+        let mut types = self.state.effective_type_set(item);
+        // A removed type keeps its place among the item's types, but binds no
+        // fields.
+        types.retain(|ty| self.state.is_type_live(*ty));
         let mut field_ids = BTreeSet::new();
         for &(owner, field) in self.state.bindings.keys() {
             if types.contains(&owner) {
