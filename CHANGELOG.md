@@ -86,7 +86,7 @@
   - Files without numbers sort 1, 2, 10. If your project has some, look at the order before you
     export.
   - *Letter 2* beside *Letter* is a scene of its own, not a sync copy.
-  - Titles keep `:`, `?` and a leading number, like *24 Hours Later*.
+  - Titles keep `:`, `?` and a leading number, like *24 Hours Later* or *0.5 Miles*.
   - A scene in an old text encoding is named instead of being exported with damaged letters.
 
   Bringing in a draft:
@@ -200,6 +200,16 @@
 
 - **Pins:** a pin you had set to show only on the old Dashboard now shows beside your writing. The
   Dashboard is gone, so those pins were only in the Pinboard.
+- **Percent signs in a block of source hide nothing.** Between two lines of three backticks, `%%` is
+  part of the source. Before, it could pair up with a note further down, and an export left out
+  everything between the two.
+- **Renaming is more careful.** If another program puts a file under the new name at the same moment,
+  that file stays and WrOS says the name is taken. If a scene's conflict copy can't get the new
+  name, WrOS tells you which one kept its old name.
+- **A remark after a setting** in `settings.toml`, like `icons = true # for the desk`, no longer
+  switches that setting back to its default.
+- **Closing a project no longer waits for its turn at Google Drive** when Drive is still busy with
+  the project's history. What wasn't sent goes the next time you open the project.
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
   (#234), and a PDF that was edited after it was made shows its newest title and author (#246).
 
