@@ -7,6 +7,8 @@
 //!   changes.wros      what came after book.wros, one piece for each save
 //!   seen.json         what the project's folder held at the last save
 //!   writing.json      a change from elsewhere on its way into the folder
+//!   forgetting.json   the past is being forgotten (`forget.rs`)
+//!   forgot.json       it was, and whether Google Drive is clear of it too
 //!   lock              one program at a time writes here
 //! typst/              each chapter and page as ordinary Typst
 //! ```
@@ -37,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 /// Where the book file is in a project.
 pub const DIR: &str = ".grimoire/book";
-const BOOK: &str = "book.wros";
+pub const BOOK: &str = "book.wros";
 const BEFORE: &str = "book.before.wros";
 const CHANGES: &str = "changes.wros";
 const SEEN: &str = "seen.json";
@@ -311,6 +313,7 @@ impl Store {
             out.put_together()?;
         }
         out.settle()?;
+        out.go_on_forgetting()?;
         Ok(out)
     }
 
@@ -444,6 +447,12 @@ impl Store {
         self.saved = self.book.version();
         self.begins = self.book.begins();
         Ok(())
+    }
+
+    /// Put this book in the place of the one before it, which has a past.
+    pub(crate) fn forget_the_one_before(&self) -> Result<()> {
+        let path = self.root.join(DIR).join(BEFORE);
+        atomic::write(&path, &to_file(&self.book)?).context("replacing the book before")
     }
 
     /// Note what the folder holds, and write the plain copies that changed.
@@ -580,6 +589,13 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Is this file a plain copy, just as WrOS wrote it?
+    pub fn is_plain_copy(&self, at: &str) -> bool {
+        let now = fs::read(self.root.join(at));
+        let mark = self.seen.copies.get(at);
+        now.is_ok_and(|now| mark == Some(&mark_of(&now)))
     }
 
     fn write_copies(&mut self) -> Result<BTreeMap<String, String>> {

@@ -99,6 +99,20 @@ fn configure_repository(root: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Delete the project's timeline on this laptop. [`enable`] begins a new one.
+/// A `.git` that is still inside the project may be the writer's own, so that
+/// is refused.
+pub fn forget(root: &Path) -> Result<()> {
+    let root = &std::path::absolute(root)?;
+    match sessions::store(root) {
+        Store::InBook => bail!("the project has a Git history of its own, in its .git folder"),
+        Store::Outside(repo) => {
+            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))
+        }
+        Store::None => Ok(()),
+    }
+}
+
 /// Whether the book has a usable, claimed repository outside its work tree.
 pub fn is_enabled(root: &Path) -> bool {
     std::path::absolute(root).is_ok_and(|root| {
@@ -459,6 +473,28 @@ mod tests {
             return None;
         }
         Some(temp_dir(tag))
+    }
+
+    #[test]
+    fn a_forgotten_timeline_begins_again_without_the_old_words() {
+        let Some(root) = book("timeline-forget") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        write(&root, SCENE, "It went out.\n");
+        record(&root, &Entry::Save).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        forget(&root).unwrap();
+        assert!(!repo.exists());
+        forget(&root).unwrap();
+        enable(&root).unwrap();
+        let all = git(&root, ["log", "-p", "--all"]).text().unwrap();
+        assert!(all.contains("It went out.") && !all.contains("zanzibar"));
+        // A history of the writer's own is theirs.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        assert!(forget(&root).is_err());
+        cleanup(&[&root]);
     }
 
     fn committed_files(root: &Path) -> Vec<String> {

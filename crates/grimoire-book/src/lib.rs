@@ -13,6 +13,7 @@
 pub mod alone;
 pub mod convert;
 mod doc;
+pub mod forget;
 mod ids;
 pub mod judge;
 pub mod store;
