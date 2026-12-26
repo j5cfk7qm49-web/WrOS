@@ -861,6 +861,31 @@ mod tests {
     }
 
     #[test]
+    fn a_paper_numbers_only_the_figures_it_shows() {
+        let root = std::env::temp_dir().join(format!("grimoire-leaf-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let made = crate::project::Template::Essay.scaffold(&root, Some("Mills"));
+        made.unwrap();
+        let mill = "![A mill](pictures/mill.png)\n";
+        // In a box of code, and in the second paragraph of a note.
+        for before in [
+            format!("```\n{mill}```\n"),
+            format!("As they say.[^1]\n\n[^1]: All day.\n\n    {mill}"),
+        ] {
+            std::fs::write(root.join("manuscript/01-Introduction.md"), &before).unwrap();
+            let p = Project::load(&root).unwrap();
+            let c = laid(&p, 1, mill, 0);
+            assert!(
+                c.typst.contains("[#\"Fig. 1. \"#\"A mill\"]"),
+                "{before}: {}",
+                c.typst
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn nothing_a_writer_types_is_read_as_typst() {
         let (root, p) = book("strings", &["x"]);
         let text = "#panic() \\ \"half [a call $x$ `code` // *so* ]\n";

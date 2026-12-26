@@ -650,6 +650,22 @@ mod tests {
         assert_eq!(report.metrics.sentence_standard_deviation(), Some(0.5));
     }
     #[test]
+    fn only_a_full_stop_can_belong_to_a_short_form() {
+        let lengths = |text: &str| {
+            let report = analyze(snapshot(text), revision()).unwrap();
+            assert_eq!(
+                report.metrics.sentence_segments,
+                report.metrics.sentence_words.len() as u64
+            );
+            report.metrics.sentence_words
+        };
+        assert_eq!(lengths("Choose plan B! Then leave.\n"), [3, 2]);
+        assert_eq!(lengths("Was it plan B? Then leave.\n"), [4, 2]);
+        assert_eq!(lengths("Was it Dr.? She left.\n"), [3, 2]);
+        assert_eq!(lengths("We saw Dr. Smith. She left.\n"), [4, 2]);
+        assert_eq!(lengths("It was J. Smith. She left.\n"), [4, 2]);
+    }
+    #[test]
     fn unicode_literal_wordiness_is_byte_exact_and_current_configuration_bound() {
         let source = snapshot("Café 🦊 e\u{301}. We waited in order to see.\n");
         let options = revision();

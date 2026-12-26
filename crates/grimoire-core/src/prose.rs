@@ -974,4 +974,31 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn a_backslash_before_a_new_line_is_kept() {
+        for style in ["", "i", "b"] {
+            let line = written(&[run("Lamps\\\nKeys", style)]);
+            assert_eq!(plain(&line), "Lamps\\\nKeys", "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_of_another_program_is_no_link() {
+        let name = |to: &str| to.to_string();
+        for text in [
+            "![[map.png]]",
+            "See (![[map.png]]).",
+            "“![[map.png|120]]”",
+            "Here: —![[map.png]]",
+            "*![[map.png]]*",
+        ] {
+            assert_eq!(without_links(text, name), text);
+        }
+        // A link right after a shout is still one.
+        assert_eq!(
+            without_links("Look![[Anna]] *Look*![[Anna]] “Look”![[Anna|Her]]", name),
+            "Look!Anna *Look*!Anna “Look”!Her"
+        );
+    }
 }

@@ -1948,9 +1948,13 @@ mod rc36_chapter_tests {
     }
 
     fn rows(body: &str) -> Vec<String> {
+        rows_at(24, body)
+    }
+
+    fn rows_at(width: usize, body: &str) -> Vec<String> {
         use crate::epub::layout::{ChapterLayout, LayoutOptions};
         let layout =
-            ChapterLayout::layout_chapter(&parse_simple(body), LayoutOptions::for_width(24))
+            ChapterLayout::layout_chapter(&parse_simple(body), LayoutOptions::for_width(width))
                 .unwrap();
         let row = |line: &crate::epub::layout::DisplayLine| {
             let text: String = line.spans.iter().map(|span| span.text.as_str()).collect();
@@ -1982,6 +1986,45 @@ mod rc36_chapter_tests {
                 "",
                 "After.",
             ]
+        );
+    }
+
+    #[test]
+    fn a_later_paragraph_lines_up_on_a_page_that_is_hardly_wider() {
+        assert_eq!(
+            rows_at(4, "<ol><li><p>A</p><p>BC</p></li></ol>"),
+            ["1. A", "", "   B", "  C"]
+        );
+    }
+
+    #[test]
+    fn a_note_inside_a_list_item_is_no_item_itself() {
+        let ch = parse_simple(
+            "<ol><li><p>Oak</p>\
+             <aside role=\"doc-footnote\" id=\"n1\"><p>Quercus.</p>Loose.\
+             <ul><li>Acorn</li></ul></aside><p>Tall.</p></li><li>Elm</li></ol>",
+        );
+        let kinds = |blocks: &[Block]| -> Vec<&'static str> {
+            let kind = |b: &Block| match &b.kind {
+                BlockKind::Paragraph { .. } => "words",
+                BlockKind::ListItem { continued, .. } if *continued => "more of an item",
+                BlockKind::ListItem { .. } => "item",
+                _ => "other",
+            };
+            blocks.iter().map(kind).collect()
+        };
+        assert_eq!(kinds(&ch.notes[0].blocks), ["words", "words", "item"]);
+        // The list goes on after it.
+        assert_eq!(kinds(&ch.blocks), ["item", "more of an item", "item"]);
+    }
+
+    #[test]
+    fn a_note_that_is_an_item_of_a_list_of_notes_is_a_paragraph() {
+        let ch = parse_simple("<ol><li role=\"doc-footnote\" id=\"n1\"><p>Quercus.</p></li></ol>");
+        assert!(
+            matches!(ch.notes[0].blocks[0].kind, BlockKind::Paragraph { .. }),
+            "{:?}",
+            ch.notes
         );
     }
 

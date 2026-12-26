@@ -3670,6 +3670,35 @@ mod tests {
     }
 
     #[test]
+    fn the_hyphen_of_an_item_stands_before_a_note_or_a_link_in_word() {
+        let source = "- [^a] came first.\n- [](https://example.invalid/mill) came next.\n\n\
+                      [^a]: A note.\n";
+        let d = flat_book("hyphen-first", &[("Chapter-One", source)]);
+        let (_, xml, ..) = docx_of(&d, &word_options());
+        let doc = xml_doc(&xml).unwrap();
+        let said: Vec<String> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name((W, "p")))
+            .map(|p| {
+                p.descendants()
+                    .filter_map(|n| match n.tag_name().name() {
+                        "t" => n.text(),
+                        "footnoteReference" => Some("*"),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for want in [
+            "- * came first.",
+            "-  (https://example.invalid/mill) came next.",
+        ] {
+            assert!(said.iter().any(|p| p == want), "{want}: {said:?}");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn footnote_markdown_and_docx_preserve_literal_code_urls_and_multiparagraph_notes() {
         let d = book_dir("footnote-literal-syntax-and-paragraphs");
         let scene = "manuscript/01-Act-One/01-Chapter-One/01-Scene-One.md";

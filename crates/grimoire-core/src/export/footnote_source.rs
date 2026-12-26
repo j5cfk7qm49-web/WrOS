@@ -173,3 +173,52 @@ pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usi
     let line = crate::pictures::line(&words, dest_url);
     (starts && ends && crate::pictures::alone(&line).is_some()).then_some((line, more))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the boxes of code in a scene hold, and then those in its notes.
+    fn code(source: &str) -> Vec<String> {
+        let found = with_scene(source, |body, notes| {
+            let mut out: Vec<String> = Vec::new();
+            for events in std::iter::once(body).chain(notes.values().map(Vec::as_slice)) {
+                let mut inside = false;
+                for event in events {
+                    match event {
+                        Event::Start(Tag::CodeBlock(_)) => {
+                            inside = true;
+                            out.push(String::new());
+                        }
+                        Event::End(TagEnd::CodeBlock) => inside = false,
+                        Event::Text(text) if inside => {
+                            out.last_mut().unwrap().push_str(text);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(out)
+        });
+        found.unwrap().unwrap()
+    }
+
+    #[test]
+    fn code_keeps_its_signs_in_every_kind_of_box() {
+        let held = "C:\\mill\\\n\n{.right}\n";
+        let note = "\nNoted[^a].\n\n[^a]: A note.\n";
+        for fence in ["```", "~~~", "~~~~~"] {
+            let source = format!("{fence}\n{held}{fence}\n{note}");
+            assert_eq!(code(&source), [held], "{fence}");
+        }
+        // Three of them inside four are words of the code.
+        let source = format!("````\n```\n{held}````\n{note}");
+        assert_eq!(code(&source), [format!("```\n{held}")]);
+        // Four spaces and no fence.
+        let source = format!("Before.\n\n    C:\\mill\\\n\n    {{.right}}\n{note}");
+        assert_eq!(code(&source), [held]);
+        // In a note.
+        let source = "Noted[^a].\n\n[^a]: A note.\n\n    ~~~\n    C:\\mill\\\n\n    {.right}\n    ~~~\n";
+        assert_eq!(code(source), [held]);
+    }
+}

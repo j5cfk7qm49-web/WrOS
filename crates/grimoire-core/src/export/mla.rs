@@ -876,6 +876,44 @@ mod tests {
     }
 
     #[test]
+    fn the_hyphen_of_an_item_stands_before_code_notes_and_links() {
+        let source = "- `Lamp` now\n- `Key`\n- [^a] noted\n\
+                      - [](https://example.invalid/mill) linked\n\n[^a]: A note.";
+        let paper = footnote_source::with_scene(source, |events, notes| {
+            parse(events, notes, MARK, &[], &mut Vec::new(), false)
+        });
+        let said: Vec<String> = (paper.unwrap().unwrap().iter())
+            .map(|p| {
+                let words = p.items.iter().map(|item| match item {
+                    Inline::Text(text, ..) => text.as_str(),
+                    _ => "*",
+                });
+                words.collect()
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "- Lamp now",
+                "- Key",
+                "- * noted",
+                "-  (https://example.invalid/mill) linked"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_box_of_code_keeps_its_place_in_markdown() {
+        let mill = "![A mill](pictures/mill.png)";
+        for fence in ["```", "~~~"] {
+            assert_eq!(
+                beside_the_pictures(&format!("{fence}\n{mill}\n{fence}\n\n{mill}\n")),
+                format!("{fence}\n{mill}\n{fence}\n\n![A mill](../pictures/mill.png)\n")
+            );
+        }
+    }
+
+    #[test]
     fn mla_word_and_typst_exports_keep_literal_three_hyphens_in_works_cited() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

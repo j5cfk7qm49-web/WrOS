@@ -153,6 +153,87 @@ fn a_picture_that_is_gone_or_broken_stops_the_export() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+/// A line in a box of code says how a picture is written. It isn't one.
+#[test]
+fn a_picture_in_a_box_of_code_is_only_words() {
+    let noted = "\nNoted[^a].\n\n[^a]: A note.\n";
+    for (tag, note) in [("pictures-code", ""), ("pictures-code-noted", noted)] {
+        for fence in ["```", "~~~"] {
+            let code = format!("{fence}\n![Gone](pictures/gone.png)\n{fence}");
+            let text = format!("Before.\n\n{code}\n{note}");
+            let d = flat_book(tag, &[("Chapter-One", text.as_str())]);
+            let p = Project::load(&d).unwrap();
+            let out = export(&p, &all_options()).unwrap_or_else(|e| panic!("{tag} {fence}: {e:#}"));
+            let files = unzip_bytes(&made(&out, "docx"));
+            let said = docx_paragraphs(text_of(&files, "word/document.xml"));
+            assert!(
+                said.iter()
+                    .any(|(_, words)| words.contains("![Gone](pictures/gone.png)")),
+                "{tag} {fence}: {said:?}"
+            );
+            let files = unzip_bytes(&made(&out, "epub"));
+            assert!(
+                files.iter().any(|(name, bytes)| {
+                    name.ends_with(".xhtml")
+                        && String::from_utf8_lossy(bytes).contains("![Gone](pictures/gone.png)")
+                }),
+                "{tag} {fence}"
+            );
+            let md = String::from_utf8(made(&out, "md")).unwrap();
+            assert!(md.contains(&code), "{tag}: {md}");
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+}
+
+/// A fence that never ends is a line like any other, so the picture under it
+/// is still one.
+#[test]
+fn a_picture_under_a_fence_that_never_ends_is_shown() {
+    let text = "Before.\n\n```\n\n![The mill](pictures/mill.png)\n";
+    let d = with_pictures("pictures-open-fence", text);
+    let p = Project::load(&d).unwrap();
+    let out = export(&p, &all_options()).unwrap();
+    let files = unzip_bytes(&made(&out, "docx"));
+    assert_eq!(
+        bytes_of(&files, "word/media/picture-1.png"),
+        samples::png(600, 300)
+    );
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// Word wants a number for each drawing that no other one in the file has.
+#[test]
+fn a_picture_that_is_shown_twice_has_two_numbers() {
+    let text = "![One](pictures/mill.png)\n\nBetween.\n\n![Two](pictures/mill.png)\n";
+    let d = with_pictures("pictures-twice", text);
+    let p = Project::load(&d).unwrap();
+    let mut opts = all_options();
+    opts.paperback = true;
+    opts.paperback_pdf = false;
+    let out = export(&p, &opts).unwrap();
+    let mut read = 0;
+    for path in &out.files {
+        if path.extension().is_none_or(|e| e != "docx") {
+            continue;
+        }
+        let files = unzip_bytes(&fs::read(path).unwrap());
+        let doc = xml_doc(text_of(&files, "word/document.xml")).unwrap();
+        let numbers: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "docPr")
+            .filter_map(|n| n.attribute("id"))
+            .collect();
+        assert_eq!(numbers, ["1", "2"], "{}", path.display());
+        // The picture itself is in the file once.
+        let media = files.iter().filter(|(n, _)| n.starts_with("word/media/"));
+        assert_eq!(media.count(), 1, "{}", path.display());
+        read += 1;
+    }
+    assert_eq!(read, 2, "the manuscript and the paperback");
+    fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn a_picture_from_the_web_stays_as_it_was_typed() {
     let text = "Before.\n\n![A mill](https://example.invalid/mill.png)\n";

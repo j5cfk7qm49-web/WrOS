@@ -439,6 +439,15 @@ mod tests {
             .is_err()
         );
     }
+    /// Profiles that writers saved took "plan B! Then leave" for one sentence.
+    /// A new count beside an old one would show a change that isn't there.
+    #[test]
+    fn a_profile_counts_sentences_as_the_saved_ones_do() {
+        let text = material() + "\n\nChoose plan B! Then leave.";
+        let all = [source("scene.md", &text)];
+        let made = prepare("Shout", &all, Options::default(), "2026-10-26T10:00:00Z").unwrap();
+        assert_eq!(made.metrics().sentence_segments, 41);
+    }
     #[test]
     fn exact_sources_are_not_counted_twice_and_source_snapshots_are_frozen() {
         let a = source("scene.md", &material());

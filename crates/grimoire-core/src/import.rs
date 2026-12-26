@@ -1456,6 +1456,17 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_with_thousands_of_empty_parts_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parts.txt");
+        let parts = |n: usize| "Part One\n\n".repeat(n) + "One word.";
+        std::fs::write(&path, parts(MAX_SCENES + 1)).unwrap();
+        assert!(format!("{:#}", read(&path).unwrap_err()).contains("10,000 parts"));
+        std::fs::write(&path, parts(MAX_SCENES)).unwrap();
+        assert_eq!(read(&path).unwrap().shape.parts.len(), MAX_SCENES);
+    }
+
+    #[test]
     fn importing_word_preserves_shared_and_multiline_footnotes_in_each_scene() {
         use std::io::Write;
 
@@ -2553,6 +2564,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_numbered_heading_starts_where_its_list_says() {
+        let styles = "<w:style w:type='paragraph' w:styleId='H1'><w:name w:val='heading 1'/><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='0'/></w:pPr></w:style>";
+        // The second list has the plan of the first, and starts again at three.
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='7'/><w:numFmt w:val='decimal'/><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>\
+            <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='3'/></w:lvlOverride></w:num>";
+        let one = "<w:p><w:pPr><w:pStyle w:val='H1'/></w:pPr></w:p>";
+        let other = "<w:p><w:pPr><w:pStyle w:val='H1'/><w:numPr><w:ilvl w:val='0'/><w:numId w:val='4'/></w:numPr></w:pPr></w:p>";
+        let d = word_with(
+            "numbered-from",
+            &[
+                one.to_string(),
+                wp("It was dark."),
+                one.to_string(),
+                wp("She left."),
+                other.to_string(),
+                wp("It burned."),
+                other.to_string(),
+                wp("He stayed."),
+            ]
+            .concat(),
+            &[("word/styles.xml", styles), ("word/numbering.xml", lists)],
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("Chapter 7", vec!["It was dark."]),
+                ("Chapter 8", vec!["She left."]),
+                ("Chapter 3", vec!["It burned."]),
+                ("Chapter 4", vec!["He stayed."])
+            ]
+        );
+    }
+
+    #[test]
+    fn words_that_only_begin_like_a_note_bring_none_in() {
+        let body = [
+            "<w:p><w:r><w:t>It was dark.</w:t><w:footnoteReference w:id='7'/></w:r></w:p>".into(),
+            wp("***"),
+            wp("He typed [^docx-7"),
+        ]
+        .concat();
+        let note = "<w:footnote w:id='7'><w:p><w:r><w:t>So they say.</w:t></w:r></w:p></w:footnote>";
+        let d = word_with("note-begun", &body, &[("word/footnotes.xml", note)]);
+        assert_eq!(
+            chapters_of(&d),
+            [(
+                "Chapter One",
+                vec![
+                    "It was dark.[^docx-7]\n\n[^docx-7]: So they say.",
+                    "He typed [^docx-7"
+                ]
+            )]
+        );
+    }
+
     /// Words in a paragraph, with these properties of their own.
     fn wr(props: &str, text: &str) -> String {
         format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space='preserve'>{text}</w:t></w:r>")
@@ -3414,6 +3482,42 @@ and under that, in chalk and in a much smaller hand, somebody had added please.
             > The lamp is low,\n> the tide is high.\n\n\
             > Nobody comes,\n> and nobody goes.\n\n\
             It was late. She sat down on the stair and she waited."
+        );
+    }
+
+    #[test]
+    fn a_comment_on_a_line_of_a_song_doesnt_end_the_verse() {
+        let line = |text: &str, more: &str| {
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val='Zitat'/></w:pPr><w:r><w:t>{text}</w:t></w:r>{more}</w:p>"
+            )
+        };
+        let body = [
+            wp("She sang."),
+            line("The lamp is low,", ""),
+            line(
+                "the tide is high,",
+                "<w:r><w:commentReference w:id='1'/></w:r>",
+            ),
+            line("nobody comes.", ""),
+            wp("It was late."),
+            wp("She sat down."),
+            wp("She waited."),
+        ];
+        let comment = "<w:comment w:id='1' w:author='Bo'><w:p><w:r><w:t>Too loud?</w:t></w:r></w:p></w:comment>";
+        let d = word_with(
+            "quote-comment",
+            &body.concat(),
+            &[
+                ("word/styles.xml", QUOTE_STYLES),
+                ("word/comments.xml", comment),
+            ],
+        );
+        assert_eq!(
+            all_text(&d),
+            "She sang.\n\n\
+            > The lamp is low,\n> the tide is high, %% Bo: Too loud? %%\n> nobody comes.\n\n\
+            It was late.\n\nShe sat down.\n\nShe waited."
         );
     }
 
