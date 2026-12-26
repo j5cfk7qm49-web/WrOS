@@ -293,7 +293,7 @@ impl Driver {
         id
     }
 
-    #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
+    #[cfg(target_os = "linux")]
     fn input(&mut self, input: serde_json::Value) {
         let id = self.send_input(input);
         let end = Instant::now() + WAIT;
@@ -592,10 +592,10 @@ fn outline_today_saves_and_reopens_through_the_terminal() {
     });
 }
 
-#[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
+#[cfg(target_os = "linux")]
 #[test]
-fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
-    let home = Home::new("wgpu");
+fn the_wayland_window_draws_and_saves_unicode_without_a_terminal_reader() {
+    let home = Home::new("wayland");
     let runtime = home.dir.join("run");
     std::fs::create_dir(&runtime).unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -637,10 +637,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
         .env("WLR_LIBINPUT_NO_DEVICES", "1")
         .env("XKB_DEFAULT_LAYOUT", "us")
         .env("XKB_DEFAULT_VARIANT", "colemak")
-        .env("WROS_SESSION", "wgpu")
-        // No native display was warmed in this headless fixture. Exercise the
-        // real compositor protocol, including the headless driver's refusal.
-        .env("WROS_COMPOSITOR_WARMTH", "ready")
+        .env("WROS_SESSION", "wayland")
         .env("WROS_READY_FILE", &ready)
         .env("WROS_TEST_DRIVER_SOCKET", &socket)
         .stdin(Stdio::null())
@@ -668,7 +665,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     while !ready.exists() {
         assert!(
             Instant::now() < deadline && running.0.try_wait().unwrap().is_none(),
-            "no first GL frame: {}",
+            "no first frame: {}",
             std::fs::read_to_string(&log).unwrap()
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -680,7 +677,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     driver.input(serde_json::json!({"kind":"text", "text":"Window Café Ω. "}));
     driver.input(serde_json::json!({"kind":"key", "key":"ctrl+s"}));
 
-    // These keys go through sway, XKB and winit, rather than the private driver.
+    // These keys go through sway, XKB and the Wayland client, rather than the private driver.
     // Physical C ; U K M A N spells "colemak"; right Alt, apostrophe, K composes é.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let protocol = root.join("os/tests/protocols/virtual-keyboard-unstable-v1.xml");
@@ -783,8 +780,8 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     for label in [
         "System",
         "Display",
-        "Warm screen · blue light filter",
-        "Check display support",
+        "Night light and automatic brightness",
+        "Read saved display settings",
     ] {
         let end = Instant::now() + WAIT;
         let id = loop {
@@ -799,15 +796,16 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
         };
         driver.input(serde_json::json!({"kind":"act", "node":id, "action":"activate"}));
     }
+    // This sway starts only the app. The VM tests run the night light service itself.
     let end = Instant::now() + WAIT;
     while !driver
         .tree()
         .to_string()
-        .contains("this display cannot accept screen warmth")
+        .contains("Unavailable: Night light service is unavailable.")
     {
         assert!(
             Instant::now() < end,
-            "headless refusal not shown: {}",
+            "missing night light service not shown: {}",
             driver.tree()
         );
         std::thread::sleep(Duration::from_millis(25));

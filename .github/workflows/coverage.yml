@@ -1,0 +1,69 @@
+name: coverage
+
+# Which Rust and Python lines the tests reach, and how long those tests take (#281). It informs
+# and never blocks: keep it out of the branch rulesets. The run's page shows the summary
+# (tools/coverage-summary.py), and the reports are kept as artifacts for comparing later.
+# It only reads the public `wros` Cachix cache.
+
+on:
+  push:
+    branches: [development]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest merge's figures matter.
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: cachix-read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rust, python]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            stalled-download-timeout = 30
+            connect-timeout = 10
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          skipPush: true
+      - name: nix build .#coverage-${{ matrix.suite }}
+        run: |
+          nix build -L .#coverage-${{ matrix.suite }}
+          mkdir report
+          cp -L result/* report/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.suite }}
+          path: report/
+          retention-days: 90
+
+  summary:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+      - name: Show the summary on the run's page
+        run: |
+          python3 -I tools/coverage-summary.py coverage-rust/rust.json coverage-python/python.json \
+            >> "$GITHUB_STEP_SUMMARY"

@@ -9,36 +9,41 @@ name: nix-vm
 # release key, and nothing that ships trusts it.
 # Keep CACHIX_AUTH_TOKEN only in the branch-restricted cachix-write environment (see nix-ci.yml).
 #
-# Run it from the Actions tab (workflow_dispatch) with a space-separated list of checks, or push a
-# branch named ci/vm-* to run the default list. `nix build .#checks.x86_64-linux.<name>` runs the
-# same test locally.
+# Every push to development runs the core list below: start-up, the desk, the lock, backup, updates
+# and Go back. Run the others from the Actions tab or with
+# `gh workflow run nix-vm.yml --ref <branch> -f checks="<names>"`, where the names are separated by
+# spaces and `all` means every VM test in flake.nix.
+# `nix build .#checks.x86_64-linux.<name>` runs the same test locally.
 
 on:
   workflow_dispatch:
     inputs:
       checks:
-        description: VM checks to run, separated by spaces
+        description: VM checks to run, separated by spaces, or "all"
         required: true
-        default: wayland-greeter
+        default: all
       cache:
         description: Use the wros Cachix cache (false builds everything on each runner)
         type: choice
         options: ['true', 'false']
         default: 'true'
   push:
-    branches: ['ci/vm-*']
+    branches: [development]
 
 permissions:
   contents: read
 
-# A newer push replaces an older push's run on the same branch. A run started by hand gets a group
-# of its own, so nothing cancels it (GitHub can deliver a push event minutes after the push).
+# Two merges close together: the running tests finish, and the newest merge's run waits for them
+# (GitHub drops any older one still waiting; the newest contains its changes). A run started by
+# hand gets a group of its own, so it never waits.
 concurrency:
   group: nix-vm-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
-  DEFAULT_CHECKS: wayland-greeter
+  DEFAULT_CHECKS: >-
+    boot-unlock-login wayland-session desk-session wayland-lock
+    brain-backup update-goback update-apply-fails
   CACHIX_WRITE: >-
     ${{ github.repository == 'j5cfk7qm49-web/WrOS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
         (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
@@ -63,14 +68,23 @@ jobs:
           REQUESTED: ${{ inputs.checks }}
         run: |
           set -eu
+          set -f  # a * in the request is a wrong name, not this folder's files
+          block=$(sed -n '/^ *checks\.\${system} = {/,/^ *};/p' flake.nix)
+          known=$(sed -nE 's/^\s*([a-z0-9-]+)\s*=.*/\1/p' <<< "$block")
           list=${REQUESTED:-$DEFAULT_CHECKS}
-          json='['
+          if [ "$list" = all ]; then list=$(sed -nE 's/^\s*([a-z0-9-]+)\s*=\s*vmTest\s.*/\1/p' <<< "$block"); fi
+          json='' names=''
           for c in $list; do
-            # Check names are flake attributes: refuse anything else before it reaches a command.
-            case $c in *[!A-Za-z0-9_-]*|'') echo "bad check name: $c" >&2; exit 1 ;; esac
-            json="$json\"$c\","
+            # Only names flake.nix defines get any further, so a mistyped one can't reach a command
+            # or pass without running.
+            if ! grep -qxF -e "$c" <<< "$known"; then
+              echo "flake.nix has no check named $c" >&2; exit 1
+            fi
+            json="$json,\"$c\"" names="$names $c"
           done
-          echo "checks=${json%,}]" >> "$GITHUB_OUTPUT"
+          if [ -z "$json" ]; then echo "no checks to run" >&2; exit 1; fi
+          echo "checks=[${json#,}]" >> "$GITHUB_OUTPUT"
+          echo "names=${names# }" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -93,12 +107,12 @@ jobs:
           nix build -L .#nixosConfigurations.wros.config.system.build.toplevel
       - name: Build each requested test's VM systems and driver, so test runners only download
         env:
-          REQUESTED: ${{ inputs.checks }}
+          NAMES: ${{ steps.plan.outputs.names }}
         run: |
           set -eu
-          # Names were checked in the plan step. A check that is not a VM test has no driver.
+          # A check that is not a VM test has no driver.
           targets=()
-          for c in ${REQUESTED:-$DEFAULT_CHECKS}; do
+          for c in $NAMES; do
             if nix eval --raw ".#checks.x86_64-linux.$c.driver.drvPath" > /dev/null 2>&1; then
               targets+=(".#checks.x86_64-linux.$c.driver")
             fi

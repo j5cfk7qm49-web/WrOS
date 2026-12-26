@@ -40,8 +40,12 @@
    Their findings are information: check each against the code, have the task's
    agent fix the real ones on the same branch, and answer the rest. Merge when the
    review, CI and the VM tests the change needs are done. The push to
-   `development` is the one CI run that also refreshes the cache. Use `ci/vm-*`
-   only for VM runs. The ruleset only lets commits that passed CI into `main`.
+   `development` is the one CI run that also refreshes the cache, and it runs the
+   core VM tests. If one fails, fix it, or show that the test is flaky, before the
+   next merge. Run other VM tests on any branch with
+   `gh workflow run nix-vm.yml --ref <branch> -f checks="<names>"`, and all of them
+   (`checks=all`) at the end of each part of a big RC and before release. The
+   ruleset only lets commits that passed CI into `main`.
 4. Comment on issues as fixes land. Close them only after release and verification.
 
 ### At release
