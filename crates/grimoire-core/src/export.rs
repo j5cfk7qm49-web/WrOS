@@ -53,6 +53,7 @@ mod drawn;
 mod epub_footnotes;
 mod footnote_source;
 mod mla;
+pub(crate) mod noted;
 pub mod page;
 mod pages;
 
@@ -4477,6 +4478,8 @@ mod tests {
                 assert!(printed.contains(&note), "{what}: {printed}");
                 assert_eq!(printed.replacen(&note, "", 1), words, "{what}");
                 if crate::pdf::has_typst() {
+                    // It fails if Typst warns of anything. That the words are in the
+                    // PDF too is for os/tests/test_printed_words.py to say.
                     // Where a project's exports go: the project is the folder above.
                     fs::create_dir_all(d.join("exports")).unwrap();
                     let pdf = d.join("exports").join(format!("{what}.pdf"));

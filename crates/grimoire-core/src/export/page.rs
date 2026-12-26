@@ -240,13 +240,20 @@ impl Writer<'_> {
              #set block(spacing: 0pt)\n\
              #set footnote.entry(gap: 0pt)\n\
              #show footnote.entry: set text(size: 10pt, top-edge: 0.85em)\n\
+             {}#let quoted(it, breaks: true) = block(width: 100%, inset: (x: 0.5in), breakable: breaks, alone(par(it)))\n\
+             #let noted-quoted(it) = context quoted(it, breaks: measure(width: {:.2}pt, par(it)).height > {:.2}pt)\n\
+             #let noted-mark(it) = kept(0pt, {:.2}pt, align(center, it))\n\
              #let mark(it) = block(width: 100%, sticky: true, align(center, it))\n\
-             #let words(it) = block(width: 100%, par(first-line-indent: (amount: 0.5in, all: true), it))\n\
-             #let flush(it) = block(width: 100%, par(it))\n\
-             #let centred(it) = block(width: 100%, align(center, it))\n\
-             #let right(it) = block(width: 100%, align(std.right, it))\n\
-             #let quoted(it) = block(width: 100%, inset: (x: 0.5in), par(it))\n\
-             #let item(dot, it) = block(width: 100%, inset: (left: 0.5in), par(hanging-indent: 0.25in, box(width: 0.25in, dot) + it))\n\
+             #let words(it) = par(first-line-indent: (amount: 0.5in, all: true), it)\n\
+             #let flush(it) = par(it)\n\
+             #let centred(it) = align(center, par(it))\n\
+             #let right(it) = align(std.right, par(it))\n\
+             #let item(dot, it) = par(first-line-indent: (amount: 0.5in, all: true), hanging-indent: 0.75in, box(width: 0.25in, dot) + it)\n\
+             #let noted-words(it) = alone(words(it))\n\
+             #let noted-flush(it) = alone(flush(it))\n\
+             #let noted-centred(it) = alone(centred(it))\n\
+             #let noted-right(it) = alone(right(it))\n\
+             #let noted-item(dot, it) = alone(item(dot, it))\n\
              #let shown(file, w, h, it) = block(width: 100%, breakable: false, align(center, block(image(file, width: w, height: h)) + block(par(it))))
              #let locked(it) = block(width: 100%, above: 6pt, below: 6pt, inset: 8pt, fill: luma(240), stroke: (thickness: 0.6pt, paint: luma(120), dash: \"dashed\"), text(font: \"DejaVu Sans Mono\", size: 9pt, top-edge: 0.9em, it))\n",
             typst_string(&head),
@@ -259,6 +266,10 @@ impl Writer<'_> {
                 "Liberation Serif"
             },
             line / 12.0 - FEET,
+            noted::HELPERS,
+            pt(self.look.width) - 2.0 * pt(self.look.margin) - 72.0,
+            pt(self.look.height) / 2.0 - pt(self.look.margin),
+            line * 3.0,
         );
     }
 
@@ -340,23 +351,28 @@ impl Writer<'_> {
                 continue;
             }
             let mut line = Line::read(text);
-            let mut open = match (line.side, line.block) {
-                (clean::Side::Centre, _) => "#centred[".to_string(),
-                (clean::Side::Right, _) => "#right[".to_string(),
-                (_, clean::Block::Heading(_)) => "#mark[".to_string(),
-                (_, clean::Block::Quote) => "#quoted[".to_string(),
-                (_, clean::Block::Bullet) => "#item(\"•\")[".to_string(),
-                (_, clean::Block::Number(n)) => format!("#item(\"{n}.\")["),
-                _ if first => "#flush[".to_string(),
-                _ => "#words[".to_string(),
+            let how = match (line.side, line.block) {
+                (clean::Side::Centre, _) => "centred[".to_string(),
+                (clean::Side::Right, _) => "right[".to_string(),
+                (_, clean::Block::Heading(_)) => "mark[".to_string(),
+                (_, clean::Block::Quote) => "quoted[".to_string(),
+                (_, clean::Block::Bullet) => "item(\"•\")[".to_string(),
+                (_, clean::Block::Number(n)) => format!("item(\"{n}.\")["),
+                _ if first => "flush[".to_string(),
+                _ => "words[".to_string(),
             };
+            // Its note has to start on the page of its number.
+            let said = &lines[y..=self.last(lines, &notes, y)];
+            let noted = said.iter().any(|l| {
+                let cells = Line::read(l).cells;
+                cells.iter().any(|c| c.kind == Thing::Footnote)
+            });
+            let mut open = format!("#{}{how}", if noted { "noted-" } else { "" });
             first = self.look.flush_first && matches!(line.block, clean::Block::Heading(_));
             loop {
                 self.out.typst.push_str(&std::mem::take(&mut open));
                 self.line(scene, y, &lines[y], &line, lines, &notes, &mut told);
-                let next = lines.get(y + 1).filter(|n| !n.trim().is_empty());
-                let next = next.filter(|n| self.picture(n).is_none());
-                if !line.goes_on || next.is_none() || notes.lines.contains(&(y + 1)) {
+                if !self.goes_on(&line, lines, &notes, y) {
                     break;
                 }
                 self.out.typst.push_str("#linebreak()");
@@ -366,6 +382,21 @@ impl Writer<'_> {
             self.out.typst.push_str("]\n");
             y += 1;
         }
+    }
+
+    /// Is the line after `y`, which is `line`, in the same paragraph?
+    fn goes_on(&self, line: &Line, lines: &[String], notes: &Notes, y: usize) -> bool {
+        let next = lines.get(y + 1).filter(|n| !n.trim().is_empty());
+        let next = next.filter(|n| self.picture(n).is_none());
+        line.goes_on && next.is_some() && !notes.lines.contains(&(y + 1))
+    }
+
+    /// The last line of the paragraph that `y` is in.
+    fn last(&self, lines: &[String], notes: &Notes, mut y: usize) -> usize {
+        while self.goes_on(&Line::read(&lines[y]), lines, notes, y) {
+            y += 1;
+        }
+        y
     }
 
     /// The picture that has this line to itself.

@@ -162,18 +162,29 @@ fn compile(
         }
         std::thread::sleep(Duration::from_millis(30));
     };
+    let said = std::fs::read(&trouble).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
     if !status.success() {
-        let said = std::fs::read_to_string(&trouble).unwrap_or_default();
         match said.lines().find(|l| l.starts_with("error")) {
             Some(why) => bail!("Typst couldn't lay it out ({why})"),
             None => bail!("Typst couldn't lay it out"),
         }
+    }
+    if let Some(why) = left_out(&said) {
+        bail!("some of your words would be missing from it, so it wasn't made ({why})");
     }
     let bytes = std::fs::read(&result).context("Reading the rendered PDF")?;
     if !bytes.starts_with(b"%PDF-") {
         bail!("Typst didn't write a PDF");
     }
     crate::made::put(crate::made::book_of(output), output, &bytes)
+}
+
+/// Typst prints a page without what it can't put there, and only warns. In the
+/// tests no warning will do.
+fn left_out(said: &str) -> Option<&str> {
+    said.lines()
+        .find(|l| l.contains("was ignored") || cfg!(test) && l.starts_with("warning"))
 }
 
 /// LibreOffice, if this machine has it.
@@ -304,6 +315,23 @@ fn convert_here(office: &Office, docx: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_that_would_miss_some_words_is_not_made() {
+        if !has_typst() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let exports = dir.path().join("exports");
+        std::fs::create_dir(&exports).unwrap();
+        let pdf = exports.join("book.pdf");
+        let lost = "#par[Kept. #block[Lost.]]";
+        let why = print(lost, &Pictures::default(), &pdf).unwrap_err();
+        assert!(why.to_string().contains("words would be missing"), "{why}");
+        assert!(!pdf.exists());
+        print("Kept. #block[Kept too.]", &Pictures::default(), &pdf).unwrap();
+        assert!(pdf.is_file());
+    }
 
     #[test]
     fn a_font_that_is_not_here_is_replaced_by_the_nearest() {

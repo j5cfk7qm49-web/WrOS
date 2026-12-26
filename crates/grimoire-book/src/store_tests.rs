@@ -822,7 +822,11 @@ fn a_book_from_elsewhere_writes_only_where_its_words_belong() {
     }
     never_written("the file of a scene", |store, _| {
         let state = store.book.state();
-        let (id, scene) = state.scenes.first_key_value().unwrap();
+        // A page has details too, but its place is another entry.
+        let mut scenes = state.scenes.iter();
+        let (id, scene) = scenes
+            .find(|(id, _)| !state.texts.contains_key(*id))
+            .unwrap();
         let mut scene = scene.clone();
         scene.file = "../../../../away.md".into();
         store.book.describe(id, &scene).unwrap();

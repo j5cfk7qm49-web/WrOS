@@ -75,7 +75,7 @@ impl App {
         let told = root.join(".grimoire").join("new-format-told");
         if !told.exists() && fs::write(&told, "shown\n").is_ok() {
             self.deck.shell.notices.push(
-                "This project can move to WrOS's new format · Project › This project › Where this project is kept",
+                "WrOS has a new format for this project · Project › This project › Where this project is kept",
             );
         }
     }

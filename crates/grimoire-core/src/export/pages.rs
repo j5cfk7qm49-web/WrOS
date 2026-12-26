@@ -32,7 +32,7 @@ pub(super) fn document(
          #set footnote.entry(gap: 0pt)\n\
          #show footnote.entry: set text(size: 10pt, top-edge: 0.85em)\n\
          #show heading: it => it.body\n\
-         #show heading: set text(size: 1em, weight: \"regular\")\n",
+         #show heading: set text(size: 1em, weight: \"regular\")\n{}",
         if b.author.is_empty() {
             String::new()
         } else {
@@ -48,27 +48,39 @@ pub(super) fn document(
             "Liberation Serif"
         },
         line / 12.0 - FEET,
+        noted::HELPERS,
     );
+    let quote = pt(look.width) - 2.0 * pt(look.margin) - 72.0;
+    let page = Page { line, quote };
     for para in opening {
-        paragraph(para, line, &notes, &mut s)?;
+        paragraph(para, &page, &notes, &mut s)?;
     }
     // A header is read before the page under it, so a counter set there would
     // only count from the next page on.
     s.push_str("#pagebreak(weak: true)\n#set page(header: head)\n#metadata(none) <story>\n");
     for para in body {
-        paragraph(para, line, &notes, &mut s)?;
+        paragraph(para, &page, &notes, &mut s)?;
     }
     Ok(s)
 }
 
-fn paragraph(p: &Para, line: f64, notes: &[String], s: &mut String) -> Result<()> {
+/// In points: how high a line is, and how wide a quotation.
+struct Page {
+    line: f64,
+    quote: f64,
+}
+
+fn paragraph(p: &Para, page: &Page, notes: &[String], s: &mut String) -> Result<()> {
+    let line = page.line;
+    let noted = p.runs.contains("<w:footnoteReference");
+    let quote = p.style == "Quote" && noted;
     if p.page_break {
         s.push_str("#pagebreak(weak: true)\n");
     }
     if let Some(before) = p.before {
         let _ = writeln!(s, "#v({}pt)", f64::from(before) / 20.0);
     }
-    let words = runs(&p.runs, notes, p.style)?;
+    let words = runs(&p.runs, notes, if quote { NOTED_QUOTE } else { p.style })?;
     if words.is_empty() {
         // An empty line is as high as any other.
         let high = if p.style == "TitlePageLine" {
@@ -77,46 +89,76 @@ fn paragraph(p: &Para, line: f64, notes: &[String], s: &mut String) -> Result<()
             line
         };
         let _ = writeln!(s, "#v({high:.2}pt)");
+    } else if quote {
+        let rows: Vec<Vec<String>> = (words.split(ROW))
+            .map(|row| row.split(WORD).filter(|w| !w.is_empty()))
+            .map(|words| words.map(str::to_string).collect())
+            .collect();
+        let _ = writeln!(
+            s,
+            "#by-line({}, {wide:.2}pt, {wide:.2}pt, none, (it, _) => \
+             block(width: 100%, inset: (x: 0.5in), breakable: false, par(it)))",
+            noted::rows(&rows),
+            wide = page.quote,
+        );
     } else {
-        let block = "#block(width: 100%, sticky: true";
-        let open = match p.style {
-            "Heading1" => format!("{block}, align(center, heading(level: 1)["),
-            "Heading2" => format!("{block}, align(center, heading(level: 2)["),
-            "Title" | "ChapterTitle" | "SceneBreak" => format!("{block}, align(center)["),
-            "Picture" => {
-                "#block(width: 100%, above: 12pt, below: 6pt, sticky: true, align(center)[".into()
-            }
-            "Caption" => format!(
-                "#block(width: 100%, below: 12pt, {{ set text(top-edge: {:.3}em); align(center)[",
-                SINGLE / 12.0 - FEET
+        let block = "#block(width: 100%, sticky: true, align(center";
+        let single = SINGLE / 12.0 - FEET;
+        let (open, close) = match p.style {
+            "Heading1" => (format!("{block}, heading(level: 1)["), "]))"),
+            "Heading2" => (format!("{block}, heading(level: 2)["), "]))"),
+            "Title" | "ChapterTitle" | "SceneBreak" => (format!("{block})["), "])"),
+            "Picture" => (
+                "#block(width: 100%, above: 12pt, below: 6pt, sticky: true, align(center)[".into(),
+                "])",
             ),
-            "Centered" => "#block(width: 100%, align(center)[".into(),
-            "RightAligned" => "#block(width: 100%, align(right)[".into(),
-            "Unindented" => "#block(width: 100%, par[".into(),
-            "Quote" => "#block(width: 100%, inset: (x: 0.5in), par[".into(),
-            "ListItem" => {
-                "#block(width: 100%, inset: (left: 0.5in), par(hanging-indent: 0.25in)[".into()
-            }
-            "TitlePageLine" => format!(
-                "#block(width: 100%, {{ set text(top-edge: {:.3}em); par[",
-                SINGLE / 12.0 - FEET
+            "Caption" => (
+                format!(
+                    "#block(width: 100%, below: 12pt, {{ set text(top-edge: {single:.3}em); align(center)["
+                ),
+                "] })",
             ),
-            _ => "#block(width: 100%, par(first-line-indent: (amount: 0.5in, all: true))[".into(),
+            "TitlePageLine" => (
+                format!("#block(width: 100%, {{ set text(top-edge: {single:.3}em); par["),
+                "] })",
+            ),
+            "Quote" => (
+                format!(
+                    "#block(width: 100%, inset: (x: 0.5in), {}(par[",
+                    if notes.is_empty() { "" } else { "alone" }
+                ),
+                "]))",
+            ),
+            style => {
+                let words = match style {
+                    "Centered" => "align(center, par[",
+                    "RightAligned" => "align(right, par[",
+                    "Unindented" => "align(left, par[",
+                    "ListItem" => {
+                        "align(left, par(first-line-indent: (amount: 0.5in, all: true), hanging-indent: 0.75in)["
+                    }
+                    _ => "align(left, par(first-line-indent: (amount: 0.5in, all: true))[",
+                };
+                if noted {
+                    (format!("#alone({words}"), "]))")
+                } else {
+                    (format!("#{words}"), "])")
+                }
+            }
         };
-        let close = match p.style {
-            "Heading1" | "Heading2" => "]))\n",
-            "TitlePageLine" | "Caption" => "] })\n",
-            _ => "])\n",
-        };
-        s.push_str(&open);
-        s.push_str(&words);
-        s.push_str(close);
+        let _ = writeln!(s, "{open}{words}{close}");
     }
     if p.gap_after {
         let _ = writeln!(s, "#v({line:.2}pt)");
     }
     Ok(())
 }
+
+/// A quotation with a note in it: [`WORD`] stands after each of its words, and
+/// [`ROW`] where a line of it ends. No writer's words can hold either.
+const NOTED_QUOTE: &str = "NotedQuote";
+const WORD: char = '\u{0}';
+const ROW: char = '\u{1}';
 
 /// A line of the title page, in points.
 const SINGLE: f64 = 13.8;
@@ -169,26 +211,22 @@ fn said(root: roxmltree::Node, notes: &[String], style: &str) -> String {
                     if text.is_empty() {
                         continue;
                     }
-                    let mut words = typst_string(text);
-                    if bold || italic || code {
-                        words = format!(
-                            "text({}{}{}{words})",
-                            if code {
-                                "font: \"Liberation Mono\", "
-                            } else {
-                                ""
-                            },
-                            if italic { "style: \"italic\", " } else { "" },
-                            if bold { "weight: \"bold\", " } else { "" },
-                        );
+                    if style == NOTED_QUOTE {
+                        for word in text.split_inclusive(' ') {
+                            let said = word.trim_end_matches(' ');
+                            if !said.is_empty() {
+                                s.push_str(&dressed(said, bold, italic, line, code));
+                            }
+                            if word.ends_with(' ') {
+                                s.push(WORD);
+                            }
+                        }
+                    } else {
+                        s.push_str(&dressed(text, bold, italic, line, code));
                     }
-                    if line {
-                        words = format!("underline({words})");
-                    }
-                    s.push('#');
-                    s.push_str(&words);
                 }
                 "drawing" => s.extend(drawn::typst_of(bit)),
+                "br" if style == NOTED_QUOTE => s.push(ROW),
                 "br" => s.push_str("#linebreak()"),
                 "tab" if style == "TitlePageLine" => s.push_str("#h(1fr)"),
                 "tab" if style == "ListItem" => {
@@ -209,4 +247,24 @@ fn said(root: roxmltree::Node, notes: &[String], style: &str) -> String {
         }
     }
     s
+}
+
+fn dressed(text: &str, bold: bool, italic: bool, line: bool, code: bool) -> String {
+    let mut words = typst_string(text);
+    if bold || italic || code {
+        words = format!(
+            "text({}{}{}{words})",
+            if code {
+                "font: \"Liberation Mono\", "
+            } else {
+                ""
+            },
+            if italic { "style: \"italic\", " } else { "" },
+            if bold { "weight: \"bold\", " } else { "" },
+        );
+    }
+    if line {
+        words = format!("underline({words})");
+    }
+    format!("#{words}")
 }
