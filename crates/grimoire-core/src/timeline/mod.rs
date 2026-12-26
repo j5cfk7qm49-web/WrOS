@@ -19,6 +19,9 @@ pub const EXCLUDED: &[&str] = &[
     ".grimoire/recovery/**",
     ".grimoire/retained-history/**",
     ".grimoire/sync.json",
+    // The book file and its plain copies hold the scenes' words again, and change at every save.
+    ".grimoire/book/**",
+    "typst/**",
     "exports/**",
     "**/.wros-*/**",
     "**/* (from *",
@@ -96,6 +99,20 @@ fn configure_repository(root: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Delete the project's timeline on this laptop. [`enable`] begins a new one.
+/// A `.git` that is still inside the project may be the writer's own, so that
+/// is refused.
+pub fn forget(root: &Path) -> Result<()> {
+    let root = &std::path::absolute(root)?;
+    match sessions::store(root) {
+        Store::InBook => bail!("the project has a Git history of its own, in its .git folder"),
+        Store::Outside(repo) => {
+            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))
+        }
+        Store::None => Ok(()),
+    }
+}
+
 /// Whether the book has a usable, claimed repository outside its work tree.
 pub fn is_enabled(root: &Path) -> bool {
     std::path::absolute(root).is_ok_and(|root| {
@@ -114,19 +131,22 @@ pub fn record(root: &Path, entry: &Entry) -> Result<Option<String>> {
         bail!("the timeline isn't enabled for {}", root.display());
     };
     stage(root, &repo)?;
-    let diff = git(
-        root,
-        [
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--word-diff=porcelain",
-            "-M",
-        ],
-    )
-    .stdout()?;
+    let diff = [
+        "diff",
+        "--cached",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--word-diff=porcelain",
+        "-M",
+        "--",
+    ]
+    .into_iter()
+    .map(String::from)
+    // What `stage` dropped from an older timeline isn't the writer's doing. It goes with their
+    // next change, without counting.
+    .chain(included());
+    let diff = git(root, diff).stdout()?;
     if diff.is_empty() {
         return Ok(None);
     }
@@ -383,6 +403,15 @@ fn add_session_labels(root: &Path, head: &str, versions: &mut [SceneVersion]) ->
 /// has a 30-second deadline and the app records one book from one worker at a time.
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Pathspecs for the whole book except the excluded set.
+fn included() -> impl Iterator<Item = String> {
+    std::iter::once(".".into()).chain(
+        EXCLUDED
+            .iter()
+            .map(|pattern| format!(":(exclude,glob){pattern}")),
+    )
+}
+
 fn stage(root: &Path, repo: &Path) -> Result<()> {
     let index = repo.join("index");
     clear_stale_lock(&repo.join("index.lock"));
@@ -393,14 +422,10 @@ fn stage(root: &Path, repo: &Path) -> Result<()> {
         .chain(EXCLUDED.iter().map(|pattern| format!(":(glob){pattern}")));
     git(root, remove).index(Some(&index)).stdout()?;
 
-    let add = ["add", "--all", "--force", "--", "."]
+    let add = ["add", "--all", "--force", "--"]
         .into_iter()
         .map(String::from)
-        .chain(
-            EXCLUDED
-                .iter()
-                .map(|pattern| format!(":(exclude,glob){pattern}")),
-        );
+        .chain(included());
     git(root, add).index(Some(&index)).stdout()?;
     Ok(())
 }
@@ -450,6 +475,28 @@ mod tests {
         Some(temp_dir(tag))
     }
 
+    #[test]
+    fn a_forgotten_timeline_begins_again_without_the_old_words() {
+        let Some(root) = book("timeline-forget") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        write(&root, SCENE, "It went out.\n");
+        record(&root, &Entry::Save).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        forget(&root).unwrap();
+        assert!(!repo.exists());
+        forget(&root).unwrap();
+        enable(&root).unwrap();
+        let all = git(&root, ["log", "-p", "--all"]).text().unwrap();
+        assert!(all.contains("It went out.") && !all.contains("zanzibar"));
+        // A history of the writer's own is theirs.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        assert!(forget(&root).is_err());
+        cleanup(&[&root]);
+    }
+
     fn committed_files(root: &Path) -> Vec<String> {
         git(root, ["ls-tree", "-r", "--name-only", "HEAD"])
             .text()
@@ -481,8 +528,14 @@ mod tests {
             "chapters/01.md",
             "notes/x.md",
             "novel.toml",
+            // Only the folder at the top is made by WrOS.
+            "research/typst/paper.typ",
         ];
         for path in recorded.into_iter().chain([
+            ".grimoire/book/book.wros",
+            ".grimoire/book/seen.json",
+            "typst/wros.typ",
+            "typst/chapters/01.typ",
             ".grimoire/history/a/1.md",
             ".grimoire/recovery/r",
             ".grimoire/retained-history/h",
@@ -590,6 +643,42 @@ mod tests {
             fs::read_to_string(root.join(conflict)).unwrap(),
             "Parked copy.\n"
         );
+        clean_book(&root);
+    }
+
+    #[test]
+    fn an_older_timeline_lets_go_of_the_book_file_without_a_word() {
+        let Some(root) = book("timeline-book-file") else {
+            return;
+        };
+        write(&root, SCENE, "First draft.\n");
+        enable(&root).unwrap();
+        // An earlier version recorded these. They hold the scenes' words again.
+        let words = "word ".repeat(400) + "\n";
+        let again = [".grimoire/book/book.wros", "typst/wros.typ"];
+        for path in again {
+            write(&root, path, &words);
+        }
+        git(&root, ["add", "--force", "--"].into_iter().chain(again))
+            .stdout()
+            .unwrap();
+        sessions::commit(&root, "change").unwrap();
+        let older = timeline_head(&root).unwrap();
+
+        // The writer changed nothing, so there is nothing to record.
+        assert_eq!(record(&root, &Entry::Save).unwrap(), None);
+        assert_eq!(timeline_head(&root).unwrap(), older);
+
+        write(&root, SCENE, "First draft, revised.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert_eq!(committed_files(&root), [".grimoire/project-id", SCENE]);
+        // The label counts the writer's words, not the ones that were let go.
+        let versions = scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let labels: Vec<_> = versions.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(labels, ["minor fix", "Timeline begins"]);
+        for path in again {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), words);
+        }
         clean_book(&root);
     }
 

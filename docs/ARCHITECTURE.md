@@ -26,6 +26,8 @@ UEFI / GRUB -> NixOS kernel + systemd initrd -> LUKS unlock -> systemd
        + grimoire-core (ordinary files and new portable domain services)
        + grimoire-book (a project's one book file: its history, its plain Typst copies, and
        |   which side wins when both changed; it knows nothing of the screen)
+       + grimoire-copy (a complete copy of a project or of Brain in a place that keeps files;
+       |   the place is behind one small trait, so nothing else in it knows of Google Drive)
        + grimoire-app (existing portable mobile/front-end service API)
 
 privileged keyboard helper: fixed layouts only, root-owned files only

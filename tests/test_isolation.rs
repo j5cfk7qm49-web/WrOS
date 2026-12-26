@@ -19,6 +19,15 @@ struct ReviewedSite {
 /// and strings), except the definition line in `crates/grimoire-core/src/paths.rs`
 /// and this guard file itself.
 const REVIEWED: &[ReviewedSite] = &[
+    // `convert::tests::own_data`: test builds only. Set once in a process, to a
+    // folder named for it, before a project is moved. Nothing else in that
+    // crate's tests sets one.
+    ReviewedSite {
+        path: "crates/grimoire-book/src/convert_tests.rs",
+        line: "paths::set_data_dir(std::env::temp_dir().join(name));",
+        count: 1,
+        fn_hash: Some(0x167d_00e7_4253_a2ac),
+    },
     // `grimoire_core::paths::data_dir` doc comment; documentation only, not a call.
     ReviewedSite {
         path: "crates/grimoire-core/src/paths.rs",

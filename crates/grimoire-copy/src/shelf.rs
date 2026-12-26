@@ -1,0 +1,105 @@
+//! What WrOS asks of a place that keeps copies, and what can go wrong there.
+
+use sha2::{Digest, Sha256};
+use std::fmt::{self, Display};
+use std::fs::File;
+use std::io::Read as _;
+use std::path::Path;
+
+pub type Result<T> = std::result::Result<T, Trouble>;
+
+/// Everything WrOS asks of a place that keeps copies. Names have `/` in them,
+/// and begin at the place's own top.
+pub trait Shelf {
+    /// Every file below a folder, however deep, by its name from there. A
+    /// folder that isn't there has none. Two files may have the same name.
+    /// What an upload left unfinished isn't in it.
+    fn list(&self, folder: &str) -> Result<Vec<Entry>>;
+    /// Put a file there, whole or not at all, in place of one with this name.
+    /// What arrived is checked against the mark.
+    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()>;
+    /// Get a file that should have this size. Whoever asks for it checks it.
+    fn get(&self, name: &str, size: u64, to: &Path) -> Result<()>;
+    /// Delete one file with this name for good, and not into a bin.
+    fn delete(&self, name: &str) -> Result<()>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub size: u64,
+    /// If the place knows it.
+    pub sha256: Option<String>,
+}
+
+/// How a file is told from any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl Mark {
+    pub fn of(path: &Path) -> Result<Mark> {
+        let shut = |e| Trouble::Here(format!("{} can't be read: {e}", path.display()));
+        let mut file = File::open(path).map_err(shut)?;
+        let (mut sum, mut size) = (Sha256::new(), 0);
+        let mut part = vec![0; 64 * 1024];
+        loop {
+            let n = file.read(&mut part).map_err(shut)?;
+            if n == 0 {
+                break;
+            }
+            sum.update(&part[..n]);
+            size += n as u64;
+        }
+        Ok(Mark {
+            size,
+            sha256: hex(&sum.finalize()),
+        })
+    }
+
+    pub fn of_bytes(bytes: &[u8]) -> Mark {
+        Mark {
+            size: bytes.len() as u64,
+            sha256: hex(&Sha256::digest(bytes)),
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Why a copy wasn't made, or didn't come back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    Offline,
+    Full,
+    SignedOut,
+    /// Too many requests, or too much sent in a day.
+    Limited,
+    Stopped,
+    /// A later version of WrOS wrote it.
+    Newer,
+    /// Something in the copy isn't what it was, or isn't there.
+    Damaged(String),
+    /// Something on this computer.
+    Here(String),
+}
+
+impl Display for Trouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Trouble::Offline => "it can't be reached just now",
+            Trouble::Full => "there is no room left",
+            Trouble::SignedOut => "you need to sign in again",
+            Trouble::Limited => "it takes no more for now, so WrOS tries again later",
+            Trouble::Stopped => "stopped",
+            Trouble::Newer => "a newer version of WrOS made this copy. Update WrOS to use it",
+            Trouble::Damaged(what) | Trouble::Here(what) => what,
+        })
+    }
+}
+
+impl std::error::Error for Trouble {}

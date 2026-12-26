@@ -167,8 +167,13 @@ impl App {
         let from = self.project.root.clone();
         let home = self.books_home.clone();
         // Its book file mustn't be written while the folder moves.
-        if let Some(book) = self.book_file.take() {
-            book.finish(crate::book_file::WAIT);
+        if let Some(book) = self.book_file.take()
+            && !book.finish(crate::book_file::WAIT)
+        {
+            self.msg =
+                "the project's folder doesn't answer · so the project stays where it is".into();
+            self.book_file = crate::book_file::BookFile::start(&from);
+            return;
         }
         let dest = match shelf::move_to(&from, &home) {
             Ok(d) => d,
