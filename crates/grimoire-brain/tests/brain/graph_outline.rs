@@ -750,16 +750,38 @@ fn view_db(f: &Fixture) -> rusqlite::Connection {
 }
 
 #[test]
-fn losing_the_view_cache_keeps_the_journal_and_rebuilds_the_outline() {
-    let (mut f, shown, commands) = published();
-    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
-    drop(std::mem::replace(&mut f.brain, temporary));
-    for name in ["live.sqlite", "live.sqlite-wal", "live.sqlite-shm"] {
-        let _ = std::fs::remove_file(f.root.join(name));
+fn a_lost_or_half_rebuilt_view_keeps_the_journal_and_reads_the_outline() {
+    type Damage = fn(&Fixture);
+    let damages: [(&str, Damage); 2] = [
+        ("the view cache is gone", |f| {
+            for name in ["live.sqlite", "live.sqlite-wal", "live.sqlite-shm"] {
+                let _ = std::fs::remove_file(f.root.join(name));
+            }
+        }),
+        (
+            "the process stopped part way through a rebuild of the view",
+            |f| {
+                view_db(f)
+                    .execute_batch(
+                        "BEGIN;
+                         DELETE FROM live_outline WHERE rowid % 2 = 0;
+                         UPDATE view_state SET stamp=x'00' WHERE singleton=1;
+                         COMMIT;",
+                    )
+                    .unwrap();
+            },
+        ),
+    ];
+    for (name, damage) in damages {
+        let (mut f, shown, commands) = published();
+        let spare = f._dir.path().join("spare");
+        let temporary = PagedBrain::open(&spare, DEVICE + 1).unwrap();
+        drop(std::mem::replace(&mut f.brain, temporary));
+        damage(&f);
+        f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+        assert_eq!(outline(&mut f.brain, f.today, f.project), shown, "{name}");
+        assert_eq!(f.commands(), commands, "{name}");
     }
-    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
-    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
-    assert_eq!(f.commands(), commands);
 }
 
 #[test]
@@ -788,25 +810,6 @@ fn a_save_while_another_connection_has_the_view_stale_keeps_the_journal() {
         ["Saved meanwhile", "Interview with Ana"]
     );
     assert_eq!(f.commands(), commands + 1);
-}
-
-#[test]
-fn a_restart_mid_rebuild_keeps_the_journal_and_reads_the_outline() {
-    let (mut f, shown, commands) = published();
-    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
-    drop(std::mem::replace(&mut f.brain, temporary));
-    // The process stopped part way through a rebuild of the view.
-    view_db(&f)
-        .execute_batch(
-            "BEGIN;
-             DELETE FROM live_outline WHERE rowid % 2 = 0;
-             UPDATE view_state SET stamp=x'00' WHERE singleton=1;
-             COMMIT;",
-        )
-        .unwrap();
-    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
-    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
-    assert_eq!(f.commands(), commands);
 }
 
 #[test]

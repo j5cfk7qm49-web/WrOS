@@ -378,6 +378,10 @@ fn assert_scratch_limit(outcome: RunOutcome, message: &str) {
 
 const TEXT_JOIN_QUERY: &str = "return (?a) where item(?a), text(?a, ?ta), item(?b), text(?b, ?tb).";
 
+/// Every live note has text, so this query keeps no binding from the
+/// anti-join. The text relation it scans still copies every note body.
+const ANTI_JOIN_ON_TEXT: &str = "return (?i) where item(?i), not text(?i, _).";
+
 #[test]
 fn legacy_queries_preserve_fts_ranking_and_raw_field_equality() {
     let f = build_fixture();
@@ -1401,7 +1405,7 @@ fn link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine() {
 }
 
 #[cfg(feature = "runtime")]
-mod sqlite_r113 {
+mod sqlite {
     use super::*;
     use grimoire_brain::graph::Creation;
     use grimoire_brain::graph::edges::{EdgeId, EdgeKind};
@@ -1678,120 +1682,107 @@ fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
     }
 }
 
-/// 4906663258 (recursive path): two independent `item` calls build a cross
-/// join. The intermediate bindings must count against the scratch budget even
-/// though the query returns one column.
+/// 4906663258: everything a run keeps or copies counts against its scratch
+/// budget, whatever the query returns, and a run that needs more stops with
+/// `Limit::ScratchSpace` rather than completing.
 #[test]
-fn recursive_reference_joins_charge_intermediate_bindings_to_scratch() {
-    use grimoire_brain::graph::query::CancelHandle;
-    use grimoire_brain::graph::query::Limit;
-    use grimoire_brain::graph::query::runner::{
-        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
-    };
-    let store = ReferenceStore {
+fn a_run_that_needs_more_than_its_scratch_budget_stops_with_the_scratch_limit() {
+    let four_hundred_notes = || ReferenceStore {
         items: live_items(1..=400),
         ..ReferenceStore::default()
     };
-    let (saved, checked) = check(
-        "rule r(?x) :- item(?x), not item(?x).\n\
-         rule r(?x) :- r(?x), item(?x).\n\
-         return (?a) where item(?a), item(?b), not r(?b).",
-        &NameCatalog::new(),
-        Limits::default(),
-    );
-    let outcome = run_reference_query(
-        &store,
-        &stamp(50),
-        RunRequest {
-            saved: &saved,
-            checked: &checked,
-            cursor: None,
-            config: RunnerConfig {
-                scratch_budget_bytes: 256 * 1024,
-                ..RunnerConfig::default()
-            },
-            request_id: RequestId(1),
-            cancel: &CancelHandle::default(),
-        },
-    )
-    .expect("reference run");
-    match outcome {
-        RunOutcome::Incomplete(run) => assert_eq!(
-            run.reason,
-            IncompleteReason::LimitReached(Limit::ScratchSpace)
+    let cases = [
+        // Two independent `item` calls build a cross join. Its intermediate
+        // bindings count even though the query returns one column.
+        (
+            "160,000 intermediate bindings fit a 256 KiB scratch budget",
+            50,
+            four_hundred_notes(),
+            "rule r(?x) :- item(?x), not item(?x).\n\
+             rule r(?x) :- r(?x), item(?x).\n\
+             return (?a) where item(?a), item(?b), not r(?b).",
+            256 * 1024,
         ),
-        RunOutcome::Complete(_) => {
-            panic!("160,000 intermediate bindings fit a 256 KiB scratch budget")
-        }
+        // The same in a simple (non-recursive) query.
+        (
+            "160,000 simple intermediate bindings fit a 256 KiB scratch budget",
+            51,
+            four_hundred_notes(),
+            "return (?a) where item(?a), item(?b).",
+            256 * 1024,
+        ),
+        // 16 notes produce 256 intermediate join bindings. Under the old
+        // fixed 64 + 4*48 = 256 B/binding charge they cost 64 KiB and fit,
+        // even though each binding clones two 4 KiB note bodies.
+        (
+            "256 bindings holding ~2 MiB of cloned note bodies fit a 128 KiB scratch budget",
+            100,
+            ReferenceStore {
+                items: notes(16, |clock| format!("{clock}:{}", "x".repeat(4096))),
+                ..ReferenceStore::default()
+            },
+            TEXT_JOIN_QUERY,
+            128 * 1024,
+        ),
+        // A 100-tag chain yields 5,050 transitive `tag_under` pairs
+        // (~315 KiB at 64 B/pair).
+        (
+            "5,050-pair tag closure fit a 64 KiB scratch budget",
+            102,
+            ReferenceStore {
+                items: vec![ReferenceItem {
+                    id: node(1000),
+                    body: "Note".to_string(),
+                    status: ItemStatus::Live,
+                }],
+                tag_parents: (1..100).map(|i| (node(i), node(i + 1))).collect(),
+                ..ReferenceStore::default()
+            },
+            "return (?i) where item(?i).",
+            64 * 1024,
+        ),
+        // 40 live items each directly typed at the leaf of a 40-deep type
+        // chain: 1,600 effective (item, type) pairs (~115 KiB at 72 B/pair).
+        (
+            "1,600-pair type closure fit a 64 KiB scratch budget",
+            103,
+            ReferenceStore {
+                items: notes(40, |clock| format!("Note {clock}")),
+                type_extends: (101..140)
+                    .map(|i| (TypeId::Item(node(i)), TypeId::Item(node(i + 1))))
+                    .collect(),
+                direct_types: (1..=40)
+                    .map(|clock| (node(clock), TypeId::Item(node(101))))
+                    .collect(),
+                ..ReferenceStore::default()
+            },
+            "return (?i) where item(?i).",
+            64 * 1024,
+        ),
+        // 64 notes of 16 KiB each make a 1 MiB text relation. Copying it
+        // counts even though the join ends up keeping no binding.
+        (
+            "a 1 MiB text relation was copied inside a 64 KiB scratch budget",
+            200,
+            ReferenceStore {
+                items: notes(64, |clock| format!("{clock}:{}", "y".repeat(16 * 1024))),
+                ..ReferenceStore::default()
+            },
+            ANTI_JOIN_ON_TEXT,
+            64 * 1024,
+        ),
+    ];
+    for (message, clock, store, text, scratch_budget_bytes) in cases {
+        let (saved, checked) = check(text, &NameCatalog::new(), Limits::default());
+        assert_scratch_limit(
+            run(&store, clock, &saved, &checked, scratch_budget_bytes),
+            message,
+        );
     }
 }
 
-/// 4906663258 (simple path): two independent `item` calls in a simple
-/// (non-recursive) query build a cross join. Its intermediate bindings count
-/// against the scratch budget too, even though only one column is returned.
-#[test]
-fn simple_reference_joins_charge_intermediate_bindings_to_scratch() {
-    use grimoire_brain::graph::query::runner::{
-        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
-    };
-    use grimoire_brain::graph::query::{CancelHandle, Limit};
-    let store = ReferenceStore {
-        items: live_items(1..=400),
-        ..ReferenceStore::default()
-    };
-    let (saved, checked) = check(
-        "return (?a) where item(?a), item(?b).",
-        &NameCatalog::new(),
-        Limits::default(),
-    );
-    let outcome = run_reference_query(
-        &store,
-        &stamp(51),
-        RunRequest {
-            saved: &saved,
-            checked: &checked,
-            cursor: None,
-            config: RunnerConfig {
-                scratch_budget_bytes: 256 * 1024,
-                ..RunnerConfig::default()
-            },
-            request_id: RequestId(1),
-            cancel: &CancelHandle::default(),
-        },
-    )
-    .expect("reference run");
-    match outcome {
-        RunOutcome::Incomplete(run) => assert_eq!(
-            run.reason,
-            IncompleteReason::LimitReached(Limit::ScratchSpace)
-        ),
-        RunOutcome::Complete(_) => {
-            panic!("160,000 simple intermediate bindings fit a 256 KiB scratch budget")
-        }
-    }
-}
-
-/// 4906663258: 16 notes produce 256 intermediate join bindings. Under the old
-/// fixed 64 + 4*48 = 256 B/binding charge, 256 bindings cost 64 KiB and fit
-/// inside a 128 KiB scratch budget even though each binding clones two 4 KiB
-/// note bodies (~2 MiB total). Charging real text payload size must trip the
-/// scratch limit.
-#[test]
-fn long_text_join_hits_scratch_limit() {
-    let long_body = "x".repeat(4096);
-    let store = ReferenceStore {
-        items: notes(16, |clock| format!("{clock}:{long_body}")),
-        ..ReferenceStore::default()
-    };
-    let (saved, checked) = check(TEXT_JOIN_QUERY, &NameCatalog::new(), Limits::default());
-    assert_scratch_limit(
-        run(&store, 100, &saved, &checked, 128 * 1024),
-        "256 bindings holding ~2 MiB of cloned note bodies fit a 128 KiB scratch budget",
-    );
-}
-
-/// Companion to `long_text_join_hits_scratch_limit`: the same join query and
-/// scratch budget over short notes still completes with all 16 items.
+/// The text join over long notes runs out of scratch space. The same query and
+/// budget over short notes still completes with all 16 items.
 #[test]
 fn short_text_join_completes_with_expected_rows() {
     let store = ReferenceStore {
@@ -1814,56 +1805,21 @@ fn short_text_join_completes_with_expected_rows() {
     assert_eq!(rows, expected);
 }
 
-/// 4906663258: a 100-tag chain yields 5,050 transitive `tag_under` pairs
-/// (~315 KiB at 64 B/pair). Building the closure against a 64 KiB scratch
-/// budget must stop with `Limit::ScratchSpace` rather than completing.
+/// The query over the 1 MiB text relation, with short notes: it fits the same
+/// budget and finishes with no rows.
 #[test]
-fn tag_closure_exceeding_scratch_budget_stops_with_scratch_limit() {
+fn small_text_relation_still_completes() {
     let store = ReferenceStore {
-        items: vec![ReferenceItem {
-            id: node(1000),
-            body: "Note".to_string(),
-            status: ItemStatus::Live,
-        }],
-        tag_parents: (1..100).map(|i| (node(i), node(i + 1))).collect(),
+        items: notes(64, |clock| format!("Note {clock}")),
         ..ReferenceStore::default()
     };
-    let (saved, checked) = check(
-        "return (?i) where item(?i).",
-        &NameCatalog::new(),
-        Limits::default(),
-    );
-    assert_scratch_limit(
-        run(&store, 102, &saved, &checked, 64 * 1024),
-        "5,050-pair tag closure fit a 64 KiB scratch budget",
-    );
-}
-
-/// 4906663258: an effective-type closure larger than the scratch budget must
-/// also stop with `Limit::ScratchSpace`.
-#[test]
-fn type_closure_exceeding_scratch_budget_stops_with_scratch_limit() {
-    // 40 live items each directly typed at the leaf of a 40-deep type chain:
-    // 1,600 effective (item, type) pairs (~115 KiB at 72 B/pair).
-    let store = ReferenceStore {
-        items: notes(40, |clock| format!("Note {clock}")),
-        type_extends: (101..140)
-            .map(|i| (TypeId::Item(node(i)), TypeId::Item(node(i + 1))))
-            .collect(),
-        direct_types: (1..=40)
-            .map(|clock| (node(clock), TypeId::Item(node(101))))
-            .collect(),
-        ..ReferenceStore::default()
-    };
-    let (saved, checked) = check(
-        "return (?i) where item(?i).",
-        &NameCatalog::new(),
-        Limits::default(),
-    );
-    assert_scratch_limit(
-        run(&store, 103, &saved, &checked, 64 * 1024),
-        "1,600-pair type closure fit a 64 KiB scratch budget",
-    );
+    let (saved, checked) = check(ANTI_JOIN_ON_TEXT, &NameCatalog::new(), Limits::default());
+    let rows = run(&store, 200, &saved, &checked, 64 * 1024)
+        .authoritative_complete()
+        .expect("short notes fit the budget")
+        .rows()
+        .to_vec();
+    assert!(rows.is_empty());
 }
 
 /// 4906663258: closure bytes are taken from the budget the rest of the run
@@ -1968,7 +1924,7 @@ fn cancelled_run_stops_during_closure_building() {
 }
 
 #[cfg(feature = "runtime")]
-mod sqlite_parity_r127 {
+mod sqlite_parity {
     use super::*;
     use grimoire_brain::graph::query::runner::{PinnedSqliteQueryDb, run_sqlite_query};
     use tempfile::TempDir;

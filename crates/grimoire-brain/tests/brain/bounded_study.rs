@@ -543,42 +543,42 @@ fn cancelled_incomplete_truncated_stale_query_filters_rejected() {
 }
 
 /// Findings 4938259779 and 4938259765 on PR #252: a saved text search kept
-/// at most 128 candidates and 120 rows a page, then reported the result
-/// complete, so Study missed due cards on later matching notes.
+/// at most 128 candidates and 120 rows a page, and a tag filter stopped after
+/// the first 120 tagged notes. Both then reported the result complete, so
+/// Study missed due cards on the later matching notes.
 #[test]
-fn saved_text_search_study_reaches_cards_past_the_first_page() {
-    let (_dir, mut brain) = setup_brain(1);
-    for n in 0..130 {
-        brain
-            .create_note_with_text(Place::default(), &format!("Estuary {n} :: tide {n}"))
+fn filtered_study_reaches_cards_past_the_first_page() {
+    type Setup = fn(&mut PagedBrain, usize) -> SavedQuery;
+    let cases: [(&str, usize, Setup); 2] = [
+        ("saved text search", 130, |brain, count| {
+            for n in 0..count {
+                brain
+                    .create_note_with_text(Place::default(), &format!("Estuary {n} :: tide {n}"))
+                    .expect("bounded_study test");
+            }
+            SavedQuery::Text("estuary".into())
+        }),
+        ("tag", 121, |brain, count| {
+            let tag = brain
+                .create_note_with_text(Place::default(), "Reef")
+                .expect("bounded_study test");
+            for n in 0..count {
+                let note = brain
+                    .create_note_with_text(Place::default(), &format!("Coral {n} :: polyp {n}"))
+                    .expect("bounded_study test");
+                brain.set_tag(note, tag, true).expect("bounded_study test");
+            }
+            SavedQuery::Tagged(tag)
+        }),
+    ];
+    for (name, count, setup) in cases {
+        let (_dir, mut brain) = setup_brain(1);
+        let filter = setup(&mut brain, count);
+        let session = brain
+            .study_session_for_saved_query(1_700_000_000, Some(&filter))
             .expect("bounded_study test");
+        assert_eq!(session.due_count(), count, "{name}");
     }
-
-    let session = brain
-        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Text("estuary".into())))
-        .expect("bounded_study test");
-    assert_eq!(session.due_count(), 130);
-}
-
-/// Finding 4938259779 on PR #252: a tag filter stopped after the first 120
-/// tagged notes, so Study missed due cards on the rest.
-#[test]
-fn tag_study_reaches_cards_past_the_first_page() {
-    let (_dir, mut brain) = setup_brain(1);
-    let tag = brain
-        .create_note_with_text(Place::default(), "Reef")
-        .expect("bounded_study test");
-    for n in 0..121 {
-        let note = brain
-            .create_note_with_text(Place::default(), &format!("Coral {n} :: polyp {n}"))
-            .expect("bounded_study test");
-        brain.set_tag(note, tag, true).expect("bounded_study test");
-    }
-
-    let session = brain
-        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Tagged(tag)))
-        .expect("bounded_study test");
-    assert_eq!(session.due_count(), 121);
 }
 
 /// Finding 4941105781 on PR #253: a saved filter (such as a tag) matching more

@@ -2326,42 +2326,29 @@ fn concurrent_type_cycle_journal(dir: &Path) -> grimoire_brain::graph::taxonomy:
 
 #[test]
 fn a_withheld_type_extension_is_not_inherited_after_a_rebuild() {
-    use grimoire_brain::graph::taxonomy::TypeId;
+    fn check<B: GenerationBackend>(name: &str, backend: B) {
+        let journal_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        concurrent_type_cycle_journal(journal_dir.path());
+        let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
+        let manager = GenerationManager::open(cache_dir.path(), backend).unwrap();
+        BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space)
+            .run_to_completion(&CancelHandle::default())
+            .unwrap();
+        let read = manager.open_read().unwrap();
+        // The later device's B -> A wins; A -> B is withheld, so A has no parent.
+        assert_eq!(
+            read.effective_types(node(3)).unwrap(),
+            vec![TypeId::Item(node(1))],
+            "{name}"
+        );
+    }
 
-    let journal_dir = tempfile::tempdir().unwrap();
-    let cache_dir = tempfile::tempdir().unwrap();
-    concurrent_type_cycle_journal(journal_dir.path());
-    let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
-    let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
-    BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space)
-        .run_to_completion(&CancelHandle::default())
-        .unwrap();
-    let read = manager.open_read().unwrap();
-    // The later device's B -> A wins; A -> B is withheld, so A has no parent.
-    assert_eq!(
-        read.effective_types(node(3)).unwrap(),
-        vec![TypeId::Item(node(1))]
-    );
-}
-
-#[cfg(feature = "runtime")]
-#[test]
-fn a_withheld_type_extension_is_not_inherited_in_the_sqlite_index() {
-    use grimoire_brain::graph::projection::rebuild::SqliteBackend;
-    use grimoire_brain::graph::taxonomy::TypeId;
-
-    let journal_dir = tempfile::tempdir().unwrap();
-    let cache_dir = tempfile::tempdir().unwrap();
-    concurrent_type_cycle_journal(journal_dir.path());
-    let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
-    let manager = GenerationManager::open(cache_dir.path(), SqliteBackend).unwrap();
-    BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space)
-        .run_to_completion(&CancelHandle::default())
-        .unwrap();
-    let read = manager.open_read().unwrap();
-    assert_eq!(
-        read.effective_types(node(3)).unwrap(),
-        vec![TypeId::Item(node(1))]
+    check("reference", ReferenceBackend::new());
+    #[cfg(feature = "runtime")]
+    check(
+        "SQLite",
+        grimoire_brain::graph::projection::rebuild::SqliteBackend,
     );
 }
 

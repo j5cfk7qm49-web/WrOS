@@ -20,7 +20,6 @@ mod graph_outline_connections;
 mod graph_projection;
 mod graph_publication;
 mod graph_query;
-mod graph_query_tuples_budget;
 mod graph_rebuild;
 mod graph_rules;
 mod graph_study;

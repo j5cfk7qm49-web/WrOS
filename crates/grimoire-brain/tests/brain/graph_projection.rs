@@ -7,31 +7,31 @@ use grimoire_brain::graph::conformance::{
     assert_schema_and_values_conformance, empty_revision,
 };
 use grimoire_brain::graph::projection::{
-    GRAPH_CACHE_DB, GRAPH_CACHE_SUBDIR, ReferenceProjection, graph_cache_path,
+    GRAPH_CACHE_DB, GRAPH_CACHE_SUBDIR, Projection, ProjectionError, ReferenceProjection,
+    graph_cache_path,
 };
 
-#[test]
-fn reference_passes_supplied_conformance() {
-    let mut projection = ReferenceProjection::new(empty_revision());
-    assert_conformance(&mut projection).unwrap();
+type Check<P> = fn(&mut P) -> Result<(), ProjectionError>;
+
+/// What every projection has to do, whatever it stores its rows in.
+fn checks<P: Projection>() -> [(&'static str, Check<P>); 4] {
+    [
+        ("supplied", assert_conformance),
+        ("schema and values", assert_schema_and_values_conformance),
+        ("dangling edges", assert_dangling_edges_conformance),
+        (
+            "errors and ordering",
+            assert_errors_and_ordering_conformance,
+        ),
+    ]
 }
 
 #[test]
-fn reference_passes_schema_and_values_conformance() {
-    let mut projection = ReferenceProjection::new(empty_revision());
-    assert_schema_and_values_conformance(&mut projection).unwrap();
-}
-
-#[test]
-fn reference_passes_dangling_edges_conformance() {
-    let mut projection = ReferenceProjection::new(empty_revision());
-    assert_dangling_edges_conformance(&mut projection).unwrap();
-}
-
-#[test]
-fn reference_passes_errors_and_ordering_conformance() {
-    let mut projection = ReferenceProjection::new(empty_revision());
-    assert_errors_and_ordering_conformance(&mut projection).unwrap();
+fn reference_passes_conformance() {
+    for (name, check) in checks() {
+        let mut projection = ReferenceProjection::new(empty_revision());
+        check(&mut projection).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
 }
 
 #[test]
@@ -46,11 +46,7 @@ fn graph_cache_location_is_distinct_from_legacy_live_db() {
 mod sqlite_tests {
     use std::fs;
 
-    use grimoire_brain::graph::conformance::{
-        assert_conformance, assert_dangling_edges_conformance,
-        assert_errors_and_ordering_conformance, assert_schema_and_values_conformance,
-        empty_revision,
-    };
+    use grimoire_brain::graph::conformance::empty_revision;
     use grimoire_brain::graph::edges::{
         Direction, Edge, EdgeAlternatives, EdgeId, EdgeKind, EdgeRecord,
     };
@@ -67,31 +63,13 @@ mod sqlite_tests {
     use tempfile::tempdir;
 
     #[test]
-    fn sqlite_passes_supplied_conformance() {
-        let dir = tempdir().unwrap();
-        let mut projection = SqliteProjection::open_in_cache(dir.path(), empty_revision()).unwrap();
-        assert_conformance(&mut projection).unwrap();
-    }
-
-    #[test]
-    fn sqlite_passes_schema_and_values_conformance() {
-        let dir = tempdir().unwrap();
-        let mut projection = SqliteProjection::open_in_cache(dir.path(), empty_revision()).unwrap();
-        assert_schema_and_values_conformance(&mut projection).unwrap();
-    }
-
-    #[test]
-    fn sqlite_passes_dangling_edges_conformance() {
-        let dir = tempdir().unwrap();
-        let mut projection = SqliteProjection::open_in_cache(dir.path(), empty_revision()).unwrap();
-        assert_dangling_edges_conformance(&mut projection).unwrap();
-    }
-
-    #[test]
-    fn sqlite_passes_errors_and_ordering_conformance() {
-        let dir = tempdir().unwrap();
-        let mut projection = SqliteProjection::open_in_cache(dir.path(), empty_revision()).unwrap();
-        assert_errors_and_ordering_conformance(&mut projection).unwrap();
+    fn sqlite_passes_conformance() {
+        for (name, check) in super::checks() {
+            let dir = tempdir().unwrap();
+            let mut projection =
+                SqliteProjection::open_in_cache(dir.path(), empty_revision()).unwrap();
+            check(&mut projection).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
     }
 
     #[test]

@@ -2291,125 +2291,74 @@ fn item_stepper_charges_same_origin_moves_in_one_command() {
 }
 
 #[test]
-fn item_stepper_bounds_removal_conflict_collection() {
+fn item_stepper_bounds_conflict_collection() {
     let num_moves = 150usize;
-    let num_removals = 150usize;
-    let history = build_concurrent_moves_and_removals_history(num_moves, num_removals);
-    let expected = replay_reference(&history).unwrap();
-    assert_eq!(expected.placement_conflicts.len(), num_moves * num_removals);
-    let uncancelled = CancelHandle::default();
+    let num_others = 150usize;
+    let cases = [
+        (
+            "removal",
+            build_concurrent_moves_and_removals_history(num_moves, num_others),
+        ),
+        (
+            "deletion",
+            build_concurrent_moves_and_deletions_history(num_moves, num_others),
+        ),
+    ];
 
-    for budget in [1usize, 2, 7] {
-        let mut stepper = ItemReplayStepper::new();
-        let mut partition_steps = 0usize;
-        let mut partition_units = 0usize;
-        let mut conflict_steps = 0usize;
-        let actual = loop {
-            let in_partition = stepper.stage_name() == "PartitionPlacements";
-            let before_conflicts = stepper.placement_conflicts.len();
-            match stepper.step(&history, budget, &uncancelled).unwrap() {
-                StepStatus::More { units } => {
-                    assert!(
-                        units <= budget,
-                        "step exceeded budget={budget}: units={units}"
-                    );
-                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
-                        partition_steps += 1;
-                        partition_units += units;
-                    }
-                    if stepper.placement_conflicts.len() > before_conflicts {
-                        conflict_steps += 1;
-                    }
-                }
-                StepStatus::Done { value, units } => {
-                    assert!(
-                        units <= budget,
-                        "final step exceeded budget={budget}: units={units}"
-                    );
-                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
-                        partition_steps += 1;
-                        partition_units += units;
-                    }
-                    break value;
-                }
-            }
-        };
-        let min_conflict_steps = (num_moves * num_removals).div_ceil(budget);
-        assert!(
-            conflict_steps >= min_conflict_steps,
-            "removal conflict collection should span many steps at budget={budget}: got {conflict_steps}, expected >= {min_conflict_steps}"
-        );
-        assert!(
-            partition_units >= num_moves * num_moves + num_moves * num_removals,
-            "PartitionPlacements should charge both search and removal conflicts: units={partition_units}, steps={partition_steps}"
-        );
-        assert_eq!(
-            actual, expected,
-            "final ItemGraph (including placement conflicts in order) diverged at budget={budget}"
-        );
-    }
-}
+    for (label, history) in cases {
+        let expected = replay_reference(&history).unwrap();
+        assert_eq!(expected.placement_conflicts.len(), num_moves * num_others);
+        let uncancelled = CancelHandle::default();
 
-#[test]
-fn item_stepper_bounds_deletion_conflict_collection() {
-    let num_moves = 150usize;
-    let num_deletions = 150usize;
-    let history = build_concurrent_moves_and_deletions_history(num_moves, num_deletions);
-    let expected = replay_reference(&history).unwrap();
-    assert_eq!(
-        expected.placement_conflicts.len(),
-        num_moves * num_deletions
-    );
-    let uncancelled = CancelHandle::default();
-
-    for budget in [1usize, 2, 7] {
-        let mut stepper = ItemReplayStepper::new();
-        let mut partition_steps = 0usize;
-        let mut partition_units = 0usize;
-        let mut conflict_steps = 0usize;
-        let actual = loop {
-            let in_partition = stepper.stage_name() == "PartitionPlacements";
-            let before_conflicts = stepper.placement_conflicts.len();
-            match stepper.step(&history, budget, &uncancelled).unwrap() {
-                StepStatus::More { units } => {
-                    assert!(
-                        units <= budget,
-                        "step exceeded budget={budget}: units={units}"
-                    );
-                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
-                        partition_steps += 1;
-                        partition_units += units;
+        for budget in [1usize, 2, 7] {
+            let mut stepper = ItemReplayStepper::new();
+            let mut partition_steps = 0usize;
+            let mut partition_units = 0usize;
+            let mut conflict_steps = 0usize;
+            let actual = loop {
+                let in_partition = stepper.stage_name() == "PartitionPlacements";
+                let before_conflicts = stepper.placement_conflicts.len();
+                match stepper.step(&history, budget, &uncancelled).unwrap() {
+                    StepStatus::More { units } => {
+                        assert!(
+                            units <= budget,
+                            "{label}: step exceeded budget={budget}: units={units}"
+                        );
+                        if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                            partition_steps += 1;
+                            partition_units += units;
+                        }
+                        if stepper.placement_conflicts.len() > before_conflicts {
+                            conflict_steps += 1;
+                        }
                     }
-                    if stepper.placement_conflicts.len() > before_conflicts {
-                        conflict_steps += 1;
+                    StepStatus::Done { value, units } => {
+                        assert!(
+                            units <= budget,
+                            "{label}: final step exceeded budget={budget}: units={units}"
+                        );
+                        if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                            partition_steps += 1;
+                            partition_units += units;
+                        }
+                        break value;
                     }
                 }
-                StepStatus::Done { value, units } => {
-                    assert!(
-                        units <= budget,
-                        "final step exceeded budget={budget}: units={units}"
-                    );
-                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
-                        partition_steps += 1;
-                        partition_units += units;
-                    }
-                    break value;
-                }
-            }
-        };
-        let min_conflict_steps = (num_moves * num_deletions).div_ceil(budget);
-        assert!(
-            conflict_steps >= min_conflict_steps,
-            "deletion conflict collection should span many steps at budget={budget}: got {conflict_steps}, expected >= {min_conflict_steps}"
-        );
-        assert!(
-            partition_units >= num_moves * num_moves + num_moves * num_deletions,
-            "PartitionPlacements should charge both search and deletion conflicts: units={partition_units}, steps={partition_steps}"
-        );
-        assert_eq!(
-            actual, expected,
-            "final ItemGraph (including placement conflicts in order) diverged at budget={budget}"
-        );
+            };
+            let min_conflict_steps = (num_moves * num_others).div_ceil(budget);
+            assert!(
+                conflict_steps >= min_conflict_steps,
+                "{label} conflict collection should span many steps at budget={budget}: got {conflict_steps}, expected >= {min_conflict_steps}"
+            );
+            assert!(
+                partition_units >= num_moves * num_moves + num_moves * num_others,
+                "PartitionPlacements should charge both search and {label} conflicts: units={partition_units}, steps={partition_steps}"
+            );
+            assert_eq!(
+                actual, expected,
+                "{label}: final ItemGraph (including placement conflicts in order) diverged at budget={budget}"
+            );
+        }
     }
 }
 
