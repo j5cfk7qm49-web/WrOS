@@ -66,6 +66,8 @@
 - **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
   Small screens keep the small row beside the clock.
 
+- **Pins:** a pin you had set to show only on the old Dashboard now shows beside your writing. The
+  Dashboard is gone, so those pins were only in the Pinboard.
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
   (#234), and a PDF that was edited after it was made shows its newest title and author (#246).
 
