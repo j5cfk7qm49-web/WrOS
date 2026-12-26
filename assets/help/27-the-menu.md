@@ -63,6 +63,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - Press `I` for a note's details, including its tags, fields and links. `@` adds a link by title, `O` opens linked notes, and `B` opens backlinks. Press `#` to tag a note. Use a built-in name like `book` or the title of a named page.
 - Press `/` to search, `S` to save a search on the selected note, and `R` to run that saved search. Use a phrase, `#tag`, `@title` for backlinks, or `field=value` when the selected note has that field.
 - In **Settings › Backups and accounts › Backups**, create an encrypted Commonplace backup and restore earlier Commonplace snapshots to a separate folder.
+- The same page can keep a complete copy of all your projects and Commonplace on Google Drive, and its *Bring back from Google Drive* gets them back on another laptop. See *Sync & conflicts*.
 - **Focus mode** (`Ctrl-D`): the page fills the screen. Urgent warnings appear on the bottom line when needed. `Ctrl-D` again brings back the bars and panes.
 - **Show the outline** / **Hide the outline**: the outline column, without entering focus mode. It has no key of its own unless you give it one in Settings › Look and keyboard › Keyboard.
 - **Show the pins sidebar** / **Hide the pins sidebar**. See *Pins*.
@@ -90,6 +91,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
   - **Where this project is kept…** shows the folder, sync and backup status, and lets you open the folder or move the project into `~/Documents`.
   - **Save a copy (one file)** saves a ZIP with the project name and date in `~/Documents/Copies`.
   - **Goals…** sets the word targets for the project and for each day, and a day to be done by if you have one.
+  - **Forget history…** clears what the project said before, here and on Google Drive. See *History & recovery*.
 
 ## Tools
 

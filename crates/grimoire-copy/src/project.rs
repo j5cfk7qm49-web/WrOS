@@ -1,0 +1,333 @@
+//! A project: what goes into its copy, and a project's folder made of one.
+//!
+//! The book file has the words. Beside it go the files the book has no place
+//! for: pictures, exports, the Trash, dated copies.
+
+use crate::manifest::{Waiting, places};
+use crate::shelf::{Result, Trouble};
+use crate::source::{Source, What, stamp_files};
+use grimoire_book::forget;
+use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
+use grimoire_book::working::{Reader, working};
+use grimoire_book::{Newer, Working};
+use grimoire_core::atomic;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read as _};
+use std::path::{Path, PathBuf};
+
+/// The folder of WrOS's own files in a project.
+const HIDDEN: &str = ".grimoire/";
+const HISTORY: &str = ".grimoire/history/";
+/// The biggest file that goes into a pack.
+const SMALL: u64 = 1024 * 1024;
+
+/// What there is to copy.
+pub struct Project {
+    pub files: Vec<Source>,
+    /// What stays out, and why.
+    pub left: Vec<Waiting>,
+}
+
+pub(crate) fn here(e: anyhow::Error) -> Trouble {
+    if e.is::<Newer>() {
+        return Trouble::Newer;
+    }
+    Trouble::Here(format!("{e:#}"))
+}
+
+/// Everything for a copy of the project. The book must have taken in the
+/// folder just before. Its file is written to `dir`; `today` is a date like
+/// 2026-12-25.
+pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
+    let root = store.root();
+    let book = dir.join(BOOK);
+    let bytes = to_file(&store.book).map_err(here)?;
+    atomic::write(&book, &bytes).map_err(here)?;
+    let mut out = Project {
+        files: vec![Source {
+            name: BOOK.into(),
+            what: What::File(book),
+            own: Some(BOOK.into()),
+            must: None,
+        }],
+        left: Vec::new(),
+    };
+    let mut all = Vec::new();
+    walk(root, "", &mut all, &mut out.left);
+    // What the book takes in never goes along as a file: one that is newer
+    // than the book comes with the next copy.
+    let now = Reader::default().read(root).map_err(here)?;
+    let mut held: BTreeSet<String> = now.prose().into_keys().collect();
+    held.extend(now.files.into_keys());
+
+    let mut packs: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let mut loose = Vec::new();
+    for (at, size) in all {
+        let copy = at.starts_with(&format!("{COPIES}/"));
+        if held.contains(&at) || copy && store.is_plain_copy(&at) {
+            continue;
+        }
+        let path = root.join(&at);
+        match pack_of(&at, today).filter(|_| size <= SMALL) {
+            Some(pack) => packs.entry(pack).or_default().push((at, path)),
+            None => loose.push((size, at, path)),
+        }
+    }
+    // The newest dated copies first, and small files before big ones.
+    out.files.extend(packs.into_iter().rev().map(|(name, all)| {
+        let what = What::Pack(all);
+        Source {
+            name,
+            what,
+            own: None,
+            must: None,
+        }
+    }));
+    loose.sort();
+    out.files
+        .extend(loose.into_iter().map(|(_, at, path)| Source {
+            name: format!("files/{at}"),
+            what: What::File(path),
+            own: None,
+            must: None,
+        }));
+    Ok(out)
+}
+
+/// How the project's files are now. It stays the same for as long as they do,
+/// and until its past is forgotten: a copy from before has to go.
+pub fn stamp(root: &Path) -> String {
+    let mut all = Vec::new();
+    walk(root, "", &mut all, &mut Vec::new());
+    let files = stamp_files(all.into_iter().map(|(at, _)| (root.join(&at), at)));
+    match forget::count(root) {
+        0 => files,
+        n => format!("{files} {n}"),
+    }
+}
+
+/// Every file, with its size. Nothing that can't be read holds up the rest.
+fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Waiting>) {
+    let mut leave = |at: &str, why: String| {
+        left.push(Waiting {
+            name: at.to_string(),
+            why: Some(why),
+        });
+    };
+    let list = match fs::read_dir(root.join(dir)) {
+        Ok(list) => list,
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        Err(e) => return leave(dir, e.to_string()),
+    };
+    let mut all: Vec<_> = list.flatten().collect();
+    all.sort_by_key(|e| e.file_name());
+    let mut folders = Vec::new();
+    for entry in all {
+        let Ok(name) = entry.file_name().into_string() else {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            leave(&format!("{dir}{name}"), "its name isn't text".into());
+            continue;
+        };
+        let at = format!("{dir}{name}");
+        if is_passing(&at) {
+            continue;
+        }
+        if name.starts_with('.') && !at.starts_with(HIDDEN) && at != ".grimoire" {
+            leave(&at, "it's hidden, and WrOS didn't make it".into());
+            continue;
+        }
+        match fs::symlink_metadata(entry.path()) {
+            Ok(meta) if meta.is_dir() => folders.push(format!("{at}/")),
+            Ok(meta) if meta.is_file() => out.push((at, meta.len())),
+            Ok(meta) if meta.is_symlink() => leave(&at, "a link to somewhere else".into()),
+            Ok(_) => leave(&at, "it isn't a file".into()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => leave(&at, e.to_string()),
+        }
+    }
+    for folder in folders {
+        walk(root, &folder, out, left);
+    }
+}
+
+/// Is it only for now, or only for this computer? The link to the readable
+/// folder on Drive is: another laptop that has it would write there too.
+fn is_passing(at: &str) -> bool {
+    let name = at.rsplit('/').next().unwrap_or(at);
+    at == DIR
+        || at.eq_ignore_ascii_case(".grimoire/sync.json")
+        || name.starts_with(".grimoire-moving")
+        || atomic::is_temp(Path::new(at))
+        || at.starts_with(HIDDEN) && (name.ends_with(".lock") || name.ends_with(".tmp"))
+}
+
+/// The pack for one of WrOS's own small files. A dated copy goes with the
+/// others of its day, or of its month once that is over: then the pack never
+/// changes again.
+fn pack_of(at: &str, today: &str) -> Option<String> {
+    if !at.starts_with(HIDDEN) {
+        return None;
+    }
+    let name = at.rsplit('/').next().unwrap_or(at);
+    let date = name.get(..10).filter(|d| {
+        let shape = |(n, b): (usize, u8)| match n {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        };
+        at.starts_with(HISTORY) && d.bytes().enumerate().all(shape)
+    });
+    let Some(date) = date else {
+        return Some("hidden.zip".into());
+    };
+    let now = today.get(..7) == date.get(..7);
+    let part = if now { date } else { &date[..7] };
+    Some(format!("history/{part}.zip"))
+}
+
+/// Make a project's folder of a copy that was fetched to `got`. `to` must be
+/// new. At the end every word is compared with the book. Says what had no
+/// place.
+pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
+    let io = |e: std::io::Error| Trouble::Here(format!("{}: {e}", to.display()));
+    let book = match fs::read(got.join(BOOK)) {
+        Ok(book) => book,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(Trouble::Damaged("the book file isn't there".into()));
+        }
+        Err(e) => return Err(io(e)),
+    };
+    fs::create_dir(to).map_err(io)?;
+    let home = to.join(DIR);
+    fs::create_dir_all(&home).map_err(io)?;
+    atomic::write(&home.join(BOOK), &book).map_err(here)?;
+    let mut store = Store::open(to).map_err(here)?;
+    if store.notice.is_some() {
+        return Err(Trouble::Damaged("the book file is damaged".into()));
+    }
+    let write = |path: &Path, text: Option<&str>| match text {
+        Some(text) => {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            atomic::write_text(path, text)
+        }
+        None => Ok(fs::remove_file(path)?),
+    };
+    store.write_out(write).map_err(here)?;
+
+    let mut left = Vec::new();
+    let mut fetched = Vec::new();
+    walk(got, "", &mut fetched, &mut Vec::new());
+    for (at, _) in fetched {
+        if at.ends_with(".zip") && !at.starts_with("files/") {
+            unpack(&got.join(&at), &mut left, SMALL, |at| {
+                let fits = at.starts_with(HIDDEN) && may_come(at);
+                fits.then(|| to.join(at))
+            })?;
+        }
+    }
+    let mut loose = Vec::new();
+    let files = got.join("files");
+    every_file(&files, "", &mut loose).map_err(io)?;
+    for at in loose {
+        let path = to.join(&at);
+        let copy = at.starts_with(&format!("{COPIES}/"));
+        // A plain copy that somebody changed waits for the writer again.
+        if copy && path.is_file() {
+            fs::remove_file(&path).map_err(io)?;
+        }
+        if !may_come(&at) || path.exists() {
+            left.push(at);
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io)?;
+        }
+        fs::copy(files.join(&at), &path).map_err(io)?;
+        let file = File::options().write(true).open(&path).map_err(io)?;
+        file.sync_all().map_err(io)?;
+    }
+
+    let want = working(&store.book.state());
+    let now = Reader::default().read(to).map_err(here)?;
+    if !says_the_same(&now, &want) {
+        let why = "the project's folder doesn't say what the book says";
+        return Err(Trouble::Damaged(why.into()));
+    }
+    Ok(left)
+}
+
+/// Every file in a folder, the hidden ones too.
+fn every_file(root: &Path, dir: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    let list = match fs::read_dir(root.join(dir)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        list => list?,
+    };
+    for entry in list {
+        let entry = entry?;
+        let at = format!("{dir}{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            every_file(root, &format!("{at}/"), out)?;
+        } else {
+            out.push(at);
+        }
+    }
+    Ok(())
+}
+
+/// A copy never brings a second book file, or a link to a Drive folder.
+fn may_come(at: &str) -> bool {
+    !is_passing(at) && !at.starts_with(&format!("{DIR}/"))
+}
+
+/// Unpack small files, each to where `place` says. One with no place, one that
+/// is there already and one bigger than `most` goes into `left`.
+pub(crate) fn unpack(
+    pack: &Path,
+    left: &mut Vec<String>,
+    most: u64,
+    place: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<()> {
+    let bad = |e: String| Trouble::Damaged(format!("a pack of small files can't be read: {e}"));
+    let io = |e: std::io::Error| Trouble::Here(format!("{}: {e}", pack.display()));
+    let file = File::open(pack).map_err(io)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
+    for n in 0..zip.len() {
+        let mut one = zip.by_index(n).map_err(|e| bad(e.to_string()))?;
+        let at = one.name().to_string();
+        let fits = places([at.as_str()].into_iter()).is_ok();
+        let path = fits.then_some(&at).and_then(|at| place(at));
+        let Some(path) = path.filter(|p| !p.exists()) else {
+            left.push(at);
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let read = one
+            .by_ref()
+            .take(most.saturating_add(1))
+            .read_to_end(&mut bytes);
+        read.map_err(|e| bad(e.to_string()))?;
+        if bytes.len() as u64 > most {
+            left.push(at);
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io)?;
+        }
+        atomic::write_private(&path, &bytes).map_err(here)?;
+    }
+    Ok(())
+}
+
+fn says_the_same(a: &Working, b: &Working) -> bool {
+    let chapters = |w: &Working| -> BTreeSet<String> {
+        let all = w.folders.iter().filter(|f| f.place != "manuscript");
+        all.map(|f| f.place.clone()).collect()
+    };
+    let raw = |w: &Working| -> BTreeMap<String, String> {
+        let prose = w.prose().into_iter();
+        prose.map(|(at, page)| (at, page.raw())).collect()
+    };
+    raw(a) == raw(b) && a.files == b.files && chapters(a) == chapters(b)
+}

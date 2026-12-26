@@ -743,10 +743,13 @@ fn resolve_commit(root: &Path, hash: &str) -> Result<String> {
 }
 
 fn stage_all(root: &Path, index: Option<&Path>) -> Result<()> {
-    git(root, ["add", "-A", "--", "."])
-        .index(index)
-        .stdout()
-        .map(drop)
+    let mut args = vec!["add", "-A", "--", "."];
+    // Beside a book file, `typst/` holds the scenes' words again, new at every save.
+    // In an older project a folder of that name is the writer's own.
+    if root.join(".grimoire/book").is_dir() {
+        args.push(":(exclude,glob)typst/**");
+    }
+    git(root, args).index(index).stdout().map(drop)
 }
 
 /// Commit what's staged. A name and email are supplied only for whichever of
@@ -2404,6 +2407,25 @@ pub(crate) mod tests {
         assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(commit_session(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(sessions(&d, 10).unwrap().len(), 1);
+        cleanup(&[&d]);
+    }
+
+    #[test]
+    fn plain_copies_are_left_out_only_beside_a_book_file() {
+        let Some(d) = book("plain-copies") else {
+            return;
+        };
+        write(&d, "typst/mine.typ", "a writer's own");
+        enable(&d).unwrap();
+        assert!(committed_files(&d).contains(&"typst/mine.typ".to_string()));
+        write(&d, ".grimoire/book/book.wros", "the book");
+        write(&d, "typst/wros.typ", "the same words again");
+        assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
+        write(&d, A1, &scene(12));
+        commit_session(&d, tuesday_evening()).unwrap().unwrap();
+        let files = committed_files(&d);
+        assert!(!files.contains(&"typst/wros.typ".to_string()), "{files:?}");
+        assert!(files.contains(&"typst/mine.typ".to_string()), "{files:?}");
         cleanup(&[&d]);
     }
 

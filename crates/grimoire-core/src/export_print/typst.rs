@@ -179,7 +179,10 @@ fn style_of(style: Style, l: &Layout) -> String {
     if let Some(level) = k.heading {
         it = format!("heading(level: {}, {it})", level + 1);
     }
-    let par = if k.indent < 0.0 {
+    let par = if style == Style::Picture {
+        // Typst leaves a picture out of a paragraph, and only warns.
+        it
+    } else if k.indent < 0.0 {
         format!("par(hanging-indent: {}pt, {it})", number(-k.indent))
     } else {
         format!(

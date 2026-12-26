@@ -122,7 +122,7 @@ impl App {
             Overlay::Paperback { .. } | Overlay::Ebook { .. } => "paperback",
             Overlay::Conflicts { .. } | Overlay::Settle { .. } | Overlay::Merge { .. } => "sync",
             Overlay::Cork { .. } => "corkboard",
-            Overlay::History { .. } | Overlay::Recover { .. } => "history",
+            Overlay::History { .. } | Overlay::Recover { .. } | Overlay::Forget(_) => "history",
             Overlay::Pins | Overlay::PinCategory { .. } => "pins",
             Overlay::Marks { .. } => "notes",
             Overlay::Footnotes { .. } | Overlay::FootnoteReader(_) => "notes",

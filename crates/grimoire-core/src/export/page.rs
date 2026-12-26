@@ -233,14 +233,13 @@ impl Writer<'_> {
         let before = chapter.map_or(0, |c| counted(p, c).1);
         let _ = write!(
             self.out.typst,
-            "#let head = align(top + right, pad(top: 36pt, text(fill: luma(120))[#{}#context counter(page).display(\"1\")]))\n\
+            "#let head = align(top + right, pad(top: 36pt, text(fill: luma(120))[#{}#context (here().page() + {before})]))\n\
              #set page(width: {}pt, height: {}pt, margin: {}pt, header-ascent: 0pt, header: head)\n\
              #set text(font: \"{}\", size: 12pt, lang: \"en\", hyphenate: false, top-edge: {:.3}em, bottom-edge: -{FEET}em)\n\
              #set par(justify: false, leading: 0pt, spacing: 0pt)\n\
              #set block(spacing: 0pt)\n\
              #set footnote.entry(gap: 0pt)\n\
              #show footnote.entry: set text(size: 10pt, top-edge: 0.85em)\n\
-             #counter(page).update({})\n\
              #let mark(it) = block(width: 100%, sticky: true, align(center, it))\n\
              #let words(it) = block(width: 100%, par(first-line-indent: (amount: 0.5in, all: true), it))\n\
              #let flush(it) = block(width: 100%, par(it))\n\
@@ -260,7 +259,6 @@ impl Writer<'_> {
                 "Liberation Serif"
             },
             line / 12.0 - FEET,
-            before + 1,
         );
     }
 

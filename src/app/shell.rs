@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use wros_shell::{Navigation, Notices, Preferences};
 
 mod accounts;
+mod copies;
 mod display;
 mod draw;
 mod input;
@@ -109,6 +110,7 @@ pub enum Route {
     GoogleAccount,
     GoogleDisconnectConfirm,
     GoogleDrive,
+    BringBack,
     LinkPhone,
     SyncPanel,
     Backups,
@@ -312,6 +314,13 @@ enum Choice {
     SyncSwitch(bool),
     SyncNow,
     SyncConfirmDeletes,
+    CopiesAgree(bool),
+    CopiesNow,
+    /// Look which copies are on Google Drive.
+    BringBackLook,
+    /// Get the copy with this place in the list.
+    BringBack(usize),
+    BringBackStop,
     BackupCancel,
     LinkPhone,
     GoogleDisconnectResolve(bool),

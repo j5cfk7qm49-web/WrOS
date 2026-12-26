@@ -108,7 +108,10 @@
 - **Projects have a new format.** Your scenes and notes are still ordinary files in an ordinary
   folder. Behind them, WrOS now keeps one book file that knows each chapter and paragraph. It also
   keeps a plain Typst copy of every chapter, so your words can be read without WrOS. Change one of
-  those copies in another program and WrOS asks before it takes the change in.
+  those copies in another program and WrOS asks before it takes the change in. Your dictionary,
+  pins and settings stay as they are when it does. The book file and the copies stay on the laptop.
+  Google Drive sync and the project's history leave them out, because they have your scenes and
+  notes already. When you import a project from Drive, WrOS makes them again.
 
   New projects start this way. An older one moves when you say so, from *Project › This project ›
   Where this project is kept…*. WrOS makes a new project beside the old one, compares every word,
@@ -117,6 +120,20 @@
 
   If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
   know the book file or the plain copies. What you write there is taken in when you're back on RC37.
+
+  If a newer WrOS saved the book file, an older one from RC37 on leaves it alone and asks you to
+  update. What you write meanwhile is saved in the project's folder.
+- **You can make a project forget its past.** *Project › This project › Forget history…* clears old
+  versions here and on Google Drive, and keeps every word the project says now. It lists what goes
+  and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
+- **WrOS can keep a complete copy of everything on Google Drive.** That is every project with its
+  history, and all of Commonplace with its books, PDFs and recordings. Turn it on in Settings ›
+  Backups and accounts › Backups. WrOS then sends what is new every ten minutes, and your last
+  words before it closes. On another laptop, *Bring back from Google Drive* on the same page gets a
+  project or Commonplace back, and never writes over anything that is there.
+
+  This copy is **not encrypted**: whoever can open your Google account can read it. The encrypted
+  backups work as before. RC36 leaves the copy on Drive alone, and doesn't bring it up to date.
 - **The graphical desk has one set of bars.** The menu bar and the status bars run across the whole
   screen, however many views are open, and the tiles show which views you can see. A menu, a small
   panel or the search for a source opens over everything, so a narrow view no longer cuts it off.

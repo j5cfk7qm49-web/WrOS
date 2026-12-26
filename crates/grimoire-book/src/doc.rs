@@ -23,6 +23,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// What this version writes. One that is newer is never guessed at.
 pub const FORMAT: i64 = 1;
 
+/// A version of WrOS after this one wrote it. Nothing of it may be changed.
+#[derive(Debug)]
+pub struct Newer;
+
+impl std::fmt::Display for Newer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this project was saved by a newer version of WrOS. Update WrOS to open it")
+    }
+}
+
+impl std::error::Error for Newer {}
+
 const PID: &str = "pid";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,12 +295,10 @@ impl Book {
         Ok(book)
     }
 
-    fn check_format(&self) -> Result<()> {
+    pub(crate) fn check_format(&self) -> Result<()> {
         match self.doc.get_map("book").get("format") {
             Some(ValueOrContainer::Value(LoroValue::I64(FORMAT))) => Ok(()),
-            Some(ValueOrContainer::Value(LoroValue::I64(n))) if n > FORMAT => Err(anyhow!(
-                "this project was saved by a newer version of WrOS. Update WrOS to open it"
-            )),
+            Some(ValueOrContainer::Value(LoroValue::I64(n))) if n > FORMAT => Err(Newer.into()),
             _ => Err(anyhow!("this isn't a WrOS book file")),
         }
     }
@@ -309,6 +319,11 @@ impl Book {
 
     pub fn version(&self) -> VersionVector {
         self.doc.oplog_vv()
+    }
+
+    /// Where its past begins: later in a book that was trimmed.
+    pub(crate) fn begins(&self) -> VersionVector {
+        self.doc.shallow_since_vv().to_vv()
     }
 
     /// Add changes from [`Book::since`]. False if something they build on is

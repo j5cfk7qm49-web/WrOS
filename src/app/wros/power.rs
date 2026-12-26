@@ -288,6 +288,10 @@ impl App {
             self.power_hold(kind, "the final sync");
             return true;
         }
+        if !self.final_copy_done() {
+            self.power_hold(kind, "the copy to Google Drive");
+            return true;
+        }
         self.deck.shell.update_flow.last_result = None;
         self.deck.request(Request::Power(kind.action()));
         true
@@ -315,6 +319,7 @@ impl App {
         let Some(pending) = self.deck.power_wait.take() else {
             return false;
         };
+        self.deck.shell.backup.copies.stay();
         self.power_notice(format!(
             "{} cancelled. {} carries on.",
             pending.kind.noun(),

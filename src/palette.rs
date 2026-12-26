@@ -202,6 +202,7 @@ pub enum Action {
     WhereKept,
     /// The whole book as one file.
     SaveCopy,
+    ForgetHistory,
     OpenBookAt(std::path::PathBuf),
 }
 
@@ -591,6 +592,11 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "Save a copy of this project (one file to keep or send)",
             "",
             Action::SaveCopy,
+        ),
+        Entry::new(
+            "Forget history (clear what this project said before)",
+            "",
+            Action::ForgetHistory,
         ),
         Entry::new(
             "Words spellcheck was taught (take one back)",

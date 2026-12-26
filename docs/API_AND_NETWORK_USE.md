@@ -100,7 +100,8 @@ when it opens, 90 seconds after the last save or edit and every 5 minutes while 
 is open. The app also requests a final sync after saving before closing a project
 or shutting down; retry the action once the run finishes. Sleep starts a final sync
 without delaying the lock. It sends only
-files that changed since the last agreed version. Those copies are plaintext.
+files that changed since the last agreed version, and leaves out the book file and the
+plain copies WrOS makes in `typst/`. What it sends is plaintext.
 Offline runs fail quietly and wait for the next one.
 
 For a synced project, the helper also lists, verifies, uploads and fetches Git

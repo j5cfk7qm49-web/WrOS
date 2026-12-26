@@ -43,8 +43,8 @@ test because it needs the shipped binary.
 
    ```sh
    WROS_BRAIN_GO_BACK_BINARY=/path/to/rc35/grimoire \
-     cargo test -p grimoire-brain --locked --test graph_publication \
-     shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
+     cargo test -p grimoire-brain --locked --test brain \
+     graph_publication::shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
    ```
 
    The one test covers the journal-only and the checkpoint store. It must
