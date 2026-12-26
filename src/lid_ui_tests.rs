@@ -365,10 +365,15 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
             .sleep_while_locked(false, power, now, 0, &mut handled)
     );
     desk.app.deck.shell.backup.job = None;
-    assert!(
-        desk.app
-            .sleep_while_locked(false, power, now, 0, &mut handled)
-    );
+    // Settings, open behind the lock since the choice, can still be reading the system's status.
+    let end = now + std::time::Duration::from_secs(60);
+    while !desk
+        .app
+        .sleep_while_locked(false, power, now, 0, &mut handled)
+    {
+        assert!(std::time::Instant::now() < end, "it never slept");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // Unlocked before that, it stays awake.
     desk.app.on_unlocked();
     let later = now + std::time::Duration::from_secs(60);
