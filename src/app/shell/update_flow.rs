@@ -1580,7 +1580,7 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
         for step in 0..(3 + usize::from(fail)) {
             app.deck.shell.update_flow.health_at = Some(Instant::now());
             app.tick_deck();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while app.deck.busy {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();

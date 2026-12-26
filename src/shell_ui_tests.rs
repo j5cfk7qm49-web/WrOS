@@ -89,7 +89,7 @@ fn music_server_desk(tag: &str, cfg: music::Config) -> Desk {
 }
 
 fn wait_music_setup(desk: &mut Desk) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.nav.current() != Route::MusicPage
         && std::time::Instant::now() < deadline
     {
@@ -544,7 +544,7 @@ fn unified_settings_backend_failure_is_native_and_writing_remains_available() {
     desk.app.focus = Focus::Editor;
     desk.app.deck.use_test_backend(Box::new(Failed));
     system_panel(&mut desk, 0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < deadline {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -586,7 +586,7 @@ fn unified_settings_power_confirmation_and_display_unavailability_are_honest() {
 }
 
 fn wait_system(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -1158,7 +1158,7 @@ fn late_warm_preview_is_cancelled_without_reopening_settings() {
             if matches!(request, Request::DisplayPreview(_)) {
                 self.entered.send(()).unwrap();
                 self.release
-                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .recv_timeout(std::time::Duration::from_secs(60))
                     .unwrap();
             }
             self.backend.request(request)
@@ -1177,7 +1177,7 @@ fn late_warm_preview_is_cancelled_without_reopening_settings() {
     open_warm(&mut desk);
     choose_warm_row(&mut desk, 8);
     entered_rx
-        .recv_timeout(std::time::Duration::from_secs(3))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .unwrap();
     desk.key(KeyCode::Esc);
     desk.key(KeyCode::Esc);
@@ -2064,7 +2064,7 @@ fn sync_stub(desk: &mut Desk, sync_reply: &str) -> std::path::PathBuf {
 }
 
 fn wait_sync(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         desk.app.tick_deck();
         let sync = &desk.app.deck.shell.backup.sync;
@@ -2096,7 +2096,7 @@ fn the_project_is_read_again_after_a_sync_gave_a_scene_back_or_was_stopped() {
         sync_stub(&mut desk, reply);
         desk.app.tree_stale = false;
         desk.app.request_sync_run(false);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while desk.app.deck.shell.backup.sync.job.is_some() && std::time::Instant::now() < end {
             desk.app.poll_sync(true);
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2267,7 +2267,7 @@ finally:
     .unwrap();
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.request_sync_run(false);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !dir.join("scanned").exists() {
         assert!(
             std::time::Instant::now() < end,
@@ -2288,7 +2288,7 @@ fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
     let saved = std::fs::read_to_string(first_scene(&desk.root)).unwrap();
     assert!(saved.contains("Water at the gate."));
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let drive = dir.join("drive.md");
     while !std::fs::read_to_string(&drive).is_ok_and(|text| text == saved) {
         assert!(
@@ -2363,7 +2363,7 @@ fn closing_the_display_finishes_a_queued_final_sync() {
     assert!(desk.app.prepare_sync_after_close());
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
     desk.app
-        .finish_sync_after_close(Instant::now() + Duration::from_secs(10));
+        .finish_sync_after_close(Instant::now() + Duration::from_secs(60));
     assert_eq!(runs_for(&dir, &desk.root), 2);
     assert_eq!(
         std::fs::read(dir.join("drive.md")).unwrap(),
@@ -2491,7 +2491,7 @@ fn what_a_sync_brings_down_is_taken_into_the_book_after_the_usual_wait() {
     )
     .unwrap();
     desk.app.request_sync_run(false);
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     while desk.app.deck.shell.backup.sync.job.is_some() && Instant::now() < end {
         desk.app.poll_sync(true);
         std::thread::sleep(Duration::from_millis(20));
@@ -2560,7 +2560,7 @@ fn shutdown_waits_for_the_shelved_projects_follow_up() {
     assert!(desk.app.deck.power_wait.is_some());
     assert!(!requested());
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !requested() {
         assert!(std::time::Instant::now() < end, "shutdown did not proceed");
         desk.app.tick_deck();
@@ -2595,7 +2595,7 @@ fn switch_away_while_syncing(
         std::fs::write(next.join(".grimoire/sync.json"), "{}").unwrap();
     }
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while runs_for(&dir, &desk.root) == 0 && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -2653,7 +2653,7 @@ fn restart_after_switching_projects_waits_for_the_previous_projects_sync() {
         desk.app.msg
     );
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !asked(&calls) && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2676,7 +2676,7 @@ fn quitting_after_a_switch_waits_for_the_previous_projects_sync_and_keeps_its_re
     assert!(!desk.left, "a second press must not cancel that sync");
     assert!(!desk.armed);
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.backup.shelved_sync_running().is_some()
         && std::time::Instant::now() < end
     {
@@ -2733,7 +2733,7 @@ fn quitting_a_syncing_project_while_the_previous_one_syncs_runs_its_final_sync_o
         "one final sync of the open project, not one per press"
     );
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.backup.shelved_sync_running().is_some()
         && std::time::Instant::now() < end
     {

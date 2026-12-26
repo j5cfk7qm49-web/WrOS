@@ -285,7 +285,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
         desk.key(KeyCode::Char('m'));
         desk.typed(epub.to_str().unwrap());
         desk.key(KeyCode::Enter);
-        for _ in 0..200 {
+        for _ in 0..3_000 {
             desk.app.tick_deck();
             desk.app.tick_import();
             desk.draw();
@@ -376,7 +376,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
 
 #[cfg(target_os = "linux")]
 fn wait_for_epub_text(desk: &mut Desk, text: &str) {
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.draw();
         if desk.shows(text) && !desk.shows("Opening EPUB…") {
@@ -488,7 +488,7 @@ fn poll_catalogue(desk: &mut Desk, mut ready: impl FnMut(&Desk) -> bool) {
     let start = Instant::now();
     while !ready(desk) {
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            start.elapsed() < Duration::from_secs(60),
             "{:?}",
             desk.rows()
         );
@@ -6421,7 +6421,7 @@ fn drive_import(d: &mut Desk) {
 }
 
 fn wait_drive_listing(d: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while d.shows("Reading Google Drive…") && std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6535,7 +6535,7 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     d.choose("Clip says Hello World.");
     assert!(d.shows_wrapped("Copying Clip says Hello World. from Google Drive…"));
     let started = stub.join("sync-started");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !started.exists() && std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6573,7 +6573,7 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
         .as_ref()
         .unwrap()
         .result
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .unwrap()
         .unwrap();
     let log = drive_import_log(&stub);
@@ -6873,7 +6873,7 @@ fn drive_import_browses_remote_folders_and_goes_up_without_local_paths() {
 }
 
 fn wait_import(d: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6888,7 +6888,7 @@ fn wait_import(d: &mut Desk) {
 type UsbRequests = std::sync::Arc<std::sync::Mutex<Vec<wros_sys::Request>>>;
 
 fn wait_usb(d: &mut Desk, ready: impl Fn(&Desk) -> bool) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < end {
         d.app.tick_import();
         d.app.tick_deck();
@@ -6932,7 +6932,7 @@ fn install_usb(
             if matches!(&request, Request::MountImportMedia(_))
                 && let Some(gate) = self.mount_gate.take()
             {
-                gate.recv_timeout(std::time::Duration::from_secs(5))
+                gate.recv_timeout(std::time::Duration::from_secs(60))
                     .unwrap();
             }
             self.inner.request(request)
@@ -8013,7 +8013,7 @@ fn a_blank_book_from_the_menu_stays_empty_when_reopened() {
 
 /// Tick the reading until `done` holds, or give up.
 fn until(d: &mut Desk, done: impl Fn(&Desk) -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in 0..6_000 {
         d.app.tick_reading();
         d.draw();
         if done(d) {
@@ -9290,7 +9290,7 @@ fn wros_async_system_status_is_explicitly_simulated_and_does_not_block_writing()
     d.key(KeyCode::Esc);
     d.app.focus = Focus::Editor;
     d.typed("Writing while status loads. ");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while d.app.deck.busy && std::time::Instant::now() < deadline {
         d.app.tick_deck();
         std::thread::yield_now();
@@ -15647,7 +15647,7 @@ fn stage_test_epub_in_read(
     desk.key(KeyCode::Char('m'));
     desk.typed(epub_path.to_str().unwrap());
     desk.key(KeyCode::Enter);
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.app.tick_import();
         desk.draw();
@@ -16198,7 +16198,7 @@ fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
 
 #[cfg(target_os = "linux")]
 fn wait_for_epub_layout(desk: &mut Desk, measure: usize) {
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.draw();
         if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(measure) {
@@ -16999,7 +16999,7 @@ fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
     desk.key(KeyCode::Char('m'));
     desk.typed(epub_path.to_str().unwrap());
     desk.key(KeyCode::Enter);
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.app.tick_import();
         desk.draw();

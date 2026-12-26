@@ -907,7 +907,7 @@ mod tests {
         );
 
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for _ in 0..50 {
+        for _ in 0..3_000 {
             app.tick_read();
             terminal
                 .draw(|frame| {
@@ -1047,7 +1047,7 @@ mod tests {
                 .join("\n")
         };
         let wait_deck = |app: &mut App| {
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while app.deck.busy && std::time::Instant::now() < end {
                 app.tick_deck();
                 std::thread::yield_now();

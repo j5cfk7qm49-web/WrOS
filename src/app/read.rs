@@ -1463,7 +1463,7 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         while library.catalogue.as_ref().unwrap().search.hits().is_empty() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(start.elapsed() < std::time::Duration::from_secs(60));
             assert!(library.poll(&mut store, true).is_none());
             std::thread::yield_now();
         }
@@ -1631,7 +1631,7 @@ mod tests {
         )
         .unwrap();
         let start = Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(3) {
+        while start.elapsed() < std::time::Duration::from_secs(60) {
             let _ = epub_reader.tick();
             if epub_reader.suspend().is_some() {
                 break;

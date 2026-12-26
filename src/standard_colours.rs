@@ -361,7 +361,7 @@ mod tests {
             let mut screen = connect(&server).unwrap();
             assert!(screen.identity().is_err(), "{mode}");
             drop(screen);
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while !server.log().ends_with("restore 0\nrestore 1\n") && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }

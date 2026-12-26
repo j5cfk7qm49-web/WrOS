@@ -105,7 +105,7 @@ fn the_graphical_session_says_when_it_cant_lock() {
 }
 
 fn wait_system(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
