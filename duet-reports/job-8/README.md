@@ -5,11 +5,13 @@ DUET REPORT 8
 Draft pull request [#311](https://github.com/j5cfk7qm49-web/WrOS/pull/311), to stay a draft until RC37 is out. Part A's report follows below.
 
 - **The owner accepted the three picks** in "Questions for the owner": one screen size, with all four kept for the installer's password screen; the tests stay in Python; one real restart for each kind of saved file that matters.
-- 151 of the 342 covered lines are gone, and all 56 tests are still there. The files start the app in 66 places instead of 75. The tests take 196 seconds here instead of 443.
+- 150 of the 342 covered lines are gone, and all 56 tests are still there. The files start the app in 66 places instead of 75. The tests take 196 seconds here instead of 443.
 - **Compared with `coverage.yml`'s method:** the same 11,629 lines of Python. For the app, which that method leaves out, I counted lines in the running program. Of the 557 lines that only the old tests reached, the Rust tests reach 555. The other two are the message for a missing system program, which the old tests reached only in some runs.
 - All 890 tests of the Python suite pass, on `development` and on the branch.
 
 **Corrections to part A.** Counting lines showed steps that it called covered and that no Rust test runs in the app. They are back: copy and paste through the system's tools in the dictionary, a new scene from a saved idea in Spark, Tab in the prose review list, `f` and an older revision's text in revision notes, refusing a mute when a newer version wrote the settings, and the handoff shown when a project opens. Escape on the installer's password question stays as well: the Rust test calls the function and never presses the key.
+
+**Two tests failed on GitHub at first, because of my cuts.** `test_password_field_help_and_back_at_four_sizes` and `test_offline_backup_queue_and_google_disconnect_confirmation_preserve_manuscript` had lost a step that also made them wait. On a slower machine they pressed a key before the app was ready for it. Both waits are back. I made both failures happen here, with a busy processor and a slow `restic`, and both tests pass that way now, as do all 56. No other wait was lost like this: I compared every wait in the old and new files that is already true when it begins.
 
 **For whoever merges:** `docs/` wasn't on the job's list, and these pages still say that some of the tests run at four sizes or restart the app: `TESTING`, `WORKSPACES`, `WORKFLOW`, `STORY_IDENTITIES`, `UNIFIED_SHELL`, `MANUSCRIPT_FOOTNOTES`, `PASSAGE_RESTORE`, `PINS`, `JOURNAL`, `STORY_SPARK`, `WRITING_CHECKS`, `POWER_SAFETY`, `FEATURE_MATRIX`. `claude/rc37-boxes` and `claude/rc37-editor` change two words in `test_manuscript_footnote_pty.py`; take theirs.
 
