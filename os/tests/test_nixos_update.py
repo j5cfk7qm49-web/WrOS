@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -2907,6 +2908,333 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertIn([f'{old_top}/bin/switch-to-configuration', 'boot'], calls)
             self.assertIn(old_top, grub_cfg.read_text(encoding='utf-8'))
 
+
+    # -------------------------------------------- who may ask, and for what
+
+    def test_the_helpers_refuse_anything_but_an_exact_call_through_polkit(self):
+        bundle, review_id = '/run/media/writer/WROS-UPDATE/bundle', 'a' * 64
+        cases = {
+            'not root': ('stage', [bundle, review_id], '1000', 1000, 'must run as root'),
+            'no polkit caller': ('stage', [bundle, review_id], None, 0, 'through polkit'),
+            'forged caller': ('stage', [bundle, review_id], '1000; rm', 0, 'through polkit'),
+            'extra argument': ('stage', [bundle, review_id, 'x'], '1000', 0, 'usage'),
+            'bad review id': ('stage', [bundle, 'A' * 64], '1000', 0, 'invalid review id'),
+            'path outside media': ('stage', ['/home/writer/bundle', review_id], '1000', 0, 'removable-media'),
+            'parent traversal': ('stage', ['/media/../etc', review_id], '1000', 0, 'unsupported component'),
+            'media without mount': ('media', [], '1000', 0, 'usage'),
+            'nothing to report': ('healthy', [], '1000', 0, 'usage'),
+            'an unknown report': ('healthy', ['fine'], '1000', 0, 'usage'),
+            'two reports': ('healthy', ['ready', 'x'], '1000', 0, 'usage'),
+            'unknown verb': ('shell', [], '1000', 0, 'unavailable; no system changes were made'),
+        }
+        for verb in ('cancel', 'repair', 'fetch', 'apply', 'rollback', 'firmware'):
+            cases[f'{verb} with an argument'] = (verb, ['--force'], '1000', 0, f'usage: wros-update-{verb}')
+        for verb in self.engine.LAUNCHER_VERBS:
+            cases[f'{verb} without polkit'] = (verb, [], None, 0, 'through polkit')
+        work = ('stage_update', 'cancel_staged', 'repair_updates', 'apply_staged_now', 'stage_rollback', 'report_health',
+                'fetch_online', 'add_device_firmware', 'find_update_media')
+        previous = os.umask(0o022)
+        try:
+            with contextlib.ExitStack() as stack:
+                called = [stack.enter_context(mock.patch.object(self.engine, name)) for name in work]
+                for name, (verb, argv, uid, euid, pattern) in cases.items():
+                    with self.subTest(name), self.assertRaisesRegex(ValueError, pattern):
+                        self.engine.launcher_main(verb, argv, uid, euid=euid)
+                for function in called:
+                    function.assert_not_called()
+                # Each exact call reaches its own function.
+                for verb, argv in (('stage', [bundle, review_id]), ('cancel', []), ('repair', []), ('apply', []),
+                                   ('rollback', []), ('healthy', ['started']), ('fetch', []), ('firmware', []),
+                                   ('media', ['mount'])):
+                    self.engine.launcher_main(verb, argv, '1000', euid=0)
+                self.assertEqual([len(function.mock_calls) for function in called], [1] * len(work))
+            self.assertEqual(os.umask(0o022), 0o077, 'nothing the helpers make is open to others')
+        finally:
+            os.umask(previous)
+
+    def test_the_boot_commands_belong_to_systemd_and_the_rescue_stick(self):
+        for argv, marker in ((['run-offline-boot'], 'WROS_SYSTEMD_OFFLINE_UPDATE'),
+                             (['reconcile'], 'WROS_SYSTEMD_RECONCILE'), (['rescue-repair'], 'WROS_RESCUE')):
+            for environ in ({marker: '1', 'PKEXEC_UID': '1000'}, {}, {marker: '0'}):
+                with self.subTest(argv=argv, environ=environ), self.assertRaisesRegex(ValueError, 'no system changes'):
+                    self.engine.main(argv, environ)
+
+    def test_the_command_everyone_can_run_changes_nothing(self):
+        names = ('stage_update', 'cancel_staged', 'repair_updates', 'execute_offline_boot_transaction', 'reconcile')
+        with contextlib.ExitStack() as stack:
+            called = [stack.enter_context(mock.patch.object(self.engine, name)) for name in names]
+            for argv in ([], ['stage', '/media/x'], ['cancel-staged'], ['cancel'], ['repair'], ['mount'], ['review'],
+                         ['recovery-status', 'x']):
+                with self.subTest(argv), self.assertRaisesRegex(ValueError, 'unavailable; no system changes'):
+                    self.engine.main(argv, {'WROS_UPDATE_TRIGGER': '/tmp/x', 'WROS_UPDATE_KEYRING': '/tmp/x'})
+            for function in called:
+                function.assert_not_called()
+
+    def test_the_restart_after_going_back_by_itself(self):
+        for status, commands in (('going-back', [[self.engine.SYSTEMCTL, '--no-block', 'reboot']]), ('idle', [])):
+            with self.subTest(status), mock.patch.object(self.engine, 'reserved_role'), \
+                    mock.patch.object(self.engine, 'reconcile', return_value={'status': status}), \
+                    mock.patch.object(self.engine.subprocess, 'run') as run, contextlib.redirect_stdout(io.StringIO()):
+                self.engine.main(['reconcile'], {})
+                self.assertEqual([call.args[0] for call in run.call_args_list], commands)
+
+    def test_only_a_login_that_never_reached_the_app_counts_against_a_new_version(self):
+        with tempfile.TemporaryDirectory(prefix='wros-probation-') as tmp:
+            args, store, _ = self._rc36_generations(Path(tmp))
+
+            def boot(name, *reports):
+                with mock.patch.object(self.engine, 'read_boot_id', return_value=name), \
+                        mock.patch.object(self.engine._base, 'read_boot_id', return_value=name):
+                    self.assertEqual(self.engine.reconcile(**args)['status'], 'idle')
+                    for what in reports:
+                        self.engine._base.report_health(what, state_dir=store.dir, trigger_path=args['trigger_path'])
+                return (self.engine.read_probation(store) or {}).get('failed_logins')
+            # Switched off at the login screen, however often: that says nothing about the new version.
+            self.assertEqual([boot('1'), boot('2'), boot('3')], [0, 0, 0])
+            self.assertEqual([boot('4', 'started'), boot('4'), boot('5')], [0, 0, 1])
+            # A login that reaches the app settles it, and later ones are not counted.
+            self.assertIsNone(boot('6', 'started', 'ready', 'started'))
+            self.assertIsNone(boot('7'))
+            self.assertFalse(os.path.lexists(args['trigger_path']))
+
+    def test_a_second_operation_does_not_wait_or_change_anything(self):
+        with tempfile.TemporaryDirectory(prefix='wros-busy-') as tmp:
+            args, store, _ = self._rc36_generations(Path(tmp))
+            store.append('applying', 'c' * 32, datetime.now(timezone.utc))
+            run = mock.Mock()
+            with store.exclusive():
+                self.assertEqual(self.engine.reconcile(**args, runner=run)['status'], 'busy')
+                self.assertEqual(self.engine.repair_updates(**args, runner=run)['status'], 'failed')
+            run.assert_not_called()
+            self.assertEqual([r['state'] for r in store.records()], ['applying'])
+            # Once nobody holds it, the same record means that the work was cut short.
+            self.engine.reconcile(**args, runner=run)
+            self.assertEqual([r['state'] for r in store.records()], ['applying', 'interrupted'])
+
+    # ------------------------------------------ what the check for updates says
+
+    def test_check_online_names_what_is_wrong(self):
+        with tempfile.TemporaryDirectory(prefix='wros-nixos-check-') as tmp:
+            root = Path(tmp)
+            _, paths, serve = self._online_bundle(root, None)
+            now = paths.pop('now')
+
+            def status(when=now, error=None, server=None):
+                def answer(url, limit, opener, seen=None):
+                    if seen is not None:
+                        seen['date'] = server and format_datetime(server, usegmt=True)
+                    if error is not None:
+                        raise error
+                    return get(url, limit, opener)
+                with serve as get, mock.patch.object(self.engine, 'http_get', answer):
+                    return self.engine.check_online(now=when, **paths)
+            self.assertEqual(status()['status'], 'available')
+            late, early, reset = now + timedelta(days=40), now - timedelta(days=2), datetime(2001, 1, 1, tzinfo=timezone.utc)
+            for when in (late, early, reset):
+                result = status(when)
+                self.assertEqual((result['status'], result['clock']),
+                                 ('clock', when.astimezone().strftime('%Y-%m-%d %H:%M')))
+            # The signature lapsed and the server's clock agrees with ours: nobody signed it again.
+            self.assertEqual(status(late, server=late)['status'], 'expired')
+            self.assertEqual(status(early, server=early)['status'], 'clock')
+            tls = ssl.SSLCertVerificationError(1, 'certificate verify failed')
+            tls.verify_code = 9
+            for error, expected in ((urllib.error.URLError('no route'), 'unreachable'), (TimeoutError(), 'unreachable'),
+                                    (urllib.error.URLError(tls), 'clock'), (ValueError('exceeds the expected size'), 'invalid'),
+                                    (urllib.error.HTTPError('https://x/InRelease', 404, 'Not Found', {}, None), 'unpublished'),
+                                    (urllib.error.HTTPError('https://x/other', 404, 'Not Found', {}, None), 'unreachable')):
+                with self.subTest(error=error):
+                    self.assertEqual(status(error=error)['status'], expected)
+            self.assertEqual(status(reset, error=urllib.error.URLError('no route'))['status'], 'clock')
+            # Someone else's keys.
+            (root / 'other').mkdir()
+            paths['keyring'] = self._make_signed_bundle(root / 'other')[1]
+            self.assertEqual(status()['status'], 'invalid')
+            self.assertEqual(status(reset)['status'], 'clock')
+
+    # -------------------------------------- from the review to the restart
+
+    def _ready_to_stage(self, root, **bundle):
+        bundle, keyring, signers, moment = self._make_signed_bundle(root, **bundle)
+        (root / 'version').write_text('0.1.0~rc13\n', encoding='utf-8')
+        (root / 'store').mkdir()
+        trust = dict(keyring=keyring, signers=signers, state_dir=root / 'state', store_dir=root / 'store')
+        where = dict(version_file=root / 'version', current_system=root / 'current-system')
+        staging = dict(trigger_path=root / 'system-update', allowed_prefixes=(str(root),), gcroots_dir=root / 'gcroots',
+                       profile=root / 'profile')
+        review = self.engine.review_bundle(bundle, now=moment + timedelta(minutes=1), **trust, **where)
+
+        def stage(review_id=review['review_id'], **extra):
+            return self.engine.stage_update(bundle, review_id, **(dict(
+                now=moment + timedelta(minutes=2), **trust, **where, **staging) | extra))
+        return bundle, trust, staging, moment, stage
+
+    def test_staging_is_bound_to_the_review_and_happens_once(self):
+        with tempfile.TemporaryDirectory(prefix='wros-stage-') as tmp:
+            root = Path(tmp)
+            _, trust, staging, moment, stage = self._ready_to_stage(root)
+            trigger, store = staging['trigger_path'], self.engine.Store(trust['state_dir'])
+            for review_id, reason in (('0' * 64, 'changed since it was reviewed'), ('A' * 64, 'invalid review id')):
+                with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                    stage(review_id)
+            self.assertFalse(os.path.lexists(trigger))
+            # The power goes just before the update is in place: nothing is left, and staging works again.
+            with mock.patch.object(self.engine.os, 'rename', side_effect=OSError('power lost')), self.assertRaises(OSError):
+                stage()
+            self.assertFalse(os.path.lexists(trigger))
+            self.assertEqual(list(store.dir.glob('staged*')), [])
+            stage()
+            self.assertEqual(os.readlink(trigger), str(store.staged))
+            with self.assertRaisesRegex(ValueError, 'already pending'):
+                stage()
+            self.engine.unlink_trigger(trigger)
+            store.append('applying', 'b' * 32, moment)
+            with self.assertRaisesRegex(ValueError, 'must be reconciled'):
+                stage()
+
+    def test_an_update_is_never_installed_twice_or_older_than_the_last(self):
+        with tempfile.TemporaryDirectory(prefix='wros-replay-') as tmp:
+            root = Path(tmp)
+            bundle, trust, staging, moment, stage = self._ready_to_stage(root)
+            store = self.engine.Store(trust['state_dir'])
+            stage()
+            store.record_applied(moment, 'a' * 32, 'b' * 64)
+            with self.assertRaisesRegex(ValueError, 'replay refused'):
+                self.engine.revalidate_staged_nixos(
+                    store.staged, now=moment + timedelta(hours=1), last_applied=store.last_applied(),
+                    **{k: trust[k] for k in ('keyring', 'signers', 'store_dir')})
+            self.engine.cancel_staged(state_dir=store.dir, trigger_path=staging['trigger_path'], gcroots_dir=root / 'gcroots',
+                                      current_system=root / 'current-system', now=moment)
+            self.assertFalse(store.staged.exists())
+            with self.assertRaisesRegex(ValueError, 'replay refused'):
+                stage()
+            with self.assertRaisesRegex(ValueError, 'replay refused'):
+                self.engine.review_bundle(bundle, now=moment + timedelta(minutes=1), version_file=root / 'version',
+                                          current_system=root / 'current-system', **trust)
+
+    def test_what_was_staged_is_checked_again_at_the_restart(self):
+        def manifest(**changes):
+            def change(store):
+                path = store.staged / 'manifest.json'
+                self.engine.json_write(path, json.loads(path.read_text()) | changes)
+            return change
+
+        def edit(name, data):
+            return lambda store: (store.staged / name).write_bytes(data)
+
+        def other_pin(store):
+            (store.dir.parent / 'update-signers').write_text('A' * 40 + '\n', encoding='utf-8')
+        cases = {
+            'an archive changed': (lambda store: next((store.staged / 'cache/nar').iterdir()).write_bytes(b'x'), {}, 'SHA-256'),
+            'the signed text changed': (edit('metadata/InRelease', b'x'), {}, 'no longer matches the staged digest'),
+            'the list changed': (edit('metadata/closure-manifest.json', b'{}'), {}, 'no longer matches the staged digest'),
+            'another key is trusted now': (other_pin, {}, 'not from a pinned'),
+            'another signer is noted': (manifest(signer_fingerprint='B' * 40), {}, 'signer differs'),
+            'another system is noted': (manifest(toplevel='/nix/store/' + 'c' * 32 + '-x'), {}, 'does not match the signed'),
+            'not marked as checked': (manifest(verified=False), {}, 'invalid staged NixOS'),
+            'no proper number': (manifest(transaction_id='x'), {}, 'invalid staged update transaction id'),
+            'no metadata noted': (manifest(metadata={}), {}, 'invalid staged update metadata'),
+            'others can write to it': (lambda store: (store.staged / 'manifest.json').chmod(0o666), {}, 'not root-owned'),
+            'staged too long ago': (lambda store: None, {'days': 31}, 'older than 30 days'),
+            'staged in the future': (lambda store: None, {'hours': -2}, 'clock is earlier'),
+        }
+        for name, (change, shift, reason) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix='wros-restart-') as tmp:
+                root = Path(tmp)
+                _, trust, staging, moment, stage = self._ready_to_stage(root)
+                stage()
+                store = self.engine.Store(trust['state_dir'])
+                change(store)
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.engine.execute_offline_boot_transaction(
+                        now=moment + timedelta(minutes=5) + timedelta(**shift), runner=run,
+                        current_system=root / 'current-system', booted_file=root / 'booted', failed_file=root / 'failed',
+                        **{k: v for k, v in (trust | staging).items() if k != 'allowed_prefixes'})
+                self.assertEqual([c.args[0] for c in run.call_args_list if 'copy' in c.args[0]], [], 'nothing is installed')
+                self.assertEqual(store.records()[-1]['state'], 'failed')
+                self.assertFalse(os.path.lexists(staging['trigger_path']), 'a failed start must not repeat')
+                self.assertTrue(store.staged.is_dir(), 'the files stay for repair')
+
+    def test_the_restart_leaves_another_updaters_mark_alone(self):
+        with tempfile.TemporaryDirectory(prefix='wros-foreign-') as tmp:
+            root = Path(tmp)
+            _, trust, staging, moment, stage = self._ready_to_stage(root)
+            stage()
+            trigger = staging['trigger_path']
+            trigger.unlink()
+            trigger.symlink_to('/elsewhere')
+            run = mock.Mock()
+            with self.assertRaisesRegex(ValueError, 'no verified staged update owns the update trigger'):
+                self.engine.execute_offline_boot_transaction(
+                    now=moment + timedelta(minutes=5), runner=run, current_system=root / 'current-system',
+                    **{k: v for k, v in (trust | staging).items() if k != 'allowed_prefixes'})
+            run.assert_not_called()
+            self.assertEqual(os.readlink(trigger), '/elsewhere')
+
+    def test_an_update_that_needs_a_restart_waits_for_it(self):
+        with tempfile.TemporaryDirectory(prefix='wros-wait-') as tmp:
+            root = Path(tmp)
+            _, trust, staging, moment, stage = self._ready_to_stage(root)
+            self.assertTrue(stage()['restart_required'])
+            run = mock.Mock()
+            with self.assertRaisesRegex(ValueError, 'requires a system restart'):
+                self.engine.apply_staged_now(
+                    now=moment + timedelta(minutes=5), runner=run, current_system=root / 'current-system',
+                    **{k: v for k, v in (trust | staging).items() if k != 'allowed_prefixes'})
+            run.assert_not_called()
+            self.assertTrue(staging['trigger_path'].is_symlink(), 'still staged for the restart')
+
+    def test_the_recovery_status_needs_only_the_public_file(self):
+        with tempfile.TemporaryDirectory(prefix='wros-status-') as tmp:
+            root = Path(tmp)
+            _, trust, staging, _, stage = self._ready_to_stage(root)
+            stage()
+            store = self.engine.Store(trust['state_dir'])
+            # A writer can't read these. A test that runs as root could, so they are gone.
+            store.journal_path.unlink()
+            shutil.rmtree(store.staged)
+            status = self.engine.inspect_recovery(state_dir=store.dir, trigger_path=staging['trigger_path'],
+                                                  mountinfo_text='22 1 254:1 / / rw - ext4 /dev/mapper/root rw\n')
+            self.assertEqual((status['update_state'], status['staged_packages'], status['root_filesystem']),
+                             ('staged', ['wros 0.1.0~rc14'], 'ext4'))
+
+    def test_going_back_needs_the_record_of_the_version_that_runs(self):
+        """Without generations, the kept record is all there is, so it has to be about this system."""
+        with tempfile.TemporaryDirectory(prefix='wros-record-') as tmp:
+            root = Path(tmp)
+            _, trust, staging, moment, _ = self._ready_to_stage(root)
+            store = self.engine.Store(trust['state_dir'])
+            store.prepare()
+
+            def go_back(reason):
+                with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                    self.engine.stage_rollback(now=moment, version_file=root / 'version', current_system=root / 'current-system',
+                                               **{k: v for k, v in (trust | staging).items() if k != 'allowed_prefixes'})
+                self.assertFalse(os.path.lexists(staging['trigger_path']))
+            go_back('no previous version')
+            store.previous.mkdir(mode=0o700)
+            go_back('not recorded')
+            store.installed.mkdir(mode=0o700)
+            self.engine.json_write(store.installed / 'manifest.json', {'wros_version': '0.1.0~rc14'})
+            go_back('does not match the recorded')
+
+    def test_a_download_made_as_root_can_be_reviewed_by_the_writer(self):
+        with tempfile.TemporaryDirectory(prefix='wros-fetched-') as tmp:
+            root = Path(tmp)
+            paths, files, _ = self._signed_download_channel(root)
+            url, _ = self._serve_downloads(files)
+            cache = root / 'var/cache/wros-update/online'
+            previous = os.umask(0o022)
+            try:
+                # The helper sets umask 077, and the review then reads the files without root.
+                result = self.engine.launcher_main('fetch', [], '1000', euid=0, base_url=url + '/', cache=cache, **paths)
+            finally:
+                os.umask(previous)
+            fetched = Path(result['path'])
+            for path in (cache.parent, cache, fetched, *fetched.rglob('*')):
+                with self.subTest(path=path.name):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() else 0o644)
 
 
 class StickFirmwareMountlessTests(unittest.TestCase):
