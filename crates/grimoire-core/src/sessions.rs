@@ -137,9 +137,14 @@ fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
     Ok(normalized_id(&raw).map(str::to_string))
 }
 
+/// The book's id, if it has one and it can be read.
+pub(crate) fn id_of(root: &Path) -> Option<String> {
+    read_validated_id(root).ok().flatten()
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = read_validated_id(root).ok()??;
+    let id = id_of(root)?;
     Some(
         crate::paths::data_dir()
             .join("sessions")
@@ -172,7 +177,10 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    fs::write(&path, format!("{h:016x}\n")).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, format!("{h:016x}\n"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    crate::recovery::away::note_id(root);
+    Ok(())
 }
 
 /// The repository records which folder it's the history of. A book copied
@@ -591,6 +599,65 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
     // never touches the one the next session is made from.
     let index = ScratchIndex::copy_of(root)?;
     stage_all(root, Some(index.path()))?;
+    let at = renamed_since(root, &commit, &was);
+    let now = in_index(root, index.path(), "HEAD", &at)?;
+    // Once it was renamed, whatever has its old name now is another scene.
+    if now.is_some() || at != was {
+        return Ok(now);
+    }
+    in_index(root, index.path(), &commit, &was)
+}
+
+/// The name the last commit has for the file called `was` in `commit`, by the
+/// renames recorded in between. Words written after a rename don't hide it.
+/// The same name when git can't say.
+fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
+    let renames = || -> Result<Vec<u8>> {
+        let range = format!("{commit}..HEAD");
+        let since = git(
+            root,
+            [
+                "rev-list",
+                "--reverse",
+                "--topo-order",
+                "--ancestry-path",
+                &range,
+            ],
+        )
+        .stdout()?;
+        if since.is_empty() {
+            return Ok(since);
+        }
+        git(
+            root,
+            [
+                "diff-tree",
+                "--stdin",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--name-status",
+                "--diff-filter=R",
+                "--",
+                "*.md",
+            ],
+        )
+        .input(since)
+        .stdout()
+    };
+    let mut at = was.to_string();
+    for e in parse_name_status(&renames().unwrap_or_default()) {
+        if e.old_path() == at {
+            at = e.path;
+        }
+    }
+    at
+}
+
+/// Where the file called `was` in `commit` is in `index`, if it's a scene or
+/// note of the project there. The Trash isn't.
+fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option<PathBuf>> {
     let raw = git(
         root,
         [
@@ -599,24 +666,24 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
             "-M",
             "-z",
             "--name-status",
-            &commit,
+            commit,
             // Never one of the plain copies kept beside the scenes.
             "--",
             "*.md",
         ],
     )
-    .index(Some(index.path()))
+    .index(Some(index))
     .stdout()?;
     let now = match parse_name_status(&raw)
         .into_iter()
         .find(|e| e.old_path() == was)
     {
         // Nothing to say about it: it's just where it was.
-        None => Some(native_path(&was)),
+        None => Some(native_path(was)),
         Some(e) if e.status == Status::Deleted => None,
         Some(e) => Some(native_path(&e.path)),
     };
-    Ok(now.filter(|p| root.join(p).is_file()))
+    Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
 }
 
 // ---------------------------------------------------------------------------

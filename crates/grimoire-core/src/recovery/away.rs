@@ -9,6 +9,7 @@ use super::*;
 use crate::names;
 use crate::sync::Fingerprint;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// What this computer keeps for projects that were out of reach, a folder each.
@@ -17,12 +18,27 @@ fn on_this_computer() -> PathBuf {
 }
 
 /// The folder there for this project: its name, to be found by a person, and a
-/// number for the place it's in, as two projects can have one name.
+/// number for the place it's in, as two projects can have one name. When the
+/// words of another project that was in this place still wait there, one more.
 pub fn folder(root: &Path) -> PathBuf {
     let name = root.file_name().unwrap_or_default().to_string_lossy();
     let place = Fingerprint::of_bytes(root.as_os_str().as_encoded_bytes()).hash;
     let name = format!("{}-{place:016x}", names::cut(&names::stem(&name), 60));
-    on_this_computer().join(name)
+    let id = ids().get(root).cloned();
+    let mut at = on_this_computer().join(&name);
+    let mut n = 2;
+    while Record::read(&at).is_some_and(|r| r.id != id) {
+        at = on_this_computer().join(format!("{name}-{n}"));
+        n += 1;
+    }
+    at
+}
+
+/// The id of each project this run has opened, by its place, as it was when the
+/// project was last known to be there. Once it's away, another one can be.
+fn ids() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
+    static IDS: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    IDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The folder in there for what this run of WrOS keeps. Every run has its own,
@@ -69,6 +85,8 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
     Record::note(&base, p)?;
     crate::atomic::write_private(&file, text.as_bytes())?;
     mine().insert(file.clone());
+    // A window that emptied the folder just now can have taken the record with it.
+    Record::note(&base, p)?;
     // The new folders' names have to be on disk too.
     make_sure(&crate::paths::data_dir(), file.parent().unwrap_or(&base))
         .with_context(|| format!("making sure of {}", file.display()))
@@ -76,6 +94,7 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
 
 /// The scene saved properly, so a copy this run made of it is out of date.
 pub(super) fn clear(root: &Path, scene: &Path) {
+    note_id(root);
     let mut mine = mine();
     if mine.is_empty() {
         return;
@@ -87,6 +106,16 @@ pub(super) fn clear(root: &Path, scene: &Path) {
     if mine.remove(&file) {
         let _ = fs::remove_file(&file);
         tidy(&file);
+    }
+}
+
+/// The project is there, and can have been given an id since it opened. While
+/// copies of this run are kept, they stay under the one they were kept with.
+pub(crate) fn note_id(root: &Path) {
+    if mine().is_empty()
+        && let Some(id) = crate::sessions::id_of(root)
+    {
+        ids().insert(root.to_path_buf(), id);
     }
 }
 
@@ -104,8 +133,18 @@ fn tidy(file: &Path) {
                 names.all(|n| n == Record::FILE)
             });
             if only {
-                let _ = fs::remove_file(d.join(Record::FILE));
+                let record = d.join(Record::FILE);
+                let was = fs::read(&record);
+                let _ = fs::remove_file(&record);
+                // Words another window kept just now still need it.
+                if fs::remove_dir(d).is_err()
+                    && let Ok(was) = was
+                    && !record.exists()
+                {
+                    let _ = crate::atomic::write_private(&record, &was);
+                }
             }
+            break;
         }
         if fs::remove_dir(d).is_err() {
             break;
@@ -113,36 +152,38 @@ fn tidy(file: &Path) {
     }
 }
 
-/// What a few scenes of a project look like, by their place in it.
+/// What scenes of a project look like, by their place in it.
 type Looks = BTreeMap<String, String>;
 
-/// The longest scenes of the manuscript, as they are on disk. Not short ones:
-/// every new project starts out with the same page.
+/// The scenes of the manuscript, as they are on disk.
 fn looks(p: &Project) -> Looks {
-    const TOO_SHORT: u64 = 400;
-    let mut scenes: Vec<(u64, String, String)> = p
-        .nodes
+    p.nodes
         .iter()
         .filter_map(|n| {
-            let seen = n.seen.filter(|f| f.len >= TOO_SHORT)?;
+            let seen = n.seen?;
             let rel = n.path.strip_prefix(&p.root).ok()?;
             rel.starts_with("manuscript").then(|| {
                 let parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
                 let place = parts.collect::<Vec<_>>().join("/");
-                (seen.len, place, format!("{}-{:016x}", seen.len, seen.hash))
+                (place, format!("{}-{:016x}", seen.len, seen.hash))
             })
         })
-        .collect();
-    scenes.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scenes.truncate(5);
-    scenes.into_iter().map(|(_, at, look)| (at, look)).collect()
+        .collect()
 }
 
-/// Which project a folder on this computer is for: where it was, and what a
-/// few of its scenes looked like, to know it again in another place.
+/// How long the scene is that looks like this.
+fn length(look: &str) -> u64 {
+    let len = look.split('-').next().and_then(|n| n.parse().ok());
+    len.unwrap_or(0)
+}
+
+/// Which project a folder on this computer is for: where it was, its id, and
+/// what its longest scenes looked like, to know it again.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Record {
     project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     #[serde(default)]
     scenes: Looks,
 }
@@ -158,31 +199,60 @@ impl Record {
         if Record::read(folder).is_some() {
             return Ok(());
         }
+        let mut scenes: Vec<_> = looks(p).into_iter().collect();
+        scenes.sort_by_key(|(_, look)| std::cmp::Reverse(length(look)));
+        scenes.truncate(5);
         let record = Record {
             project: p.root.to_string_lossy().to_string(),
-            scenes: looks(p),
+            id: ids().get(&p.root).cloned(),
+            scenes: scenes.into_iter().collect(),
         };
         let text = toml::to_string(&record).context("writing down which project this is")?;
         crate::atomic::write_private(&folder.join(Record::FILE), text.as_bytes())
     }
 
-    /// Is `p` this project? A long scene that's the same to the letter says so,
-    /// also when it has another number by now. At its own place a scene of the
-    /// same name is enough. At another place, nothing is left at the old one, or
-    /// `p` could be a copy.
+    /// Is `p` this project? Its id says so, whatever has been written in it
+    /// since. When one of the two has none, a long scene that's the same to the
+    /// letter does, also when it has another number by now. The name of a scene
+    /// says nothing: every new project has the same ones. In doubt the words
+    /// wait here.
     fn is_of(&self, p: &Project) -> bool {
-        let there = |root: &Path| self.scenes.keys().any(|at| root.join(at).is_file());
+        let old = Path::new(&self.project);
+        let id = crate::sessions::id_of(&p.root);
+        let same_id = self.id.is_some() && self.id == id;
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        if names::same_path(&real(&p.root), &real(Path::new(&self.project))) {
-            return self.scenes.is_empty() || there(&p.root) || self.shares_a_scene(p);
+        if names::same_path(&real(&p.root), &real(old)) {
+            // It can have been put back from a backup without its id, and have
+            // a new one.
+            return same_id
+                || self.shares_a_scene(p)
+                || (self.id.is_none() && self.looks_the_same(p));
         }
-        !there(Path::new(&self.project)) && self.shares_a_scene(p)
+        // At another place, nothing of it is left at the old one, or `p` could
+        // be a copy.
+        let still_there = match crate::sessions::id_of(old) {
+            Some(there) if self.id.is_some() => self.id == Some(there),
+            _ => self.scenes.keys().any(|at| old.join(at).is_file()),
+        };
+        let no_ids = self.id.is_none() || id.is_none();
+        !still_there && (same_id || (no_ids && self.shares_a_scene(p)))
     }
 
+    /// Not a short one: every new project starts out with the same page.
     fn shares_a_scene(&self, p: &Project) -> bool {
-        looks(p)
-            .values()
-            .any(|l| self.scenes.values().any(|s| s == l))
+        const TOO_SHORT: u64 = 400;
+        let theirs = looks(p);
+        let mut long = self.scenes.values().filter(|l| length(l) >= TOO_SHORT);
+        long.any(|look| theirs.values().any(|l| l == look))
+    }
+
+    /// Every scene written down here is still in its place and still the same,
+    /// or there are none in either.
+    fn looks_the_same(&self, p: &Project) -> bool {
+        let theirs = looks(p);
+        let mut mine = self.scenes.iter();
+        self.scenes.is_empty() == theirs.is_empty()
+            && mine.all(|(at, look)| theirs.get(at) == Some(look))
     }
 }
 
@@ -217,6 +287,10 @@ fn still_open(run: &Path) -> bool {
 /// where [`pending`] finds them. Each stays here until its copy there is on
 /// disk. An error, with the folder they're in, when some couldn't come.
 pub fn bring_home(p: &Project) -> Result<()> {
+    match crate::sessions::id_of(&p.root) {
+        Some(id) => ids().insert(p.root.clone(), id),
+        None => ids().remove(&p.root),
+    };
     let kept: Vec<PathBuf> = folders_in(&on_this_computer())
         .into_iter()
         .filter(|d| Record::read(d).map_or(*d == folder(&p.root), |r| r.is_of(p)))
@@ -237,7 +311,10 @@ pub fn bring_home(p: &Project) -> Result<()> {
             for file in files {
                 let one = bring_one(&p.root, &run, &file);
                 if one.is_ok() {
-                    mine().remove(&file);
+                    // Newer words can be there by now.
+                    if !file.exists() {
+                        mine().remove(&file);
+                    }
                     tidy(&file);
                 }
                 came = came.and(one);
@@ -252,8 +329,28 @@ pub fn bring_home(p: &Project) -> Result<()> {
     all
 }
 
+/// Another window can keep newer words under this name at any moment. So the
+/// file goes to a folder of its own first, like a run's, and only what came
+/// home is removed.
 fn bring_one(root: &Path, run: &Path, file: &Path) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let rel = file.strip_prefix(run)?;
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let taken = run.with_file_name(format!("{}-{n}", this_run())).join(rel);
+    let parent = taken.parent().context("the copy has no folder")?;
+    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let came = fs::rename(file, &taken)
+        .with_context(|| format!("moving {}", file.display()))
+        .and_then(|()| take_in(root, rel, &taken));
+    if came.is_err() {
+        // Back, unless newer words have the name. They're found in both places.
+        let _ = crate::atomic::publish_new(&taken, file);
+    }
+    tidy(&taken);
+    came
+}
+
+fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let text = words(&fs::read(file)?).context("it isn't text")?;
     let kept_already = fs::read(root.join(rel)).is_ok_and(|saved| saved == text.as_bytes())
         || is_set_aside(root, rel, &text);
