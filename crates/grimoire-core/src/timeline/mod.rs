@@ -535,6 +535,28 @@ mod tests {
     }
 
     #[test]
+    fn a_timeline_that_a_rebuild_set_aside_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-aside") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let aside = bundles::move_aside(&repo).unwrap();
+        enable(&root).unwrap();
+        // Not for a copy of the project, which has the same id.
+        let copy = temp_dir("timeline-forget-aside-copy");
+        let id = fs::read_to_string(root.join(".grimoire/project-id")).unwrap();
+        write(&copy, ".grimoire/project-id", &id);
+        forget(&copy).unwrap();
+        assert!(repo.exists() && aside.exists());
+        forget(&root).unwrap();
+        assert!(!repo.exists());
+        assert!(!aside.exists(), "the old words are still there");
+        cleanup(&[&root, &copy]);
+    }
+
+    #[test]
     fn a_typst_folder_of_the_writers_own_is_recorded() {
         let Some(root) = book("timeline-own-typst") else {
             return;

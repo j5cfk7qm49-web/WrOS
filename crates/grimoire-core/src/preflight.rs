@@ -742,6 +742,14 @@ fenced %% code
     }
 
     #[test]
+    fn a_marker_in_source_is_no_partner_for_one_that_is_never_closed() {
+        let text = "```\na %% b\n```\n\nProse %% never closed.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), Some(5));
+        let text = "```\na %% b\n```\n\nProse %% closed %% here.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), None);
+    }
+
+    #[test]
     fn unified_preflight_validates_markdown_links_assets_unclosed_delimiters_and_review_notes() {
         let root =
             std::env::temp_dir().join(format!("wros-unified-preflight-{}", std::process::id()));

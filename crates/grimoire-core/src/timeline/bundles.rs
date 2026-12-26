@@ -401,7 +401,7 @@ pub fn rebuild(root: &Path, bundles: &[(String, PathBuf)]) -> Result<Option<Stri
     result
 }
 
-fn move_aside(repo: &Path) -> Result<PathBuf> {
+pub(super) fn move_aside(repo: &Path) -> Result<PathBuf> {
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%f");
     let mut suffix = 0;
     loop {

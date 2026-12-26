@@ -442,6 +442,21 @@ mod tests {
     }
 
     #[test]
+    fn the_signs_in_a_block_of_source_hide_nothing() {
+        let source = "```\n50 %% 7\n```";
+        let t = format!("One two.\n\n{source}\n\nThree %% private %% four.");
+        let out = format!("One two.\n\n{source}\n\nThree four.");
+        assert_eq!(strip(&t), out);
+        let t = format!("One two.\n\n{source}\n\nFour five six.");
+        assert_eq!(strip(&t), t);
+        // A note with such a block in it hides all of it.
+        let t = "One.\n\n%%\n```\nx\n```\n%%\n\nTwo.";
+        assert_eq!(strip(t), "One.\n\nTwo.");
+        // Without an end it's no block, as on the page.
+        assert_eq!(strip("```\nOne %% private %% two."), "```\nOne two.");
+    }
+
+    #[test]
     fn a_stray_opening_only_hides_its_own_line() {
         let t = "Kept words %% forgot to close\nNext line counts.";
         assert_eq!(count_words(t), 5);

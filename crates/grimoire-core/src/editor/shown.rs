@@ -873,6 +873,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_reaches_source_leaves_no_half_of_a_mark() {
+        let text = "one *two* x\n```\nabc\n```\nand *more* y";
+        for (from, to, left) in [
+            // From prose into source, from source into prose, and over all of it.
+            ((0, 6), (2, 1), "one *t*bc\n```\nand *more* y"),
+            ((2, 1), (4, 6), "one *two* x\n```\na*ore* y"),
+            ((0, 6), (4, 10), "one *t* y"),
+            // Source itself is cut to the letter.
+            ((2, 1), (2, 2), "one *two* x\n```\nac\n```\nand *more* y"),
+        ] {
+            let mut e = page(text);
+            e.select(from, to);
+            assert!(e.delete_selection());
+            assert_eq!(e.text(), left);
+            assert!(e.undo());
+            assert_eq!(e.text(), text);
+        }
+    }
+
+    #[test]
     fn undo_goes_back_to_where_two_paragraphs_were_joined() {
         let mut e = page("one\ntwo");
         e.place(1, 0);
