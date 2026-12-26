@@ -148,6 +148,59 @@ fn jpeg(bytes: &[u8]) -> Option<Facts> {
     }
 }
 
+/// Is the file there to its end? One that was cut short still says how big its
+/// picture is.
+fn whole(bytes: &[u8], kind: Kind) -> bool {
+    let whole = match kind {
+        Kind::Jpeg => whole_jpeg(bytes),
+        Kind::Png => whole_png(bytes),
+    };
+    whole == Some(true)
+}
+
+/// A PNG is a row of parts too, and the last one is called IEND.
+fn whole_png(bytes: &[u8]) -> Option<bool> {
+    let mut at = 8;
+    let mut picture = false;
+    loop {
+        let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
+        let name = bytes.get(at + 4..at + 8)?;
+        // The length, the name, what is in it, and four bytes to check it by.
+        let next = at.checked_add(12)?.checked_add(len as usize)?;
+        if next > bytes.len() {
+            return None;
+        }
+        if name == b"IEND" {
+            return Some(picture);
+        }
+        picture |= name == b"IDAT";
+        at = next;
+    }
+}
+
+/// The picture itself stands between the parts of a JPEG. An FF in it has a 0
+/// after it, so any other FF begins a part, up to the one that is the end.
+fn whole_jpeg(bytes: &[u8]) -> Option<bool> {
+    let mut at = 2;
+    let mut picture = false;
+    loop {
+        let rest = bytes.get(at..)?;
+        at += rest
+            .windows(2)
+            .position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 0xFF))?;
+        let part = bytes[at + 1];
+        at += 2;
+        match part {
+            0x01 | 0xD0..=0xD8 => {}
+            0xD9 => return Some(picture),
+            _ => {
+                picture |= part == 0xDA;
+                at += two(bytes, at)?;
+            }
+        }
+    }
+}
+
 /// How a camera was held, from its EXIF part. Mirrored pictures stay as they are.
 fn camera_turn(part: &[u8]) -> Option<u8> {
     let tiff = part.strip_prefix(b"Exif\0\0")?;
@@ -255,6 +308,9 @@ pub fn read(at: &Path) -> Result<Picture> {
     if facts.dots() > MAX_DOTS {
         bail!("{name} has too many dots. Save a smaller copy of it");
     }
+    if !whole(&bytes, facts.kind) {
+        bail!("{name} isn't whole: its end is missing. Copy it again");
+    }
     Ok(Picture { facts, bytes })
 }
 
@@ -290,22 +346,43 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
             n => format!("{stem}-{n}.{ext}"),
         };
         let to = folder.join(&name);
-        match std::fs::symlink_metadata(&to) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::atomic::write(&to, &picture.bytes)
-                    .with_context(|| format!("couldn't put {name} in the project"))?;
+        let free = std::fs::symlink_metadata(&to)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if free {
+            let put = put_new(&to, &picture.bytes);
+            if put.with_context(|| format!("couldn't put {name} in the project"))? {
                 return Ok(format!("{FOLDER}/{name}"));
             }
-            // The same picture again is the one that's there.
-            Ok(there)
-                if there.is_file() && std::fs::read(&to).is_ok_and(|b| b == picture.bytes) =>
-            {
-                return Ok(format!("{FOLDER}/{name}"));
-            }
-            _ => {}
+        }
+        // The same picture again is the one that's there, also when it came
+        // only a moment ago.
+        if std::fs::symlink_metadata(&to).is_ok_and(|there| there.is_file())
+            && std::fs::read(&to).is_ok_and(|b| b == picture.bytes)
+        {
+            return Ok(format!("{FOLDER}/{name}"));
         }
     }
     bail!("there are too many pictures called {stem}")
+}
+
+/// Write a new file. False when something took its name in the meantime (a sync,
+/// or another window): that stays as it is.
+fn put_new(to: &Path, bytes: &[u8]) -> Result<bool> {
+    let staged = crate::atomic::stage(to, bytes)?;
+    match crate::atomic::publish_new(&staged, to) {
+        Ok(()) => {
+            crate::atomic::sync_parent(to);
+            Ok(true)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&staged);
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Ok(false)
+            } else {
+                Err(e.into())
+            }
+        }
+    }
 }
 
 /// What a scene calls the file at `from`, if the project has it and its name can
@@ -488,6 +565,65 @@ mod tests {
         assert!(bring(&root, &elsewhere.join("gone.png")).is_err());
         let why = bring(&root, &elsewhere).unwrap_err().to_string();
         assert!(why.ends_with("isn't a file"), "{why}");
+    }
+
+    #[test]
+    fn a_picture_that_was_cut_short_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let photo = dir.path().join("harbour.png");
+        for whole in [samples::png(2, 2), samples::jpeg(20, 10, 6)] {
+            for end in 0..whole.len() {
+                fs::write(&photo, &whole[..end]).unwrap();
+                assert!(read(&photo).is_err(), "{end} of {}", whole.len());
+                assert!(bring(&root, &photo).is_err(), "{end} of {}", whole.len());
+            }
+            let why = read(&photo).unwrap_err().to_string();
+            assert!(why.contains("isn't whole"), "{why}");
+            assert!(!root.join(FOLDER).exists());
+            // Some phones put things of their own after the picture.
+            let more = [&whole[..], b"more"].concat();
+            for good in [whole, more] {
+                fs::write(&photo, &good).unwrap();
+                assert_eq!(read(&photo).unwrap().bytes, good);
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_put_in_at_the_same_moment_each_get_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos: Vec<(PathBuf, Vec<u8>)> = (1..=6)
+            .map(|width| {
+                let folder = dir.path().join(format!("camera-{width}"));
+                fs::create_dir_all(&folder).unwrap();
+                let (at, bytes) = (folder.join("harbour.png"), samples::png(width, 1));
+                fs::write(&at, &bytes).unwrap();
+                (at, bytes)
+            })
+            .collect();
+        for round in 0..20 {
+            let root = dir.path().join(format!("project-{round}"));
+            fs::create_dir_all(root.join(FOLDER)).unwrap();
+            let ready = std::sync::Barrier::new(photos.len());
+            let names: Vec<String> = std::thread::scope(|s| {
+                let put = |at: &Path| {
+                    ready.wait();
+                    bring(&root, at).unwrap()
+                };
+                let putting: Vec<_> = photos
+                    .iter()
+                    .map(|(at, _)| s.spawn(move || put(at)))
+                    .collect();
+                putting.into_iter().map(|p| p.join().unwrap()).collect()
+            });
+            for ((_, bytes), name) in photos.iter().zip(&names) {
+                assert!(fs::read(root.join(name)).unwrap() == *bytes, "{names:?}");
+            }
+            let there = fs::read_dir(root.join(FOLDER)).unwrap().count();
+            assert_eq!(there, photos.len(), "nothing else is left behind");
+        }
     }
 
     #[test]

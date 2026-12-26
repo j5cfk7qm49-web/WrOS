@@ -9,9 +9,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// How far either way to look for the ends of one letter.
-const REACH: usize = 64;
-
 /// Letters that never sit on the one before them. Not all there are, but the
 /// ones most prose is made of: Latin, Greek and Cyrillic, dashes and quotes,
 /// Chinese, Japanese and Korean.
@@ -28,25 +25,36 @@ fn stands_alone(c: char) -> bool {
         | '\u{ac00}'..='\u{d7a3}')
 }
 
-/// One half of a flag, which is two of these.
-fn half_flag(c: char) -> bool {
-    matches!(c, '\u{1f1e6}'..='\u{1f1ff}')
+/// Does a letter surely end between `a` and `b`, whatever stands before them?
+fn parts(a: char, b: char) -> bool {
+    if stands_alone(a) && stands_alone(b) {
+        return true;
+    }
+    // Two codes can be in one letter because of what comes before both: an
+    // emoji that is joined to the next, a letter of Hindi that is tied to it.
+    // Halves of flags pair up from the first, so between two it's never sure.
+    ["", "👩", "क\u{94d}"].iter().all(|before| {
+        let text = format!("{before}{a}{b}");
+        let between = text.len() - b.len_utf8();
+        text.grapheme_indices(true).any(|(at, _)| at == between)
+    })
 }
 
 /// Where the letter that char `at` is part of begins and ends.
 fn letter(chars: &[char], at: usize) -> (usize, usize) {
-    // Back to a place where one surely begins.
+    // Either way to a place where one surely ends, however far that is.
     let mut start = at;
-    while start > 0
-        && (at - start < REACH || half_flag(chars[start]))
-        && !(stands_alone(chars[start]) && stands_alone(chars[start - 1]))
-    {
+    while start > 0 && !parts(chars[start - 1], chars[start]) {
         start -= 1;
     }
-    if start == at && chars.get(at + 1).is_none_or(|c| stands_alone(*c)) {
-        return (at, at + 1);
+    let mut stop = at + 1;
+    while stop < chars.len() && !parts(chars[stop - 1], chars[stop]) {
+        stop += 1;
     }
-    let near: String = chars[start..chars.len().min(at + REACH)].iter().collect();
+    if stop - start == 1 {
+        return (start, stop);
+    }
+    let near: String = chars[start..stop].iter().collect();
     for g in near.graphemes(true) {
         let end = start + g.chars().count();
         if at < end {
@@ -236,6 +244,31 @@ mod tests {
                 }
                 let two = format!("{c}a");
                 assert_eq!(two.graphemes(true).count(), 2, "{two:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_of_very_many_codes_is_still_one() {
+        let accents = chars(&format!("a{}", "\u{301}".repeat(64)));
+        assert_eq!((after(&accents, 0), before(&accents, 65)), (65, 0));
+        for letter in [
+            format!("a{}", "\u{301}".repeat(200)),
+            format!("👩{}", "\u{200d}👩".repeat(100)),
+            format!("क{}", "\u{94d}क".repeat(100)),
+            "❤\u{fe0f}".repeat(100),
+            "कु".repeat(100),
+        ] {
+            let line = format!("b{letter}c");
+            let s = chars(&line);
+            let mut start = 0;
+            for g in line.graphemes(true) {
+                let end = start + g.chars().count();
+                for at in start..end {
+                    assert_eq!((start_of(&s, at), after(&s, at)), (start, end), "{line:?}");
+                }
+                assert_eq!(before(&s, end), start, "{line:?}");
+                start = end;
             }
         }
     }

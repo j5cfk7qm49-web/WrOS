@@ -364,7 +364,15 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     let paired = spaces.len() == with.chars().filter(|c| *c == ' ').count();
     let mut spaces = spaces.into_iter();
     let len = with.chars().count();
-    let text: Vec<char> = with.chars().chain(after.iter().copied()).collect();
+    // A quote looks at the word after it, and that can be the line's. All that
+    // counts is whether it's one of a few short ones, so no more is copied.
+    let ahead = if curly && with.contains(['"', '\'']) {
+        after.iter().take_while(|c| typeset::is_mark(**c)).count() + 16
+    } else {
+        0
+    };
+    let after = after.iter().take(ahead);
+    let text: Vec<char> = with.chars().chain(after.copied()).collect();
     let mut i = 0;
     while i < len {
         let c = text[i];
@@ -373,6 +381,12 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
             '.' if dots && run >= 3 => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),
+            // The end of a longer row is no dash of its own.
+            '-' => {
+                out.extend(&text[i..i + run]);
+                i += run;
+                continue;
+            }
             ' ' if paired => (spaces.next().unwrap_or(' '), 1),
             c => (c, 1),
         };
@@ -1126,6 +1140,39 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(out, said.replace("Chloi", "Chloe"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_long_row_of_hyphens_goes_in_whole() {
+        for (with, want) in [
+            ("----", "a----b"),
+            ("-- and -----", "a— and -----b"),
+            ("-, --, ---", "a-, —, —b"),
+        ] {
+            assert_eq!(replace_all("a—b", "--", with, Opts::LOOSE).0, want);
+        }
+    }
+
+    #[test]
+    fn very_many_replacements_in_one_paragraph_are_quick() {
+        crate::dice::ends_within(15, || {
+            let all = [("a ", "a", "b", "b "), ("‘a’ ", "'a'", "'b'", "‘b’ ")];
+            for (line, find, with, want) in all {
+                let line = line.repeat(50_000);
+                let (out, n) = replace_all(&line, find, with, Opts::LOOSE);
+                assert_eq!(n, 50_000);
+                assert!(out == want.repeat(50_000), "{find}");
+            }
+        });
+        // A quote still looks at the words after it: the apostrophe of a word
+        // cut short is no opening quote.
+        for (line, want) in [
+            ("“the” twas dark", "’twas dark"),
+            ("“the” *twas dark", "’*twas dark"),
+            ("“the” was dark", "‘was dark"),
+        ] {
+            assert_eq!(replace_all(line, "\"the\" ", "'", Opts::LOOSE).0, want);
+        }
     }
 
     /// How a text reads, said a second time and simply.

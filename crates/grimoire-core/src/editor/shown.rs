@@ -35,6 +35,20 @@ fn fenced(lines: &[String], y: usize) -> bool {
     false
 }
 
+/// [`fenced`] for every line at once.
+pub(super) fn fences(lines: &[String]) -> Vec<bool> {
+    let mut out = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        if let Some(end) = clean::fence_end(lines, at) {
+            out[at..=end].fill(true);
+            at = end;
+        }
+        at += 1;
+    }
+    out
+}
+
 impl Editor {
     /// Line `y` the way the page shows it.
     pub fn face(&self, y: usize) -> Line {
@@ -63,13 +77,6 @@ impl Editor {
             at = end + 1;
         }
         let empty = at == self.cy && self.lines[at].trim().is_empty();
-        let notes: usize = self.lines[..=at]
-            .iter()
-            .map(|l| l.matches("%%").count())
-            .sum();
-        if notes % 2 == 1 {
-            return false;
-        }
         let mut lines = self.lines[..at + usize::from(!empty)].to_vec();
         if lines.last().is_some_and(|l| !l.trim().is_empty()) {
             lines.push(String::new());
@@ -81,7 +88,15 @@ impl Editor {
             lines.push(String::new());
         }
         lines.extend_from_slice(after);
-        self.set_text(&lines.join("\n"));
+        let text = lines.join("\n");
+        // Notes are read the way every export reads them: a `%%` with no
+        // partner hides nothing after its own line.
+        let start: usize = lines[..y].iter().map(|l| l.len() + 1).sum();
+        let mut notes = crate::notes::note_ranges(&text).into_iter();
+        if notes.any(|(from, to)| from < start && start < to) {
+            return false;
+        }
+        self.set_text(&text);
         self.place(y, new.chars().count());
         true
     }
@@ -108,8 +123,13 @@ impl Editor {
         wide
     }
 
-    pub(super) fn wrap_clean(&self, y: usize, width: usize, rows: &mut Vec<VisRow>) {
-        let line = self.face(y);
+    /// The rows of line `y`. `source`: it stands in a fence, as [`fences`] says.
+    pub(super) fn wrap_clean(&self, y: usize, source: bool, width: usize, rows: &mut Vec<VisRow>) {
+        let line = if source {
+            Line::as_typed(&self.lines[y])
+        } else {
+            Line::read(&self.lines[y])
+        };
         let wide = self.cell_widths(y, &line);
         let shown = line.letters();
         let sign: Vec<char> = line.block.shown().chars().collect();
@@ -457,6 +477,7 @@ impl Editor {
                 self.cx = self.line_start(self.cy);
                 self.edited();
             } else if self.cy > 0 {
+                self.remember(Edit::Delete);
                 self.cy -= 1;
                 self.cx = self.line_len(self.cy);
                 self.join_next();
@@ -481,6 +502,7 @@ impl Editor {
         let k = line.slot(self.cx);
         if k == line.cells.len() {
             if self.cy + 1 < self.lines.len() {
+                self.remember(Edit::Delete);
                 self.join_next();
             }
             return true;
@@ -501,9 +523,8 @@ impl Editor {
         self.take(now);
     }
 
-    /// This paragraph and the next one, as one.
+    /// This paragraph and the next one, as one; undo is the caller's.
     fn join_next(&mut self) {
-        self.remember(Edit::Delete);
         let end = (self.cy, self.line_len(self.cy));
         self.measure_range(end, (self.cy + 1, 0), "", Origin::Typing);
         let next = self.lines.remove(self.cy + 1);
@@ -513,7 +534,7 @@ impl Editor {
 
     /// The text without what is selected; undo and the count are the caller's.
     pub(super) fn cut_clean(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
-        if !self.clean || (from.0..=to.0).any(|y| fenced(&self.lines, y)) {
+        if !self.clean || fences(&self.lines)[from.0..=to.0].contains(&true) {
             return false;
         }
         let first = clean::delete(&self.lines[from.0], from.1, usize::MAX);
@@ -566,9 +587,15 @@ impl Editor {
             return None;
         }
         let mut out: Vec<String> = Vec::new();
-        for y in from.0..=to.0 {
+        let source = fences(&self.lines);
+        for (y, source) in source.iter().enumerate().take(to.0 + 1).skip(from.0) {
             let mut line = self.lines[y].clone();
-            if !fenced(&self.lines, y) {
+            if *source {
+                // Source is copied to the letter: it has no marks to keep whole.
+                let first = if y == from.0 { from.1 } else { 0 };
+                let last = if y == to.0 { to.1 } else { usize::MAX };
+                line = line.chars().take(last).skip(first).collect();
+            } else {
                 if y == to.0 && to.1 < self.line_len(y) {
                     line = clean::split(&line, to.1).0;
                 }
@@ -611,11 +638,12 @@ impl Editor {
             }
         };
         let mut found = Vec::new();
-        for y in from.0..=to.0 {
-            if fenced(&self.lines, y) {
+        let source = fences(&self.lines);
+        for (y, source) in source.iter().enumerate().take(to.0 + 1).skip(from.0) {
+            if *source {
                 continue;
             }
-            let line = self.face(y);
+            let line = Line::read(&self.lines[y]);
             let a = if y == from.0 { from.1 } else { 0 };
             let b = if y == to.0 { to.1 } else { usize::MAX };
             let mut cells = line.between(a, b);
@@ -670,7 +698,7 @@ impl Editor {
     /// makes them ordinary again.
     pub fn set_paragraph(&mut self, side: Option<Side>, block: Option<Block>) -> bool {
         let rows = self.chosen();
-        if rows.clone().any(|y| fenced(&self.lines, y)) {
+        if fences(&self.lines)[rows.clone()].contains(&true) {
             return false;
         }
         let kind = |b: Block| match b {
@@ -813,6 +841,74 @@ mod tests {
         assert_eq!(e.cy, 1);
         e.clean = false;
         assert_eq!(e.layout(30).len(), 3, "the signs show, and the picture not");
+    }
+
+    #[test]
+    fn a_picture_goes_in_after_a_percent_sign_that_hides_nothing() {
+        const MAP: &str = "![Map](pictures/map.png)";
+        for (before, at) in [
+            // In source the signs are the source's own.
+            ("```typst\n#x %%\n```\nTwo.", 3),
+            // One with no partner ends with its line.
+            ("One %% stray\nTwo.", 1),
+        ] {
+            let mut e = page(before);
+            e.place(at, 0);
+            assert!(e.insert_paragraph(MAP), "{before}");
+            assert_eq!(e.text(), format!("{before}\n\n{MAP}"));
+        }
+    }
+
+    #[test]
+    fn copying_in_source_takes_only_what_is_selected() {
+        let mut e = page("```\nabcdef\n```");
+        e.select((1, 2), (1, 4));
+        assert_eq!(e.selected_text().as_deref(), Some("cd"));
+        // From prose into source, and from source into prose.
+        let mut e = page("one *two*\n```\nabcdef\n```\nand more");
+        e.select((0, 4), (2, 3));
+        assert_eq!(e.selected_text().as_deref(), Some("*two*\n```\nabc"));
+        e.select((2, 3), (4, 3));
+        assert_eq!(e.selected_text().as_deref(), Some("def\n```\nand"));
+    }
+
+    #[test]
+    fn undo_goes_back_to_where_two_paragraphs_were_joined() {
+        let mut e = page("one\ntwo");
+        e.place(1, 0);
+        e.backspace();
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("onetwo", 0, 3));
+        assert!(e.undo());
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("one\ntwo", 1, 0));
+        e.place(0, 3);
+        e.delete();
+        assert_eq!(e.text(), "onetwo");
+        assert!(e.undo());
+        assert_eq!((e.text().as_str(), e.cy, e.cx), ("one\ntwo", 0, 3));
+    }
+
+    #[test]
+    fn deleting_an_empty_line_keeps_the_new_line_in_the_next_paragraph() {
+        for from_above in [true, false] {
+            let mut e = page("\none\\\ntwo");
+            if from_above {
+                e.delete();
+            } else {
+                e.place(1, 0);
+                e.backspace();
+            }
+            assert_eq!(e.text(), "one\\\ntwo");
+        }
+    }
+
+    #[test]
+    fn a_long_text_with_marks_in_every_line_is_laid_out_quickly() {
+        let e = page("```\n*x*\n```\n*y*");
+        assert_eq!(screen(&e, 9), ["```", "*x*", "```", "y"]);
+        crate::dice::ends_within(15, || {
+            let e = page(&format!("```\nx\n```{}", "\n*a*".repeat(40_000)));
+            assert_eq!(e.layout(20).len(), 40_003);
+        });
     }
 
     #[test]

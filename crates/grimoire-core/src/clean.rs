@@ -607,25 +607,29 @@ pub fn delete(text: &str, a: usize, b: usize) -> Changed {
     };
     let want = [&line.cells[..gone.start], &line.cells[gone.end..]].concat();
     // Their own letters, and the fences of a note with nothing left in it.
-    let mut drop: Vec<(usize, usize)> = line.cells[gone.clone()]
-        .iter()
-        .map(|c| (c.from, c.to))
-        .collect();
-    for (w, wrap) in line.wraps.iter().enumerate() {
-        if !want.iter().any(|c| c.wrap == Some(w)) {
-            drop.push((wrap.from, wrap.open));
-            drop.push((wrap.close, wrap.to));
+    let mut drop = vec![false; line.len];
+    for c in &line.cells[gone.clone()] {
+        drop[c.from..c.to].fill(true);
+    }
+    let mut kept = vec![false; line.wraps.len()];
+    for w in want.iter().filter_map(|c| c.wrap) {
+        kept[w] = true;
+    }
+    for (wrap, kept) in line.wraps.iter().zip(kept) {
+        if !kept {
+            drop[wrap.from..wrap.open].fill(true);
+            drop[wrap.close..wrap.to].fill(true);
         }
     }
-    let dropped = |i: usize| drop.iter().any(|&(from, to)| from <= i && i < to);
     let simple: String = text
         .chars()
-        .enumerate()
-        .filter(|&(i, _)| !dropped(i))
-        .map(|(_, c)| c)
+        .zip(&drop)
+        .filter(|(_, dropped)| !**dropped)
+        .map(|(c, _)| c)
         .collect();
     if same(&Line::read(&simple).cells, &want) {
-        let x = (0..first.from).filter(|&i| !dropped(i)).count();
+        let before = &drop[..first.from];
+        let x = before.iter().filter(|dropped| !**dropped).count();
         return Changed::at(simple, x, look);
     }
     let chars: Vec<char> = text.chars().collect();
@@ -702,20 +706,16 @@ fn bridge(left: &mut [Cell], right: &mut [Cell]) -> bool {
 /// Two lines as one, and the place where they meet.
 pub fn join(a: &str, b: &str) -> Changed {
     let (one, two) = (Line::read(a), Line::read(b));
-    if one.cells.is_empty() || two.cells.is_empty() {
-        // Whichever has words says what the paragraph is.
-        let (line, read) = if two.cells.is_empty() {
-            (a, one)
-        } else {
-            (b, two)
-        };
-        let x = if read.cells.is_empty() || line == a {
-            read.end()
-        } else {
-            read.place(0)
-        };
-        let line: String = line.chars().take(read.end()).collect();
-        return Changed::at(line, x, read.look_at(x));
+    // Whichever has words says what the paragraph is.
+    if two.cells.is_empty() {
+        let x = one.end();
+        let line = a.chars().take(x).collect();
+        return Changed::at(line, x, one.look_at(x));
+    }
+    if one.cells.is_empty() {
+        // All of it, with the backslash that has it go on in the next line.
+        let x = two.place(0);
+        return Changed::at(b.to_string(), x, two.look_at(x));
     }
     let k = one.cells.len();
     let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -1033,6 +1033,24 @@ mod tests {
         assert_eq!((a.as_str(), b.as_str()), ("a %%one %%", "%%two%% b"));
         let (a, b, _) = split("• milk and eggs", 6);
         assert_eq!((a.as_str(), b.as_str()), ("• milk", " and eggs"));
+    }
+
+    #[test]
+    fn a_line_that_goes_on_still_does_after_an_empty_one_above_it_goes() {
+        let now = join("", "one\\");
+        assert_eq!((now.line.as_str(), now.x), ("one\\", 0));
+        assert_eq!(join("", "> one\\").line, "> one\\");
+        // The other way round it has nothing to go on to.
+        assert_eq!(join("one\\", "").line, "one");
+    }
+
+    #[test]
+    fn a_very_long_paragraph_is_deleted_quickly() {
+        crate::dice::ends_within(15, || {
+            let text = format!("Kept {}kept", "word ".repeat(40_000));
+            let now = delete(&text, 5, 5 + 200_000);
+            assert_eq!((now.line.as_str(), now.x), ("Kept kept", 5));
+        });
     }
 
     #[test]
