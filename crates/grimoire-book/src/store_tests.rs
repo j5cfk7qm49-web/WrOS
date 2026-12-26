@@ -156,6 +156,19 @@ fn one_program_at_a_time() {
     Store::open(&root).unwrap();
 }
 
+/// It looks for a book only once nobody else can make one.
+#[test]
+fn a_book_is_never_made_beside_one_that_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let store = Store::create(&root).unwrap();
+    let e = Store::create(&root).err().unwrap();
+    assert!(e.is::<Busy>(), "{e}");
+    drop(store);
+    let e = Store::create(&root).err().unwrap().to_string();
+    assert!(e.contains("already"), "{e}");
+}
+
 #[test]
 fn a_change_from_another_device_reaches_the_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -242,6 +255,139 @@ fn a_copy_changed_outside_is_offered_and_never_written_over() {
     let edited = store.edited_copies().unwrap();
     assert!(store.take_copy(&edited[0], guarded).is_err());
     assert!(!store.edited_copies().unwrap().is_empty(), "still offered");
+}
+
+const STORM: &str = "typst/manuscript/01-Part/02-Storm.typ";
+
+/// The first scene of a chapter's copy, with the line that begins it.
+fn first_scene(root: &Path) -> String {
+    let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    let mut scenes = copy.split("#scene(").skip(1);
+    format!("#scene({}", scenes.next().unwrap().trim_end())
+}
+
+#[test]
+fn a_copy_with_one_scene_twice_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    let again = first_scene(&root).replace("Wren lit", "Ada lit");
+    fs::write(root.join(HARBOUR), format!("{copy}\n\n{again}\n")).unwrap();
+    let edited = store.edited_copies().unwrap();
+    let (folder, book) = (own(&root), store.book.state());
+    let e = store.take_copy(&edited[0], guarded).unwrap_err();
+    assert!(e.to_string().contains("twice"), "{e}");
+    assert!(own(&root) == folder, "a file changed");
+    assert_eq!(store.book.state(), book);
+    assert_eq!(store.edited_copies().unwrap(), edited, "still offered");
+}
+
+#[test]
+fn a_scene_put_in_another_chapters_copy_takes_no_other_ones_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let storm = root.join("manuscript/01-Part/02-Storm");
+    fs::write(storm.join("01-Wren.md"), "Another Wren.\n").unwrap();
+    let mut store = Store::create(&root).unwrap();
+    let before = own(&root);
+    let copy = fs::read_to_string(root.join(STORM)).unwrap();
+    let copy = format!("{copy}\n\n{}\n", first_scene(&root));
+    fs::write(root.join(STORM), copy).unwrap();
+    let edited = store.edited_copies().unwrap();
+    store.take_copy(&edited[0], guarded).unwrap();
+    let there = |name: &str| fs::read_to_string(storm.join(name)).unwrap_or_default();
+    assert!(there("01-Wren.md").contains("Another Wren."));
+    let new = there("01-Wren-2.md");
+    assert!(new.starts_with("---\ntitle: Wren\n"), "{new}");
+    assert!(new.contains("Wren lit the *old* lamp."), "{new}");
+    assert_eq!(fs::read(root.join(WREN)).unwrap(), before[WREN]);
+    // From here on they are two scenes, each with its own name.
+    fs::rename(storm.join("01-Wren-2.md"), storm.join("05-Lamp.md")).unwrap();
+    store.take_in(true).unwrap();
+    let folder = Reader::default().read(&root).unwrap();
+    assert_eq!(store.book.working().prose(), folder.prose());
+}
+
+/// Typst reads an example in backticks, or a comment, as it stands.
+#[test]
+fn an_example_of_a_scenes_line_begins_no_scene() {
+    let tide = "manuscript/01-Part/01-Harbour/02-Tide.md";
+    for example in [
+        "```\n#scene(\"example\")\n```",
+        "/* later:\n\n#scene(\"example\")\n\n*/",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let names: Vec<String> = own(&root).into_keys().collect();
+        let words = format!("Nobody came.\n\n{example}\n\nThe end.");
+        change(&root, HARBOUR, "Nobody came.", &words);
+        let edited = store.edited_copies().unwrap();
+        store.take_copy(&edited[0], guarded).unwrap();
+        let now: Vec<String> = own(&root).into_keys().collect();
+        assert_eq!(now, names, "{example}");
+        let page = fs::read_to_string(root.join(tide)).unwrap();
+        // The words around it are ordinary words still.
+        assert!(page.starts_with("The tide was early.\n%% check"), "{page}");
+        assert!(page.contains(example), "{page}");
+        assert!(page.contains("\nThe end."), "{page}");
+        assert!(store.take_in(true).unwrap().texts.is_empty(), "{example}");
+    }
+}
+
+/// Another program saves in a copy after WrOS looked at it, and before the new
+/// copy is in its place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_changed_while_a_new_one_is_written_is_offered() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let copy = root.join(HARBOUR);
+    let folder = copy.parent().unwrap();
+    let theirs = fs::read_to_string(&copy).unwrap();
+    let theirs = theirs.replace("Nobody came.", "Everybody came.");
+    change(&root, WREN, "went out", "burned");
+    // A save that looks again waits for this, with the new words ready.
+    let turn = File::open(folder).unwrap();
+    turn.try_lock().unwrap();
+    let done = AtomicBool::new(false);
+    let ready = || {
+        let mut all = fs::read_dir(folder).unwrap().flatten();
+        all.any(|e| atomic::is_temp(&e.path()))
+    };
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let editor = || {
+        loop {
+            if ready() {
+                pause(100);
+                if ready() {
+                    break;
+                }
+            }
+            if done.load(Ordering::Relaxed) {
+                return false;
+            }
+            pause(1);
+        }
+        fs::write(&copy, &theirs).unwrap();
+        turn.unlock().unwrap();
+        true
+    };
+    let (in_between, taken) = std::thread::scope(|s| {
+        let editor = s.spawn(editor);
+        let taken = store.take_in(false);
+        done.store(true, Ordering::Relaxed);
+        (editor.join().unwrap(), taken)
+    });
+    taken.unwrap();
+    assert!(in_between, "it was written over without another look");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
+    let edited = store.edited_copies().unwrap();
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].typst, theirs);
 }
 
 #[test]
@@ -540,6 +686,38 @@ fn a_newer_change_is_refused_and_not_cut_off() {
     let ours = fs::read(&path).unwrap();
     fs::write(&path, [ours.clone(), newer(&ours)].concat()).unwrap();
     refused_and_left_alone(&root, "a change");
+}
+
+#[test]
+fn a_newer_change_is_refused_beside_a_damaged_book_too() {
+    for before in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = with_all_three(dir.path());
+        let path = book_file(&root, CHANGES);
+        let ours = fs::read(&path).unwrap();
+        fs::write(&path, [ours.clone(), newer(&ours)].concat()).unwrap();
+        fs::write(book_file(&root, BOOK), b"WrOS bo").unwrap();
+        if !before {
+            fs::remove_file(book_file(&root, BEFORE)).unwrap();
+        }
+        refused_and_left_alone(&root, &format!("one before it: {before}"));
+    }
+}
+
+#[test]
+fn no_book_is_made_over_a_newer_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    let path = book_file(&root, CHANGES);
+    fs::write(&path, newer(&fs::read(&path).unwrap())).unwrap();
+    for name in [BOOK, BEFORE] {
+        fs::remove_file(book_file(&root, name)).unwrap();
+    }
+    assert!(had_one(&root));
+    let before = files(&root);
+    let made = Store::create(&root);
+    assert!(made.is_err_and(|e| e.is::<Newer>()), "it was made");
+    assert!(files(&root) == before, "a file changed");
 }
 
 #[test]

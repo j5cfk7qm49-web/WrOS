@@ -313,6 +313,57 @@ fn what_isnt_text_is_named_and_left_alone() {
     assert!(!now.pages.contains_key("notes/Old.md"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_named_and_never_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let pipe = root.join("notes/Waiting.md");
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    assert!(mkfifo.arg(&pipe).status().unwrap().success());
+    let (say, said) = std::sync::mpsc::channel();
+    // Whoever opens a pipe waits until somebody writes in it.
+    std::thread::spawn(move || say.send(Reader::default().read(&root)));
+    let now = said.recv_timeout(std::time::Duration::from_secs(20));
+    let now = now.expect("it still waits for the pipe").unwrap();
+    let left = ("notes/Waiting.md", "isn't an ordinary file");
+    assert_eq!(now.left, [(left.0.to_string(), left.1.to_string())]);
+    assert_eq!(now.pages.len(), 2);
+}
+
+/// What stands behind a link isn't the project's.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_named_and_never_read() {
+    use std::os::unix::fs::symlink;
+    let link = |at: &str| (at.to_string(), "a link to somewhere else".to_string());
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    for at in ["notes", ".grimoire"] {
+        let away = dir.path().join(at.trim_start_matches('.'));
+        fs::rename(root.join(at), &away).unwrap();
+        symlink(&away, root.join(at)).unwrap();
+    }
+    let sources = dir.path().join("sources.json");
+    fs::write(&sources, "[]").unwrap();
+    symlink(&sources, root.join("sources.json")).unwrap();
+    let mut now = Reader::default().read(&root).unwrap();
+    now.left.sort();
+    assert_eq!(
+        now.left,
+        [link(".grimoire"), link("notes"), link("sources.json")]
+    );
+    let pages: Vec<&String> = now.pages.keys().collect();
+    assert_eq!(pages, ["characters/Wren.md"]);
+    let files: Vec<&String> = now.files.keys().collect();
+    assert_eq!(files, ["project.toml"]);
+    // Without its manuscript nobody could tell what was deleted.
+    let away = dir.path().join("manuscript");
+    fs::rename(root.join("manuscript"), &away).unwrap();
+    symlink(&away, root.join("manuscript")).unwrap();
+    assert!(Reader::default().read(&root).is_err());
+}
+
 /// Any file at all, with any line ends and any front matter.
 #[test]
 fn any_file_comes_back_as_it_was() {

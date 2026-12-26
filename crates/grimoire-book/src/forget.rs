@@ -426,4 +426,59 @@ mod tests {
         assert!(!root.join(PAST[0]).exists());
         assert!(away.path().join("mine.md").exists());
     }
+
+    /// What it couldn't look through may still have the old words.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_looked_through_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = talkative(&root);
+        let shut = root.join("typst/shut");
+        put(&root, "typst/shut/Tide.changed-1.typ", RARE);
+        let mode = |mode: u32| {
+            fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        if fs::read_dir(&shut).is_ok() {
+            return; // Root reads everything.
+        }
+        let done = store.forget(false);
+        mode(0o755);
+        assert!(done.is_err(), "it said that all was forgotten");
+        assert!(is_under_way(&root));
+        // The rest is gone already.
+        assert_eq!(rare(&root), ["typst/shut/Tide.changed-1.typ"]);
+        drop(store);
+        drop(Store::open(&root).unwrap());
+        assert_eq!(rare(&root), Vec::<String>::new());
+        assert!(!is_under_way(&root) && drive_has_the_past(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_cleared_in_a_linked_folder() {
+        for (at, file) in [
+            (DRAFTS[0], ".git-moved-out-2026"),
+            (COPIES, "Mine.changed-1.typ"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = talkative(&root);
+            let away = dir.path().join("away");
+            fs::rename(root.join(at), &away).unwrap();
+            let mine = away.join(format!("{file}/mine.txt"));
+            let mine = if at == COPIES { away.join(file) } else { mine };
+            fs::create_dir_all(mine.parent().unwrap()).unwrap();
+            fs::write(&mine, "Mine.").unwrap();
+            std::os::unix::fs::symlink(&away, root.join(at)).unwrap();
+            let done = store.forget(true);
+            assert!(mine.exists(), "{at}: it cleared outside the project");
+            let e = done.unwrap_err().to_string();
+            assert!(e.contains(at) && e.contains("link"), "{e}");
+            // It says so before it begins.
+            assert!(!is_under_way(&root) && count(&root) == 0);
+        }
+    }
 }

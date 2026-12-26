@@ -14,6 +14,18 @@ fn go(old: &Path) -> Result<PathBuf> {
     convert(old, &AtomicBool::new(false), &mut |_| {})
 }
 
+/// A line of the list this computer keeps.
+fn moved(old: &Path, new: &Path, project: &str, trying: bool) -> Moved {
+    let line = serde_json::json!({
+        "old": old,
+        "new": new,
+        "hidden": hidden_for(new),
+        "project": project,
+        "trying": trying,
+    });
+    serde_json::from_value(line).unwrap()
+}
+
 fn beside(old: &Path) -> Vec<String> {
     let dir = fs::read_dir(old.parent().unwrap()).unwrap().flatten();
     let mut all: Vec<_> = dir
@@ -88,10 +100,78 @@ fn stopping_at_any_step_leaves_nothing() {
 fn a_try_that_was_cut_off_is_cleared_by_the_next() {
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    let left = hidden_for(&place_for(&old).unwrap());
+    own_data();
+    let new = place_for(&old).unwrap();
+    remember(&moved(&old, &new, "", true)).unwrap();
+    let left = hidden_for(&new);
     fs::create_dir_all(left.join("manuscript")).unwrap();
     go(&old).unwrap();
     assert_eq!(beside(&old).len(), 2, "{:?}", beside(&old));
+}
+
+#[test]
+fn a_hidden_folder_that_wros_didnt_make_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    own_data();
+    let theirs = hidden_for(&place_for(&old).unwrap());
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("letters.txt"), "My own words.").unwrap();
+    let there = || fs::read_to_string(theirs.join("letters.txt")).unwrap_or_default();
+    // Stopped, and then all the way.
+    let stop = AtomicBool::new(false);
+    let done = convert(&old, &stop, &mut |s| {
+        if s == Step::Building {
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(done.is_err());
+    assert_eq!(there(), "My own words.");
+    go(&old).unwrap();
+    assert_eq!(there(), "My own words.");
+    assert_eq!(
+        beside(&old),
+        [".The Lamp (new).moving", "The Lamp", "The Lamp (new)"]
+    );
+}
+
+#[test]
+fn a_move_that_failed_never_leads_to_another_project() {
+    let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (old, other) = (project(dir.path()), project(away.path()));
+    drop(Store::create(&other).unwrap());
+    own_data();
+    let new = place_for(&old).unwrap();
+    // Another project gets the name while this one is still made.
+    let done = convert(&old, &AtomicBool::new(false), &mut |s| {
+        if s == Step::Checking {
+            fs::rename(&other, &new).unwrap();
+        }
+    });
+    assert!(done.is_err());
+    assert_eq!(moved_to(&old), None);
+    // The power can go before that is known, too.
+    remember(&moved(&old, &new, "this one", true)).unwrap();
+    assert_eq!(moved_to(&old), None);
+    let again = go(&old).unwrap();
+    assert_ne!(again, new);
+    assert_eq!(moved_to(&old), Some(again));
+}
+
+#[test]
+fn a_move_under_way_stays_in_the_list_while_another_is_made() {
+    let (dir, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (old, other) = (project(dir.path()), project(two.path()));
+    own_data();
+    let new = place_for(&old).unwrap();
+    let made = dir.path().join("made");
+    fs::create_dir_all(made.join("manuscript")).unwrap();
+    let id = Store::create(&made).unwrap().book.project();
+    remember(&moved(&old, &new, &id, true)).unwrap();
+    go(&other).unwrap();
+    // The new folder appears, and the power goes before anything else.
+    fs::rename(&made, &new).unwrap();
+    assert_eq!(moved_to(&old), Some(new));
 }
 
 #[test]
@@ -140,19 +220,14 @@ fn the_power_going_as_the_new_folder_appears_doesnt_make_a_second() {
     let old = project(dir.path());
     own_data();
     let new = place_for(&old).unwrap();
-    let trying = Moved {
-        old: old.clone(),
-        id: None,
-        new: new.clone(),
-        trying: true,
-    };
     // Before it appeared: nothing happened, and it can be tried again.
-    remember(&trying).unwrap();
+    remember(&moved(&old, &new, "", true)).unwrap();
     assert_eq!(moved_to(&old), None);
     assert_eq!(go(&old).unwrap(), new);
     // After it appeared, with no note and no last word in the list.
     fs::remove_file(old.join(NOTE)).unwrap();
-    remember(&trying).unwrap();
+    let id = Store::open(&new).unwrap().book.project();
+    remember(&moved(&old, &new, &id, true)).unwrap();
     assert_eq!(moved_to(&old), Some(new));
     assert!(go(&old).is_err());
 }
@@ -169,13 +244,9 @@ fn projects_moved_at_the_same_moment_are_all_in_the_list() {
             s.spawn(move || {
                 for i in 0..10 {
                     start.wait();
-                    remember(&Moved {
-                        old: dir.join(format!("old {n} {i}")),
-                        id: None,
-                        new: dir.join(format!("new {n} {i}")),
-                        trying: false,
-                    })
-                    .unwrap();
+                    let old = dir.join(format!("old {n} {i}"));
+                    let new = dir.join(format!("new {n} {i}"));
+                    remember(&moved(&old, &new, "", false)).unwrap();
                 }
             });
         }
