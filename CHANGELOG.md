@@ -150,6 +150,8 @@
 - **Four desks.** Super+Ctrl+Shift+2 takes the view you're in to a second desk, and Super+Ctrl+1
   brings you back. Each project remembers its desks. RC36 shows only the desk that was in front, and
   forgets the others if you change the arrangement there.
+- **The paperback sets quotes and dashes right in every scene.** A scene with a footnote kept them as
+  you typed them.
 - **The help covers every page of Settings:** when the lid closes, a nearly empty battery, your
   password, Wi-Fi at school, setting up backups and Drive sync, and installing an update. Press `F1`
   there.
