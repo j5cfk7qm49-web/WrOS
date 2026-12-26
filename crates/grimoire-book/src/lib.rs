@@ -10,6 +10,7 @@
 //!
 //! `docs/superpowers/specs/2026-12-24-rc37-book-storage-design.md` has the why.
 
+pub mod alone;
 pub mod convert;
 mod doc;
 mod ids;

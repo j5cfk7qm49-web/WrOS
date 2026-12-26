@@ -473,7 +473,11 @@ fn words_typed_after_a_change_was_cut_off_stay() {
     store.take_in(true).unwrap();
     let page = fs::read_to_string(root.join(WREN)).unwrap();
     assert!(page.contains("lit her lantern twice"), "{page}");
-    assert!(!root.join("manuscript/01-Part/01-Harbour/09-Dawn.md").exists());
+    assert!(
+        !root
+            .join("manuscript/01-Part/01-Harbour/09-Dawn.md")
+            .exists()
+    );
 }
 
 /// A project with a book file, the one before it, and a change after both.
@@ -754,7 +758,11 @@ fn with_no_good_book_file_left_a_new_one_is_made_from_the_folder() {
         drop(store);
         // Somebody may still get words out of the damaged ones.
         let left: Vec<_> = files(&root).into_values().collect();
-        for bytes in [Some(b"WrOS bo".as_slice()), before, Some(changes.as_slice())] {
+        for bytes in [
+            Some(b"WrOS bo".as_slice()),
+            before,
+            Some(changes.as_slice()),
+        ] {
             assert!(bytes.is_none_or(|b| left.iter().any(|l| l == b)));
         }
         let store = Store::open(&root).unwrap();

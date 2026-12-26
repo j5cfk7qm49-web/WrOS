@@ -210,7 +210,10 @@ fn sources_added_on_both_are_all_there() {
     });
     fits(&mut a, &b);
     let now = a.state().files["sources.json"].clone();
-    assert!(!now.contains("Lamps") && now.contains("High Tides"), "{now}");
+    assert!(
+        !now.contains("Lamps") && now.contains("High Tides"),
+        "{now}"
+    );
     // The same one changed on both is for the writer to say.
     fits(&mut b, &a);
     edit(&mut a, |w| set(w, &[("tide", "Low Tides")]));

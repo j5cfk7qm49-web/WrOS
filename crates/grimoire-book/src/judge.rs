@@ -130,8 +130,8 @@ fn predict(b: &Text, m: &Text, t: &Text) -> Option<String> {
     }
     let ((bg, bp), (mg, mp), (tg, tp)) = (parts(b), parts(m), parts(t));
     let mut out = String::new();
-    for i in 0..bg.len() {
-        out.push_str(either(Some(&bg[i]), mg.get(i)?, tg.get(i)?)?);
+    for (i, gap) in bg.iter().enumerate() {
+        out.push_str(either(Some(gap), mg.get(i)?, tg.get(i)?)?);
         let Some(was) = bp.get(i) else { break };
         let (mine, theirs) = (mp.get(i)?, tp.get(i)?);
         if mine != was && theirs != was {

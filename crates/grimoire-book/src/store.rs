@@ -18,6 +18,7 @@
 //! What a newer WrOS wrote is never changed: not the book, not the one before
 //! it, and no piece of the changes.
 
+use crate::alone::Alone;
 use crate::doc::{Book, Newer, State};
 use crate::judge::within;
 use crate::working::{
@@ -110,7 +111,7 @@ pub struct Store {
     seen: Seen,
     /// Something that went wrong with the file and was put right.
     pub notice: Option<String>,
-    _lock: File,
+    _lock: Alone,
 }
 
 /// Is there a book file in this project? One that can't be looked at just now
@@ -200,7 +201,7 @@ impl Store {
         Store::from_folder(root, lock(root)?)
     }
 
-    fn from_folder(root: &Path, lock: File) -> Result<Store> {
+    fn from_folder(root: &Path, lock: Alone) -> Result<Store> {
         let mut out = Store {
             root: root.to_path_buf(),
             book: Book::new(),
@@ -220,7 +221,7 @@ impl Store {
 
     /// Every book file is damaged. The folder still has the words, so there's a
     /// new one; only what the old ones knew of the past is gone.
-    fn again(root: &Path, lock: File) -> Result<Store> {
+    fn again(root: &Path, lock: Alone) -> Result<Store> {
         if !root.join("manuscript").is_dir() {
             bail!("{AWAY}");
         }
@@ -426,7 +427,9 @@ impl Store {
         let new = to_file(&self.book)?;
         if let Some(old) = bytes_at(&path).context("keeping the book before")? {
             match from_file(&old) {
-                Ok(_) => atomic::write(&dir.join(BEFORE), &old).context("keeping the book before")?,
+                Ok(_) => {
+                    atomic::write(&dir.join(BEFORE), &old).context("keeping the book before")?
+                }
                 Err(e) if e.is::<Newer>() => return Err(e).context(SHUT),
                 Err(_) => {}
             }
@@ -660,10 +663,11 @@ fn every_file(w: &Working) -> BTreeMap<String, String> {
     prose.chain(files).collect()
 }
 
-/// The folder of each chapter, with scenes in it or without.
+/// The folder of each chapter, with scenes in it or without. Scenes can also
+/// be in none.
 fn every_folder(w: &Working) -> BTreeSet<String> {
     let places = w.folders.iter().map(|f| f.place.clone());
-    places.filter(|p| p.starts_with("manuscript/")).collect()
+    places.filter(|p| p != "manuscript").collect()
 }
 
 /// Make the folder of a chapter in `want`, or take away one that isn't: left
@@ -749,7 +753,7 @@ fn set_aside(path: &Path) -> Result<()> {
     bail!("too many changed copies of {}", path.display())
 }
 
-fn lock(root: &Path) -> Result<File> {
+fn lock(root: &Path) -> Result<Alone> {
     let dir = root.join(DIR);
     fs::create_dir_all(&dir)?;
     let file = OpenOptions::new()
@@ -758,10 +762,10 @@ fn lock(root: &Path) -> Result<File> {
         .write(true)
         .open(dir.join("lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Alone(file)),
         Err(fs::TryLockError::WouldBlock) => Err(Busy.into()),
         // A drive without locks has one writer, or has to do without.
-        Err(fs::TryLockError::Error(_)) => Ok(file),
+        Err(fs::TryLockError::Error(_)) => Ok(Alone(file)),
     }
 }
 
