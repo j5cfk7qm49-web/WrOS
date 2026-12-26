@@ -192,6 +192,9 @@
 - **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
   Small screens keep the small row beside the clock.
 
+- **The time shows once at sign-in and on the lock screen.** The small grey time above the large one
+  is gone.
+
 - **Pins:** a pin you had set to show only on the old Dashboard now shows beside your writing. The
   Dashboard is gone, so those pins were only in the Pinboard.
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first

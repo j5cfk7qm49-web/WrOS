@@ -584,9 +584,8 @@ pub fn lock_message(time: Option<wros_shell::clock::Time>) -> String {
             theme: wros_shell::Theme::default(),
         }
         .render(area, &mut buffer);
-        // The caption above already supplies the small clock label. Emit the
-        // eight large rows once; vlock alone owns the terminal afterwards.
-        for y in 1..area.height {
+        // Emit the large rows once; vlock alone owns the terminal afterwards.
+        for y in 0..area.height {
             for x in 0..area.width {
                 message.push_str(buffer[(x, y)].symbol());
             }

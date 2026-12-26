@@ -362,7 +362,8 @@ fn the_login_and_lock_screens_have_the_large_tiles_and_fall_back_on_console() {
                 .unwrap();
             let shown = screen(&terminal);
             assert!(shown.contains("Password"));
-            assert_eq!(shown.contains("23:45"), time.is_some());
+            assert_eq!(shown.contains('█'), time.is_some());
+            assert!(!shown.contains("23:45"), "the time shows once");
             let buf = terminal.backend().buffer();
             let find = |tile| {
                 (0..height)
@@ -438,8 +439,8 @@ fn the_large_login_clock_leaves_the_whole_password_form_visible() {
             })
             .unwrap();
         let shown = screen(&terminal);
-        assert!(shown.contains("23:45"), "clock at {width} by {height}");
-        assert!(shown.contains(['▀', '▄', '█']));
+        assert!(shown.contains('█'), "clock at {width} by {height}");
+        assert!(!shown.contains("23:45"), "the time shows once");
         assert!(
             shown.contains("Local account")
                 && shown.contains("Password")

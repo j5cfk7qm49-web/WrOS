@@ -185,9 +185,9 @@ pkgs.testers.runNixOSTest {
         # leave room for the clock.
         available = rows - 14
         height = 17 if cols >= 35 and available >= 17 else 11 if cols >= 19 and available >= 11 else 1
-        clock = available >= 9 and cols >= 11 + 3 + 40
+        clock = available >= 8 and cols >= 11 + 3 + 40
         tiles = 11 if clock and cols < 24 + 3 + 40 else 24
-        return tiles, max(height, min(9 if clock else 4, available))
+        return tiles, max(height, min(8 if clock else 4, available))
 
     def matches_glyph(frame, x, y, scale, expected):
         width, height = 8 * scale, 16 * scale
@@ -281,8 +281,8 @@ pkgs.testers.runNixOSTest {
             assert "locked" in title.lower(), f"lock title OCR missing 'locked': {title!r}"
             compact = re.sub(r"[\s\-·.]+", "", title)
             assert edit_distance(compact, "WrOSLocked") <= 2, f"lock title OCR too far from 'WrOSLocked': {title!r}"
-            # render_header puts the 40x9 clock three columns to the logo's right if both fit.
-            has_clock = cols >= logo_cols + 3 + 40 and header_rows >= 9
+            # render_header puts the 40x8 clock three columns to the logo's right if both fit.
+            has_clock = cols >= logo_cols + 3 + 40 and header_rows >= 8
             header_cols = logo_cols + (3 + 40 if has_clock else 0)
             logo_x = (cols - header_cols) // 2 * cell_w
             crops = [f"{logo_cols * cell_w}x{title_y}+{logo_x}+0"]
@@ -352,7 +352,7 @@ pkgs.testers.runNixOSTest {
         cell_w, cell_h = 8 * scale, 16 * scale
         cols, rows = width // cell_w, height // cell_h
         logo_cols, header_rows = logo_size(cols, rows)
-        header_cols = logo_cols + 43 if cols >= logo_cols + 43 and header_rows >= 9 else logo_cols
+        header_cols = logo_cols + 43 if cols >= logo_cols + 43 and header_rows >= 8 else logo_cols
         header_x = (cols - header_cols) // 2
         field_cols = min(cols - 2, 48)
         field_x = (cols - field_cols) // 2
