@@ -1,6 +1,4 @@
 use super::*;
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 // Each child gets its own PATH, so these tests never touch a desktop clipboard
@@ -32,11 +30,7 @@ fn isolated(name: &str, tools: bool, success: bool) -> bool {
             } else {
                 "#!/bin/sh\nexit 1\n".into()
             };
-            let mut file = fs::File::create(&path).unwrap();
-            file.write_all(script.as_bytes()).unwrap();
-            file.sync_all().unwrap();
-            drop(file);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::write(&path, &script);
         }
     }
     let out = Command::new(std::env::current_exe().unwrap())

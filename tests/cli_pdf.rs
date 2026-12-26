@@ -1,5 +1,9 @@
 use std::{fs, process::Command};
 
+#[cfg(unix)]
+#[path = "support/program.rs"]
+mod program;
+
 #[test]
 fn review_missing_pdf_is_a_cli_failure() {
     let root = std::env::temp_dir().join(format!("grimoire-pdf-cli-{}", std::process::id()));
@@ -30,7 +34,6 @@ fn review_missing_pdf_is_a_cli_failure() {
 #[cfg(unix)]
 #[test]
 fn a_pdf_with_comments_in_it_stays_beside_the_new_one() {
-    use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("grimoire-pdf-kept-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("manuscript")).unwrap();
@@ -43,8 +46,7 @@ fn a_pdf_with_comments_in_it_stays_beside_the_new_one() {
         "name=${1##*/}\n",
         "echo \"the pages of $name\" > \"$out/${name%.*}.pdf\"\n",
     );
-    fs::write(&office, script).unwrap();
-    fs::set_permissions(&office, fs::Permissions::from_mode(0o755)).unwrap();
+    program::write(&office, script);
     let export = || {
         let result = Command::new(env!("CARGO_BIN_EXE_grimoire"))
             .args(["export", "--pdf", "--paperback"])
