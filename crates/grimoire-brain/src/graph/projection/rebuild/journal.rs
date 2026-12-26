@@ -94,9 +94,23 @@ pub(crate) struct PinnedJournalPlan {
     pub root: PathBuf,
     pub pin: JournalPin,
     pub engine: Engine,
+    /// Whether `CURRENT` named the engine. Without a manifest (a journal
+    /// before its first checkpoint) the engine is read from the layout.
+    pub engine_from_manifest: bool,
     pub snapshot_bytes: Option<Vec<u8>>,
     pub pending_bytes: Option<Vec<u8>>,
     pub update_files: Vec<(u64, PathBuf)>,
+}
+
+/// What came of reading one listed update file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateImport {
+    Imported,
+    /// The file is damaged or cut short.
+    Damaged,
+    /// The file is no longer there: a checkpoint has folded it in and pruned
+    /// it since it was listed.
+    Gone,
 }
 
 #[derive(Debug)]
@@ -153,6 +167,7 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
     let _publish_guard = lock_publish_shared(journal_root)?;
 
     let manifest = read_manifest(journal_root)?;
+    let engine_from_manifest = manifest.is_some();
     let engine = match manifest {
         Some(m) => {
             if !matches!(m.engine, Engine::LoroPaged | Engine::Loro) {
@@ -206,6 +221,7 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
         root: journal_root.to_path_buf(),
         pin,
         engine,
+        engine_from_manifest,
         snapshot_bytes,
         pending_bytes,
         update_files,
@@ -316,17 +332,24 @@ fn scan_updates_unlocked(
     })
 }
 
-/// Import a single checked `.update` file into a read-only `LoroDoc`.
-/// Corrupt/partial update files (checksum mismatch) are skipped without
-/// modifying disk, matching `storage.rs` recovery semantics.
-pub(crate) fn import_checked_update(doc: &LoroDoc, path: &Path) -> Result<bool, JournalReadError> {
+/// Import a single checked `.update` file into a read-only `LoroDoc`. Damaged
+/// and missing files are reported without modifying disk, matching
+/// `storage.rs` recovery semantics.
+///
+/// Files are opened one at a time, here. A library can have thousands of
+/// updates since its last checkpoint, more than a program may have open.
+pub(crate) fn import_checked_update(
+    doc: &LoroDoc,
+    path: &Path,
+) -> Result<UpdateImport, JournalReadError> {
     match read_checked(path) {
         Ok(bytes) => {
             doc.import(&bytes)
                 .map_err(|err| JournalReadError::Loro(err.to_string()))?;
-            Ok(true)
+            Ok(UpdateImport::Imported)
         }
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(UpdateImport::Damaged),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(UpdateImport::Gone),
         Err(err) => Err(JournalReadError::Io(err)),
     }
 }
@@ -344,6 +367,24 @@ pub(crate) fn init_doc_from_plan(plan: &PinnedJournalPlan) -> Result<LoroDoc, Jo
             .map_err(|err| JournalReadError::Loro(err.to_string()))?;
     }
     Ok(doc)
+}
+
+/// The engine whose layout `doc` holds. When `CURRENT` named the engine it
+/// is trusted. Without a manifest, an unpaged `Journal<LoroStore>` and a
+/// paged one look alike on disk, so look at which layout has edits: the
+/// unpaged one keeps them in `brain-edits-v1`, the paged one in pages listed
+/// by `brain-edit-pages-v1`.
+pub(crate) fn engine_for_layout(doc: &LoroDoc, engine: Engine, from_manifest: bool) -> Engine {
+    if from_manifest {
+        return engine;
+    }
+    let has_pages = !doc.get_map(EDIT_PAGES).is_empty();
+    let has_unpaged = !doc.get_map(EDITS).is_empty();
+    match (has_pages, has_unpaged) {
+        (false, true) => Engine::Loro,
+        (true, _) => Engine::LoroPaged,
+        (false, false) => engine,
+    }
 }
 
 /// Collect the ordered list of legacy edit map names present in `doc`.
@@ -654,3 +695,6 @@ mod publish_lock_tests {
         writer.try_lock().unwrap();
     }
 }
+
+#[cfg(test)]
+mod tests;

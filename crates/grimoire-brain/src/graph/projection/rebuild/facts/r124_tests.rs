@@ -97,6 +97,27 @@ fn collect_fact_changes_reference(domains: &ReplayedDomains) -> Vec<FactChange> 
             }
         }
     }
+    // CR250-026: then every other binding the field store holds, resolved as
+    // for an item of that type alone.
+    for (&owner, field_ids) in &domains.indexes.bindings_by_owner {
+        for &field in field_ids {
+            if emitted_bindings.contains(&(owner, field)) {
+                continue;
+            }
+            let view = OneTypeView {
+                owner,
+                base: ReplayTaxonomyView { taxonomy, items },
+            };
+            if let Some(binding) = fields
+                .effective_field(&view, PROBE_ITEM, field)
+                .bindings
+                .into_iter()
+                .find(|binding| binding.owner == owner)
+            {
+                facts.push(FactChange::Binding(owner, field, Some(binding)));
+            }
+        }
+    }
     for &entry_id in &domains.entry_ids {
         if let Some(entry) = fields.entry(entry_id) {
             facts.push(FactChange::Entry(entry_id, Some(entry)));

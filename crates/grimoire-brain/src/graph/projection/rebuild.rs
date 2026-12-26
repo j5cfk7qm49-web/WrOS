@@ -45,10 +45,10 @@ pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported
 use facts::{DomainReplay, FactEmitter, ReplayedDomains};
 use generations::{StagedGeneration, check_space};
 use journal::{
-    JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
-    decode_graph_command_entry, decode_legacy_entry, import_checked_update, init_doc_from_plan,
-    pin_journal, read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
-    scan_updates_after_held,
+    JournalReadError, JournalTail, PinnedJournalPlan, UpdateImport, collect_legacy_map_names,
+    decode_graph_command_entry, decode_legacy_entry, engine_for_layout, import_checked_update,
+    init_doc_from_plan, pin_journal, read_graph_command_entries, read_legacy_map_entries,
+    scan_updates_after, scan_updates_after_held,
 };
 
 /// Configuration for a bounded graph cache rebuild.
@@ -66,7 +66,8 @@ pub struct RebuildConfig {
     /// library ID, rebuild fails with [`RebuildError::LibraryMismatch`].
     pub expected_library: Option<LibraryId>,
     /// Maximum bounded catch-up rounds for concurrent durable saves arriving
-    /// while a rebuild is in progress.
+    /// while a rebuild is in progress. Starting over because a checkpoint
+    /// removed an update that hadn't been read yet counts as a round.
     pub catch_up_rounds: usize,
     /// Fault-injection switch that aborts activation right before atomically
     /// committing `ACTIVE`, leaving the prior generation intact.
@@ -341,6 +342,8 @@ pub struct BoundedRebuilder<'a, B: GenerationBackend> {
     catch_up_rounds: usize,
     base_active_generation: Option<GenerationId>,
     carried_unknown_envelopes: Vec<UnknownEnvelope>,
+    /// Whether the last pinned journal had a manifest naming its engine.
+    engine_from_manifest: bool,
 }
 
 impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
@@ -363,6 +366,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             catch_up_rounds: 0,
             base_active_generation: manager.active_record().map(|r| r.generation),
             carried_unknown_envelopes: Vec::new(),
+            engine_from_manifest: true,
         }
     }
 
@@ -491,15 +495,18 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 let PinnedJournalPlan {
                     pin,
                     engine,
+                    engine_from_manifest,
                     snapshot_bytes,
                     pending_bytes,
                     update_files,
                     root,
                 } = pin_journal(&self.journal_root)?;
+                self.engine_from_manifest = engine_from_manifest;
                 let doc = init_doc_from_plan(&PinnedJournalPlan {
                     root,
                     pin: pin.clone(),
                     engine,
+                    engine_from_manifest,
                     snapshot_bytes,
                     pending_bytes,
                     update_files: Vec::new(),
@@ -537,11 +544,36 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         return Err(RebuildError::Cancelled);
                     }
                     let (seq, ref path) = updates[next_update];
-                    if !import_checked_update(&doc, path)? {
-                        return Err(RebuildError::Journal(format!(
-                            "update {seq} ({}) failed integrity verification; refusing to publish incomplete generation",
-                            path.display()
-                        )));
+                    match import_checked_update(&doc, path)? {
+                        UpdateImport::Imported => {}
+                        UpdateImport::Damaged => {
+                            return Err(RebuildError::Journal(format!(
+                                "update {seq} ({}) failed integrity verification; refusing to publish incomplete generation",
+                                path.display()
+                            )));
+                        }
+                        // Its contents are in a newer checkpoint now, so pin
+                        // the journal again from there.
+                        UpdateImport::Gone
+                            if self.catch_up_rounds < self.config.catch_up_rounds =>
+                        {
+                            self.catch_up_rounds += 1;
+                            return Ok((
+                                State::PinJournal,
+                                StepOutcome::Progressed(StepProgress {
+                                    phase: RebuildPhase::LoadingUpdates,
+                                    units_processed: processed,
+                                    total_steps: self.total_steps,
+                                    staged_bytes: 0,
+                                }),
+                            ));
+                        }
+                        UpdateImport::Gone => {
+                            return Err(RebuildError::Journal(format!(
+                                "update {seq} ({}) was removed before the rebuild could read it",
+                                path.display()
+                            )));
+                        }
                     }
                     next_update += 1;
                     processed += 1;
@@ -564,6 +596,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         }),
                     ))
                 } else {
+                    let engine = engine_for_layout(&doc, engine, self.engine_from_manifest);
                     let map_names = collect_legacy_map_names(&doc, engine)?;
                     Ok((
                         State::ScanningLegacyPages {

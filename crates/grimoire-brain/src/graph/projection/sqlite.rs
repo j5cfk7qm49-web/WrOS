@@ -146,6 +146,8 @@ impl SqliteProjection {
 pub struct SqliteRead {
     conn: Connection,
     stamp: ReadStamp,
+    /// The projection's publication counter in this snapshot.
+    publication: u64,
 }
 
 impl Drop for SqliteRead {
@@ -171,14 +173,19 @@ impl Projection for SqliteProjection {
         .map_err(sql_err)?;
         conn.busy_timeout(Duration::from_secs(2)).map_err(sql_err)?;
         conn.execute_batch("BEGIN DEFERRED;").map_err(sql_err)?;
-        let stamp = match read_stamp(&conn) {
-            Ok(stamp) => stamp,
+        let read = read_stamp(&conn).and_then(|stamp| Ok((stamp, read_publication(&conn)?)));
+        let (stamp, publication) = match read {
+            Ok(read) => read,
             Err(err) => {
                 let _ = conn.execute_batch("ROLLBACK;");
                 return Err(err);
             }
         };
-        Ok(SqliteRead { conn, stamp })
+        Ok(SqliteRead {
+            conn,
+            stamp,
+            publication,
+        })
     }
 
     fn apply_delta(&mut self, delta: &Delta) -> Result<(), ProjectionError> {
@@ -193,9 +200,37 @@ impl Projection for SqliteProjection {
         }
         stamp.revision = delta.to.clone();
         write_stamp(&tx, &stamp)?;
+        tx.execute(
+            "INSERT INTO graph_publication (singleton, counter) VALUES (1, 1)
+             ON CONFLICT(singleton) DO UPDATE SET counter = counter + 1",
+            [],
+        )
+        .map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;
         Ok(())
     }
+}
+
+/// The publication counter, or 0 for a file made before the counter existed
+/// (its cursors then still compare equal within one read).
+fn read_publication(db: &Connection) -> Result<u64, ProjectionError> {
+    let exists: bool = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_publication')",
+        )
+        .map_err(sql_err)?
+        .query_row([], |row| row.get(0))
+        .map_err(sql_err)?;
+    if !exists {
+        return Ok(0);
+    }
+    let counter: Option<i64> = db
+        .prepare_cached("SELECT counter FROM graph_publication WHERE singleton = 1")
+        .map_err(sql_err)?
+        .query_row([], |row| row.get(0))
+        .optional()
+        .map_err(sql_err)?;
+    Ok(counter.map_or(0, |value| value as u64))
 }
 
 impl ReadRevision for SqliteRead {
@@ -286,7 +321,7 @@ impl ReadRevision for SqliteRead {
         let after = match cursor {
             Some(cursor) => {
                 validate_cursor_scope(&self.stamp.revision, &scope, cursor)?;
-                Some(decode_children_cursor(&cursor.position)?)
+                Some(decode_children_cursor(&cursor.position, self.publication)?)
             }
             None => None,
         };
@@ -341,7 +376,7 @@ impl ReadRevision for SqliteRead {
             placements.last().map(|last| Cursor {
                 revision: self.stamp.revision.clone(),
                 scope,
-                position: encode_children_cursor(&last.position.order, last.id),
+                position: encode_children_cursor(self.publication, &last.position.order, last.id),
             })
         } else {
             None
@@ -363,7 +398,10 @@ impl ReadRevision for SqliteRead {
         let after = match cursor {
             Some(cursor) => {
                 validate_cursor_scope(&self.stamp.revision, &scope, cursor)?;
-                Some(decode_connections_cursor(&cursor.position)?)
+                Some(decode_connections_cursor(
+                    &cursor.position,
+                    self.publication,
+                )?)
             }
             None => None,
         };
@@ -456,7 +494,7 @@ impl ReadRevision for SqliteRead {
             edges.last().map(|last| Cursor {
                 revision: self.stamp.revision.clone(),
                 scope,
-                position: encode_connections_cursor(last.edge.kind, last.edge.id),
+                position: encode_connections_cursor(self.publication, last.edge.kind, last.edge.id),
             })
         } else {
             None
@@ -469,7 +507,14 @@ impl ReadRevision for SqliteRead {
     }
 
     fn fields(&self, item: NodeId) -> Result<Vec<FieldRead>, ProjectionError> {
-        let types = self.effective_type_set(item)?;
+        // A removed type keeps its place among the item's types, but binds no
+        // fields.
+        let mut types = BTreeSet::new();
+        for ty in self.effective_type_set(item)? {
+            if self.is_type_live(ty)? {
+                types.insert(ty);
+            }
+        }
         let item_key = encode_node_id(item);
         let mut field_ids = BTreeSet::new();
 
@@ -714,11 +759,26 @@ impl SqliteRead {
         }
         Ok(visited)
     }
+
+    fn is_type_live(&self, ty: TypeId) -> Result<bool, ProjectionError> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM graph_types WHERE id_key = ?1 AND live = 1)",
+            )
+            .map_err(sql_err)?
+            .query_row([encode_type_id(ty)], |row| row.get(0))
+            .map_err(sql_err)
+    }
 }
 
 fn create_tables(db: &Connection) -> Result<(), ProjectionError> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS graph_stamp (
+        "CREATE TABLE IF NOT EXISTS graph_publication (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            counter INTEGER NOT NULL
+         ) WITHOUT ROWID;
+
+         CREATE TABLE IF NOT EXISTS graph_stamp (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             library BLOB NOT NULL,
             schema_version INTEGER NOT NULL,

@@ -51,6 +51,9 @@ pub(crate) fn edge_visits() -> usize {
 #[derive(Clone, Debug)]
 struct ReferenceState {
     stamp: ReadStamp,
+    /// Counts applied deltas, so a cursor can tell its facts changed even
+    /// when the revision didn't.
+    publication: u64,
     items: BTreeMap<NodeId, ItemRead>,
     placements: BTreeMap<PlacementId, Placement>,
     children_by_parent: BTreeMap<Parent, BTreeSet<PlacementId>>,
@@ -77,6 +80,7 @@ impl ReferenceState {
                 revision,
                 status: IndexStatus::Current,
             },
+            publication: 0,
             items: BTreeMap::new(),
             placements: BTreeMap::new(),
             children_by_parent: BTreeMap::new(),
@@ -95,6 +99,50 @@ impl ReferenceState {
             reviews: BTreeMap::new(),
             saved_queries: BTreeMap::new(),
         }
+    }
+
+    /// Return the error [`Self::apply_change`] would give for any change in
+    /// `changes` applied in order, without changing anything. Only reviews
+    /// can be refused after validation: a review ID can't be used for
+    /// different reviews, and the reviews are replayed against a copy of the
+    /// affected cards' reviews.
+    fn check_batch(&self, changes: &[FactChange]) -> Result<(), ProjectionError> {
+        let mut cards = BTreeSet::new();
+        for change in changes {
+            validate_fact_change(change)?;
+            if let FactChange::Review(_, review) = change {
+                cards.insert(review.card);
+            }
+        }
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let mut reviews: BTreeMap<OpId, Review> = self
+            .reviews
+            .iter()
+            .filter(|(_, review)| cards.contains(&review.card))
+            .map(|(id, review)| (*id, *review))
+            .collect();
+        for change in changes {
+            let FactChange::Review(op_id, review) = change else {
+                continue;
+            };
+            // The copy lacks reviews of cards the batch doesn't name, so look
+            // for the ID among all stored reviews too.
+            if let Some(existing) = reviews.get(op_id).or_else(|| self.reviews.get(op_id))
+                && existing != review.as_ref()
+            {
+                return Err(ProjectionError::InvalidDelta);
+            }
+            reviews.insert(*op_id, **review);
+            let card = review.card;
+            let history = reviews
+                .iter()
+                .filter(|(_, event)| event.card == card)
+                .map(|(id, event)| (*id, event));
+            Schedule::replay(history).map_err(|_| ProjectionError::InvalidDelta)?;
+        }
+        Ok(())
     }
 
     fn apply_change(&mut self, change: &FactChange) -> Result<(), ProjectionError> {
@@ -288,6 +336,12 @@ impl ReferenceState {
         visited
     }
 
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        self.types
+            .get(&ty)
+            .is_some_and(|def| def.lifecycle == Lifecycle::Live)
+    }
+
     fn is_item_visible_for_review(&self, node: NodeId) -> bool {
         self.items
             .get(&node)
@@ -320,11 +374,16 @@ impl ReferenceProjection {
     /// [`Projection::apply_delta`] if a reader is currently pinned.
     pub(crate) fn apply_staging_delta(&mut self, delta: &Delta) -> Result<(), ProjectionError> {
         validate_delta_header(&self.state.stamp.revision, delta)?;
+        // In-place application can't be undone halfway, so find out first
+        // whether any change would be refused: a batch goes in whole or not
+        // at all.
+        self.state.check_batch(&delta.changes)?;
         if let Some(state) = Arc::get_mut(&mut self.state) {
             for change in &delta.changes {
                 state.apply_change(change)?;
             }
             state.stamp.revision = delta.to.clone();
+            state.publication = state.publication.wrapping_add(1);
             Ok(())
         } else {
             self.apply_delta(delta)
@@ -354,6 +413,7 @@ impl Projection for ReferenceProjection {
             next.apply_change(change)?;
         }
         next.stamp.revision = delta.to.clone();
+        next.publication = next.publication.wrapping_add(1);
         self.state = Arc::new(next);
         Ok(())
     }
@@ -417,7 +477,10 @@ impl ReadRevision for ReferenceRead {
         let after = match cursor {
             Some(cursor) => {
                 validate_cursor_scope(&self.state.stamp.revision, &scope, cursor)?;
-                Some(decode_children_cursor(&cursor.position)?)
+                Some(decode_children_cursor(
+                    &cursor.position,
+                    self.state.publication,
+                )?)
             }
             None => None,
         };
@@ -465,7 +528,11 @@ impl ReadRevision for ReferenceRead {
             rows.last().map(|last| Cursor {
                 revision: self.state.stamp.revision.clone(),
                 scope,
-                position: encode_children_cursor(&last.position.order, last.id),
+                position: encode_children_cursor(
+                    self.state.publication,
+                    &last.position.order,
+                    last.id,
+                ),
             })
         } else {
             None
@@ -484,7 +551,10 @@ impl ReadRevision for ReferenceRead {
         let after = match cursor {
             Some(cursor) => {
                 validate_cursor_scope(&self.state.stamp.revision, &scope, cursor)?;
-                Some(decode_connections_cursor(&cursor.position)?)
+                Some(decode_connections_cursor(
+                    &cursor.position,
+                    self.state.publication,
+                )?)
             }
             None => None,
         };
@@ -540,7 +610,11 @@ impl ReadRevision for ReferenceRead {
             rows.last().map(|last| Cursor {
                 revision: self.state.stamp.revision.clone(),
                 scope,
-                position: encode_connections_cursor(last.edge.kind, last.edge.id),
+                position: encode_connections_cursor(
+                    self.state.publication,
+                    last.edge.kind,
+                    last.edge.id,
+                ),
             })
         } else {
             None
@@ -553,7 +627,10 @@ impl ReadRevision for ReferenceRead {
     }
 
     fn fields(&self, item: NodeId) -> Result<Vec<FieldRead>, ProjectionError> {
-        let types = self.state.effective_type_set(item);
+        let mut types = self.state.effective_type_set(item);
+        // A removed type keeps its place among the item's types, but binds no
+        // fields.
+        types.retain(|ty| self.state.is_type_live(*ty));
         let mut field_ids = BTreeSet::new();
         for &(owner, field) in self.state.bindings.keys() {
             if types.contains(&owner) {
@@ -670,6 +747,9 @@ impl ReadRevision for ReferenceRead {
         Err(NotBuiltYet.into())
     }
 }
+
+#[cfg(test)]
+mod staging_tests;
 
 #[cfg(test)]
 mod r124_tests {
