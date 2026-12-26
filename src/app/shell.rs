@@ -36,7 +36,7 @@ pub(crate) use navigation::{menu, page_label, parent};
 #[cfg(feature = "test-driver")]
 pub(crate) use pages::driver_page;
 #[cfg(test)]
-pub(crate) use pages::{page_actions, page_labels};
+pub(crate) use pages::{page_actions, page_choices, page_labels};
 use system::ClockForm;
 use update_flow::UpdateFlow;
 use update_form::UpdateBundleForm;

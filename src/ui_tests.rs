@@ -5617,6 +5617,47 @@ fn desk_review_help_uses_current_layout_path_and_topic() {
     assert!(disk.body.contains("desk-layouts/"));
 }
 
+/// Rows that only read again, or step back, say all there is to say themselves.
+#[test]
+fn every_settings_row_is_in_the_help() {
+    use crate::app::shell::{menu, page_choices};
+    let words = crate::help::TOPICS
+        .iter()
+        .map(|t| t.body.to_lowercase().replace(['`', '*'], ""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = |label: &str| {
+        let mut n = label.to_lowercase();
+        for cut in ["\n", " · ", ": ", " (", "…", " -10%", " +10%"] {
+            if let Some(i) = n.find(cut) {
+                n.truncate(i);
+            }
+        }
+        let n = n.trim_start_matches([' ', '↳']).trim_end();
+        let n = n.strip_prefix("turn ").unwrap_or(n);
+        let on_off = n.strip_suffix(" off").or(n.strip_suffix(" on"));
+        on_off.unwrap_or(n).to_string()
+    };
+    let mut d = Desk::open(book("settings-in-help", true), 120, 35);
+    let mut missing = std::collections::BTreeSet::new();
+    for linked in [false, true] {
+        d.app.deck.shell.backup.status.google_connected = linked;
+        for (group, pages) in menu() {
+            for page in std::iter::once(group).chain(*pages) {
+                for label in page_choices(&d.app, *page) {
+                    let n = name(&label);
+                    let small = ["refresh", "retry", "cancel", "read saved", "check display"];
+                    if !small.iter().any(|s| n.starts_with(s)) && !words.contains(&n) {
+                        missing.insert(label);
+                    }
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in the help: {missing:#?}");
+}
+
 #[test]
 fn every_palette_action_is_explained_in_the_help() {
     let words: String = crate::help::TOPICS

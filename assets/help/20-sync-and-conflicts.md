@@ -6,13 +6,20 @@ Open Settings › Backups and accounts › Backups. It creates encrypted Restic
 snapshots on a local backup drive or Google Drive. Export the recovery key to a
 private separate device: losing it makes the backup unreadable.
 Open Settings › Backups and accounts › Google Drive. Choose Link Google Drive
-with your phone when offered. Manual authorization with `rclone authorize drive`
-on a trusted computer remains available. Local editing works offline. Configured
+with your phone when offered. You can also run `rclone authorize drive` on a computer
+you trust: paste its answer under **Connect Google Drive**, or bring it on a stick with
+**Connect Google Drive from a file on a USB stick**. Local editing works offline. Configured
 backups, Drive sync and update checks can use the network in the background.
 
-Create encrypted backup saves both buffers and refuses source conflicts. It
+To start, open **Where backups go** on the Backups page. **New backup on a local drive** asks for a new
+folder on the drive, **New backup on Google Drive** for a folder there, such as `drive:WrOS backups`. Then open
+**Recovery key** and choose **Export recovery key**. Give it a place on another device, such as a USB stick
+you keep somewhere else.
+
+**Create encrypted backup of this saved project** saves both buffers and refuses source conflicts. It
 stages a consistent saved project, creates an encrypted snapshot, restores it,
-and compares every file name, size and SHA-256 before reporting success. Select
+and compares every file name, size and SHA-256 before reporting success.
+**Create encrypted backup of Commonplace** does the same for your notes and library. Select
 a snapshot for this project to keep your current writing and put different scene
 versions in History and missing scenes in Trash. The project keeps its Drive link. WrOS goes by the
 project's folder name, so if you have two projects with the same name, check
@@ -27,15 +34,33 @@ that no longer syncs. If Drive already has an ordinary folder with that name, Wr
 uses it and compares what's in it, so look there before you turn sync on. Scenes that
 differ are kept side by side, like any other conflict. The copy isn't compared with
 the project's old folder.
-Commonplace always needs a separate folder.
+**Restore with your settings**, under a snapshot, brings back your WrOS settings as well. The ones you have now
+go into a folder with the date first.
+Commonplace always needs a separate folder: **Restore Commonplace** asks for a new one, where you can look at its notes before you bring any back.
 Connect existing repository and recovery key works after losing the original
 machine. A same-disk folder is not protection from losing that disk. Refresh
-snapshots explicitly after reconnecting; use stale-lock recovery after a crash.
+snapshots explicitly after reconnecting. If a backup was cut off and the next one says the repository is locked,
+choose **Recover an interrupted repository lock** under **Recovery key**.
 Choose **Older snapshots** or **Newer snapshots** to browse up to 50 project
 and 50 Commonplace snapshots per page. Refresh returns to the newest page.
 Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
-editing, at most hourly, with delayed retries after failures. Readable Google
+editing, at most hourly, with delayed retries after failures.
+
+Is the backup drive not at hand? Under **Offline queue**, **Queue saved project for offline backup** notes
+that this project needs one. **Run queued backups and retry interrupted jobs** makes it once the drive is back.
+**Clear pending backup queue** forgets what's waiting.
+
+To put readable copies of a project on Google Drive, open the project and choose **Sync this project with Google Drive** on the
+Backups page. **Sync now** doesn't wait for the next time, and **Stop syncing this project** turns it off. The files
+stay where they are, here and on Drive. If a sync would delete more than five files, it waits, and **Sync and delete … files** lets it go on.
+If Drive stops answering, **Verify Google Drive connection** on the Google Drive page says whether the link still works.
+**Relink Google Drive with your phone** or **Reauthorize Google Drive** makes a new one.
+**Disconnect Google Drive and remove local credentials**, on the Google Drive page, forgets the link to your
+account on this laptop. Your projects, recovery keys and snapshots stay. To end it at Google as well, remove WrOS in
+your Google account's settings.
+
+Readable Google
 Drive sync runs on opening, 90 seconds after the last save or edit, and every five
 minutes while the project is open. When you switch projects, the one you left gets a
 final sync in the background. If it was already syncing when you left, the final
@@ -86,11 +111,12 @@ file. If one is missing, wait for the upload to finish and refresh.
 
 Open Settings › Backups and accounts › Google Drive › Your Drive files.
 It lists your whole Drive, folders first. Items with a copy on this laptop say so. A file or a
-whole folder copies to a new place here, and the copy is checked against Drive
+whole folder (**Copy this whole folder to this laptop**) copies to a new place here, and the copy is checked against Drive
 before it is kept. When the folder you are in is a project, the first row is
 *Import this project…*. The copy goes beside the project you have
 open, and opens once the check passes. You write on that copy; the project on
-Drive stays as it was.
+Drive stays as it was. A project you've copied has a row under it, **Open the copy of** and its name.
+**Go to a Drive folder by name** takes you straight to one, such as `drive:Novels/Drafts`.
 
 A project is a folder, so any sync service carries it: Dropbox, Google Drive, pCloud, Box, OneDrive, iCloud Drive. WrOS checks for outside changes and keeps conflicting versions for review. Keep a separate verified backup too.
 

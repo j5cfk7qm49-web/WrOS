@@ -1,6 +1,5 @@
 [Unit]
 Description=WrOS start screen: the logo and boot progress until the login screen
-Documentation=file:/usr/share/doc/wros/RATATUI_BOOT.md
 DefaultDependencies=no
 After=systemd-vconsole-setup.service console-setup.service
 # The login screen stops this just before it takes tty1 (ExecStartPre in greetd.service).

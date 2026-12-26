@@ -17,7 +17,7 @@ Scratchpad is a collection of ordinary original Notes, not a parallel manuscript
 | r | Reload the notes and their sources. WrOS goes back to the note last saved as picked, which another open WrOS may have changed. If that note is now hidden, it picks the first one you can see |
 | Esc | Leave reader |
 
-There's no limit on how many notes Scratchpad keeps. Its index, `workflow.json`, can grow to 64 MiB. If you go back to rc35, it can't open an index with more than 256 notes or over 1 MiB. Your notes and the index stay safe, and rc36 opens them again.
+There's no limit on how many notes Scratchpad keeps. Its index, `workflow.json`, can grow to 64 MiB. A WrOS from before rc36 can't open an index with more than 256 notes or over 1 MiB. If you go back to one, your notes and the index stay safe, and a newer WrOS opens them again.
 
 Save genuine prose and link a scene before promotion. Promotion keeps every byte of the original note, retains Markdown/unknown YAML in the new scene and explicitly enables compile only in that new scene. This is an intentional independent snapshot: later edits do not synchronize. Repeated p does not duplicate or overwrite a ready scene. A moved/deleted ready target is not recreated.
 

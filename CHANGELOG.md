@@ -500,11 +500,11 @@
   uncover it in a bright room. Check that the brightness follows within a
   few seconds, then dim it by hand once and check that WrOS keeps your level
   for that light. `~/.local/share/wluma/eDP-1-proxy.yaml` lists dark, dim,
-  normal and bright, and `journalctl -b | grep wluma` shows each level it learns.
+  normal and bright, with the levels it has learned.
 - Restart the laptop and watch the sign-in screen: it should show its normal
   colours from the first moment, and again after you sign out. If it is still
   blue at first, send `journalctl -b -u wros-display` and
-  `journalctl -b -t wros-reset-gamma`.
+  `journalctl -b -t wros-reset-gamma`. The first is empty on a normal start.
 
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial

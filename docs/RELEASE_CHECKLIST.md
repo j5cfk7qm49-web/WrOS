@@ -81,9 +81,9 @@ lid, lock and sleep, Wi-Fi after sleep and over a day, the school network, low
 battery, shutdown during a backup, the recovery boot, and what an update must
 carry over. Record the results in its table.
 
-For rc36, keep the installed rc35 generation and its closure until
-qualification is complete. On the same disk, use **Go back**, reboot into
-rc35 and check manual lock, a wrong password followed by the right one,
+Keep the generation of the previous release and its closure on the laptop
+until qualification is complete. On the same disk, use **Go back**, reboot into
+that release and check manual lock, a wrong password followed by the right one,
 idle lock and guarded sleep.
 
 ## Verify a live update after publication

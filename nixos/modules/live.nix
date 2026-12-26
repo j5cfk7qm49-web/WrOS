@@ -56,7 +56,7 @@ in
   # the logo above the UEFI menu, and the logo and colours behind the legacy-BIOS menu.
   image.baseName = lib.mkForce "wros-${config.system.nixos.label}-x86_64";
   isoImage.prependToMenuLabel = "Start ";
-  isoImage.appendToMenuLabel = " (try it, or install it from the dashboard)";
+  isoImage.appendToMenuLabel = " (try it, or install it from Settings)";
   isoImage.grubTheme = "${wrosPkgs.wros-branding}/grub-theme";
   isoImage.efiSplashImage = "${wrosPkgs.wros-branding}/bios-menu.png";
   isoImage.splashImage = "${wrosPkgs.wros-branding}/bios-menu.png";

@@ -22,9 +22,6 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                 Route::Category(Category::Writing) => {
                     rows.extend(setting_rows(app, &[Action::Voices]))
                 }
-                Route::Category(Category::Interface) => rows.push(Entry::info(
-                    "Accessibility and notifications · more controls planned",
-                )),
                 _ => {}
             }
             rows
@@ -256,6 +253,16 @@ fn music_source_rows(app: &App) -> Vec<Entry> {
 pub(crate) fn page_labels(app: &App, route: Route) -> Vec<String> {
     page_entries(app, route)
         .into_iter()
+        .map(|e| e.label)
+        .collect()
+}
+
+/// The rows of a Settings page that do something, by label.
+#[cfg(test)]
+pub(crate) fn page_choices(app: &App, route: Route) -> Vec<String> {
+    page_entries(app, route)
+        .into_iter()
+        .filter(|e| !matches!(e.choice, Choice::Information))
         .map(|e| e.label)
         .collect()
 }

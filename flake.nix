@@ -1,5 +1,5 @@
 {
-  description = "WrOS rc25: offline-first writing appliance on NixOS";
+  description = "WrOS: offline-first writing appliance on NixOS";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade";

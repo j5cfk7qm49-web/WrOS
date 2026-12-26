@@ -59,8 +59,8 @@ to scenes. Session handoff shows the intention you wrote for the next session.
 
 ## Unified WrOS settings
 
-Open Settings from the menu bar. Its five groups are Writing, Look and keyboard,
-System, Backups and accounts, and Updates and recovery. Settings opens over the
+Open Settings from the menu bar. Its six groups are Writing, Look and keyboard,
+System, Backups and accounts, Updates and recovery, and Music. Settings opens over the
 writing page and uses arrow keys, Enter and Esc. System contains Wi-Fi and
 networking, Display, Battery and power, Sound and volume, Date and time, and
 Storage. Backups, Google Drive, updates and recovery have working controls.
@@ -82,21 +82,30 @@ second.
 
 Open Settings › System › Wi-Fi and networking › Scan Wi-Fi networks.
 It shows a native list with signal/security and the active network.
-Saved Wi-Fi profiles shows the profiles visible to this session;
-UUIDs distinguish identical names. Refresh clears old results before retrying,
+Saved Wi-Fi profiles shows the networks this laptop knows;
+the UUIDs tell identical names apart. Refresh clears old results before retrying,
 so an unavailable service cannot leave a stale list looking current. These are
-interactive lists: select a scanned network to connect or enter credentials, or
-select a saved profile to connect, reconnect or forget it.
+interactive lists: select a scanned network to connect or type its password, or
+select a saved one to connect again or to choose **Forget saved profile**.
+**Disconnect active Wi-Fi** leaves the network you're on, and **Disable Wi-Fi radio**
+turns Wi-Fi off until you choose **Enable Wi-Fi radio**.
 
-Accounts → Local accounts lists supported local login accounts and identifies
-this session. Google, Drive, synchronization and backups state their actual
+WrOS joins open networks and ones with a password (WPA). It can't sign in to
+the kind many schools and offices have, which asks for a user name as well. WrOS says
+so when you choose one. Use another network there, such as your phone's. You can write
+without any.
+
+*Settings › Backups and accounts › Local accounts* lists the accounts of this laptop and
+says which one is yours. **Change your password** is there too. It changes the password you
+sign in and unlock with. The disk password at start-up stays the same. Google, Drive, synchronization and backups state their actual
 availability. Opening those screens does not enroll an account, fetch documents
 or create a verified backup. Local manuscript history is not a separate backup.
 
 Open Settings › System › Storage › Mounted filesystems. It shows mount paths
 and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
-update bundle by path** for an offline NixOS update bundle. Settings shows how
+update bundle by path** for an offline NixOS update bundle. **Find update media** looks for a
+disc or drive named WROS-UPDATE by itself. Settings shows how
 much has downloaded and when WrOS is checking the files. WrOS retries temporary
 connection problems during a download. If the download still stops partway,
 choose **Check for WrOS updates** again to carry on where it stopped.
@@ -104,14 +113,21 @@ WrOS clears downloads by itself. Once a new version has started properly, its
 download goes. An older one you haven't installed goes when a newer one has finished
 downloading, or before that if there isn't room for both. An update that's already
 staged for a restart isn't affected.
-To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
+
+First you see who signed the update and what it changes. Nothing is installed yet. Then
+there are three ways on. **Stage this update** gets it ready for the next restart. It wants a
+backup of this project from the last 24 hours, if you have backups set up. **Back up, then stage** makes
+that backup first. **Back up, stage and restart** does all of it now. Once an update is staged, WrOS
+offers **Restart now to install the staged update** and **Cancel staged update**. If only the writing app changes,
+**Install now** puts it in without restarting the laptop. **Go back to** asks first as well, and
+**Stay on this version** leaves everything as it is.
+
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is
 unpacking the update or preparing firmware. Any checks or unpacking left after
 you restart appear on the start screen, followed by **Setting up the boot
 entry**. These steps name the work in progress without guessing how long it
-will take. WrOS rc36 brings newer firmware for supported devices. The HP Stream
-uses its built-in
+will take. The HP Stream uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,
@@ -127,7 +143,8 @@ the previous version with the firmware it had before. If WrOS can't rebuild an
 older version's startup firmware, the boot menu can still use the copy it already
 has. If that copy is missing or the new default's firmware can't be built, WrOS
 keeps the existing boot menu. The repair controls under **Recovery status,
-repair and staged update** lead to **Repair now from retained verified packages**.
+repair and staged update** (**Repair interrupted update or packages**, or **Run repair check** when
+nothing looks broken) lead to **Repair now from retained verified packages**.
 On NixOS, this re-activates the current generation. The cached APT package-plan
 preview is not available on NixOS.
 
@@ -145,7 +162,9 @@ before adding firmware.
 
 Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO. WrOS normally uses your saved layout at disk unlock, sign-in and on the maintenance console. If WrOS warns that disk unlock may still use your previous layout or QWERTY, your choice is saved for sign-in and the maintenance console. At sign-in press Escape to leave the warning. Try saving the layout again before restarting. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
 
-Low-power mode reduces redraws and disables the visualizer; requesting an OS power profile can fail independently.
+**Low-power interface and OS request**, in *Settings › System › Battery and power*, redraws less and stops the visualizer. It also asks the laptop for its low-power profile, which not every laptop has. **Shutdown** and **Restart** are on the same page, and ask first.
+
+*Settings › System › Sound and volume* changes the volume in steps of ten, and has **Mute sound output**.
 
 Open Settings › System › Date and time. Choose timezone loads the installed local
 timezone list. Type a city or region, select a result and press Enter. Try Enter
@@ -185,6 +204,13 @@ text screen asks for your password.
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. You can lock while
 a system task is running. WrOS gives the task a moment to finish first.
+
+**When the lid closes**, in *Settings › System › Battery and power*, is one of three:
+*lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
+WrOS saves before it locks or sleeps.
+
+On battery, WrOS warns you at 20% and at 10%. At 8% it saves, then locks and
+sleeps after 30 seconds, so there's time to plug the laptop in.
 
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to

@@ -80,8 +80,8 @@ A file is **shared** if it exists in the latest upstream tag WrOS has merged
 | First start makes *My First Book*, or opens the newest book found (0.9.1) | Declined. WrOS's first start is its own (live session, tutorial, `~/Documents/Grimoire`). `grimoire new` with no folder makes *New Project*. | WrOS's start-up and tutorial flow. |
 | *Where this book is kept*: folder, files, synced, last copy | *Where this project is kept*: the same, plus WrOS's Drive link and last backup. The last copy shows when there's no backup. | WrOS knows more about where the words are safe. |
 | `grimoire copy --to <folder>` | No `--to`: copies always go in `~/Documents/Copies`. | One place to find them. |
-| The menu (upstream's Esc menu) | WrOS's menu and bars (`src/app/overlays/bar.rs`). *This project* holds Where kept, Save a copy and Goals. *Open a copy…* is on the projects list. Right-click in the outline opens WrOS's Project menu. | WrOS's interface since rc30. |
-| Taught words in upstream's settings list | *Settings › Writing › Editor › Taught words* | WrOS's five-group Settings. |
+| The menu (upstream's Esc menu) | WrOS's menu and bars (`src/app/overlays/bar/mod.rs`). *This project* holds Where kept, Save a copy and Goals. *Open a copy…* is on the projects list. Right-click in the outline opens WrOS's Project menu. | WrOS's interface since rc30. |
+| Taught words in upstream's settings list | *Settings › Writing › Editor › Taught words* | WrOS's Settings, in six groups. |
 | Bring in a draft with upstream's path box | WrOS's import picker (Drive, USB, folders) | WrOS's import (rc22). |
 | Writing sessions can push to a git remote, with remote backup status | Local sessions and the project timeline only; no automatic push. | WrOS is offline-first; backups and Drive sync are WrOS's own. |
 | Music: upstream's music toggle, shared temporary downloads, desktop Spotify help | WrOS's music sources: local files, YouTube Music, Jellyfin/Plex. Downloads stay private. Spotify was removed in rc21. | WrOS's music (rc20–rc21). |

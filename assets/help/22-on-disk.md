@@ -68,10 +68,10 @@ Before rc22, this file was `novel.toml`. WrOS still reads that name and renames 
 EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
-rc35 can still use the attachment. If a rename or automatic refiling while
+older versions can still use the attachment. If a rename or automatic refiling while
 opening an EPUB was interrupted, make sure the Library opens successfully
-in rc36 before going back to rc35. Otherwise rc35 may remove a restored
-readable name even when it opens the Library successfully.
+before going back to a WrOS from before rc36. Otherwise that one may remove a
+restored readable name even when it opens the Library successfully.
 Readable filenames can be
 restored from those verified bytes. Opening a book does this by itself
 when its readable file is simply gone, for example after restoring a
@@ -114,7 +114,7 @@ Earlier hash-only PDF and audio attachments still open as before and can be
 filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
 After an interrupted PDF or audio rename, make sure the Library opens
-successfully in rc36 before going back to rc35. If another file took the old
+successfully before going back to a WrOS from before rc36. If another file took the old
 name, check that name and then `.wros-damaged-media/` for the other file.
 As with EPUBs, recovery keeps both names if it cannot tell who made the
 second link.

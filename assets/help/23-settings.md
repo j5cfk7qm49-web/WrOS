@@ -22,6 +22,7 @@ temperature and strength, with the same preview. It applies when you write on th
 text console, and sign-in always starts with standard colors.
 
 **Start screen** lets you choose the WrOS picture or plain text at startup.
+If WrOS couldn't make its picture ready, **Prepare the start screen again** appears there and tries once more.
 **Graphical session** changes how the writing desk opens at your next sign-in.
 If the desk falls back to the console twice, turn this on when you want to
 try the graphical desk again.
@@ -39,6 +40,7 @@ The *Settings* menu opens Settings on one of its six groups, in a box over the p
 
 - **Themes…**: the twenty themes, including **Daylight Slate** for daytime writing, and your own (see *Themes*). Open *Settings › Look and keyboard › Look › Themes…* or press `F9`, move to **Daylight Slate** to preview it live, and press `Enter` to keep it. Start-up, sign-in and the lock screen stay dark.
 - **Music** in *Settings › Music* cycles sources and signs in to your Jellyfin or Plex server. The Music view in the clearing does the same (see *Music*).
+- **Writing goals**, **Daily challenges** and **Draft milestones** are under *Goals*. See *Recorded edits, goals and daily challenges*.
 - **Turn spellcheck on / off**.
 - **Spelling**: American, British, Canadian or Australian English (see *Spelling*).
 - **Words spellcheck was taught…** is under *Editor*. Press `d` on a word to take it back. See *Spelling*.
@@ -57,10 +59,14 @@ The *Settings* menu opens Settings on one of its six groups, in a box over the p
 Open **Settings › Look and keyboard › Keyboard › Keyboard shortcuts** to give an
 action a `Ctrl-Alt` letter or a function key from `F10` through `F12`. `F12` is
 available for an alias. Shortcuts use the letters from your active keyboard layout.
+**Keyboard layout**, on the same page, lets you try a layout for 15 seconds before you keep it. The **First-run
+keyboard layout wizard** is the one you saw when WrOS was new.
 
 Settings are remembered in `~/.config/grimoire/`, and the manuscript's look, the paperback's, the ebook's details and your author details are kept in the project's `project.toml`, so they travel with it.
 
 Press `f` in *Tools › Progress › Edits…* to change whether footnotes count toward the project total and today's words in the lower bar and on the Progress page. See *Recorded edits, goals and daily challenges*.
+
+The rest of the System pages are in *WrOS*: Wi-Fi, the lid and the battery, the clock and storage. Changing your password is there too. Backups and Google Drive are in *Sync & conflicts*.
 
 In the recovery menu, restoring from Google Drive asks before starting the network. If you decline or the network cannot start, WrOS leaves your project alone. Local restores need no network.
 

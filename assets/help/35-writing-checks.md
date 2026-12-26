@@ -10,7 +10,7 @@ Opening the reader does not authorize a check. Press **r**, read the permission 
 
 Press **l**, review the scope, then **y** to enable live analysis for this project and remember permission for this exact runtime in your personal profile. Both project consent and a personal canonical-project-location/runtime binding are needed on a fresh launch. Importing project metadata at a new location cannot enable live work even in a previously-consented profile. Moving a project requires re-enrollment. The reference is not authentication against profile changes or reuse of an already-authorized directory. These are two separately guarded writes, not a cross-file atomic transaction. If the second fails, personal permission may be recorded but live checks stay off without project consent.
 
-After updating from rc35, live grammar checks ask for permission again. To turn them back on, open **Writing checks** in each project, press **l**, then **y**.
+After an update that brings new grammar rules, live grammar checks ask for permission again. To turn them back on, open **Writing checks** in each project, press **l**, then **y**.
 
 Press **l** while live to stop it. A failed preference write still stops this process and visibly reports whether personal-binding revocation and project-off persistence each succeeded. **c** clears results and pauses this process without changing the saved live preference. Editing, spelling, saving and ordinary writing do not require analysis.
 
@@ -24,7 +24,7 @@ Press **l** while live to stop it. A failed preference write still stops this pr
 - **n** mutes this rule for the project; **G** asks before muting the rule across projects in this personal profile. Rule mutes contain engine/version/rule identifiers, not phrases or copied prose.
 - **s** opens policy settings; **u** explicitly reloads settings. Broken/future/conflicting data is preserved, never reset by opening the reader.
 
-After a policy/mute change, press **r** to check once again, or let enabled live checks run after idle. Rules you muted in rc35 stay muted in rc36 when the rule still exists. Clear project or personal mutes separately in Settings, with confirmation. Settings **k** separately asks to revoke all saved personal model permission/location bindings; this process stops, but other already-running instances need reload or exit.
+After a policy/mute change, press **r** to check once again, or let enabled live checks run after idle. Rules you muted stay muted after an update, as long as the rule still exists. Clear project or personal mutes separately in Settings, with confirmation. Settings **k** separately asks to revoke all saved personal model permission/location bindings; this process stops, but other already-running instances need reload or exit.
 
 ## Source coordinates and safe edits
 
