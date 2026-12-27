@@ -551,7 +551,6 @@ fn sync(store: &mut Store, other: &Store) {
 /// One laptop deletes the first scene of a chapter, the other one writes in
 /// it, and the writer wants both. Then the same again.
 #[test]
-#[ignore = "fails today: the second one takes the first one's file (DUET REPORT 16)"]
 fn both_twice_in_one_chapter_keeps_both_scenes() {
     let dir = tempfile::tempdir().unwrap();
     let [mut red, mut blue] = two_laptops(dir.path());
@@ -578,7 +577,6 @@ fn both_twice_in_one_chapter_keeps_both_scenes() {
 /// between them. The same happens when the disk is too full for the note that
 /// `write_out` begins with.
 #[test]
-#[ignore = "fails today: the folder's old words undo the merge (DUET REPORT 16)"]
 fn a_merge_saved_before_it_is_written_out_stays() {
     let dir = tempfile::tempdir().unwrap();
     let [mut red, mut blue] = two_laptops(dir.path());
@@ -607,7 +605,6 @@ fn a_merge_saved_before_it_is_written_out_stays() {
 /// writer wants both. The carried scene's `#scene` line is there twice then,
 /// with one ID and one file.
 #[test]
-#[ignore = "fails today: one scene stands there twice, with one file (DUET REPORT 16)"]
 fn a_scene_carried_on_both_laptops_stands_there_once() {
     let dir = tempfile::tempdir().unwrap();
     let [mut red, mut blue] = two_laptops(dir.path());
@@ -649,7 +646,6 @@ fn a_scene_carried_on_both_laptops_stands_there_once() {
 /// laptop, while the other one writes in its old chapter. The writer is asked
 /// about both chapters, or else it may stand in both.
 #[test]
-#[ignore = "fails today: words are told apart by spaces (DUET REPORT 16)"]
 fn a_carried_paragraph_is_known_in_every_script() {
     for (was, now) in [
         (

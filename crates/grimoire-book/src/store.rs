@@ -418,6 +418,11 @@ impl Store {
     /// Take in what the folder says now, and save. With `files`, the small
     /// files too.
     pub fn take_in(&mut self, files: bool) -> Result<Taken> {
+        if self.book.merged {
+            self.save()?;
+            self.settle()?;
+            self.book.merged = false;
+        }
         let now = self.look()?;
         let taken = self.book.take_in(&now, files)?;
         self.save()?;
@@ -428,12 +433,41 @@ impl Store {
     /// Put what's new on the disk. Safe at any moment: either all of it is
     /// there afterwards or none.
     pub fn save(&mut self) -> Result<()> {
+        self.prepare_merge()?;
+        self.persist()
+    }
+
+    // A caller can save before write_out. A stop between the two must
+    // leave the same recovery note as a stop inside write_out.
+    fn prepare_merge(&mut self) -> Result<()> {
+        if self.book.merged {
+            let there = self.look()?;
+            let want = working(&self.book.state());
+            let files = every_file(&there);
+            let marks = files
+                .iter()
+                .map(|(at, t)| (at.clone(), mark_of(t.as_bytes())))
+                .collect::<BTreeMap<_, _>>();
+            if marks != self.seen.working {
+                bail!("The project changed while it was being saved.");
+            }
+            self.note_write(
+                &files,
+                &every_file(&want),
+                &every_folder(&there),
+                &every_folder(&want),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self) -> Result<()> {
         let now = self.book.version();
         // Another book may stand in the place of the one that was saved: a
         // newer one from elsewhere, one that forgot its past, or a trimmed one.
         // As a change it would be mixed with the old one, or leave it whole.
         if !within(&self.saved, &now) || self.book.begins() != self.begins {
-            return self.put_together();
+            return self.snapshot();
         }
         if now == self.saved {
             return Ok(());
@@ -441,7 +475,7 @@ impl Store {
         let path = self.root.join(DIR).join(CHANGES);
         let size = fs::metadata(&path).map_or(0, |m| m.len());
         if size > TOGETHER {
-            return self.put_together();
+            return self.snapshot();
         }
         let new = wrapped(&self.book.since(&self.saved)?);
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -459,6 +493,11 @@ impl Store {
 
     /// Write the whole book as one file, and keep the one it replaces.
     pub fn put_together(&mut self) -> Result<()> {
+        self.prepare_merge()?;
+        self.snapshot()
+    }
+
+    fn snapshot(&mut self) -> Result<()> {
         let dir = self.root.join(DIR);
         let path = dir.join(BOOK);
         let new = to_file(&self.book)?;
@@ -525,6 +564,35 @@ impl Store {
             && known.into_iter().all(|(at, m)| marks.get(at) == Some(m)))
     }
 
+    fn note_write(
+        &self,
+        there: &BTreeMap<String, String>,
+        want: &BTreeMap<String, String>,
+        had: &BTreeSet<String>,
+        folders: &BTreeSet<String>,
+    ) -> Result<bool> {
+        let mut note = Writing::new();
+        for at in there.keys().chain(want.keys()) {
+            let (old, new) = (there.get(at), want.get(at));
+            if old != new {
+                let mark = |t: Option<&String>| t.map(|t| mark_of(t.as_bytes()));
+                note.insert(at.clone(), [mark(old), mark(new)]);
+            }
+        }
+        for at in had.symmetric_difference(folders) {
+            note.insert(format!("{at}/"), [None, None]);
+        }
+        for at in note.keys() {
+            may_write(&self.root, at)?;
+        }
+        let writing = self.root.join(DIR).join(WRITING);
+        if !note.is_empty() {
+            atomic::write(&writing, &serde_json::to_vec_pretty(&note)?)
+                .context("noting what is about to be written")?;
+        }
+        Ok(!note.is_empty())
+    }
+
     /// Make the folder hold what the book says, after the book changed from
     /// elsewhere. The folder must hold what the book had before: take it in
     /// first. `write` gets each file that differs: its place, and what it
@@ -544,25 +612,8 @@ impl Store {
         let want = working(&self.book.state());
         let (had, folders) = (every_folder(&there), every_folder(&want));
         let (there, want) = (every_file(&there), every_file(&want));
-        let mut note = Writing::new();
-        for at in there.keys().chain(want.keys()) {
-            let (old, new) = (there.get(at), want.get(at));
-            if old != new {
-                let mark = |t: Option<&String>| t.map(|t| mark_of(t.as_bytes()));
-                note.insert(at.clone(), [mark(old), mark(new)]);
-            }
-        }
-        for at in had.symmetric_difference(&folders) {
-            note.insert(format!("{at}/"), [None, None]);
-        }
-        for at in note.keys() {
-            may_write(&self.root, at)?;
-        }
         let writing = self.root.join(DIR).join(WRITING);
-        if !note.is_empty() {
-            atomic::write(&writing, &serde_json::to_vec_pretty(&note)?)
-                .context("noting what is about to be written")?;
-        }
+        let noted = self.note_write(&there, &want, &had, &folders)?;
         // Somebody may type between the look and the write. Their words win.
         let root = self.root.clone();
         let still = |at: &str| -> Result<()> {
@@ -596,9 +647,10 @@ impl Store {
             put_folder(&self.root, at, &folders)?;
         }
         let now = self.look()?;
-        self.save()?;
+        self.persist()?;
+        self.book.merged = false;
         self.remember(&now)?;
-        if !note.is_empty() {
+        if noted {
             fs::remove_file(&writing)?;
         }
         Ok(done)

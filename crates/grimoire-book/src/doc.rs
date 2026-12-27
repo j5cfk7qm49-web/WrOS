@@ -107,7 +107,7 @@ impl Text {
 }
 
 /// The scene that begins with this line, if one does.
-fn scene_in(line: &str) -> Option<&str> {
+pub(crate) fn scene_in(line: &str) -> Option<&str> {
     line.strip_prefix("#scene(\"")?.strip_suffix("\")")
 }
 
@@ -191,6 +191,8 @@ pub struct Taken {
 
 pub struct Book {
     pub(crate) doc: LoroDoc,
+    /// A merge still needs to reach the working folder.
+    pub(crate) merged: bool,
     /// Paragraphs that went away since the book was opened, by their words: the
     /// ID and the text they were in. Undo and Paste bring them back.
     lost: HashMap<String, (String, String)>,
@@ -261,16 +263,38 @@ fn paragraphs(chars: &[char], marks: &[(usize, String)]) -> Vec<(usize, usize, S
     out
 }
 
+// Where words run together, count each letter as one unit.
+fn units(s: &str) -> impl Iterator<Item = &str> {
+    fn letter(c: char) -> bool {
+        matches!(c as u32, 0xe00..=0xe7f | 0x3040..=0x30ff | 0x31f0..=0x31ff
+            | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3ffff)
+            && c.is_alphabetic()
+    }
+    s.split_whitespace().flat_map(|mut word| {
+        std::iter::from_fn(move || {
+            let first = word.chars().next()?;
+            let end = if letter(first) {
+                first.len_utf8()
+            } else {
+                word.find(letter).unwrap_or(word.len())
+            };
+            let (unit, rest) = word.split_at(end);
+            word = rest;
+            Some(unit)
+        })
+    })
+}
+
 /// Words enough to be sure that they moved, and not two people's "she said".
 fn enough(words: &str) -> bool {
-    words.split_whitespace().count() >= 6
+    units(words).nth(5).is_some()
 }
 
 /// Is it the same paragraph with a word or two changed? Words count as often as
 /// they stand in it.
 fn alike(a: &str, b: &str) -> bool {
     let list = |s: &str| -> Vec<String> {
-        let mut words: Vec<_> = s.split_whitespace().map(String::from).collect();
+        let mut words: Vec<_> = units(s).map(String::from).collect();
         words.sort();
         words
     };
@@ -306,6 +330,7 @@ impl Book {
         Book {
             doc,
             lost: HashMap::new(),
+            merged: false,
         }
     }
 

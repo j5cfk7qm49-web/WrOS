@@ -146,6 +146,13 @@ pub fn follow(
         let here = letters(&new[s..e]);
         for (k, n) in count {
             let (os, oe, _) = old_ids[k];
+            // A different scene can share most of the letters of a marker.
+            let marker = |p: &[char]| {
+                p.starts_with(&['#', 's', 'c', 'e', 'n', 'e', '(', '"']) && p.ends_with(&['"', ')'])
+            };
+            if old[os..oe] != new[s..e] && (marker(&old[os..oe]) || marker(&new[s..e])) {
+                continue;
+            }
             // A few words in common don't make it the same paragraph.
             if n * 4 >= here.min(letters(&old[os..oe])) {
                 found.push((n, p, k));

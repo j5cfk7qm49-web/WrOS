@@ -597,7 +597,6 @@ fn random_weeks_with_wrong_clocks_never_lose_a_copy() {
 
 /// A laptop's clock was a day ahead, and then somebody put it right.
 #[test]
-#[ignore = "fails today: `look` goes by the laptop's clock (DUET REPORT 16)"]
 fn after_a_wrong_clock_the_newest_copy_still_comes_first() {
     let shelf = StandIn::default();
     let dir = tempfile::tempdir().unwrap();

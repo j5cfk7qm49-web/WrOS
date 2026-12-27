@@ -401,6 +401,7 @@ impl Trial {
             out.texts.extend(text.map(|t| (unit.clone(), t)));
         }
         if pick == Pick::Both {
+            self.keep_shared(&mut out);
             self.tidy_both(&mut out);
         }
         let mut wanted: Vec<String> = Vec::new();
@@ -473,6 +474,45 @@ impl Trial {
         Some(text)
     }
 
+    // The common version can have the same passage in two chapters.
+    // Each chapter then sees a deletion. Put missing shared paragraphs
+    // back in their order on this laptop.
+    fn keep_shared(&self, draft: &mut State) {
+        let ids = |s: &State| -> HashSet<String> {
+            s.texts
+                .iter()
+                .filter(|(id, t)| self.ask.contains(*id) && !t.gone)
+                .flat_map(|(_, t)| t.ids.iter().filter(|p| !p.is_empty()).cloned())
+                .collect()
+        };
+        let mut missing = ids(&self.theirs);
+        for id in ids(draft) {
+            missing.remove(&id);
+        }
+        for (unit, t) in draft.texts.iter_mut().filter(|(_, t)| !t.gone) {
+            let Some(m) = self.mine.texts.get(unit).filter(|m| !m.gone) else {
+                continue;
+            };
+            if !m.ids.iter().any(|id| missing.contains(id)) {
+                continue;
+            }
+            let mut words = parts(t).1;
+            let mut at = 0;
+            for (id, p) in m.ids.iter().zip(parts(m).1) {
+                if missing.remove(id) {
+                    words.insert(at, p);
+                    t.ids.insert(at, id.clone());
+                    at += 1;
+                } else if !id.is_empty()
+                    && let Some(i) = t.ids.iter().position(|k| k == id)
+                {
+                    at = i + 1;
+                }
+            }
+            t.typst = words.iter().map(|w| format!("\n\n{w}")).collect();
+        }
+    }
+
     /// Words that moved on one device and changed on the other are in two
     /// texts of the draft now. One of them is enough where they say the same.
     fn tidy_both(&self, draft: &mut State) {
@@ -485,10 +525,17 @@ impl Trial {
             rest.flat_map(|(_, t)| t.ids.clone()).collect()
         };
         let taken = elsewhere(&self.mine);
+        let mut scenes = HashSet::new();
         for t in draft.texts.values_mut().filter(|t| !t.gone) {
             let words = parts(t).1;
             let mut kept = Vec::new();
             for (id, words) in t.ids.iter().zip(words) {
+                if t.kind == Kind::Chapter
+                    && let Some(scene) = crate::doc::scene_in(&words)
+                    && !scenes.insert(scene.to_string())
+                {
+                    continue;
+                }
                 match seen.get(id) {
                     Some(same) if *same == words => {}
                     Some(_) => kept.push((fresh_id(), words)),
@@ -742,6 +789,7 @@ impl Book {
         new.no_name_twice()?;
         new.doc.commit();
         *self = new;
+        self.merged = true;
         Ok(())
     }
 
@@ -775,16 +823,29 @@ impl Book {
                 }
                 continue;
             }
-            let mut scenes: Vec<&str> = t.scenes().1.into_iter().map(|(s, _)| s).collect();
+            let (stray, marked) = t.scenes();
+            if !stray.is_empty() {
+                // Give these words their own marker before another merge
+                // can leave a second piece with the chapter's fallback name.
+                let scene = fresh_id();
+                let mut fixed = t.clone();
+                fixed.typst = format!(
+                    "\n\n#scene(\"{scene}\")\n\n{}",
+                    t.typst.trim_start_matches('\n')
+                );
+                fixed.ids.insert(0, fresh_id());
+                self.answer(id, &fixed)?;
+                self.describe(&scene, &crate::working::details(&s, &scene))?;
+                free(&format!("{place}/99-Found-{scene}.md"));
+            }
+            let mut scenes: Vec<&str> = marked.into_iter().map(|(s, _)| s).collect();
             scenes.sort_unstable();
             for scene in scenes {
-                let Some(d) = s.scenes.get(scene) else {
-                    continue;
-                };
+                let d = crate::working::details(&s, scene);
                 let name = free(&format!("{place}/{}", d.file));
                 let file = name[place.len() + 1..].to_string();
                 if file != d.file {
-                    self.describe(scene, &Scene { file, ..d.clone() })?;
+                    self.describe(scene, &Scene { file, ..d })?;
                 }
             }
         }

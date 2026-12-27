@@ -62,11 +62,30 @@ pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
             }
         }
     }
-    out.found.sort_by(|a, b| {
+    // A clock can go back. Keep the newest date seen so far on each
+    // device for sorting across devices, without changing the date shown.
+    out.found.sort_by_key(|f| f.manifest.number);
+    let mut clocks = BTreeMap::new();
+    let mut dated: Vec<_> = out
+        .found
+        .into_iter()
+        .map(|f| {
+            let m = &f.manifest;
+            let date = clocks
+                .entry((m.kind, m.id.clone(), m.device.id.clone()))
+                .or_insert_with(String::new);
+            if *date < m.time {
+                date.clone_from(&m.time);
+            }
+            (date.clone(), f)
+        })
+        .collect();
+    dated.sort_by(|(ta, a), (tb, b)| {
         let (a, b) = (&a.manifest, &b.manifest);
-        (a.kind, &a.title, &a.id, b.book, &b.time, b.number)
-            .cmp(&(b.kind, &b.title, &b.id, a.book, &a.time, a.number))
+        (a.kind, &a.title, &a.id, b.book, tb, b.number)
+            .cmp(&(b.kind, &b.title, &b.id, a.book, ta, a.number))
     });
+    out.found = dated.into_iter().map(|(_, f)| f).collect();
     Ok(out)
 }
 
