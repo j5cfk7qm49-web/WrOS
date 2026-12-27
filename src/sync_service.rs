@@ -128,27 +128,26 @@ fn turn_at<'a>(
     }
 }
 
-/// Run a timeline request from the timeline worker.
-pub fn run_timeline(request: serde_json::Value) -> Result<serde_json::Value, String> {
-    run_blocking(&request, None, &[], &AtomicBool::new(false))
-}
-
-/// [`run_timeline`], stopped (the helper killed) once `cancelled` is set.
+/// Run a timeline request from the timeline worker, stopped (the helper killed)
+/// once `cancelled` is set. It doesn't wait for its turn: the worker asks again.
 pub fn run_timeline_until(
     request: serde_json::Value,
     cancelled: &AtomicBool,
 ) -> Result<serde_json::Value, String> {
-    run_blocking(&request, None, &[], cancelled)
+    let _helper = HELPER.try_lock().map_err(|_| "sync is already running")?;
+    let script = script().ok_or_else(|| UNAVAILABLE.to_owned())?;
+    run(&request, &script, &[], cancelled, None)
 }
 
 /// Run the sync helper on an existing worker, keeping that worker's progress text.
+/// It waits for its turn, for as long as it isn't told to stop.
 pub(crate) fn run_blocking<T: DeserializeOwned>(
     request: &impl Serialize,
     script_override: Option<PathBuf>,
     env: &[(&str, PathBuf)],
     cancelled: &AtomicBool,
 ) -> Result<T, String> {
-    let _helper = HELPER.try_lock().map_err(|_| "sync is already running")?;
+    let _helper = turn_at(&HELPER, cancelled)?;
     let script = script_override
         .or_else(script)
         .ok_or_else(|| UNAVAILABLE.to_owned())?;

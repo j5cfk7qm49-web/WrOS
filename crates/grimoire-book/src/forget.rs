@@ -170,7 +170,7 @@ fn is_put_aside(path: &Path) -> bool {
         return number(n);
     }
     let from = name.rsplit_once(" (from ").map(|(_, from)| from);
-    let when = from.and_then(|from| Some(from.rsplit_once(", ")?.1.split_once(')')?));
+    let when = from.and_then(|from| from.rsplit_once(", ")?.1.split_once(')'));
     when.is_some_and(|(when, more)| {
         when.len() == 16
             && when.split([' ', '-']).all(number)

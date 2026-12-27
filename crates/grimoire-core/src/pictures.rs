@@ -346,8 +346,8 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
             n => format!("{stem}-{n}.{ext}"),
         };
         let to = folder.join(&name);
-        let free = std::fs::symlink_metadata(&to)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let free =
+            std::fs::symlink_metadata(&to).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         if free {
             let put = put_new(&to, &picture.bytes);
             if put.with_context(|| format!("couldn't put {name} in the project"))? {

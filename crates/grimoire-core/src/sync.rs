@@ -1242,7 +1242,11 @@ mod tests {
         let mut stuck = Vec::new();
         for (what, cant, first) in [
             ("its rights are copied", cant, true),
-            ("a drive that can't swap", Cant { swap: true, ..cant }, false),
+            (
+                "a drive that can't swap",
+                Cant { swap: true, ..cant },
+                false,
+            ),
             ("another account's", Cant { own: true, ..cant }, false),
         ] {
             let d = tempfile::tempdir().unwrap();

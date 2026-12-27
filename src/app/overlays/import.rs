@@ -1049,7 +1049,9 @@ impl App {
                     // Only this source's marker can identify the right Drive history.
                     let history_notice = if sync && fresh && crate::installed_session() {
                         show_phase(HISTORY_PROGRESS);
-                        timeline::import_history(&path, sync_service::run_timeline)
+                        timeline::import_history(&path, |request| {
+                            sync_service::run_blocking(&request, None, &[], cancel)
+                        })
                     } else {
                         None
                     };
