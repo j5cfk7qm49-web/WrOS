@@ -13,6 +13,18 @@
 //! WROS_WRITE_OLD_STORES=1 cargo test -p grimoire-brain --features runtime --locked \
 //!     --test old_stores -- --ignored write_old_store_fixtures
 //! ```
+//!
+//! To see whether going back works, write with the new code and read with the old one. Every
+//! test here reads the folder in `WROS_OLD_STORES` instead of the fixtures, if it's set:
+//!
+//! ```sh
+//! # With the new code: go on with the fixtures as an updated laptop does.
+//! WROS_CARRY_ON=/tmp/updated cargo test -p grimoire-brain --features runtime --locked \
+//!     --test old_stores -- --ignored carry_on_with_old_stores
+//! # With the code of the version to go back to:
+//! WROS_OLD_STORES=/tmp/updated cargo test -p grimoire-brain --features runtime --locked \
+//!     --test old_stores
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -71,6 +83,8 @@ const FIELD_VALUE: &str = "2026-11-28";
 const RELATIONSHIP: &str = "cites";
 const AFTER_CHECKPOINT: &str = "Written after the checkpoint";
 const ADDED: &str = "Added after the upgrade";
+const UPDATED_PAGE: &str = "After the update";
+const UPDATED_NOTE: &str = "Caf\u{e9} \u{1f30a} \u{76d0}\u{8def}, written by the newer version";
 
 /// What the fixture holds, by stored ID. Written beside the fixture when it is made.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -93,6 +107,9 @@ struct Expected {
     field: FieldId,
     /// Each card, its reviews' times in seconds, and the first second it is due again.
     reviews: Vec<CardReviews>,
+    /// What a newer version put in, when it went on with the fixture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    added: Vec<(NodeId, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -103,7 +120,24 @@ struct CardReviews {
 }
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/old-stores")
+    std::env::var_os("WROS_OLD_STORES").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/old-stores"),
+        PathBuf::from,
+    )
+}
+
+/// The versions of the libraries that write what's stored, from `Cargo.lock`.
+fn versions() -> BTreeMap<String, String> {
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let lock = fs::read_to_string(lock).unwrap();
+    let version = |name: &str| {
+        let line = format!("name = \"{name}\"\nversion = \"");
+        let (_, rest) = lock.split_once(&line).unwrap();
+        rest.split('"').next().unwrap().to_owned()
+    };
+    ["loro", "rusqlite", "fsrs"]
+        .map(|name| (name.to_owned(), version(name)))
+        .into()
 }
 
 fn time(seconds: i64) -> DateTime<FixedOffset> {
@@ -354,16 +388,8 @@ fn write_library(library: &Path, cache: &Path) -> Expected {
         .unwrap();
     drop(brain);
 
-    let made_with = BTreeMap::from(
-        [
-            ("loro", "1.20.0"),
-            ("rusqlite", "0.43.0"),
-            ("fsrs", "7.0.0"),
-        ]
-        .map(|(k, v)| (k.to_owned(), v.to_owned())),
-    );
     Expected {
-        made_with,
+        made_with: versions(),
         today,
         page_a,
         page_b,
@@ -380,6 +406,7 @@ fn write_library(library: &Path, cache: &Path) -> Expected {
         card_two,
         field,
         reviews,
+        added: Vec::new(),
     }
 }
 
@@ -619,6 +646,10 @@ fn check_everything(brain: &mut PagedBrain, x: &Expected) {
         );
     }
     assert!(brain.study_conflicts().unwrap().is_empty());
+
+    for (node, text) in &x.added {
+        assert_eq!(brain.note(*node).unwrap().as_ref(), Some(text));
+    }
 }
 
 #[test]
@@ -779,21 +810,77 @@ fn write_old_store_fixtures() {
         }
     }
     let expected = write_library(&library, &cache);
+    record(&folder, &expected);
+}
+
+/// Writes what the fixture in `folder` holds, and its checksums.
+fn record(folder: &Path, expected: &Expected) {
     // Plain-text copies of the notes, made again on every open: not store data.
-    fs::remove_dir_all(library.join("readable")).unwrap();
+    fs::remove_dir_all(folder.join(FIXTURE).join("readable")).unwrap();
     fs::write(
         folder.join(EXPECTED),
-        serde_json::to_string_pretty(&expected).unwrap() + "\n",
+        serde_json::to_string_pretty(expected).unwrap() + "\n",
     )
     .unwrap();
 
-    let mut sums = fixture_sums(&folder)
+    let mut sums = fixture_sums(folder)
         .into_iter()
         .map(|(name, sum)| format!("{sum}  {name}\n"))
         .collect::<Vec<_>>();
-    let expected_sum = &digests(&folder)[EXPECTED];
+    let expected_sum = &digests(folder)[EXPECTED];
     sums.push(format!("{expected_sum}  {EXPECTED}\n"));
     sums.sort_by(|a, b| a[66..].cmp(&b[66..]));
     fs::write(folder.join(SUMS), sums.concat()).unwrap();
-    check_unchanged(&folder).unwrap_or_else(|e| panic!("{e}"));
+    check_unchanged(folder).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Goes on with the fixture the way an updated laptop does, and keeps what comes of it in the
+/// folder that `WROS_CARRY_ON` names. Everything the fixture is checked for stays true.
+#[test]
+#[ignore = "writes a folder for trying to go back; see the module docs"]
+fn carry_on_with_old_stores() {
+    let Some(folder) = std::env::var_os("WROS_CARRY_ON").map(PathBuf::from) else {
+        return;
+    };
+    let mut x = expected();
+    let (library, cache) = (folder.join(FIXTURE), folder.join(CACHE));
+    copy_tree(&fixtures().join(FIXTURE), &library);
+    copy_tree(&fixtures().join(CACHE), &cache);
+    let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+    check_everything(&mut brain, &x);
+
+    // New items with a tag and a link, an edit, something restored and deleted again.
+    let page = brain
+        .create_note_with_text(Place::default(), UPDATED_PAGE)
+        .unwrap();
+    let note = brain
+        .create_note_with_text(under(page), UPDATED_NOTE)
+        .unwrap();
+    brain.set_tag(note, x.tag_page, true).unwrap();
+    brain.add_link(note, page).unwrap();
+    x.added.push((page, UPDATED_PAGE.to_owned()));
+    x.added.push((note, UPDATED_NOTE.to_owned()));
+    brain.set_note(x.shared, ADDED).unwrap();
+    brain.set_note(x.shared, SHARED_EDITED).unwrap();
+    brain.restore_item(x.deleted).unwrap();
+    brain.delete_everywhere(x.deleted).unwrap();
+
+    // One more review of each card.
+    for reviews in &mut x.reviews {
+        let at = reviews.due_from + 60;
+        brain.grade_card(reviews.card, 3, time(at)).unwrap();
+        reviews.graded_at.push(at);
+        reviews.due_from = due_from(&mut brain, reviews.card, at);
+    }
+
+    // The newest save comes after a checkpoint again.
+    brain.delete_everywhere(x.after_checkpoint).unwrap();
+    brain.checkpoint().unwrap();
+    x.after_checkpoint = brain
+        .create_note_with_text(under(x.page_b), AFTER_CHECKPOINT)
+        .unwrap();
+    check_everything(&mut brain, &x);
+    drop(brain);
+    x.made_with = versions();
+    record(&folder, &x);
 }
