@@ -6342,6 +6342,21 @@ fn shelf_home(name: &str) -> bool {
     false
 }
 
+#[test]
+fn system_opening_without_the_book_fixture_isolates_recovery() {
+    if !shelf_home("system_opening_without_the_book_fixture_isolates_recovery") {
+        return;
+    }
+    let root = import_fixture("Rain", "The rain stopped.");
+    let default = recovery::away::folder(&root);
+    let desk = Desk::open(root, 100, 30);
+    recovery::away::keep(&desk.app.project, desk.app.open.unwrap()).unwrap();
+    let kept = recovery::away::folder(&desk.root);
+    assert!(kept.is_dir());
+    assert!(!default.exists());
+    fs::remove_dir_all(kept).unwrap();
+}
+
 fn import_fixture(name: &str, text: &str) -> PathBuf {
     let root = grimoire_core::paths::home().join(name);
     fs::create_dir_all(root.join("manuscript")).unwrap();
