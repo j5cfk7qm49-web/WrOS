@@ -189,6 +189,7 @@ impl State {
     }
 
     fn show_desk(&mut self, desk: usize, there: Layout, left: Option<Layout>) {
+        self.edits_waiting_for_screens.clear();
         let desks = self.desks.clone();
         self.desks_before.get_or_insert(desks);
         self.desks.others.remove(&desk);
@@ -206,6 +207,26 @@ impl State {
         self.pending = true;
     }
 
+    pub(crate) fn close_lone_second(&mut self) -> bool {
+        if self.mode != Mode::Solo
+            || !self
+                .saved
+                .as_ref()
+                .is_some_and(|l| l.focus == DeskView::Second && l.all_views().len() == 1)
+        {
+            return false;
+        }
+        let desk = self.desk_with(DeskView::Write).unwrap_or(self.desks.front);
+        let mut layout = self
+            .desks
+            .others
+            .get(&desk)
+            .cloned()
+            .unwrap_or_else(|| Layout::one(DeskView::Write));
+        layout.go_to(DeskView::Write);
+        self.show_desk(desk, layout, None);
+        true
+    }
     /// Sway couldn't show the last change, and `layout` comes back. Go to the desk it's on.
     pub(crate) fn go_back_to(&mut self, layout: &Layout) {
         let there = |other: &Layout| other.trees() == layout.trees();

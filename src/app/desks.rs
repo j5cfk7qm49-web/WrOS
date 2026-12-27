@@ -37,6 +37,9 @@ impl App {
 
     /// A view was asked for that is open on another desk. Go there.
     pub(super) fn go_where_it_is(&mut self, view: DeskView) -> bool {
+        if !self.pair.available {
+            return false;
+        }
         let Some(desk) = self.pair.desk_with(view) else {
             return false;
         };

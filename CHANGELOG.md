@@ -74,6 +74,8 @@
   - If only Word can read part of a draft, WrOS tells you instead of leaving those words out.
   - When you bring in a Word file, chapter numbers can carry on across parts. An ornament
     alone in a heading still separates scenes.
+  - Read aloud keeps pairs of initials together and leaves closing quotes with their sentence.
+  - WrOS checks that your writing activity is saved before it installs an update.
   - A sample export no longer replaces the whole book's EPUB and Markdown files.
   - If WrOS can't keep a safe copy of unsaved words, it says so and stays open. Before, it could say
     they were safe.

@@ -40,7 +40,8 @@ beside the page, F1 goes to it and shows the topic for where you were.
 
 F11 gives the second editor a view of its own. From Write, F11 goes there. In
 it, F11 closes it and keeps the document, the selection and undo. Tab goes back
-to Write. If four views are open already, it opens inside Write as before.
+to Write. If the second editor is alone on a desk, F11 takes you back to Write too.
+If four views are open already, it opens inside Write as before.
 
 **Outline beside Write** opens the project notes as a view too. While one of
 these views shows, it has a tile on the bar beside the four.

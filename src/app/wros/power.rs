@@ -335,6 +335,9 @@ impl App {
         };
         if pending.since.elapsed() >= POWER_WAIT_LIMIT {
             self.deck.power_wait = None;
+            if pending.kind != PowerWait::Sleep {
+                self.deck.shell.backup.copies.stay();
+            }
             self.power_notice(format!(
                 "{} cancelled: {} did not finish in {} minutes. Try again, or check Backups and accounts.",
                 pending.kind.noun(),
@@ -361,6 +364,7 @@ impl App {
         if self.project.dirty_count() != 0 {
             // The writer went back to writing: their words come first.
             self.deck.power_wait = None;
+            self.deck.shell.backup.copies.stay();
             self.power_notice(format!(
                 "{} cancelled: you went back to writing.",
                 pending.kind.noun()

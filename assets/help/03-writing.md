@@ -74,7 +74,7 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 - The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
 - The page needs the desk. The text console has text only.
 
-If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
+While the page catches up, some letters or the cursor may wait for the next drawing. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
 
 ## The source
 

@@ -164,7 +164,7 @@ impl App {
             }
             Some(Ok(Got::Notes(notes))) => Some(self.settle_notes(&notes)),
             Some(Ok(Got::Media { left: _, gone: 0 })) => {
-                Some("All books of Commonplace are back from Google Drive.".into())
+                Some("Commonplace has finished downloading files from Google Drive.".into())
             }
             Some(Ok(Got::Media { left: _, gone })) => Some(format!(
                 "{gone} of Commonplace's files are damaged on Google Drive, so they can't come back."

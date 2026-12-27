@@ -262,8 +262,10 @@ impl State {
     pub(super) fn show_choice(&self) -> Option<Command> {
         let layout = self.saved.as_ref()?;
         let next = layout.showing().next();
-        let changes = layout.clone().show(next);
-        matches!(changes, Ok(true)).then_some(Command::Show(next))
+        [next, next.next()]
+            .into_iter()
+            .find(|&show| matches!(layout.clone().show(show), Ok(true)))
+            .map(Command::Show)
     }
 }
 

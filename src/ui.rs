@@ -542,6 +542,8 @@ fn draw_second(
     t: &Theme,
     pictures: Option<&mut crate::display::FramePictures>,
 ) {
+    #[cfg(target_os = "linux")]
+    app.text_pictures.begin();
     // Nothing of Write is here for a click to land on.
     app.rect_tree = Rect::default();
     app.rect_codex = Rect::default();

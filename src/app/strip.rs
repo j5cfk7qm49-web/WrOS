@@ -38,7 +38,7 @@ impl App {
             ground = ground.bg(band);
         }
         f.buffer_mut().set_style(strip, ground);
-        self.strip_hits = places(&views, strip, stacked);
+        self.strip_hits = places(&views, strip, stacked, self.desk_view);
         for &(at, view) in &self.strip_hits {
             let style = if view == self.desk_view {
                 Style::default()
@@ -48,7 +48,12 @@ impl App {
                 ground
             };
             f.buffer_mut().set_style(at, style);
-            f.render_widget(Span::styled(format!(" {} ", view.label()), style), at);
+            let name = if at.width < 3 {
+                view.label().to_string()
+            } else {
+                format!(" {} ", view.label())
+            };
+            f.render_widget(Span::styled(name, style), at);
         }
         Rect {
             y: area.y + rows,
@@ -68,7 +73,12 @@ impl App {
     }
 }
 
-fn places(views: &[DeskView], strip: Rect, stacked: bool) -> Vec<(Rect, DeskView)> {
+fn places(
+    views: &[DeskView],
+    strip: Rect,
+    stacked: bool,
+    active: DeskView,
+) -> Vec<(Rect, DeskView)> {
     if stacked {
         let row = |(y, &view)| {
             (
@@ -82,6 +92,17 @@ fn places(views: &[DeskView], strip: Rect, stacked: bool) -> Vec<(Rect, DeskView
         };
         return (strip.y..).zip(views).map(row).collect();
     }
+    let limit = usize::from(strip.width);
+    let views = if views.len() > limit {
+        let start = views
+            .iter()
+            .position(|v| *v == active)
+            .unwrap_or(0)
+            .min(views.len() - limit);
+        &views[start..start + limit]
+    } else {
+        views
+    };
     let wide = |view: &DeskView| view.label().width() as u16 + 2;
     let all: u16 = views.iter().map(wide).sum();
     // Too narrow for every name: the same room for each.
@@ -99,6 +120,11 @@ fn places(views: &[DeskView], strip: Rect, stacked: bool) -> Vec<(Rect, DeskView
 #[test]
 fn r2_app_narrow_tabs() {
     use DeskView::{Outline, Read, Write};
-    let tabs = places(&[Write, Read, Outline], Rect::new(0, 0, 2, 1), false);
-    assert!(tabs.iter().any(|(r, _)| r.width > 0));
+    let tabs = places(
+        &[Write, Read, Outline],
+        Rect::new(0, 0, 2, 1),
+        false,
+        Outline,
+    );
+    assert!(tabs.iter().any(|(r, v)| *v == Outline && r.width > 0));
 }

@@ -451,12 +451,82 @@ impl Drop for Download {
     }
 }
 
+type Fetch = Box<dyn FnOnce() + Send>;
+
+/// Two workers so that a skip need not wait for a slow server. While
+/// both wait, only the last choice still matters.
+struct Downloads {
+    next: Arc<std::sync::Mutex<Option<Fetch>>>,
+    wake: std::sync::mpsc::SyncSender<()>,
+    #[cfg(test)]
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+impl Downloads {
+    fn new() -> Result<Self> {
+        let next = Arc::new(std::sync::Mutex::new(None::<Fetch>));
+        let (wake, wait) = std::sync::mpsc::sync_channel(1);
+        let wait = Arc::new(std::sync::Mutex::new(wait));
+        #[cfg(test)]
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let next = next.clone();
+            let wait = wait.clone();
+            let thread = std::thread::Builder::new()
+                .name("track".into())
+                .spawn(move || {
+                    loop {
+                        let received = wait.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        if received.is_err() {
+                            break;
+                        }
+                        let task = next.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(fetch) = task {
+                            fetch();
+                        }
+                    }
+                })?;
+            #[cfg(test)]
+            threads.push(thread);
+            #[cfg(not(test))]
+            drop(thread);
+        }
+        Ok(Self {
+            next,
+            wake,
+            #[cfg(test)]
+            threads,
+        })
+    }
+    fn submit(&self, task: Fetch) -> Result<()> {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.wake.try_send(()) {
+            return Err(anyhow!("The download workers stopped."));
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn finish(self) {
+        drop(self.wake);
+        for thread in self.threads {
+            thread.join().unwrap();
+        }
+    }
+}
 impl Download {
-    fn start(loader: Arc<dyn TrackLoader>, track: TrackRef, index: usize, budget: u64) -> Download {
+    fn start(
+        workers: &Downloads,
+        loader: Arc<dyn TrackLoader>,
+        track: TrackRef,
+        index: usize,
+        budget: u64,
+    ) -> Result<Download> {
         let (tx, result) = std::sync::mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
-        std::thread::spawn(move || {
+        workers.submit(Box::new(move || {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
             let mut staged = Staged(None);
             let fetched = loader.fetch(&track, &mut |reader| {
                 let tmp = staged_track_file();
@@ -470,13 +540,13 @@ impl Download {
             });
             // Nobody waiting for it any more: the file goes with it.
             let _ = tx.send(fetched.map(|()| staged));
-        });
-        Download {
+        }))?;
+        Ok(Download {
             index,
             paused: false,
             result,
             cancelled,
-        }
+        })
     }
 }
 
@@ -497,6 +567,7 @@ impl std::io::Read for Until<'_> {
 pub struct Jukebox {
     catalog: Box<dyn Catalog>,
     loader: Arc<dyn TrackLoader>,
+    workers: Option<Downloads>,
     download: Option<Download>,
     queue: Vec<TrackRef>,
     /// Navigation cursor: moves immediately on `step`/`play_at` so a failed
@@ -530,6 +601,7 @@ impl Jukebox {
         Jukebox {
             catalog,
             loader,
+            workers: None,
             download: None,
             queue: Vec::new(),
             idx: 0,
@@ -551,6 +623,7 @@ impl Jukebox {
         Jukebox {
             catalog,
             loader: loader.into(),
+            workers: None,
             download: None,
             queue: Vec::new(),
             idx: 0,
@@ -643,7 +716,11 @@ impl Jukebox {
             None => available_bytes(&folder)?,
         };
         let budget = download_budget(available, self.limits)?;
-        let download = Download::start(Arc::clone(&self.loader), track, i, budget);
+        if self.workers.is_none() {
+            self.workers = Some(Downloads::new()?);
+        }
+        let workers = self.workers.as_ref().context("No download workers")?;
+        let download = Download::start(workers, Arc::clone(&self.loader), track, i, budget)?;
         let quick = download.result.recv_timeout(QUICK);
         self.download = Some(download);
         self.arrived(quick)
@@ -1323,6 +1400,7 @@ mod tests {
         }
         let retained = Arc::strong_count(&p.loader);
         drop(release);
+        p.workers.take().unwrap().finish();
         assert!(retained <= 4, "{retained} copies of the loader");
     }
     #[test]
@@ -1404,6 +1482,7 @@ mod tests {
         go.send(()).unwrap();
         go.send(()).unwrap();
         wait_for_track(&mut p).unwrap();
+        p.workers.take().unwrap().finish();
         assert_eq!(now(), ("three".into(), true), "it was paused");
         assert_eq!(p.index(), 2);
     }

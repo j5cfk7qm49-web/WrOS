@@ -93,6 +93,7 @@ fn typed(old: &[String], new: &[String]) -> Option<Typed> {
 /// The letters drawn into the old page.
 struct Echo {
     lines_seen: u64,
+    end: At,
     /// Where it lies, in pixels of the page.
     page: u32,
     x: i32,
@@ -129,7 +130,7 @@ pub(crate) struct PageView {
     /// Something to tell the writer.
     says: Option<String>,
     /// The words the last page failed for.
-    failed: Option<u64>,
+    failed: Option<(PathBuf, u64)>,
     album: Album,
     /// Where in its cell the pointer is, in pixels.
     pub(crate) in_cell: Option<(u16, u16)>,
@@ -267,7 +268,7 @@ impl PageView {
                 Told::Laid(turn, laid) => self.laid(turn, laid),
                 Told::Unreadable(turn, why) => {
                     if let Some((_, sheets)) = self.asked.take_if(|a| a.0 == turn) {
-                        self.failed = Some(hash_of(&sheets.lines));
+                        self.failed = Some((sheets.scene, hash_of(&sheets.lines)));
                     }
                     self.says = Some(format!("the page can't be laid out: {why}"));
                 }
@@ -277,7 +278,7 @@ impl PageView {
                     // next change.
                     let waited = self.asked.take().or(self.coming.take());
                     let about = waited.as_ref().map(|w| &w.1).or(self.shown.as_ref());
-                    self.failed = about.map(|s| hash_of(&s.lines));
+                    self.failed = about.map(|s| (s.scene.clone(), hash_of(&s.lines)));
                     self.drawing = false;
                     self.says = Some(format!("{why} · your words are safe"));
                 }
@@ -461,7 +462,10 @@ impl App {
         if same
             || view.asked.is_some()
             || view.coming.is_some()
-            || view.failed == Some(hash_of(&self.editor.lines))
+            || view
+                .failed
+                .as_ref()
+                .is_some_and(|(scene, hash)| scene == path && *hash == hash_of(&self.editor.lines))
         {
             return;
         }
@@ -560,6 +564,7 @@ impl App {
     /// Draw what was typed into the page there is.
     fn page_echo(&mut self) {
         let (Some(scene), Some(sheets)) = (self.on_sheet(), &self.page_view.shown) else {
+            self.page_view.echo = None;
             return;
         };
         if !self.page_is_ours() || self.page_is_new() {
@@ -577,9 +582,7 @@ impl App {
             draw_echo(sheets, letters, scene, &typed, look, now)
         });
         // What can't be drawn waits for the page, a blink of an eye away.
-        if echo.is_some() {
-            self.page_view.echo = echo;
-        }
+        self.page_view.echo = echo;
     }
 
     /// Where the cursor is on the pages, in points.
@@ -589,7 +592,8 @@ impl App {
             let sheets = self.page_view.shown.as_ref()?;
             return sheets.places.caret(here(scene, &self.editor));
         }
-        Some(self.page_view.echo.as_ref()?.caret)
+        let echo = self.page_view.echo.as_ref()?;
+        (echo.end == here(scene, &self.editor)).then_some(echo.caret)
     }
 
     /// Keep the cursor in view when it has moved.
@@ -858,6 +862,7 @@ fn draw_echo(
     let caret = from.left + new as f32 / sheets.scale;
     Some(Echo {
         lines_seen,
+        end: at(typed.at + typed.new.chars().count()),
         page: from.page,
         x,
         y,

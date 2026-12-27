@@ -115,7 +115,7 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     // French has a space before the mark that closes: « Oui. »
     let gap = run(end, &|c| c.is_whitespace());
     if gap > end && matches!(chars.get(gap), Some('»' | '›')) {
-        return Some(gap + 1);
+        return Some(run(gap + 1, &closing));
     }
     if c != '.' {
         return Some(end);
@@ -125,18 +125,19 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
         .rposition(|c| c.is_whitespace())
         .map_or(start, |at| start + at + 1);
     let word: String = chars[from..i].iter().collect();
-    let word = word.trim_start_matches(['"', '“', '„', '«', '(', '\'', '‘', '*', '_']);
+    let opening = ['"', '“', '„', '«', '(', '\'', '‘', '*', '_'];
+    let word = word.trim_start_matches(opening);
     let small = word.to_lowercase();
     // `No. 7` is a number, and `No. Never.` is an answer.
     let number = small == "no" && chars.get(gap).is_some_and(char::is_ascii_digit);
     // The initials of J. R. Finch, but not the end of `It was I.`
     let previous = chars[start..from]
         .split(|c| c.is_whitespace())
-        .rfind(|part| !part.is_empty());
-    let paired = matches!(chars.get(gap..), Some([c, '.', ..]) if c.is_uppercase())
+        .rfind(|part| !part.is_empty())
+        .map(|p| &p[p.iter().take_while(|c| opening.contains(c)).count()..]);
+    let paired = end == signs && matches!(chars.get(gap..), Some([c, '.', ..]) if c.is_uppercase())
         || matches!(previous, Some([c, '.']) if c.is_uppercase());
-    let initials = word != "I"
-        && (word.contains('.') || paired)
+    let initials = (word.contains('.') || paired)
         && word
             .split('.')
             .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));

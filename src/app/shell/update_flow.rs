@@ -682,6 +682,7 @@ impl App {
             && self.project.dirty_count() == 0
             && !self.tree_stale
             && self.conflicts().is_empty()
+            && self.checkpoint_productivity(true)
     }
     /// Forget the cached recovery status and read it again from the system.
     pub(crate) fn refresh_recovery(&mut self) {
@@ -1185,6 +1186,12 @@ impl App {
         flow.staged = None;
         flow.chain = None;
         flow.last_result = Some(text.clone());
+        if !self.writing_is_safe() {
+            self.update_notice(
+                "The update is installed. Save your work before restarting the writing app.",
+            );
+            return;
+        }
         self.update_notice(text);
         self.deck.app_restart_requested = true;
     }

@@ -1261,29 +1261,47 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
 fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
     let mut candidates = std::collections::HashMap::new();
     let mut unnamed = None;
-    for (offset, buf) in windows {
+    for (_, buf) in windows {
         let mut at = 0;
         let mut header = None;
         loop {
             let next = extract_xmp_packet(&buf[at..], max_len);
             let start = next.map_or(buf.len(), |(n, _)| at + n);
-            for (i, word) in buf[at..start].windows(3).enumerate() {
-                if word != b"obj" {
-                    continue;
+            let mut pos = at;
+            while pos < start {
+                let bytes = &buf[..start];
+                match bytes[pos] {
+                    b'(' => {
+                        pos = skip_pdf_literal_string(bytes, pos);
+                        continue;
+                    }
+                    b'%' => {
+                        pos = skip_pdf_ws_and_comments(bytes, pos);
+                        continue;
+                    }
+                    b'e' if bytes[pos..].starts_with(b"endobj") => {
+                        header = None;
+                        pos += 6;
+                        continue;
+                    }
+                    b'o' if bytes[pos..].starts_with(b"obj") => {}
+                    _ => {
+                        pos += 1;
+                        continue;
+                    }
                 }
-                let pos = at + i;
                 if let Some(id) = object_header(buf, pos) {
                     if let Some(old) = candidates.get_mut(&id) {
                         *old = None;
                     }
-                    header = Some((offset + pos as u64, id));
+                    header = Some(id);
                 }
+                pos += 3;
             }
             let Some((_, packet)) = next else {
                 break;
             };
-            let current = header.filter(|(pos, _)| offset + start as u64 - pos <= 4096);
-            if let Some((_, id)) = current {
+            if let Some(id) = header {
                 candidates.insert(id, Some(packet));
             } else {
                 if unnamed.is_some_and(|old| old != packet) {

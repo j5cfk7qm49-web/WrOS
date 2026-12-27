@@ -86,7 +86,7 @@ impl App {
         self.desk_view == view
             || (self.pair.mode != Mode::Solo || self.pair.alone_with_tabs(self.desk_view))
                 && self.pair.saved.as_ref().is_some_and(|l| l.holds(view))
-            || self.pair.desk_with(view).is_some()
+            || self.pair.available && self.pair.desk_with(view).is_some()
     }
 
     /// Get it ready to show. One that is open keeps its place.

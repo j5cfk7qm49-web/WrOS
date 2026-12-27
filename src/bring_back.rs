@@ -43,6 +43,11 @@ pub(crate) struct Coming {
     library: PathBuf,
     /// Its files are those that aren't here yet.
     copy: Manifest,
+    #[serde(default)]
+    damaged: usize,
+    #[cfg(unix)]
+    #[serde(default)]
+    folder: Option<(u64, u64)>,
     /// Set only after this job is saved. Never take a record path from JSON.
     #[serde(skip)]
     record: Option<PathBuf>,
@@ -90,6 +95,7 @@ pub(crate) struct BringBack {
     pub coming: Option<Coming>,
     more: VecDeque<Coming>,
     job: Option<Job<Got>>,
+    error: Option<String>,
     /// The job is one the writer asked for and waits for.
     asked: bool,
     stop: Arc<AtomicBool>,
@@ -110,20 +116,42 @@ impl BringBack {
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
         new.state = state.to_path_buf();
-        for entry in fs::read_dir(state).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if (name == COMING
-                || name
-                    .strip_prefix("coming-")
-                    .and_then(|s| s.strip_suffix(".json"))
-                    .is_some_and(|s| s.parse::<u32>().is_ok()))
-                && entry.file_type().is_ok_and(|t| t.is_file())
-                && let Ok(bytes) = fs::read(entry.path())
-                && let Ok(mut job) = serde_json::from_slice::<Coming>(&bytes)
-            {
+        let trouble = |e: String| {
+            format!(
+                "WrOS couldn't read the download list in {}. Check the folder and reopen WrOS. {e}",
+                state.display()
+            )
+        };
+        let entries = match fs::read_dir(state) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return new,
+            Err(e) => {
+                new.error = Some(trouble(e.to_string()));
+                return new;
+            }
+        };
+        for entry in entries {
+            let loaded = (|| -> anyhow::Result<Option<Coming>> {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name != COMING
+                    && name
+                        .strip_prefix("coming-")
+                        .and_then(|s| s.strip_suffix(".json"))
+                        .is_none_or(|s| s.parse::<u32>().is_err())
+                {
+                    return Ok(None);
+                }
+                anyhow::ensure!(entry.file_type()?.is_file(), "A regular file is needed.");
+                let mut job: Coming = serde_json::from_slice(&fs::read(entry.path())?)?;
                 job.record = Some(entry.path());
-                new.more.push_back(job);
+                Ok(Some(job))
+            })();
+            match loaded {
+                Ok(Some(job)) => new.more.push_back(job),
+                Err(e) => new.error = Some(trouble(e.to_string())),
+                Ok(None) => {}
             }
         }
         new.coming = new.more.pop_front();
@@ -214,7 +242,13 @@ impl BringBack {
         } else {
             started
         };
-        self.job = started.ok();
+        match started {
+            Ok(job) => self.job = Some(job),
+            Err(why) => {
+                self.error = Some(format!("WrOS couldn't start the download. {why}"));
+                self.next = Some(Instant::now() + AGAIN);
+            }
+        }
     }
 
     /// Give each restored library a turn, even if one can't make progress.
@@ -225,6 +259,9 @@ impl BringBack {
 
     /// Take in what a job came back with.
     pub(crate) fn tick(&mut self) -> Option<Result<Got, String>> {
+        if let Some(why) = self.error.take() {
+            return Some(Err(why));
+        }
         let got = match self.job.as_ref()?.result.try_recv() {
             Err(TryRecvError::Empty) => return None,
             Ok(got) => got,
@@ -273,31 +310,50 @@ impl BringBack {
         let parent = library.parent().ok_or("Commonplace has no folder")?;
         let shown = |e: anyhow::Error| format!("The notes can't be put in place: {e:#}");
         let taken = library.symlink_metadata().is_ok();
-        if taken && empty {
-            // It has no notes, but it isn't ours to delete.
-            let aside = free_destination(parent, "Commonplace (empty)");
-            rename_new(library, &aside).map_err(shown)?;
-        }
         let there = !taken || empty;
         let to = if there {
             library.to_path_buf()
         } else {
             free_destination(parent, "Commonplace from Google Drive")
         };
-        rename_new(&new, &to).map_err(shown)?;
-        atomic::sync_parent(&to);
         let mut copy = notes.copy.clone();
         copy.files.retain(|f| f.name.starts_with(MEDIA));
-        let mut saved = Ok(());
+        // Save the list before any notes can become visible. A crash
+        // before the move must not attach it to a different library.
+        let mut pending = None;
         if !copy.files.is_empty() {
             let mut coming = Coming {
                 library: to.clone(),
                 copy,
                 record: None,
+                damaged: 0,
+                #[cfg(unix)]
+                folder: Some(identity(&new).map_err(|e| e.to_string())?),
             };
-            saved = keep(&self.state, &mut coming).map_err(|e| {
-                format!("The notes are back in {}. WrOS can't save the download list. Keep WrOS open while it tries again. {e}", crate::books::pretty(&to))
-            });
+            keep(&self.state, &mut coming).map_err(|e| {
+                format!("The notes are still on Drive. WrOS couldn't save the download list. {e}")
+            })?;
+            pending = Some(coming);
+        }
+        let aside = (taken && empty).then(|| free_destination(parent, "Commonplace (empty)"));
+        let placed = (|| {
+            if let Some(aside) = &aside {
+                rename_new(library, aside)?;
+            }
+            rename_new(&new, &to).inspect_err(|_| {
+                if let Some(aside) = &aside {
+                    let _ = rename_new(aside, library);
+                }
+            })
+        })();
+        if let Err(why) = placed {
+            if let Some(path) = pending.and_then(|c| c.record) {
+                let _ = fs::remove_file(path);
+            }
+            return Err(shown(why));
+        }
+        atomic::sync_parent(&to);
+        if let Some(coming) = pending {
             self.more.push_back(coming);
             if self.coming.is_none() {
                 self.coming = self.more.pop_front();
@@ -316,7 +372,6 @@ impl BringBack {
                 }
             }
         }
-        saved?;
         Ok((to, there))
     }
 
@@ -560,6 +615,13 @@ fn stage_places(
     Ok(())
 }
 
+#[cfg(unix)]
+fn identity(folder: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = folder.symlink_metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
 // The restore lock covers choosing a free record as well as writing it.
 // Keep the original name and format for the first library.
 fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
@@ -572,9 +634,10 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
             match path.symlink_metadata() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e.to_string()),
-                Ok(m) if m.is_file() => {
+                Ok(m) => {
                     // A retry may have saved the list before being interrupted.
-                    if let Ok(bytes) = fs::read(&path)
+                    if m.is_file()
+                        && let Ok(bytes) = fs::read(&path)
                         && let Ok(saved) = serde_json::from_slice::<Coming>(&bytes)
                         && saved == *coming
                     {
@@ -584,7 +647,6 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
                     i += 1;
                     path = state.join(format!("coming-{i}.json"));
                 }
-                Ok(_) => return Err("The download list needs a regular file.".into()),
             }
         }
     }
@@ -597,6 +659,10 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
     fs::create_dir_all(state).map_err(|e| e.to_string())?;
     let text = serde_json::to_vec(coming).map_err(|e| e.to_string())?;
     atomic::write(&path, &text).map_err(|e| format!("{e:#}"))?;
+    #[cfg(unix)]
+    File::open(state)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())?;
     coming.record = Some(path);
     Ok(())
 }
@@ -614,6 +680,11 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
                 let current: Coming = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 if current.library == library {
                     coming.copy = current.copy;
+                    coming.damaged = current.damaged;
+                    #[cfg(unix)]
+                    {
+                        coming.folder = current.folder;
+                    }
                 } else {
                     coming.copy.files.clear();
                 }
@@ -629,6 +700,15 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
         }
     } else {
         keep(state, &mut coming)?;
+    }
+    #[cfg(unix)]
+    if let Some(expected) = coming.folder
+        && let Ok(now) = identity(&library)
+        && now != expected
+    {
+        coming.copy.files.clear();
+        keep(state, &mut coming)?;
+        return Err("The folder for these downloads has changed.".into());
     }
     match library.join("store").symlink_metadata() {
         Ok(m) if m.is_dir() => {}
@@ -670,7 +750,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
             crate::books::pretty(&path)
         ));
     }
-    let mut gone = 0;
+    let mut gone = coming.damaged;
     if let Some(file) = missing.first().cloned() {
         let one = room(parent, file.size.saturating_mul(2)).and_then(|()| {
             let mut copy = coming.copy.clone();
@@ -690,7 +770,8 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
         });
         // Otherwise it's tried again later.
         if let Ok(there) = one {
-            gone = usize::from(!there);
+            gone = gone.saturating_add(usize::from(!there));
+            coming.damaged = gone;
             missing.remove(0);
         }
     }

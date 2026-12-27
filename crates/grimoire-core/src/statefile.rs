@@ -134,7 +134,13 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
         }
         self.verify()?;
         let path = checked(&self.root, &self.relative)?;
-        crate::project::room_for(&self.root, &path)?;
+        // A personal profile can start empty. Only project settings
+        // need to guard against an empty mount point.
+        if self.relative == Path::new(crate::diagnostics::preferences::GLOBAL_FILE) {
+            fs::create_dir_all(path.parent().expect("checked metadata path"))?;
+        } else {
+            crate::project::room_for(&self.root, &path)?;
+        }
         match crate::sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));

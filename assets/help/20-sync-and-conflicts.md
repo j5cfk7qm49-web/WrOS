@@ -138,8 +138,10 @@ WrOS reports the problem and keeps the previous copy.
   recordings follow in the background for each copy you bring back. Your reading places
   stay as they are. WrOS adds only missing places.
 - WrOS won't download a file through a symbolic link.
-- Downloads go on after a restart. If WrOS says it can't save the list, keep WrOS open
-  while it tries again. If a folder can't be opened, WrOS waits and tries again.
+- WrOS saves the download list before putting your notes in place. If that fails,
+  check the folder and try again. Downloads go on after a restart. If WrOS cannot
+  read a list, it tells you. Reopen WrOS once the folder is available.
+- A file damaged on Drive can still be missing when the other downloads finish.
 - WrOS checks a file that's here before it counts it as back. If the files differ,
   move the one here aside so the download can finish.
 - If Commonplace has notes already, they stay. The one from Drive goes beside it, into

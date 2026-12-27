@@ -1,5 +1,7 @@
 # Music
 
+If several tracks are slow to arrive, WrOS keeps your latest choice waiting.
+
 Music lives in the clearing under the outline, next to the Pomodoro and the Visualizer: `Tab` to the clearing and press `←` or `→` until it says **music**. Nothing plays or connects until you ask for music: showing the Music view, pressing a music key or choosing a source starts it.
 
 The Music view shows what's playing and three rows, chosen with `↑` `↓` and `Enter`:

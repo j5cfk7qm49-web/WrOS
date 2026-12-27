@@ -575,10 +575,16 @@ impl Run {
                 }));
             }
             // The thread drops its end if it can't: its own message says why.
-            Some(Ask::Open(_, packed)) => packed.recv().unwrap_or_else(|_| {
-                let why = "its book file is behind";
-                Err(Trouble::Here(why.into()))
-            })?,
+            Some(Ask::Open(_, packed)) => loop {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err(Trouble::Stopped.into());
+                }
+                match packed.recv_timeout(Duration::from_millis(50)) {
+                    Ok(result) => break result?,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => return Err(Trouble::Here("its book file is behind".into()).into()),
+                }
+            },
             None if !is_there(root) && !had_one(root) => return Err(Refused::Old),
             None => match book_file::pack_closed(root, last) {
                 None => return Err(Refused::Busy),
