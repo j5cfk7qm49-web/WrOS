@@ -33,7 +33,8 @@ fn parts(a: char, b: char) -> bool {
     // Two codes can be in one letter because of what comes before both: an
     // emoji that is joined to the next, a letter of Hindi that is tied to it.
     // Halves of flags pair up from the first, so between two it's never sure.
-    ["", "👩", "क\u{94d}"].iter().all(|before| {
+    // (A woman, and Ka with its joining sign: as codes, since no screen shows them.)
+    ["", "\u{1f469}", "\u{915}\u{94d}"].iter().all(|before| {
         let text = format!("{before}{a}{b}");
         let between = text.len() - b.len_utf8();
         text.grapheme_indices(true).any(|(at, _)| at == between)
