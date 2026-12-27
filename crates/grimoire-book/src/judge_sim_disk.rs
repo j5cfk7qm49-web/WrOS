@@ -83,8 +83,11 @@ fn all_files(w: &Working) -> BTreeMap<String, String> {
     out
 }
 
+/// Its chapters. When the last one is deleted, the empty `manuscript` counts as
+/// one for a while. It holds nothing.
 fn folders(w: &Working) -> BTreeSet<String> {
-    w.folders.iter().map(|f| f.place.clone()).collect()
+    let all = w.folders.iter().map(|f| f.place.clone());
+    all.filter(|at| at != "manuscript").collect()
 }
 
 fn write(path: &Path, text: Option<&str>) -> Result<()> {
