@@ -400,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn shelving_never_overwrites_a_file_that_is_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Library");
+        fs::create_dir_all(library.join("files")).unwrap();
+        let got = dir.path().join("got");
+        fs::write(&got, "pages about lamps").unwrap();
+        let sum = Mark::of(&got).unwrap().sha256;
+        let there = library.join("files").join(&sum);
+        fs::write(&there, "pages about lambs").unwrap();
+        let result = shelve(&got, &sum, &library);
+        assert_eq!(fs::read(there).unwrap(), b"pages about lambs");
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn an_empty_brain_has_nothing_to_copy() {
         let desk = Desk {
             dir: tempfile::tempdir().unwrap(),

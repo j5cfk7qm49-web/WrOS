@@ -788,6 +788,136 @@ mod tests {
     }
 
     #[test]
+    fn stopping_before_placement_does_not_publish_notes_or_places() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let place = library.places[0].1.join("a.json");
+        fs::remove_file(&place).unwrap();
+        let copy = red.look().found.remove(0).manifest;
+        red.start(copy);
+        // The result has arrived but the app hasn't taken it in yet.
+        let got = red
+            .back
+            .job
+            .as_ref()
+            .unwrap()
+            .result
+            .recv()
+            .unwrap()
+            .unwrap();
+        let Got::Notes(notes) = got else {
+            panic!("no notes")
+        };
+        red.back.cancel();
+        assert!(red.back.settle(&notes, &library.path, false).is_err());
+        drop(notes);
+        assert!(!place.exists());
+        assert_eq!(red.names(), ["Commonplace"]);
+    }
+
+    #[test]
+    fn restored_places_leave_current_progress_and_links_alone() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let place = library.places[0].1.join("a.json");
+        fs::write(&place, "page 10").unwrap();
+        let notes = red.notes();
+        red.back.settle(&notes, &library.path, false).unwrap();
+        drop(notes);
+        assert_eq!(fs::read(&place).unwrap(), b"page 10");
+        fs::remove_file(&place).unwrap();
+        let missing = red.dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&missing, &place).unwrap();
+        let notes = red.notes();
+        red.back.settle(&notes, &library.path, false).unwrap();
+        assert!(!missing.exists());
+        assert!(place.is_symlink());
+    }
+
+    fn waiting_for_lamps() -> (Laptop, PathBuf) {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library().path;
+        let notes = red.notes();
+        let (at, _) = red.back.settle(&notes, &library, false).unwrap();
+        (red, at)
+    }
+
+    #[test]
+    fn an_unreadable_store_keeps_its_downloads_after_restart() {
+        let (mut red, at) = waiting_for_lamps();
+        let store = at.join("store");
+        let safe = at.join("safe");
+        fs::rename(&store, &safe).unwrap();
+        std::os::unix::fs::symlink(&store, &store).unwrap();
+        red.media();
+        fs::remove_file(&store).unwrap();
+        fs::rename(&safe, &store).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(red.back.still_there(), Some((1, 17)));
+        assert!(matches!(red.media(), Some(Ok(Got::Media { gone: 0, .. }))));
+    }
+
+    #[test]
+    fn matching_length_does_not_make_a_different_file_complete() {
+        let (mut red, at) = waiting_for_lamps();
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        let file = at.join("files").join(&sum);
+        fs::create_dir_all(at.join("files")).unwrap();
+        fs::write(&file, "pages about lambs").unwrap();
+        let result = red.media();
+        assert_eq!(fs::read(&file).unwrap(), b"pages about lambs");
+        assert!(matches!(result, Some(Err(_))), "{result:?}");
+        assert!(red.back.sums(&at).contains(&sum));
+        fs::remove_file(&file).unwrap();
+        red.media();
+        assert_eq!(fs::read(file).unwrap(), b"pages about lamps");
+        assert_eq!(red.back.still_there(), None);
+    }
+
+    #[test]
+    fn both_restored_libraries_get_their_files_after_restart() {
+        let (mut red, first) = waiting_for_lamps();
+        let notes = red.notes();
+        let (second, _) = red.back.settle(&notes, &red.library().path, false).unwrap();
+        drop(notes);
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        assert!(red.back.sums(&first).contains(&sum));
+        assert!(red.back.sums(&second).contains(&sum));
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(red.back.still_there(), Some((2, 34)));
+        red.media();
+        red.media();
+        assert_eq!(red.back.still_there(), None);
+        for at in [first, second] {
+            assert_eq!(
+                fs::read(at.join("files").join(&sum)).unwrap(),
+                b"pages about lamps"
+            );
+        }
+    }
+
+    #[test]
+    fn installed_notes_keep_their_downloads_when_the_list_cannot_be_saved() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library().path;
+        let notes = red.notes();
+        let list = red.dir.path().join("state").join(COMING);
+        fs::create_dir(&list).unwrap();
+        let _ = red.back.settle(&notes, &library, false);
+        drop(notes);
+        let at = red.documents().join("Commonplace from Google Drive");
+        assert!(at.join("store").is_dir());
+        fs::remove_dir(list).unwrap();
+        assert_eq!(red.back.still_there(), Some((1, 17)));
+        red.media();
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        assert_eq!(
+            fs::read(at.join("files").join(sum)).unwrap(),
+            b"pages about lamps"
+        );
+    }
+
+    #[test]
     fn commonplace_comes_back_with_its_notes_first() {
         let mut red = laptop(Laptop::commonplace);
         let library = red.library();

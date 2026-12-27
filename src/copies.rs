@@ -845,6 +845,64 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_cannot_take_the_drive_history_of_an_unplugged_project() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        let id = red.thing(&lamp).id.clone();
+        let twin = red.documents().join("Twin");
+        fs::rename(&lamp, &twin).unwrap();
+        fs::write(twin.join("novel.toml"), "title = \"Twin\"\n").unwrap();
+        red.run();
+        assert_ne!(red.thing(&twin).id, id);
+        assert_eq!(red.titles(), ["The Lamp", "Twin"]);
+    }
+
+    #[test]
+    fn a_failed_check_replaces_complete_until_a_check_succeeds() {
+        let mut red = Laptop::new();
+        red.project("The Lamp");
+        red.run();
+        assert!(red.copier.line().starts_with("Complete"));
+        let lock = red.dir.path().join("state/copies.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let message = red.run().expect("the failure reaches the writer");
+        assert!(red.copier.line().contains(&message));
+        assert!(!red.copier.line().starts_with("Complete"));
+        fs::remove_dir(lock).unwrap();
+        red.run();
+        assert!(red.copier.line().starts_with("Complete"));
+    }
+
+    #[test]
+    fn stopping_copies_in_another_window_stops_scheduled_and_final_runs() {
+        let mut red = Laptop::new();
+        let mut other = Copier::new(&red.dir.path().join("state"));
+        red.copier.agree(false).unwrap();
+        other.now();
+        assert!(!other.is_due(Instant::now()));
+        assert!(!other.last_one_is_due());
+        assert!(other.last_one_done());
+        assert!(!other.agreed());
+    }
+
+    #[test]
+    fn stopping_copies_in_another_window_stops_a_prepared_upload() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let book = BookFile::start(&lamp).unwrap();
+        let (send, packed) = std::sync::mpsc::channel();
+        red.begin(vec![Ask::Open(lamp, packed)], None);
+        let mut other = Copier::new(&red.dir.path().join("state"));
+        other.agree(false).unwrap();
+        let _ = send.send(book.pack(String::new()).recv().unwrap());
+        red.wait();
+        assert!(red.asked().is_empty());
+        drop(book);
+    }
+
+    #[test]
     fn a_project_copied_by_hand_has_copies_of_its_own() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");
@@ -960,10 +1018,22 @@ mod tests {
             None
         );
         assert!(red.copier.last_one_is_due());
-        red.begin(Vec::new(), None);
+        red.asked();
+        let lamp = red.documents().join("The Lamp");
+        let book = BookFile::start(&lamp).unwrap();
+        red.begin(vec![Ask::Open(lamp, book.pack(String::new()))], None);
+        let log = red.dir.path().join("drive/asked");
+        while !fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
+            red.copier.tick();
+            assert!(red.copier.is_running(), "no final request reached Drive");
+            std::thread::yield_now();
+        }
         red.copier.leaving = Leaving::Copying(Instant::now() - PATIENCE);
-        assert!(!red.copier.last_one_done() || !red.copier.is_running());
+        assert!(!red.copier.last_one_done());
+        assert!(red.copier.stop.load(Ordering::Relaxed));
         red.wait();
+        assert_eq!(red.asked().len(), 1);
+        drop(book);
         assert!(red.copier.last_one_done());
         // And letting go of a run that hangs ends it.
         let from = Instant::now();
