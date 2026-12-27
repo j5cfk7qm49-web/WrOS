@@ -598,3 +598,46 @@ fn a_merge_saved_before_it_is_written_out_stays() {
         "the laptop that wrote it lost it"
     );
 }
+
+/// Both laptops carry the same scene to the same chapter. On one of them a new
+/// scene is written where it was, and a first line for the carried one. The
+/// writer wants both. The carried scene's `#scene` line is there twice then,
+/// with one ID and one file.
+#[test]
+#[ignore = "fails today: one scene stands there twice, with one file (DUET REPORT 16)"]
+fn a_scene_carried_on_both_laptops_stands_there_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let [mut red, mut blue] = two_laptops(dir.path());
+    let quay = "manuscript/02-Quay";
+    let tide = "The tide was early again that night.";
+    let put = |store: &mut Store, files: &[(String, Option<&str>)]| {
+        for (at, words) in files {
+            write(&store.root().join(at), *words).unwrap();
+        }
+        store.take_in(true).unwrap();
+    };
+    let rope = (
+        format!("{quay}/01-Rope.md"),
+        Some("The rope was wet and heavy."),
+    );
+    put(&mut red, &[rope]);
+    sync(&mut blue, &red);
+    let (from, to) = (
+        format!("{HARBOUR}/02-Tide.md"),
+        format!("{quay}/02-Tide.md"),
+    );
+    let carry = [(from, None), (to.clone(), Some(tide))];
+    put(&mut red, &carry);
+    let fish = format!("{HARBOUR}/02-Fish.md");
+    let fish = (fish, Some("Nobody bought the fish."));
+    let [gone, here] = carry;
+    put(&mut blue, &[gone, here, fish]);
+    let more = format!("A storm came first.\n\n{tide}");
+    put(&mut blue, &[(to, Some(&more))]);
+    sync(&mut red, &blue);
+    sync(&mut blue, &red);
+    for store in [&red, &blue] {
+        assert!(says(store, tide));
+        assert!(says(store, "A storm came first."));
+    }
+}

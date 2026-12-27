@@ -209,6 +209,9 @@ struct Play {
     more: More,
     /// Chapters that were deleted, for each device.
     bin: Vec<Vec<Folder>>,
+    /// Words in a chapter that was put back. The other device may have them
+    /// elsewhere, and then the writer has asked for them twice.
+    back: BTreeSet<String>,
 }
 
 pub(super) fn page(file: &str, typst: &str) -> Page {
@@ -276,6 +279,7 @@ impl Play {
             asked: 0,
             more,
             bin: vec![Vec::new(); 3],
+            back: BTreeSet::new(),
         }
     }
 
@@ -557,6 +561,8 @@ impl Play {
         let mut known = dev.known.with(&file.known);
         let mut faults = two_of_a_name(&dev.book);
         faults.extend(check_answer(&trial, pick, &s, &mut known, d));
+        let twice = |f: &str| f.strip_prefix("doubled: ").map(String::from);
+        faults.retain(|f| twice(f).is_none_or(|w| !self.back.contains(&w)));
         dev.known = known;
         dev.waiting.retain(|w| w.n != file.n);
         self.log.push(format!("{d} answers {pick:?}"));
@@ -881,6 +887,12 @@ fn hunt<A: Clone>(
     let mut said = format!("{} of the rounds {from}..{runs} have a fault", found.len());
     for (want, seeds) in kinds.iter().take(if all { 9 } else { 1 }) {
         let seed = seeds[0];
+        // The IDs in a book are random, so a round can end well one time and
+        // badly the next.
+        let shows = |acts: &[A], tries: usize| {
+            let mut plays = (0..tries).map(|_| play(0, acts, seed));
+            plays.find(|p| p.faults.contains(*want))
+        };
         let mut acts = script(seed);
         let mut chunk = acts.len() / 2;
         while chunk > 0 {
@@ -888,7 +900,7 @@ fn hunt<A: Clone>(
             while i < acts.len() {
                 let mut less = acts.clone();
                 less.drain(i..(i + chunk).min(acts.len()));
-                if play(0, &less, seed).faults.contains(*want) {
+                if shows(&less, 3).is_some() {
                     acts = less;
                 } else {
                     i += chunk;
@@ -896,10 +908,12 @@ fn hunt<A: Clone>(
             }
             chunk /= 2;
         }
-        let log = play(0, &acts, seed).log.join("\n");
+        let often = (0..20).filter(|_| shows(&acts, 1).is_some()).count();
+        let log = shows(&acts, 200).map_or("not seen again".into(), |p| p.log.join("\n"));
         let some: Vec<_> = seeds.iter().take(20).collect();
         let all = &found[&seed];
         said += &format!("\n\nseed {seed}, {want}, of {all:?}:\n{log}\n");
+        said += &format!("These steps show it {often} of 20 times.\n");
         said += &format!("{want}: {} rounds, seeds {some:?}", seeds.len());
     }
     panic!("{said}");

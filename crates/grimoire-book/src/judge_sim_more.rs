@@ -229,6 +229,9 @@ impl Play {
                 if !is_free(w, &one.place) {
                     return None;
                 }
+                for page in &one.scenes {
+                    self.back.extend(read_words(page).into_iter().flatten());
+                }
                 w.folders.push(one);
             }
             JoinsTwoChapters => {
