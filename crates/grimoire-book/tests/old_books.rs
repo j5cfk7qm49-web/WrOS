@@ -612,6 +612,32 @@ fn a_shortened_history_still_merges_and_a_forgotten_one_still_asks() {
     assert_eq!(other.working().words(), short.working().words());
 }
 
+/// Its last look was before the past that the other laptop has let go of.
+#[test]
+fn a_laptop_that_was_away_too_long_is_told_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one");
+    put(&one, WREN, "Wren lit the lamp.\n\nIt went out.\n");
+    let mut a = Store::create(&one).unwrap();
+    let mut b = again(&a.book);
+    for words in ["at dusk", "at night", "at dawn"] {
+        change(&one, WREN, "the lamp", &format!("the lamp {words}"));
+        a.take_in(true).unwrap();
+    }
+    let short = a.book.trimmed(&a.book.version()).unwrap();
+    let refused = |here: &Book, there: &Book| {
+        let error = here.judge(&there.bytes().unwrap()).err().unwrap();
+        assert!(error.to_string().contains("away too long"), "{error:#}");
+    };
+    refused(&b, &short);
+    // Nor when it wrote something itself, and that can't be taken there either.
+    let mut now = b.working();
+    now.folders[0].scenes[0].typst.push_str(" She slept.");
+    b.take_in(&now, true).unwrap();
+    refused(&b, &short);
+    refused(&short, &b);
+}
+
 /// Where each piece of a file of changes begins, and where the last one ends.
 fn pieces(changes: &[u8]) -> Vec<usize> {
     let mut out = vec![0];
