@@ -1004,3 +1004,15 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn r2_text_unmatched_links_leave_the_next_line_alone() {
+    crate::dice::ends_within(15, || {
+        let brackets = "[".repeat(300_000);
+        let s = format!("{brackets}\n[[lamp|dawn]]");
+        assert_eq!(
+            without_links(&s, str::to_owned),
+            format!("{brackets}\ndawn")
+        );
+    });
+}

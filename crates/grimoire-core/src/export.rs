@@ -4961,6 +4961,34 @@ mod tests {
     }
 
     #[test]
+    fn r2_text_numbers_need_earlier_chapters() {
+        let d = book_dir("r2-numbers");
+        let mut p = Project::load(&d).unwrap();
+        let ch = p
+            .nodes
+            .iter_mut()
+            .find(|n| n.title == "Chapter One")
+            .unwrap();
+        ch.children.clear();
+        ch.disk.unavailable = Some(crate::project::Unavailable::from_io(
+            &std::io::ErrorKind::PermissionDenied.into(),
+        ));
+        let out = export(
+            &p,
+            &ExportOptions {
+                parts: Some(vec![parts(&p)[1].0]),
+                ..all_options()
+            },
+        );
+        fs::remove_dir_all(&d).unwrap();
+        assert!(out.is_err());
+    }
+    #[test]
+    fn r2_text_quoted_code_stays_literal() {
+        let s = "> ```text\n> # literal\n> ```";
+        assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+    }
+    #[test]
     fn choosing_parts_keeps_the_books_own_chapter_numbers() {
         let d = book_dir("parts");
         let p = Project::load(&d).unwrap();

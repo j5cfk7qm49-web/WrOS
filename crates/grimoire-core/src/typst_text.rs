@@ -1008,3 +1008,13 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
 #[cfg(test)]
 #[path = "typst_text_tests.rs"]
 mod tests;
+
+#[test]
+fn r2_text_comments_can_mention_a_scene() {
+    let s = "// #scene(";
+    assert_eq!(to_typst(&to_working(s)), s);
+}
+#[test]
+fn r2_text_unmatched_brackets_take_one_pass() {
+    crate::dice::ends_within(15, || assert!(atoms(&"[".repeat(300_000)).is_empty()));
+}

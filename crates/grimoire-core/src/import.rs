@@ -290,6 +290,8 @@ pub fn make_book(root: &Path, draft: &Draft) -> Result<()> {
     result
 }
 
+#[cfg(test)]
+thread_local! {static BLOCK_ROLLBACK: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 /// Everything in `staging` goes into `root`, or nothing does. The manuscript
 /// is the last to go: a folder that has one is a book.
 fn move_in(staging: &Path, root: &Path) -> Result<()> {
@@ -298,6 +300,11 @@ fn move_in(staging: &Path, root: &Path) -> Result<()> {
         .collect::<std::io::Result<_>>()?;
     names.sort_by_key(|n| n == "manuscript");
     for (i, name) in names.iter().enumerate() {
+        #[cfg(test)]
+        if i == 1 && BLOCK_ROLLBACK.replace(false) {
+            std::fs::write(root.join(name), "Other.").unwrap();
+            std::fs::write(staging.join(&names[0]), "Later.").unwrap();
+        }
         if let Err(e) = crate::atomic::publish_new(&staging.join(name), &root.join(name)) {
             for done in &names[..i] {
                 let _ = crate::atomic::publish_new(&root.join(done), &staging.join(done));
@@ -2571,6 +2578,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn r2_text_failed_rollback_keeps_the_staging_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let draft = word("rollback-r2", &wp("A line."));
+        BLOCK_ROLLBACK.set(true);
+        let why = format!("{:#}", make_book(d.path(), &draft).unwrap_err());
+        let staging = std::fs::read_dir(d.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| crate::atomic::is_temp(p))
+            .expect("staged files");
+        assert!(why.contains(&*staging.display().to_string()), "{why}");
+        assert!(staging.join("manuscript").exists());
+    }
+    #[test]
+    fn r2_text_mixed_word_chunks_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("tide.docx");
+        let xml = format!(
+            "<w:document xmlns:w='{W}'><w:body>{}<w:altChunk/></w:body></w:document>",
+            wp("Ordinary.")
+        );
+        std::fs::write(&f, word_file(&[("word/document.xml", xml)])).unwrap();
+        assert!(read(&f).is_err());
+    }
+    #[test]
+    fn r2_text_removed_border_is_not_a_break() {
+        let d = word(
+            "nil-r2",
+            &(wps("<w:pBdr><w:bottom w:val='nil'/></w:pBdr>", "Near.") + &wp("Far.")),
+        );
+        assert_eq!(d.scenes(), 1);
+    }
+    #[test]
+    fn r2_text_a_styled_ornament_divides_scenes() {
+        let d = word(
+            "ornament-r2",
+            &(wp("Near.")
+                + "<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:sym w:font='Wingdings' w:char='F09F'/></w:r></w:p>"
+                + &wp("Far.")),
+        );
+        assert_eq!(d.scenes(), 2);
+    }
+    #[test]
+    fn r2_text_numbering_continues_across_parts() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Part %1'/></w:lvl><w:lvl w:ilvl='1'><w:lvlRestart w:val='0'/><w:lvlText w:val='Chapter %2'/></w:lvl></w:abstractNum><w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        let heading = |at| {
+            format!(
+                "<w:p><w:pPr><w:numPr><w:ilvl w:val='{at}'/><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='{at}'/></w:pPr></w:p>"
+            )
+        };
+        let body = [
+            heading(0),
+            heading(1),
+            wp("Near."),
+            heading(0),
+            heading(1),
+            wp("Far."),
+        ]
+        .concat();
+        let d = word_with("restart-r2", &body, &[("word/numbering.xml", lists)]);
+        assert_eq!(
+            chapters_of(&d),
+            [("Chapter 1", vec!["Near."]), ("Chapter 2", vec!["Far."])]
+        );
+    }
     #[test]
     fn a_numbered_heading_starts_where_its_list_says() {
         let styles = "<w:style w:type='paragraph' w:styleId='H1'><w:name w:val='heading 1'/><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='0'/></w:pPr></w:style>";

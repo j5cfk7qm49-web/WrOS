@@ -766,6 +766,53 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn r2_text_code_in_a_note_keeps_signs() {
+        let events: Vec<_> = Parser::new("```text\n{.right} value\n```").collect();
+        let paper = parse(&events, &HashMap::new(), MARK, &[], &mut Vec::new(), true).unwrap();
+        assert!(
+            paper[0]
+                .items
+                .iter()
+                .any(|item| matches!(item,Inline::Text(t,..) if t.contains("{.right} value")))
+        );
+    }
+    #[test]
+    fn r2_text_quoted_picture_in_an_essay() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        Template::Essay.scaffold(root, Some("Tide")).unwrap();
+        fs::create_dir_all(root.join("pictures")).unwrap();
+        fs::write(
+            root.join("pictures/mill.png"),
+            crate::pictures::samples::png(2, 2),
+        )
+        .unwrap();
+        fs::write(
+            root.join("manuscript/01-Introduction.md"),
+            "> ![A mill](pictures/mill.png)\n",
+        )
+        .unwrap();
+        let mut p = Project::load(root).unwrap();
+        p.meta.mla = MlaDetails {
+            name: "Writer".into(),
+            surname: "Writer".into(),
+            instructor: "Tutor".into(),
+            course: "Writing".into(),
+            date: "1 May".into(),
+        };
+        let out = super::super::export(
+            &p,
+            &ExportOptions {
+                docx: true,
+                epub: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let zip = ::zip::ZipArchive::new(fs::File::open(&out.files[0]).unwrap()).unwrap();
+        assert!(zip.file_names().any(|n| n.starts_with("word/media/")));
+    }
+    #[test]
     fn mla_export_uses_real_page_notes_and_leaves_source_intact() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
