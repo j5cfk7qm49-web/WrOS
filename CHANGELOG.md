@@ -71,7 +71,8 @@
   - A sample export no longer replaces the whole book's EPUB and Markdown files.
   - If WrOS can't keep a safe copy of unsaved words, it says so and stays open. Before, it could say
     they were safe.
-  - Settling a conflict asks again if either version changed while you were choosing.
+  - Settling a conflict asks again if either version changed while you were choosing. That goes
+    for a missing scene that turns up again, too.
   - Replacing across the project says how many scenes were saved and how many weren't. So does
     fixing links after a rename.
   - If another program empties a scene you have open, your words stay on the page.
@@ -98,6 +99,7 @@
   - Author details keep every line of an address and of an agent.
   - Lines pasted into a box stay apart.
   - Search finds straight and curly quotes alike, and *Don* no longer counts as a word in *Don't*.
+  - Replacing a word everywhere is quicker when it comes up often in one long paragraph.
   - Pause and Next answer at once while a track from Jellyfin or Plex is still downloading.
   - Reading aloud no longer runs a whole page of Chinese or Japanese together as one sentence, or
     stops at the initials in *J. R. Finch*.
@@ -211,7 +213,13 @@
 - **Closing a project no longer waits for its turn at Google Drive** when Drive is still busy with
   the project's history. What wasn't sent goes the next time you open the project.
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
-  (#234), and a PDF that was edited after it was made shows its newest title and author (#246).
+  even in a narrow pane (#234). An edited PDF shows its newest title and author (#246). If WrOS
+  can't read the new details, it leaves the old ones out.
+- **A finished PDF shows up with the right export.** If you tried to export again while it was
+  still being made, it could turn up in the second list of results.
+- **The prose dashboard** now counts a sentence that ends in a single letter followed by `?` or `!`.
+  Voice comparisons still count sentences the way they did when you saved your profile.
+- **Turning on writing sessions** waits until WrOS can save your changes.
 
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
