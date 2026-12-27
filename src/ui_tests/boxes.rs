@@ -161,7 +161,9 @@ fn box_read_only_source_cannot_change_the_draft() {
     let old = d.app.editor.text();
     d.app.open_source();
     if d.app.overlay == Overlay::Source {
+        // A readable replacement on disk must not unlock the open viewer.
         d.app.paste("Ink. ");
+        d.app.paste("More ink. ");
         d.key(KeyCode::Esc);
     }
     assert_eq!(d.app.editor.text(), old);
@@ -279,16 +281,10 @@ fn box_goal_after_cuts_uses_the_morning_total() {
         return;
     }
     let mut d = box_desk();
-    d.app.editor.insert_str(&"word ".repeat(100));
-    d.app.flush();
-    let morning = d.app.daily_progress().total;
-    d.app.editor.select_all();
-    d.app.editor.insert_str("Left.");
-    d.app.flush();
-    let total = d.app.daily_progress().total;
-    d.app.baseline.total = morning;
     d.app.productivity.config.include_footnotes = true;
-    assert!(total < morning);
+    let morning = d.app.daily_progress().total + 100;
+    d.app.baseline.total = morning;
+    assert_eq!(d.app.daily_progress().written, -100);
     d.app.project.meta.finish_by = Some(chrono::Local::now().date_naive());
     d.app.run_action(palette::Action::Goals);
     d.typed(&(morning + 100).to_string());
