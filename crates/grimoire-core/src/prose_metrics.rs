@@ -659,7 +659,9 @@ mod tests {
             );
             report.metrics.sentence_words
         };
-        assert_eq!(lengths("Choose plan B! Then leave.\n"), [3, 2]);
+        for stop in ['!', '！', '？', '。'] {
+            assert_eq!(lengths(&format!("Choose plan B{stop} Then leave.")), [3, 2]);
+        }
         assert_eq!(lengths("Was it plan B? Then leave.\n"), [4, 2]);
         assert_eq!(lengths("Was it Dr.? She left.\n"), [3, 2]);
         assert_eq!(lengths("We saw Dr. Smith. She left.\n"), [4, 2]);

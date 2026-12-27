@@ -443,10 +443,16 @@ mod tests {
     /// A new count beside an old one would show a change that isn't there.
     #[test]
     fn a_profile_counts_sentences_as_the_saved_ones_do() {
-        let text = material() + "\n\nChoose plan B! Then leave.";
+        let text = material().replace('.', " Choose plan B! Then leave.");
         let all = [source("scene.md", &text)];
         let made = prepare("Shout", &all, Options::default(), "2026-10-26T10:00:00Z").unwrap();
-        assert_eq!(made.metrics().sentence_segments, 41);
+        assert_eq!(made.metrics().sentence_segments, 40);
+        let root = tempfile::tempdir().unwrap();
+        let mut store = load(root.path()).unwrap();
+        save(&mut store, made).unwrap();
+        let now = prose_metrics::analyze(all[0].clone(), Options::default()).unwrap();
+        assert!(compare(&store.value.profiles[0], &now).unwrap().is_empty());
+        assert_eq!(now.metrics.sentence_segments, 80);
     }
     #[test]
     fn exact_sources_are_not_counted_twice_and_source_snapshots_are_frozen() {

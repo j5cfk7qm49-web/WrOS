@@ -1461,7 +1461,7 @@ mod tests {
         let path = dir.path().join("parts.txt");
         let parts = |n: usize| "Part One\n\n".repeat(n) + "One word.";
         std::fs::write(&path, parts(MAX_SCENES + 1)).unwrap();
-        assert!(format!("{:#}", read(&path).unwrap_err()).contains("10,000 parts"));
+        assert!(read(&path).is_err_and(|e| format!("{e:#}").contains("10,000 parts")));
         std::fs::write(&path, parts(MAX_SCENES)).unwrap();
         assert_eq!(read(&path).unwrap().shape.parts.len(), MAX_SCENES);
     }
@@ -2567,10 +2567,10 @@ mod tests {
     #[test]
     fn a_numbered_heading_starts_where_its_list_says() {
         let styles = "<w:style w:type='paragraph' w:styleId='H1'><w:name w:val='heading 1'/><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='0'/></w:pPr></w:style>";
-        // The second list has the plan of the first, and starts again at three.
+        // The second list has the plan of the first, and starts at twelve.
         let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='7'/><w:numFmt w:val='decimal'/><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
             <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>\
-            <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='3'/></w:lvlOverride></w:num>";
+            <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='12'/></w:lvlOverride></w:num>";
         let one = "<w:p><w:pPr><w:pStyle w:val='H1'/></w:pPr></w:p>";
         let other = "<w:p><w:pPr><w:pStyle w:val='H1'/><w:numPr><w:ilvl w:val='0'/><w:numId w:val='4'/></w:numPr></w:pPr></w:p>";
         let d = word_with(
@@ -2593,8 +2593,8 @@ mod tests {
             [
                 ("Chapter 7", vec!["It was dark."]),
                 ("Chapter 8", vec!["She left."]),
-                ("Chapter 3", vec!["It burned."]),
-                ("Chapter 4", vec!["He stayed."])
+                ("Chapter 12", vec!["It burned."]),
+                ("Chapter 13", vec!["He stayed."])
             ]
         );
     }
@@ -2607,7 +2607,8 @@ mod tests {
             wp("He typed [^docx-7"),
         ]
         .concat();
-        let note = "<w:footnote w:id='7'><w:p><w:r><w:t>So they say.</w:t></w:r></w:p></w:footnote>";
+        let note =
+            "<w:footnote w:id='7'><w:p><w:r><w:t>So they say.</w:t></w:r></w:p></w:footnote>";
         let d = word_with("note-begun", &body, &[("word/footnotes.xml", note)]);
         assert_eq!(
             chapters_of(&d),

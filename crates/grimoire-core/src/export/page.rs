@@ -862,27 +862,25 @@ mod tests {
 
     #[test]
     fn a_paper_numbers_only_the_figures_it_shows() {
-        let root = std::env::temp_dir().join(format!("grimoire-leaf-shown-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let made = crate::project::Template::Essay.scaffold(&root, Some("Mills"));
-        made.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        crate::project::Template::Essay
+            .scaffold(root.path(), Some("Mills"))
+            .unwrap();
+        let mut p = Project::load(root.path()).unwrap();
+        let first = scene(&p, 0);
         let mill = "![A mill](pictures/mill.png)\n";
-        // In a box of code, and in the second paragraph of a note.
-        for before in [
+        for example in [
             format!("```\n{mill}```\n"),
             format!("As they say.[^1]\n\n[^1]: All day.\n\n    {mill}"),
         ] {
-            std::fs::write(root.join("manuscript/01-Introduction.md"), &before).unwrap();
-            let p = Project::load(&root).unwrap();
+            p.nodes[first].body = format!("{mill}\n{example}");
             let c = laid(&p, 1, mill, 0);
             assert!(
-                c.typst.contains("[#\"Fig. 1. \"#\"A mill\"]"),
-                "{before}: {}",
+                c.typst.contains("[#\"Fig. 2. \"#\"A mill\"]"),
+                "{example}: {}",
                 c.typst
             );
         }
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
