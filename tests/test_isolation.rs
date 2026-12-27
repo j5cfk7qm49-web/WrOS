@@ -35,14 +35,14 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: None,
     },
-    // `sessions::tests::temp_dir`: compiled only under `#[cfg(test)]` in
+    // `sessions::tests::own_data`: compiled only under `#[cfg(test)]` in
     // `grimoire-core`, always sets the same per-PID temp folder
     // (`grimoire-sessions-data-<pid>`), and never deletes it.
     ReviewedSite {
         path: "crates/grimoire-core/src/sessions.rs",
         line: "crate::paths::set_data_dir(",
         count: 1,
-        fn_hash: Some(0xb4c7_3378_3975_2dc5),
+        fn_hash: Some(0x86cd_fc4d_f11c_72e1),
     },
     // `timeline::tests::with_book`: explanatory comment inside the child-process helper.
     ReviewedSite {
