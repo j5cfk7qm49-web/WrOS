@@ -18652,6 +18652,7 @@ fn review_desk() -> Desk {
     d.app.focus = Focus::Editor;
     d
 }
+#[cfg(target_os = "linux")]
 #[test]
 fn desk_fix_details() {
     if !shelf_home("desk_fix_details") {
@@ -18665,13 +18666,14 @@ fn desk_fix_details() {
     assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
     let i = d.app.open.unwrap();
     let saved = d.app.project.nodes[i].front.clone();
-    let moved = scene.with_extension("away");
-    fs::rename(&scene, &moved).unwrap();
-    fs::create_dir(&scene).unwrap();
+    let parent = scene.parent().unwrap();
+    let old = fs::metadata(parent).unwrap().permissions();
+    let mut locked = old.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(parent, locked).unwrap();
     d.app.step_details(true);
+    fs::set_permissions(parent, old).unwrap();
     assert!(d.app.msg.contains("couldn't undo"), "{}", d.app.msg);
-    fs::remove_dir(&scene).unwrap();
-    fs::rename(moved, scene).unwrap();
     assert_eq!(d.app.project.nodes[i].front, saved);
     d.app.step_details(true);
     assert_ne!(d.app.project.nodes[i].front, saved, "{}", d.app.msg);
@@ -18725,7 +18727,13 @@ fn desk_fix_close_second() {
     let note = d.app.project.root.join("research/side.md");
     choose_secondary(&mut d, &note);
     assert!(d.app.second_apart());
-    d.key(KeyCode::F(11));
+    // Another key can arrive before Write is drawn.
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::F(11), KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert!(!d.app.second_apart());
     assert_eq!(d.app.focus, Focus::Editor);
     assert_eq!(d.app.editor.text(), original);
 }
@@ -18737,6 +18745,10 @@ fn desk_fix_unfiled() {
     let mut d = review_desk();
     assert!(d.app.library_is_empty());
     let store = d.app.commonplace.open_store().unwrap();
+    // With an empty day already there, a note at the front uses graph placements.
+    store
+        .ensure_today(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        .unwrap();
     let (_, place) = store
         .create_placed_note(None, None, "Ink", None, Default::default())
         .unwrap();

@@ -172,8 +172,10 @@ fn desk_fix_swap_tabs() {
     let mut desk = state();
     desk.command(Command::ToScreen, Read);
     desk.command(Command::OpenBelow(Outline), Read);
+    assert!(desk.switch(Read, Outline));
     desk.command(Command::NextShow, Outline);
-    desk.saved.as_mut().unwrap().swap(Outline, Write);
+    assert!(layout(&desk).tabs(Outline).is_some());
+    desk.command(Command::Swap, Outline);
     let moved = layout(&desk);
     assert_eq!(moved.screen_of(Outline), Some("eDP-1"));
     assert_eq!(moved.screen_of(Read), Some("eDP-1"));
