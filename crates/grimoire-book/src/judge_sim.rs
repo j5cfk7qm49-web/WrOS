@@ -7,6 +7,12 @@ use crate::Working;
 use crate::working::{Folder, Page};
 use std::sync::Arc;
 
+#[path = "judge_sim_disk.rs"]
+mod disk;
+#[path = "judge_sim_more.rs"]
+mod more;
+use more::{More, by_name};
+
 struct Dice(u64);
 
 impl Dice {
@@ -25,13 +31,36 @@ impl Dice {
     }
 }
 
+/// Does this word stand in a line without spaces, as Chinese does?
+fn is_chinese(word: &str) -> bool {
+    word.chars().all(|c| ('\u{3007}'..='\u{9fff}').contains(&c))
+}
+
+/// The words of a paragraph: between Chinese ones there's a comma and no space.
+fn list(paragraph: &str) -> impl Iterator<Item = &str> {
+    let all = paragraph.split(|c: char| c.is_whitespace() || c == '，');
+    all.filter(|w| !w.is_empty())
+}
+
+fn line(words: &[String]) -> String {
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            let chinese = is_chinese(w) && is_chinese(&words[i - 1]);
+            out.push(if chinese { '，' } else { ' ' });
+        }
+        out.push_str(w);
+    }
+    out
+}
+
 /// A scene as its paragraphs of words.
 type Words = Vec<Vec<String>>;
 
 fn read_words(p: &Page) -> Words {
     p.typst
         .split("\n\n")
-        .map(|l| l.split_whitespace().map(String::from).collect())
+        .map(|l| list(l).map(String::from).collect())
         .filter(|l: &Vec<String>| !l.is_empty())
         .collect()
 }
@@ -40,7 +69,7 @@ fn write_words(p: &mut Page, w: &Words) {
     let lines: Vec<String> = w
         .iter()
         .filter(|l| !l.is_empty())
-        .map(|l| l.join(" "))
+        .map(|l| line(l))
         .collect();
     p.typst = lines.join("\n\n");
 }
@@ -55,7 +84,7 @@ fn places(s: &State) -> Places {
             if words.starts_with('#') {
                 continue;
             }
-            for w in words.split_whitespace() {
+            for w in list(&words) {
                 let at = (id.clone(), pid.clone());
                 out.entry(w.to_string()).or_default().push(at);
             }
@@ -177,6 +206,12 @@ struct Play {
     faults: BTreeSet<String>,
     quiet: usize,
     asked: usize,
+    more: More,
+    /// Chapters that were deleted, for each device.
+    bin: Vec<Vec<Folder>>,
+    /// Words in a chapter that was put back. The other device may have them
+    /// elsewhere, and then the writer has asked for them twice.
+    back: BTreeSet<String>,
 }
 
 pub(super) fn page(file: &str, typst: &str) -> Page {
@@ -217,9 +252,9 @@ pub(super) fn first_book() -> Working {
 }
 
 impl Play {
-    fn new(devices: usize, power_cuts: usize) -> Play {
+    fn new(devices: usize, power_cuts: usize, more: More) -> Play {
         let mut book = Book::new();
-        book.take_in(&first_book(), true).unwrap();
+        book.take_in(&more.first_book(), true).unwrap();
         let mut known = Known::default();
         for (w, at) in places(&book.state()) {
             known.words.insert(w, vec![(at, (0, 0))]);
@@ -242,6 +277,9 @@ impl Play {
             faults: BTreeSet::new(),
             quiet: 0,
             asked: 0,
+            more,
+            bin: vec![Vec::new(); 3],
+            back: BTreeSet::new(),
         }
     }
 
@@ -261,7 +299,7 @@ impl Play {
     /// One thing a writer does, in the folder.
     fn write(&mut self, d: usize, dice: &mut Dice) {
         let mut w = self.devices[d].book.working();
-        let Some(said) = self.change(d, &mut w, dice) else {
+        let Some(said) = self.change_any(d, &mut w, dice) else {
             return;
         };
         let dev = &mut self.devices[d];
@@ -275,11 +313,22 @@ impl Play {
         self.fault("alone", alone);
     }
 
+    fn change_any(&mut self, d: usize, w: &mut Working, dice: &mut Dice) -> Option<String> {
+        // Without more, the dice fall as they always did.
+        if self.more.often > 0 && dice.often(self.more.often) {
+            return self.change_richly(d, w, dice);
+        }
+        self.change(d, w, dice)
+    }
+
+    /// A word nobody wrote before.
+    fn new_word(&mut self, d: usize) -> String {
+        self.word += 1;
+        self.more.word(d, self.word)
+    }
+
     fn change(&mut self, d: usize, w: &mut Working, dice: &mut Dice) -> Option<String> {
-        let mut new = || {
-            self.word += 1;
-            format!("w{d}n{}", self.word)
-        };
+        let mut new = || self.new_word(d);
         let folders = w.folders.len();
         let f = dice.below(folders);
         let scenes = w.folders.get(f)?.scenes.len();
@@ -341,11 +390,7 @@ impl Play {
         (f, s, p, g): (usize, usize, usize, usize),
         what: usize,
     ) -> Option<String> {
-        self.word += 1;
-        let new = format!("w{d}n{}", self.word);
-        let by_name = |scenes: &mut Vec<Page>| {
-            scenes.sort_by(|a, b| a.details.file.cmp(&b.details.file));
-        };
+        let new = self.new_word(d);
         let said = match what {
             74..=80 => {
                 // To any other scene, as cut and paste does.
@@ -516,6 +561,8 @@ impl Play {
         let mut known = dev.known.with(&file.known);
         let mut faults = two_of_a_name(&dev.book);
         faults.extend(check_answer(&trial, pick, &s, &mut known, d));
+        let twice = |f: &str| f.strip_prefix("doubled: ").map(String::from);
+        faults.retain(|f| twice(f).is_none_or(|w| !self.back.contains(&w)));
         dev.known = known;
         dev.waiting.retain(|w| w.n != file.n);
         self.log.push(format!("{d} answers {pick:?}"));
@@ -677,7 +724,7 @@ fn out_of_order(s: &State, mine: &State, theirs: &State) -> Vec<String> {
         let kept = a.iter().filter(|x| of.contains(x));
         kept.eq(of.iter().filter(|x| a.contains(x)))
     }
-    let list = |w: &str| -> Vec<String> { w.split_whitespace().map(String::from).collect() };
+    let list = |w: &str| -> Vec<String> { list(w).map(String::from).collect() };
     let mut out = Vec::new();
     for (id, t) in s.texts.iter().filter(|(_, t)| !t.gone) {
         let sides = [mine, theirs].into_iter().filter_map(|s| s.texts.get(id));
@@ -721,6 +768,7 @@ struct Shape {
     /// How often in 100 a rare act is this one, and not just a save.
     trims: usize,
     forgets: usize,
+    more: More,
 }
 
 fn script(k: Shape, seed: u64) -> Vec<(Act, u64)> {
@@ -747,7 +795,7 @@ fn script(k: Shape, seed: u64) -> Vec<(Act, u64)> {
 }
 
 fn play(k: Shape, acts: &[(Act, u64)], seed: u64) -> Play {
-    let mut p = Play::new(k.devices, k.power_cuts);
+    let mut p = Play::new(k.devices, k.power_cuts, k.more);
     for &(act, seed) in acts {
         let dice = &mut Dice(seed);
         match act {
@@ -774,58 +822,101 @@ fn play(k: Shape, acts: &[(Act, u64)], seed: u64) -> Play {
 /// Play many, and show the shortest way to a fault if there is one.
 /// `WROS_BOOK_RUNS` plays more of them.
 fn many(k: Shape, runs: u64) {
+    let one = |_: usize, acts: &[(Act, u64)], seed: u64| play(k, acts, seed);
+    hunt(runs, |seed| script(k, seed), one);
+}
+
+fn number(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
+}
+
+/// `play` also hears which of the four threads it's on.
+///
+/// `WROS_BOOK_FROM` leaves out so many of the first rounds. With
+/// `WROS_BOOK_ALL=1` a fault doesn't end it: every round is played, and each
+/// kind of fault is counted and shown once.
+fn hunt<A: Clone>(
+    runs: u64,
+    script: impl Fn(u64) -> Vec<A> + Sync,
+    play: impl Fn(usize, &[A], u64) -> Play + Sync,
+) {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
-    let more = std::env::var("WROS_BOOK_RUNS").ok();
-    let runs = more.and_then(|n| n.parse().ok()).unwrap_or(runs);
-    let next = AtomicU64::new(0);
-    let found = Mutex::new(Vec::new());
+    let runs = number("WROS_BOOK_RUNS").unwrap_or(runs);
+    let from = number("WROS_BOOK_FROM").unwrap_or(0);
+    let all = number("WROS_BOOK_ALL").is_some();
+    let next = AtomicU64::new(from);
+    let found = Mutex::new(BTreeMap::new());
     let (quiet, asked) = (AtomicU64::new(0), AtomicU64::new(0));
-    let work = || {
+    let work = |thread: usize| {
         loop {
             let n = next.fetch_add(1, Ordering::Relaxed);
-            if n >= runs || found.lock().unwrap().len() >= 3 {
+            if n >= runs || !all && found.lock().unwrap().len() >= 3 {
                 return;
             }
             let seed = n * 7919 + 1;
-            let p = play(k, &script(k, seed), seed);
+            let p = play(thread, &script(seed), seed);
             quiet.fetch_add(p.quiet as u64, Ordering::Relaxed);
             asked.fetch_add(p.asked as u64, Ordering::Relaxed);
             if !p.faults.is_empty() {
-                found.lock().unwrap().push((seed, p.faults));
+                found.lock().unwrap().insert(seed, p.faults);
             }
         }
     };
+    let work = &work;
     std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(work);
+        for thread in 0..4 {
+            s.spawn(move || work(thread));
         }
     });
-    let found = found.into_inner().unwrap();
-    let Some((seed, faults)) = found.first() else {
+    let found: BTreeMap<u64, BTreeSet<String>> = found.into_inner().unwrap();
+    if found.is_empty() {
         // Tests that never merge, or never ask, would prove nothing.
         let (quiet, asked) = (quiet.into_inner(), asked.into_inner());
-        assert!(quiet > runs && asked > runs / 2, "{quiet} {asked}");
+        let played = runs.saturating_sub(from);
+        assert!(quiet > played && asked > played / 2, "{quiet} {asked}");
         return;
-    };
-    let want = faults.first().unwrap();
-    let mut acts = script(k, *seed);
-    let mut chunk = acts.len() / 2;
-    while chunk > 0 {
-        let mut i = 0;
-        while i < acts.len() {
-            let mut less = acts.clone();
-            less.drain(i..(i + chunk).min(acts.len()));
-            if play(k, &less, *seed).faults.contains(want) {
-                acts = less;
-            } else {
-                i += chunk;
-            }
-        }
-        chunk /= 2;
     }
-    let log = play(k, &acts, *seed).log.join("\n");
-    panic!("seed {seed}, {want}, of {faults:?}:\n{log}");
+    // Each kind of fault, and the rounds that have it.
+    let mut kinds: BTreeMap<&String, Vec<u64>> = BTreeMap::new();
+    for (seed, faults) in &found {
+        for fault in faults {
+            kinds.entry(fault).or_default().push(*seed);
+        }
+    }
+    let mut said = format!("{} of the rounds {from}..{runs} have a fault", found.len());
+    for (want, seeds) in kinds.iter().take(if all { 9 } else { 1 }) {
+        let seed = seeds[0];
+        // The IDs in a book are random, so a round can end well one time and
+        // badly the next.
+        let shows = |acts: &[A], tries: usize| {
+            let mut plays = (0..tries).map(|_| play(0, acts, seed));
+            plays.find(|p| p.faults.contains(*want))
+        };
+        let mut acts = script(seed);
+        let mut chunk = acts.len() / 2;
+        while chunk > 0 {
+            let mut i = 0;
+            while i < acts.len() {
+                let mut less = acts.clone();
+                less.drain(i..(i + chunk).min(acts.len()));
+                if shows(&less, 3).is_some() {
+                    acts = less;
+                } else {
+                    i += chunk;
+                }
+            }
+            chunk /= 2;
+        }
+        let often = (0..20).filter(|_| shows(&acts, 1).is_some()).count();
+        let log = shows(&acts, 200).map_or("not seen again".into(), |p| p.log.join("\n"));
+        let some: Vec<_> = seeds.iter().take(20).collect();
+        let all = &found[&seed];
+        said += &format!("\n\nseed {seed}, {want}, of {all:?}:\n{log}\n");
+        said += &format!("These steps show it {often} of 20 times.\n");
+        said += &format!("{want}: {} rounds, seeds {some:?}", seeds.len());
+    }
+    panic!("{said}");
 }
 
 const TWO: Shape = Shape {
@@ -834,6 +925,7 @@ const TWO: Shape = Shape {
     power_cuts: 0,
     trims: 0,
     forgets: 0,
+    more: More::NONE,
 };
 
 #[test]
