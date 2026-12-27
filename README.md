@@ -69,10 +69,12 @@ The release checklist records the build, VM qualification and HP Stream checks.
 Use an x86_64 Linux builder with Nix and flakes enabled for the OS. Build the
 image with `nix build .#wros-iso`. For a local terminal build of the editor,
 run the following with a disposable project or demo directory. Build the reader
-helpers alongside the editor so EPUB pictures and PDF pages work from source.
+helpers alongside the editor so EPUB pictures, PDF pages and the page view work
+from source.
 
 ```sh
 cargo build --locked --no-default-features --bin wros-epub-picture --bin wros-pdf-reader
+cargo build --locked -p wros-page
 cargo run --locked --no-default-features -- wros tutorial-demo /path/to/new-demo
 cargo run --locked --no-default-features -- /path/to/new-demo
 ```

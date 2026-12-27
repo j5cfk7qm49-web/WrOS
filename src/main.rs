@@ -1,21 +1,48 @@
 //! grimoire — a terminal writing desk for novels.
 
+// The usual `println!` stops the program when nobody reads what it says any
+// more, as in `grimoire export | head -1`. These go on, and the files are made.
+#[cfg(not(test))]
+macro_rules! print {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($words)*);
+    }};
+}
+#[cfg(not(test))]
+macro_rules! println {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($words)*);
+    }};
+}
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($words)*);
+    }};
+}
+
 mod app;
 mod backup_service;
 mod battery;
+mod book_file;
 mod books;
+mod bring_back;
 mod catalogue;
 mod chime;
-#[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
-mod compositor_warmth;
 #[cfg(target_os = "linux")]
 mod console_lock;
+mod copies;
 mod display;
+mod drive_shelf;
 #[cfg(target_os = "linux")]
 mod epub_image;
 mod gauges;
 mod geometry;
 mod help;
+mod hint;
 mod library;
 mod lid;
 #[cfg(target_os = "linux")]
@@ -24,6 +51,8 @@ mod media_keys;
 mod motion;
 mod music;
 mod music_view;
+#[cfg(target_os = "linux")]
+mod page_worker;
 mod palette;
 #[cfg(target_os = "linux")]
 mod pdf_reader;
@@ -34,14 +63,16 @@ mod shutdown;
 mod sync_service;
 #[cfg(feature = "test-driver")]
 mod test_driver;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/program.rs"]
+mod test_program;
+mod text;
 mod theme;
 mod ui;
 mod visualizer;
 mod viz_view;
 mod voice;
 mod wifi;
-#[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
-mod window;
 #[cfg(target_os = "linux")]
 mod worker_pipe;
 mod wros_cli;
@@ -50,6 +81,8 @@ mod wros_cli_bundle;
 #[cfg(test)]
 mod shots;
 mod splash;
+#[cfg(target_os = "linux")]
+mod standard_colours;
 #[cfg(test)]
 mod ui_tests;
 
@@ -78,15 +111,38 @@ const FAST_TICK: Duration = Duration::from_millis(33);
 /// that the sweep glides rather than steps.
 const RAINBOW_TICK: Duration = Duration::from_millis(80);
 
+/// A path the way a shell takes it back: whole, and as one word.
+fn shell_path(path: &Path) -> Result<String> {
+    let absolute = std::path::absolute(path)?;
+    let value = absolute
+        .to_str()
+        .context("the path cannot be represented in a terminal command")?;
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+/// What stands after `grimoire`. A name in a very old encoding is told, where
+/// `std::env::args` would crash.
+fn arguments() -> Result<std::vec::IntoIter<String>> {
+    let mut all = Vec::new();
+    for word in std::env::args_os().skip(1) {
+        all.push(word.into_string().map_err(|word| {
+            anyhow::anyhow!(
+                "This name has a letter in it that can't be read: {}\n\
+                 Give the file or folder a new name, then try again.",
+                word.to_string_lossy()
+            )
+        })?);
+    }
+    Ok(all.into_iter())
+}
+
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    let mut args = arguments()?;
     let first = args.next();
     if first.as_deref() == Some("--wros-renderers") && args.next().is_none() {
         println!(
             "{}",
-            serde_json::json!({"console":true,
-            "drm":cfg!(all(target_os = "linux", feature = "gui-drm")),
-            "wgpu":cfg!(all(target_os = "linux", feature = "gui-wgpu"))})
+            serde_json::json!({"console": true, "wayland": cfg!(target_os = "linux")})
         );
         return Ok(());
     }
@@ -95,16 +151,7 @@ fn main() -> Result<()> {
         let parent = args.next().and_then(|value| value.parse::<u32>().ok());
         if let Some(parent) = parent {
             // Before any project, configuration, rescue or App initialization.
-            let mode = args.next();
-            #[cfg(feature = "gui-drm")]
-            if mode.as_deref() == Some("native")
-                && let Some(config) = args.next()
-                && args.next().is_none()
-                && wros_input::native_worker_main(parent, &config).is_ok()
-            {
-                return Ok(());
-            }
-            if mode.is_none() && wros_input::worker_main(parent).is_ok() {
+            if args.next().is_none() && wros_input::worker_main(parent).is_ok() {
                 return Ok(());
             }
         }
@@ -114,18 +161,11 @@ fn main() -> Result<()> {
     if matches!(first.as_deref(), Some("writingdeck" | "wros")) {
         return wros_cli::command(args);
     }
-    #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
-    if first.as_deref() == Some(compositor_warmth::ARGUMENT) {
-        if args.next().is_some() {
-            anyhow::bail!("invalid colour worker arguments");
-        }
-        return compositor_warmth::worker_main();
-    }
-    #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
+    #[cfg(target_os = "linux")]
     if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
         // Said in the journal either way, so a sign-in screen that still shows a colour table
         // left in the hardware can be told apart from one where this never ran.
-        return match compositor_warmth::reset_gamma() {
+        return match standard_colours::reset() {
             Ok(outputs) => {
                 eprintln!("wros-reset-gamma: standard colours sent to {outputs} output(s)");
                 Ok(())
@@ -146,6 +186,9 @@ fn main() -> Result<()> {
         } else {
             let c = manuscript::compile(&project)?;
             println!("Compiled {}", pretty(&c.path));
+            if let Some(old) = &c.kept {
+                println!("{}", grimoire_core::made::kept_line(old));
+            }
             for warning in export::citation_warnings(&project) {
                 eprintln!("Citation: {warning}");
             }
@@ -211,7 +254,8 @@ fn main() -> Result<()> {
         println!("  grimoire                    open your current manuscript");
         println!("  grimoire <dir>              open a specific one");
         println!("  grimoire new [dir]         start a new one: a novel, or add");
-        println!("                              --short-story, --essay or --blank");
+        println!("                              --short-story, --poetry, --memoir,");
+        println!("                              --non-fiction, --article, --essay or --blank");
         println!("  grimoire import <draft>     bring in a draft (Word, Markdown or");
         println!("                              text) as a new project beside it");
         println!("  grimoire where [dir]        say where your project is kept");
@@ -287,8 +331,8 @@ fn main() -> Result<()> {
         println!("Saved a copy of {}:", books::title(&root));
         println!("  {}", file.display());
         println!(
-            "Open it on any computer with:  grimoire \"{}\"",
-            pretty(&file)
+            "Open it on any computer with:  grimoire {}",
+            shell_path(&file)?
         );
         return Ok(());
     }
@@ -299,8 +343,13 @@ fn main() -> Result<()> {
                 "which draft?\n\n  grimoire import <draft.docx|.md|.txt> [project folder]"
             );
         };
+        let destination = args.next();
+        anyhow::ensure!(
+            args.next().is_none(),
+            "import takes a draft and one project folder"
+        );
         let book = grimoire_core::import::read(&draft)?;
-        let dir = match args.next() {
+        let dir = match destination {
             Some(d) => PathBuf::from(d),
             None => books::beside(draft.parent().unwrap_or(Path::new(".")), &book.title),
         };
@@ -308,15 +357,18 @@ fn main() -> Result<()> {
             anyhow::bail!(
                 "{} already has things in it\n\n  grimoire import {} <another folder>",
                 pretty(&dir),
-                pretty(&draft)
+                shell_path(&draft)?
             );
         }
         grimoire_core::import::make_book(&dir, &book)?;
+        if let Err(e) = book_file::give(&dir) {
+            println!("Its book file couldn't be made: {e:#}");
+        }
         println!("Brought in {}: {}", book.title, books::tally(&book));
         if !book.before.trim().is_empty() {
             println!("What came before the first chapter is in Notes.");
         }
-        println!("Open it with:  grimoire {}", pretty(&dir));
+        println!("Open it with:  grimoire {}", shell_path(&dir)?);
         return Ok(());
     }
 
@@ -328,8 +380,9 @@ fn main() -> Result<()> {
             match project::Template::parse(&a).filter(|_| a.starts_with("--")) {
                 Some(t) => shape = t,
                 None if a.starts_with("--") => anyhow::bail!(
-                    "unknown shape {a}\n\n  grimoire new [--short-story | --essay | --blank] <dir>"
+                    "unknown shape {a}\n\n  grimoire new [--short-story | --poetry | --memoir | --non-fiction | --article | --essay | --blank] <dir>"
                 ),
+                None if dir.is_some() => anyhow::bail!("new takes one project folder"),
                 None => dir = Some(PathBuf::from(a)),
             }
         }
@@ -341,7 +394,10 @@ fn main() -> Result<()> {
         // first can look like another project's manuscript.
         shape.scaffold(&dir, None)?;
         println!("Started a manuscript in {}", pretty(&dir));
-        println!("Open it with:  grimoire {}", pretty(&dir));
+        if let Err(e) = book_file::give(&dir) {
+            println!("Its book file couldn't be made: {e:#}");
+        }
+        println!("Open it with:  grimoire {}", shell_path(&dir)?);
         return Ok(());
     }
 
@@ -349,6 +405,10 @@ fn main() -> Result<()> {
     if let Some(option) = first.as_deref().filter(|a| a.starts_with('-')) {
         anyhow::bail!("there's no option '{option}' · grimoire --help lists what there is");
     }
+    anyhow::ensure!(
+        args.next().is_none(),
+        "give one project folder or copy to open"
+    );
     // A .zip copy opens as a project of its own, in the projects
     // folder; the copy is left as it was.
     let mut from_copy = None;
@@ -363,7 +423,10 @@ fn main() -> Result<()> {
         }
         other => other,
     };
+    // The very first start makes a project, and says hello.
+    let had_one = is_project(&default_root());
     let (root, opening_msg) = resolve_project(first)?;
+    let first_start = !had_one && root == default_root();
     let opening_msg = from_copy.or(opening_msg);
     remember(&root);
 
@@ -371,11 +434,18 @@ fn main() -> Result<()> {
     let project = Project::load(&root).context("loading project")?;
     let mut app = App::new(project)?;
     app.linux_console = std::env::var("TERM").as_deref() == Ok("linux");
+    #[cfg(feature = "test-driver")]
+    if let Some(helper) = std::env::var_os("WROS_TEST_SYNC_HELPER") {
+        app.deck.shell.backup.sync.script = Some(helper.into());
+    }
     if let Some(m) = opening_msg {
         app.msg = m;
     }
     if !stranded.is_empty() {
         app.msg = App::stranded_note(&stranded);
+    }
+    if first_start {
+        app.greet();
     }
 
     let mut terminal =
@@ -386,11 +456,7 @@ fn main() -> Result<()> {
     terminal.clear().context("clearing the writing console")?;
     app.linux_console &= !display::graphical(&terminal);
     app.console_bar_cue = app.linux_console && display::console_has_bar_cue();
-    app.tile_glyphs = display::writing_bar_glyphs(&terminal);
-    if session::native() && !display::graphical(&terminal) {
-        app.deck.graphical_session = false;
-        app.msg = "Graphical display unavailable. WrOS opened in plain text.".into();
-    }
+    app.tile_glyphs = display::graphical(&terminal);
 
     // Cmd/Super only reaches a TUI when the terminal speaks the Kitty keyboard
     // protocol. Ghostty, Kitty, WezTerm and foot do; Apple Terminal does not.
@@ -408,16 +474,19 @@ fn main() -> Result<()> {
     // A paste arrives as one piece instead of a burst of keystrokes, so it
     // lands as one undo step. Windows' legacy console refuses this; that's fine.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableFocusChange);
-    let _ = execute!(
+    let enhanced = execute!(
         std::io::stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
-    );
-    app.alt_menus = display::graphical(&terminal) || session::composited();
+    )
+    .is_ok();
+    app.alt_menus = display::graphical(&terminal);
     // The ⌘ labels are for a Mac; on WrOS Super has a job of its own.
     app.super_keys =
-        cfg!(target_os = "macos") && (display::windowed(&terminal) || cmd_is_reachable());
+        cfg!(target_os = "macos") && (display::graphical(&terminal) || cmd_is_reachable());
 
     shutdown::install();
+    let in_terminal = || std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let started_in_terminal = !display::graphical(&terminal) && in_terminal();
     let mut sync_after_close = false;
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(&mut terminal, &mut app, &mut sync_after_close)
@@ -427,27 +496,45 @@ fn main() -> Result<()> {
         Err(_) => {
             // ratatui's panic hook has already put the terminal back and
             // printed the panic. Keep every unsaved word before leaving.
-            app.rescue();
-            let _ = execute!(
-                std::io::stdout(),
-                DisableBracketedPaste,
-                DisableMouseCapture,
-                DisableFocusChange
-            );
+            let kept = app.rescue();
+            reset_terminal_modes(&mut std::io::stdout(), enhanced);
             let _ = display::suspend(&mut terminal);
             ratatui::restore();
-            eprintln!("\nWrOS hit a bug and closed. Anything unsaved was kept, and will be");
-            eprintln!("offered back the next time you open this project.");
+            eprintln!("\nWrOS hit a bug and closed.");
+            eprintln!("{}", words_after_a_crash(kept));
             std::process::exit(101);
         }
     };
 
     app.pins.flush();
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste, DisableFocusChange);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    let res = match res {
+        // A closed terminal can fail a read or a drawing before its signal arrives. It leaves as
+        // it would for the signal.
+        Err(_) if started_in_terminal && !in_terminal() => {
+            sync_after_close = save_on_the_way_out(&mut app);
+            Ok(())
+        }
+        // The terminal or the window failed: what couldn't be saved is kept.
+        res => res.map_err(|e| {
+            let kept = app.rescue();
+            e.context(words_after_a_crash(kept))
+        }),
+    };
+    reset_terminal_modes(&mut std::io::stdout(), enhanced);
     let _ = display::suspend(&mut terminal);
-    ratatui::restore();
+    // `ratatui::restore` and `println!` panic when the terminal is gone.
+    let _ = ratatui::try_restore();
+    if let Some(words) = app.parting_words() {
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{words}\n").as_bytes());
+    }
+    // Dropping the terminal panics too, when it can't show the cursor in one that's gone.
+    let terminal = match terminal.show_cursor() {
+        Ok(()) => Some(terminal),
+        Err(_) => {
+            std::mem::forget(terminal);
+            None
+        }
+    };
     if sync_after_close {
         drop(terminal);
         // Give the closed desk the same upper bound as a waiting power action.
@@ -457,10 +544,35 @@ fn main() -> Result<()> {
     if let Some(timeline) = app.timeline.take() {
         timeline.finish();
     }
+    if let Some(book) = app.book_file.take() {
+        book.finish(book_file::WAIT);
+    }
     if res.is_ok() && RESTART_APP.load(std::sync::atomic::Ordering::SeqCst) {
         return restart_app();
     }
     res
+}
+
+/// What became of the words that weren't saved when WrOS closed on its own.
+fn words_after_a_crash(kept: bool) -> &'static str {
+    if kept {
+        "Anything unsaved was kept, and will be offered back the next time you open this project."
+    } else {
+        "Not every unsaved scene could be kept. Look in the project's scenes and in .grimoire/recovery."
+    }
+}
+
+/// Hand the terminal back the way it was: no half-drawn frame held, its own
+/// keys and mouse, and a cursor.
+fn reset_terminal_modes(out: &mut impl std::io::Write, enhanced: bool) {
+    use ratatui::crossterm::{cursor::Show, terminal::EndSynchronizedUpdate};
+    let _ = execute!(out, EndSynchronizedUpdate);
+    let _ = execute!(out, DisableBracketedPaste, DisableFocusChange);
+    let _ = execute!(out, DisableMouseCapture);
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, Show);
 }
 
 /// Set when an installed app-only update means the running binary is the old one.
@@ -609,8 +721,8 @@ fn export_command(mut args: impl Iterator<Item = String>) -> Result<()> {
     for f in &out.files {
         println!("Wrote {}", pretty(f));
     }
-    if let Some(why) = &out.pdf_error {
-        eprintln!("No PDF: {why}");
+    for old in &out.kept {
+        println!("{}", grimoire_core::made::kept_line(old));
     }
     for n in &out.notes {
         eprintln!("{n}");
@@ -632,6 +744,10 @@ fn export_command(mut args: impl Iterator<Item = String>) -> Result<()> {
         manuscript::commas(manuscript::rounded_words(out.words)),
         plural(out.pages, "page")
     );
+    // Said last, and as a failure: a script has to know. The other files stay.
+    if let Some(why) = out.pdf_error {
+        anyhow::bail!("No PDF: {why}");
+    }
     Ok(())
 }
 
@@ -755,6 +871,8 @@ fn find_project(arg: Option<PathBuf>) -> Result<(PathBuf, Option<String>)> {
     }
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
     project::scaffold(&root)?;
+    // Without it the project works as an old one does, and can move later.
+    let _ = book_file::give(&root);
     Ok((
         root.clone(),
         Some(format!("new manuscript at {}", pretty(&root))),
@@ -802,7 +920,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
     let mut last_frame = Instant::now();
     let mut first_screen = true;
     let mut motion = motion::Motion::default();
-    let graphical = display::graphical(terminal) || session::composited();
+    let graphical = display::graphical(terminal);
     let mut splash = splash::Splash::new(graphical, app.deck.state.low_power);
     let mut early_input = None;
     #[cfg(target_os = "linux")]
@@ -826,7 +944,6 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
     if let Some(driver) = driver.as_mut() {
         #[cfg(target_os = "linux")]
         let source = match &events {
-            Some(input) if input.is_native() => "evdev",
             Some(_) => "terminal",
             None => "window",
         };
@@ -863,7 +980,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         }
         // Closing the window or being told to stop: save, then go.
         if shutdown::requested() {
-            save_or_rescue(app);
+            *sync_after_close = save_on_the_way_out(app);
             shutdown::done();
             return Ok(());
         }
@@ -899,8 +1016,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         #[cfg(target_os = "linux")]
         if std::mem::take(&mut app.deck.lock_requested) {
             let suspend = std::mem::take(&mut app.deck.suspend_requested);
-            let animate = !app.deck.state.low_power
-                && (display::graphical(terminal) || session::composited());
+            let animate = !app.deck.state.low_power && display::graphical(terminal);
             #[cfg(feature = "test-driver")]
             if let Some(driver) = driver.as_mut() {
                 driver.publish_lock_handoff();
@@ -935,7 +1051,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
             // Music keys pressed while locked waited in the log; they don't all fire now.
             for _ in media_keys.iter().flat_map(|keys| keys.try_iter()) {}
-            app.on_unlocked();
+            app.on_unlocked(console_lock::slept_so_far());
         }
         #[cfg(target_os = "linux")]
         if std::mem::take(&mut app.deck.installer_requested) {
@@ -962,6 +1078,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.sync_tick();
         app.tick_today();
         app.tick_pins();
+        app.source_tick();
         app.tick_speller();
         app.tick_checks();
         app.tick_lexicon();
@@ -971,6 +1088,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.tick_import();
         app.tick_deck();
         app.tick_project_names();
+        app.tick_openers();
         app.music.drain();
         // The player shows its own notes; anywhere else, the status bar does.
         if let Some(n) = app.music.take_fresh_note()
@@ -979,6 +1097,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             app.msg = format!("♪ {n}");
         }
         app.tick_player();
+        app.tick_music_view();
         if app.pomo.tick() {
             chime::on_phase_end(app.pomo.phase, app.pomodoro_chime, crate::chime::ring);
             app.msg = match app.pomo.phase {
@@ -1063,7 +1182,11 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         let checking_screens = false;
         let tick = if let Some(wait) = splash_wait {
             wait
-        } else if app::read::epub_picture_pending(app) || app.pair.pending || checking_screens {
+        } else if app::read::epub_picture_pending(app)
+            || app.page_busy()
+            || app.pair.pending
+            || checking_screens
+        {
             FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
@@ -1100,14 +1223,19 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 return Err(e.into());
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                if app.deck.power_pending {
-                    save_or_rescue(app);
-                } else {
-                    *sync_after_close = app.prepare_sync_after_close();
-                }
+                *sync_after_close = save_on_the_way_out(app);
                 return Ok(());
             }
         };
+        #[cfg(target_os = "linux")]
+        if let display::InputEvent::Wayland(wros_wayland::WindowEvent::PointerMove {
+            pixel: (x, y),
+            ..
+        }) = &ev
+        {
+            // A letter on the page is narrower than a cell.
+            app.page_view.in_cell = Some((x.rem_euclid(8) as u16, y.rem_euclid(16) as u16));
+        }
         #[cfg(target_os = "linux")]
         let ev = if splash_wait.is_none()
             && matches!(
@@ -1259,7 +1387,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
         }
         if matches!(
             app.overlay,
-            Overlay::ProjectSources(_) | Overlay::PaperDetails { .. }
+            Overlay::ProjectSources(_) | Overlay::PaperDetails { .. } | Overlay::Source
         ) {
             app.paste(text);
             return false;
@@ -1311,10 +1439,19 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
             MouseEventKind::ScrollUp => app.on_scroll(m.column, m.row, false),
             // Moving across the bar's titles switches menus; over a row, lights it.
             MouseEventKind::Moved => {
-                app.bar_hover(m.column, m.row);
+                if !app.bars_apart {
+                    app.bar_hover(m.column, m.row);
+                }
                 app.settings_hover(m.column, m.row);
             }
             _ => {}
+        }
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            app.follow_editor_focus();
+        }
+        // A click on a box's hint or button is the key it stands for.
+        if let Some(key) = app.clicked.take() {
+            return dispatch_event(app, Event::Key(key), confirm_quit);
         }
         return false;
     }
@@ -1341,18 +1478,18 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
 fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     app.note_input();
     let leave = route_key(app, k, confirm_quit);
+    app.follow_editor_focus();
     app.capture_productivity();
     leave
 }
 fn desk_layout_shortcut(app: &App, key: KeyEvent) -> Option<app::pair::Command> {
-    if app.pair.mode == app::pair::Mode::Solo
-        || app.pair_modal()
-        || !app
+    let views = app.pair.mode != app::pair::Mode::Solo
+        && app
             .pair
             .saved
             .as_ref()
-            .is_some_and(app::pair::Layout::is_multi)
-    {
+            .is_some_and(app::pair::Layout::is_multi);
+    if app.pair_modal() || !(views || app.pair.alone_with_tabs(app.desk_view)) {
         return None;
     }
     let command = app::pair::Command::from_key(key)?;
@@ -1378,6 +1515,7 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         return false;
     }
+    app.welcome_steps_aside(&k);
     // A tap of Super on its own (the native session reports it): Find anything,
     // under the lit menu bar. A second tap closes it.
     // Only where Ctrl-K would open it, so a brushed Super never throws away a
@@ -1407,6 +1545,15 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     {
         if k.kind == KeyEventKind::Press && app.overlay == Overlay::None {
             app.switch_desk_view(view);
+        }
+        return false;
+    }
+    if k.modifiers
+        .contains(KeyModifiers::SUPER | KeyModifiers::CONTROL)
+        && let Some(command) = app::pair::Command::from_key(k)
+    {
+        if k.kind == KeyEventKind::Press && app.overlay == Overlay::None && app.pair.available {
+            app.pair_command(command);
         }
         return false;
     }
@@ -1537,6 +1684,29 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     result
 }
 
+/// A key without its modifiers, as the boxes and panes take it.
+fn plain_key(code: KeyCode) -> Key {
+    match code {
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Esc => Key::Esc,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::BackTab => Key::BackTab,
+        KeyCode::F(n) => Key::F(n),
+        _ => Key::Other,
+    }
+}
+
 fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     // AltGr arrives as Ctrl+Alt on Windows; what it makes (@, €, ł…) is
     // typing, not a shortcut.
@@ -1550,6 +1720,14 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         }
         _ => k,
     };
+    if app.overlay == Overlay::Source
+        && !matches!(k.code, KeyCode::F(_))
+        && !(k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('q'))
+    {
+        *confirm_quit = false;
+        app.on_source_key(k);
+        return false;
+    }
     let desk_open = app.desk_accepts_input();
     if app.overlay == Overlay::None && desk_open {
         let command = k.modifiers == KeyModifiers::CONTROL
@@ -1567,6 +1745,7 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::F(1) => app.open_help(None),
             KeyCode::F(9) => app.open_theme_picker(),
             KeyCode::F(n) => app.on_function_key(n),
+            _ if app.desk_view.is_box() => app.on_box_view_key(k, plain_key(k.code)),
             _ => app.on_desk_key(if command {
                 KeyEvent::new_with_kind(k.code, KeyModifiers::CONTROL, k.kind)
             } else {
@@ -1624,6 +1803,22 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             }
             KeyCode::Char('d') if alt && !ctrl => {
                 app.delete_word(false);
+                return false;
+            }
+            KeyCode::Char('p') if alt && ctrl => {
+                app.run_action(palette::Action::PageBeside);
+                return false;
+            }
+            KeyCode::Char(c @ '0'..='3') if alt && ctrl => {
+                app.format(match c {
+                    '0' => app::page::Format::Plain,
+                    n => app::page::Format::Heading(n as u8 - b'0'),
+                });
+                return false;
+            }
+            // Where the terminal can tell it from Enter.
+            KeyCode::Enter if shift => {
+                app.format(app::page::Format::NewLine);
                 return false;
             }
             // Any other Alt-letter is a shortcut the page doesn't have: it
@@ -1763,6 +1958,13 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::Char('o') if matches!(app.overlay, Overlay::None) => app.open_codex(),
             KeyCode::Char('t') if matches!(app.overlay, Overlay::None) => app.open_marks(),
             KeyCode::Char('d') if matches!(app.overlay, Overlay::None) => app.toggle_focus_mode(),
+            KeyCode::Char('p') if matches!(app.overlay, Overlay::None) => {
+                app.run_action(palette::Action::Page);
+            }
+            // On the corkboard, what was done to the cards.
+            KeyCode::Char(c @ ('z' | 'Z' | 'y')) if matches!(app.overlay, Overlay::Cork { .. }) => {
+                app.undo_on_board(c == 'z' && !shift);
+            }
             KeyCode::Char('z' | 'Z' | 'y')
                 if !matches!(app.overlay, Overlay::None | Overlay::Find { .. }) => {}
             KeyCode::Char('z') if shift => app.redo(),
@@ -1792,25 +1994,7 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         return false;
     }
 
-    let mut key = match k.code {
-        KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Enter => Key::Enter,
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Delete => Key::Delete,
-        KeyCode::Left => Key::Left,
-        KeyCode::Right => Key::Right,
-        KeyCode::Up => Key::Up,
-        KeyCode::Down => Key::Down,
-        KeyCode::Home => Key::Home,
-        KeyCode::End => Key::End,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Esc => Key::Esc,
-        KeyCode::Tab => Key::Tab,
-        KeyCode::BackTab => Key::BackTab,
-        KeyCode::F(n) => Key::F(n),
-        _ => Key::Other,
-    };
+    let mut key = plain_key(k.code);
 
     // F1 is the help from anywhere; `?` too, wherever it wouldn't be typed.
     let in_help = matches!(app.overlay, Overlay::Help { .. });
@@ -1883,7 +2067,20 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
 const NO_QUIT: &str = "Saved as you go. To stop, lock or shut down in Battery and power.";
 
 fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
-    if *armed || app.try_quit() {
+    if *armed {
+        // Whatever is still unsaved has to be safe somewhere first.
+        app.commit_saves();
+    } else if app.try_quit() {
+        return true;
+    }
+    if !app.rescue() {
+        *armed = false;
+        app.msg =
+            "couldn't save, or keep a copy to recover · copy your words somewhere safe before closing"
+                .into();
+        return false;
+    }
+    if *armed {
         return true;
     }
     if app.deck.shell.backup.sync.has_work()
@@ -1896,6 +2093,15 @@ fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
     // Keep the force-exit warning visible even at 80 columns.
     app.msg = format!("{m}Q again to quit anyway · {}", app.msg);
     false
+}
+
+/// The window is gone. True if a last Drive sync is queued: not when there's no time for one.
+fn save_on_the_way_out(app: &mut App) -> bool {
+    if app.deck.power_pending || shutdown::told_to_stop() {
+        save_or_rescue(app);
+        return false;
+    }
+    app.prepare_sync_after_close()
 }
 
 /// Leaving for any reason but a key (the window closed, the terminal broke):

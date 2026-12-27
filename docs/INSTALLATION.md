@@ -54,9 +54,8 @@ cargo run --locked --no-default-features -- /path/to/new-demo
 cargo run --locked --no-default-features -- wros status --simulate
 ```
 
-For the native graphical build, use `--no-default-features --features gui-drm`.
-`nix develop` gives a shell with the pinned toolchain and the native display and input
-libraries. [Development shell](../flake.nix) · [Graphical design](GRAPHICAL_SESSION.md)
+The writing window for sway is part of every Linux build.
+`nix develop` gives a shell with the pinned toolchain and the libraries it needs. [Development shell](../flake.nix) · [Graphical design](GRAPHICAL_SESSION.md)
 
 ## NixOS appliance build and installation (rc14 and later)
 

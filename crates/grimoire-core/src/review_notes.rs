@@ -488,7 +488,12 @@ pub(crate) fn tracked_rename(from: &Path, to: &Path) -> Result<()> {
     let renames = [(from.into(), to.into())];
     let guard = crate::recovery::while_moving(&renames, || {
         let guard = MoveGuard::prepare(&renames)?;
-        std::fs::rename(from, to)?;
+        // Only a change of capitals can find the name taken: by itself.
+        if crate::names::same_file(from, to) {
+            std::fs::rename(from, to)?;
+        } else {
+            crate::atomic::publish_new(from, to)?;
+        }
         Ok(guard)
     })?;
     MoveGuard::finish(guard)

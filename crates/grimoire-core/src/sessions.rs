@@ -46,7 +46,7 @@ const FALLBACK_NAME: &str = "Grimoire";
 const FALLBACK_EMAIL: &str = "grimoire@localhost";
 
 /// The message on the commit that starts a book's history.
-const FIRST_LABEL: &str = "Session history begins";
+pub const FIRST_LABEL: &str = "Session history begins";
 
 /// `.grimoire/` is per-machine state and the trash. All of it stays out of the
 /// history except the note of where the writer left off.
@@ -137,9 +137,14 @@ fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
     Ok(normalized_id(&raw).map(str::to_string))
 }
 
+/// The book's id, if it has one and it can be read.
+pub(crate) fn id_of(root: &Path) -> Option<String> {
+    read_validated_id(root).ok().flatten()
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = read_validated_id(root).ok()??;
+    let id = id_of(root)?;
     Some(
         crate::paths::data_dir()
             .join("sessions")
@@ -172,7 +177,10 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    fs::write(&path, format!("{h:016x}\n")).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, format!("{h:016x}\n"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    crate::recovery::away::note_id(root);
+    Ok(())
 }
 
 /// The repository records which folder it's the history of. A book copied
@@ -580,6 +588,104 @@ pub fn file_at(root: &Path, hash: &str, rel: &Path) -> Result<Option<String>> {
     Ok(blob.map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
 
+/// Where a file of that session is in the project now, followed through every
+/// rename and move since. `None` when it isn't in the project any more. Both
+/// paths are relative to the project folder.
+pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>> {
+    require_repo(root)?;
+    let commit = resolve_commit(root, hash)?;
+    let was = git_path(rel.strip_prefix(root).unwrap_or(rel))?;
+    // The book as it stands, in an index of its own: looking something up
+    // never touches the one the next session is made from.
+    let index = ScratchIndex::copy_of(root)?;
+    stage_all(root, Some(index.path()))?;
+    let at = renamed_since(root, &commit, &was);
+    let now = in_index(root, index.path(), "HEAD", &at)?;
+    // Once it was renamed, whatever has its old name now is another scene.
+    if now.is_some() || at != was {
+        return Ok(now);
+    }
+    in_index(root, index.path(), &commit, &was)
+}
+
+/// The name the last commit has for the file called `was` in `commit`, by the
+/// renames recorded in between. Words written after a rename don't hide it.
+/// The same name when git can't say.
+fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
+    let renames = || -> Result<Vec<u8>> {
+        let range = format!("{commit}..HEAD");
+        let since = git(
+            root,
+            [
+                "rev-list",
+                "--reverse",
+                "--topo-order",
+                "--ancestry-path",
+                &range,
+            ],
+        )
+        .stdout()?;
+        if since.is_empty() {
+            return Ok(since);
+        }
+        git(
+            root,
+            [
+                "diff-tree",
+                "--stdin",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--name-status",
+                "--diff-filter=R",
+                "--",
+                "*.md",
+            ],
+        )
+        .input(since)
+        .stdout()
+    };
+    let mut at = was.to_string();
+    for e in parse_name_status(&renames().unwrap_or_default()) {
+        if e.old_path() == at {
+            at = e.path;
+        }
+    }
+    at
+}
+
+/// Where the file called `was` in `commit` is in `index`, if it's a scene or
+/// note of the project there. The Trash isn't.
+fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option<PathBuf>> {
+    let raw = git(
+        root,
+        [
+            "diff-index",
+            "--cached",
+            "-M",
+            "-z",
+            "--name-status",
+            commit,
+            // Never one of the plain copies kept beside the scenes.
+            "--",
+            "*.md",
+        ],
+    )
+    .index(Some(index))
+    .stdout()?;
+    let now = match parse_name_status(&raw)
+        .into_iter()
+        .find(|e| e.old_path() == was)
+    {
+        // Nothing to say about it: it's just where it was.
+        None => Some(native_path(was)),
+        Some(e) if e.status == Status::Deleted => None,
+        Some(e) => Some(native_path(&e.path)),
+    };
+    Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
+}
+
 // ---------------------------------------------------------------------------
 // Pushing
 // ---------------------------------------------------------------------------
@@ -704,10 +810,13 @@ fn resolve_commit(root: &Path, hash: &str) -> Result<String> {
 }
 
 fn stage_all(root: &Path, index: Option<&Path>) -> Result<()> {
-    git(root, ["add", "-A", "--", "."])
-        .index(index)
-        .stdout()
-        .map(drop)
+    let mut args = vec!["add", "-A", "--", "."];
+    // Beside a book file, `typst/` holds the scenes' words again, new at every save.
+    // In an older project a folder of that name is the writer's own.
+    if root.join(".grimoire/book").is_dir() {
+        args.push(":(exclude,glob)typst/**");
+    }
+    git(root, args).index(index).stdout().map(drop)
 }
 
 /// Commit what's staged. A name and email are supplied only for whichever of
@@ -1634,12 +1743,16 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        // Histories kept outside books land in a test folder, never the
-        // machine's own data folder.
+    /// Histories kept outside books land in a test folder, never the
+    /// machine's own data folder.
+    pub(crate) fn own_data() {
         crate::paths::set_data_dir(
             std::env::temp_dir().join(format!("grimoire-sessions-data-{}", std::process::id())),
         );
+    }
+
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+        own_data();
         let d =
             std::env::temp_dir().join(format!("grimoire-sessions-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1692,6 +1805,80 @@ pub(crate) mod tests {
         assert!(has_writing(&d), "words changed");
         assert!(!has_remote(&d));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A session remembers where a scene was then. Coming back to it, it's
+    /// found wherever it has gone since, or known to be gone.
+    #[test]
+    fn a_scene_is_found_again_wherever_it_went() {
+        let Some(d) = book("where-now") else { return };
+        enable(&d).unwrap();
+        write(&d, A1, &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let now = || where_now(&d, &then, Path::new(&native_path(A1))).unwrap();
+        assert_eq!(now(), Some(native_path(A1)), "still where it was");
+
+        // Renamed, carried into another chapter and worked on since, all of
+        // it after the last session.
+        let moved = "manuscript/02-Act-Two/04-Chapter-Four/02-The-Crossing.md";
+        fs::rename(d.join(native_path(A1)), d.join(native_path(moved))).unwrap();
+        write(&d, moved, &format!("{}\nOne more line.\n", scene(60)));
+        let before = writing(&d);
+        assert_eq!(now(), Some(native_path(moved)));
+        assert_eq!(writing(&d), before, "looking changes nothing");
+        assert!(
+            commit_session(&d, Local::now()).unwrap().is_some(),
+            "nor does it take the next session's changes"
+        );
+
+        // In the Trash is gone, for the book.
+        let trash = d.join(".grimoire/trash/02-The-Crossing.md");
+        fs::rename(d.join(native_path(moved)), trash).unwrap();
+        assert_eq!(now(), None);
+        cleanup(&[&d]);
+    }
+
+    /// A timeline records what is in the Trash as well.
+    #[test]
+    fn a_scene_in_the_trash_of_a_timeline_is_gone() {
+        let Some(d) = book("where-trash") else { return };
+        write(&d, A1, &scene(60));
+        crate::timeline::enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let trash = d.join(".grimoire/trash/01-Scene-One.md");
+        fs::rename(d.join(native_path(A1)), trash).unwrap();
+        crate::timeline::record(&d, &crate::timeline::Entry::Save)
+            .unwrap()
+            .unwrap();
+        assert_eq!(where_now(&d, &then, &native_path(A1)).unwrap(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn a_scene_renamed_and_then_rewritten_is_found_again() {
+        let Some(d) = book("where-rewritten") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let moved = "manuscript/01-Act-One/01-Chapter-One/01-The-Crossing.md";
+        fs::rename(d.join(native_path(A1)), d.join(native_path(moved))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        write(&d, moved, "Nothing here is what it said before.\n");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        assert_eq!(now(), Some(native_path(moved)));
+
+        // Another scene takes the old name. It isn't the one that was there.
+        write(&d, A1, "Somebody else's page.\n");
+        assert_eq!(now(), Some(native_path(moved)));
+        fs::remove_file(d.join(native_path(moved))).unwrap();
+        assert_eq!(now(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
     }
 
     #[expect(
@@ -2333,6 +2520,25 @@ pub(crate) mod tests {
         assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(commit_session(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(sessions(&d, 10).unwrap().len(), 1);
+        cleanup(&[&d]);
+    }
+
+    #[test]
+    fn plain_copies_are_left_out_only_beside_a_book_file() {
+        let Some(d) = book("plain-copies") else {
+            return;
+        };
+        write(&d, "typst/mine.typ", "a writer's own");
+        enable(&d).unwrap();
+        assert!(committed_files(&d).contains(&"typst/mine.typ".to_string()));
+        write(&d, ".grimoire/book/book.wros", "the book");
+        write(&d, "typst/wros.typ", "the same words again");
+        assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
+        write(&d, A1, &scene(12));
+        commit_session(&d, tuesday_evening()).unwrap().unwrap();
+        let files = committed_files(&d);
+        assert!(!files.contains(&"typst/wros.typ".to_string()), "{files:?}");
+        assert!(files.contains(&"typst/mine.typ".to_string()), "{files:?}");
         cleanup(&[&d]);
     }
 

@@ -1,6 +1,6 @@
 //! Bounded guarded metadata, never prose storage. No locks/CAS are claimed.
 use crate::sync::{Fingerprint, SaveOutcome};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs,
@@ -134,7 +134,7 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
         }
         self.verify()?;
         let path = checked(&self.root, &self.relative)?;
-        fs::create_dir_all(path.parent().context("missing state directory")?)?;
+        crate::project::room_for(&self.root, &path)?;
         match crate::sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));

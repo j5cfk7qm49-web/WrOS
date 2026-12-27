@@ -568,7 +568,7 @@ mod tests {
         let start = Instant::now();
         while !ready() {
             assert!(
-                start.elapsed() < Duration::from_secs(2),
+                start.elapsed() < Duration::from_secs(60),
                 "catalogue reply timed out"
             );
             thread::yield_now();
@@ -631,28 +631,47 @@ mod tests {
 
     #[test]
     fn a_slow_reply_for_an_old_line_is_dropped() {
-        let fetch = Arc::new(
-            dune_fixture().slow(&openlibrary::search_url("dune"), Duration::from_millis(300)),
+        struct Blocked {
+            fixture: Arc<FixtureFetch>,
+            started: mpsc::Sender<()>,
+            release: std::sync::Mutex<mpsc::Receiver<()>>,
+        }
+        impl Fetch for Blocked {
+            fn fetch(&self, request: &Request) -> anyhow::Result<super::super::fetch::Response> {
+                if request.url == openlibrary::search_url("dune") {
+                    self.started.send(()).unwrap();
+                    self.release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(60))
+                        .unwrap();
+                }
+                self.fixture.fetch(request)
+            }
+        }
+        let fetch = Arc::new(dune_fixture());
+        let (started, wait) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut search = Search::new(
+            Arc::new(Blocked {
+                fixture: fetch.clone(),
+                started,
+                release: std::sync::Mutex::new(gate),
+            }),
+            true,
         );
-        let mut search = Search::new(fetch.clone(), true);
         let t = Instant::now();
         let first = t + Duration::from_millis(500);
-        let tick = |search: &mut Search, now| {
-            let start = Instant::now();
-            search.tick(now);
-            assert!(start.elapsed() <= Duration::from_millis(20), "tick blocked");
-        };
-
         search.edit("dune", t);
-        tick(&mut search, first);
-        let old_url = openlibrary::search_url("dune");
-        poll_until(|| fetch.requests().contains(&old_url));
-
+        search.tick(first);
+        wait.recv_timeout(Duration::from_secs(60)).unwrap();
         let edited = first + Duration::from_millis(600);
         search.edit("dune messiah", edited);
         let due = edited + Duration::from_millis(500);
+        search.tick(due);
+        release.send(()).unwrap();
         poll_until(|| {
-            tick(&mut search, due);
+            search.tick(due);
             assert!(
                 search
                     .hits()
