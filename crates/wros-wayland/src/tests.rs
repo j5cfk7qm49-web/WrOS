@@ -590,3 +590,71 @@ fn a_cleared_window_is_black_where_nothing_is_drawn() {
         slot.raster.draw([(0, 0, &lit)].into_iter()).unwrap();
     }
 }
+
+#[test]
+fn only_the_empty_cells_of_an_overlay_can_be_seen_through() {
+    let size = PixelSize {
+        width: 24,
+        height: 32,
+    };
+    let mut frame = vec![0xff; buffer_bytes(size).unwrap()];
+    let holes = [
+        CellPos { column: 1, row: 1 },
+        // Outside the surface: nothing to clear, and nothing goes wrong.
+        CellPos { column: 9, row: 9 },
+    ];
+    crate::shm::clear_cells(&holes, size, &mut frame);
+    for (i, pixel) in frame.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % 24, i / 24);
+        let hole = (8..16).contains(&x) && y >= 16;
+        assert_eq!(*pixel == [0; 4], hole, "{x},{y}");
+    }
+}
+
+/// Super+Ctrl+Shift+2 is still a 2, and so is Super+2 where Shift types the digits.
+#[cfg(target_os = "linux")]
+#[test]
+fn number_keys_with_super_give_their_number() {
+    const TWO: u32 = 3;
+    for layout in ["us", "fr"] {
+        let mut xkb = crate::client::XkbState::default();
+        assert!(xkb.load_named_layout(layout, ""), "{layout}");
+        // Shift is 0x1, Control 0x4, Super 0x40.
+        for held in [0x40, 0x44, 0x45] {
+            xkb.update_modifiers(held, 0, 0, 0);
+            let (sym, text, modifiers) = xkb.translate_key(TWO, true).unwrap();
+            assert_eq!((sym, text), (u32::from('2'), None), "{layout} {held:#x}");
+            assert_eq!(modifiers.shift, held & 1 == 1);
+        }
+        xkb.update_modifiers(0x1, 0, 0, 0);
+        let (sym, _, _) = xkb.translate_key(TWO, true).unwrap();
+        assert_eq!(sym == u32::from('2'), layout == "fr");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn system_super_number_cancels_a_pending_accent() {
+    let mut xkb = crate::client::XkbState::default();
+    assert!(xkb.load_named_layout("us", "intl"));
+    assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
+    assert!(xkb.translate_key(40, true).is_none());
+    xkb.update_modifiers(0x40, 0, 0, 0);
+    let (sym, text, held) = xkb.translate_key(3, true).unwrap();
+    assert!(held.logo);
+    assert_eq!((sym, text), (u32::from('2'), None));
+    xkb.update_modifiers(0, 0, 0, 0);
+    assert_eq!(xkb.translate_key(18, true).unwrap().1.as_deref(), Some("e"));
+}
+
+#[test]
+fn system_clearing_cells_stops_at_the_frame_edge() {
+    let size = PixelSize {
+        width: 24,
+        height: 32,
+    };
+    let bytes = buffer_bytes(size).unwrap();
+    let mut frames = vec![0xff; bytes * 2];
+    crate::shm::clear_cells(&[CellPos { column: 0, row: 2 }], size, &mut frames);
+    assert!(frames[bytes..].iter().all(|&byte| byte == 0xff));
+}

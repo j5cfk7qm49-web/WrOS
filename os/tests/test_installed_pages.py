@@ -1,0 +1,44 @@
+"""Only the pages the app or its help names go to the laptop, and each of those does.
+
+The rest of docs/ is for people who work on WrOS (owner's decision, RC37).
+"""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGE = re.compile(r'docs/([A-Z][A-Z0-9_]+[.]md)')
+# Explains the licences whose notices sit beside it, so it's there without being named.
+WITH_THE_NOTICES = {'CONTENT_LICENSES.md'}
+
+
+def named_pages():
+    """The pages a writer can be sent to: in the help, and in the app's own words."""
+    named = set()
+    for path in (ROOT / 'assets/help').rglob('*.md'):
+        named.update(PAGE.findall(path.read_text(encoding='utf-8')))
+    for folder in ('src', 'crates/grimoire-core/src', 'crates/wros-greeter/src', 'crates/wros-boot/src'):
+        for path in (ROOT / folder).rglob('*.rs'):
+            for line in path.read_text(encoding='utf-8').splitlines():
+                if not line.lstrip().startswith('//'):
+                    named.update(PAGE.findall(line))
+    return named
+
+
+class InstalledPages(unittest.TestCase):
+    def test_the_laptop_gets_the_named_pages_and_no_others(self):
+        recipe = (ROOT / 'nixos/pkgs/licenses.nix').read_text(encoding='utf-8')
+        listed = re.search(r'pages = \[(.*?)\];', recipe, re.S).group(1)
+        shipped = set(re.findall(r'"([^"]+)"', listed))
+        self.assertIn('NATIVE_BACKUP.md', named_pages())
+        self.assertEqual(shipped, named_pages() | WITH_THE_NOTICES)
+        for page in shipped:
+            self.assertTrue((ROOT / 'docs' / page).is_file(), page)
+
+    def test_the_folder_the_help_names_is_linked(self):
+        base = (ROOT / 'nixos/modules/base.nix').read_text(encoding='utf-8')
+        self.assertRegex(base, r'pathsToLink = \[[^\]]*"/share/doc/wros"')
+
+
+if __name__ == '__main__':
+    unittest.main()

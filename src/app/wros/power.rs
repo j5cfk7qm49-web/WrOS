@@ -264,11 +264,7 @@ impl App {
     /// False when refused (nothing will happen); true when sent or waiting.
     pub(in crate::app) fn power_off(&mut self, kind: PowerWait) -> bool {
         self.deck.power_wait = None;
-        if !self.commit_saves()
-            || self.project.dirty_count() != 0
-            || self.tree_stale
-            || !self.conflicts().is_empty()
-        {
+        if !self.words_are_safe() || self.tree_stale || !self.conflicts().is_empty() {
             self.power_notice(format!(
                 "{} unsaved buffers or source conflicts need attention. Return to writing to review them.",
                 kind.refused()
@@ -290,6 +286,10 @@ impl App {
         if !self.final_sync_done() {
             // The final sync started; it is what we wait for now.
             self.power_hold(kind, "the final sync");
+            return true;
+        }
+        if !self.final_copy_done() {
+            self.power_hold(kind, "the copy to Google Drive");
             return true;
         }
         self.deck.shell.update_flow.last_result = None;
@@ -319,6 +319,7 @@ impl App {
         let Some(pending) = self.deck.power_wait.take() else {
             return false;
         };
+        self.deck.shell.backup.copies.stay();
         self.power_notice(format!(
             "{} cancelled. {} carries on.",
             pending.kind.noun(),
@@ -419,11 +420,7 @@ impl App {
         self.deck.lock_waiting = false;
         self.deck.lock_since = None;
         let saved = self.commit_saves();
-        if !saved
-            || self.project.dirty_count() != 0
-            || self.tree_stale
-            || !self.conflicts().is_empty()
-        {
+        if !saved || !self.words_are_safe() || self.tree_stale || !self.conflicts().is_empty() {
             let notice = "Lock not started: unsaved buffers or source conflicts need attention.";
             self.deck.shell.notices.push(notice);
             if saved {
@@ -448,6 +445,9 @@ impl App {
     /// as for `sleep_while_locked`.
     pub(crate) fn about_to_lock(&mut self, suspend: bool, slept: u64) {
         self.deck.slept_at_lock = Some(slept);
+        if suspend {
+            self.deck.sleep_asked = Some((slept, std::time::Instant::now() + SLEEP_RETRY));
+        }
         // Sleep can have been waiting for a backup when something else asked for the lock.
         let waiting = self.deck.power_wait.map(|pending| pending.kind);
         if self.deck.sleeps_while_locked && waiting == Some(PowerWait::Sleep) {
@@ -476,11 +476,7 @@ impl App {
         if !self.deck.sleeps_while_locked || !self.deck.suspend_available {
             return false;
         }
-        if self
-            .deck
-            .sleep_asked
-            .is_some_and(|(before, _)| slept >= before.saturating_add(SLEPT))
-        {
+        if self.deck.sleep_asked.is_some() && !self.sleep_failed(slept) {
             self.forget_sleep();
             *handled = true;
         }
@@ -506,13 +502,22 @@ impl App {
         {
             *handled = false;
         }
-        let wanted = self.deck.sleep_when_free || (lid && !*handled);
         let asked = self.deck.sleep_asked;
+        // With the lid open, somebody can be there. After they unlock it, WrOS says it didn't sleep.
+        let alone = lid_closed || (battery.discharging && battery.critical);
+        let wanted = self.deck.sleep_when_free || (lid && !*handled) || (asked.is_some() && alone);
         if !wanted || asked.is_some_and(|(_, again)| now < again) || self.runs_while_locked() {
             return false;
         }
         self.deck.sleep_asked = Some((slept, now + SLEEP_RETRY));
+        self.deck.sleep_when_free = false;
         true
+    }
+
+    /// Whether sleep was asked for behind this lock and hasn't come.
+    fn sleep_failed(&self, slept: u64) -> bool {
+        let asked = self.deck.sleep_asked;
+        asked.is_some_and(|(before, _)| slept < before.saturating_add(SLEPT))
     }
 
     /// Nothing is asking for sleep behind the lock any more.
@@ -530,16 +535,18 @@ impl App {
     }
 
     /// The console lock handed the session back after the writer's password.
-    pub(crate) fn on_unlocked(&mut self) {
+    pub(crate) fn on_unlocked(&mut self, slept: u64) {
+        let failed = self.sleep_failed(slept);
         // Whoever unlocked it is here, and wants it awake.
         self.forget_sleep();
         self.deck.slept_at_lock = None;
-        self.deck.note = self
-            .deck
-            .battery
-            .unlocked()
-            .unwrap_or("Writing session unlocked.")
-            .into();
+        let why = self.deck.battery.unlocked();
+        self.deck.note = if failed {
+            "The laptop didn't sleep. It stayed on, and locked."
+        } else {
+            why.unwrap_or("Writing session unlocked.")
+        }
+        .into();
         if self.deck.note != "Writing session unlocked." {
             self.msg = self.deck.note.clone();
         }

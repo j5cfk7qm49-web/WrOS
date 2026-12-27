@@ -1,0 +1,110 @@
+//! Bringing a copy back.
+
+use crate::manifest::{Held, Kind, Manifest, manifest_parts};
+use crate::shelf::{Entry, Mark, Result, Shelf, Trouble};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// A copy that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub manifest: Manifest,
+    /// The places of its files that aren't there. The one before it may have
+    /// them.
+    pub missing: Vec<String>,
+}
+
+/// Everything that is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// By kind and title, and of each project the newest first.
+    pub found: Vec<Found>,
+    /// The folder of a copy that can't be used, and why.
+    pub refused: Vec<(String, Trouble)>,
+}
+
+/// Which copies are there?
+pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
+    let mut out = Looked::default();
+    for kind in Kind::ALL {
+        let mut folders: BTreeMap<String, BTreeMap<String, Entry>> = BTreeMap::new();
+        for entry in shelf.list(kind.dir())? {
+            if let Some((id, at)) = entry.name.split_once('/')
+                && let Ok(folder) = kind.folder(id)
+            {
+                let at = at.to_string();
+                folders.entry(folder).or_default().insert(at, entry);
+            }
+        }
+        for (folder, files) in folders {
+            for (at, entry) in &files {
+                let Some((device, name)) = at.split_once('/') else {
+                    continue;
+                };
+                if manifest_parts(name).is_none() {
+                    continue;
+                }
+                match Manifest::get(shelf, &folder, device, name, entry.size) {
+                    Ok(manifest) => {
+                        let gone = |f: &&Held| files.get(&f.at).is_none_or(|e| e.size != f.size);
+                        let missing = manifest.files.iter().filter(gone);
+                        out.found.push(Found {
+                            missing: missing.map(|f| f.name.clone()).collect(),
+                            manifest,
+                        });
+                    }
+                    Err(e @ (Trouble::Damaged(_) | Trouble::Newer)) => {
+                        out.refused.push((format!("{folder}/{device}"), e));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    out.found.sort_by(|a, b| {
+        let (a, b) = (&a.manifest, &b.manifest);
+        (a.kind, &a.title, &a.id, b.book, &b.time, b.number)
+            .cmp(&(b.kind, &b.title, &b.id, a.book, &a.time, a.number))
+    });
+    Ok(out)
+}
+
+/// Get every file of a copy into a new folder, and check each. Says which ones
+/// aren't what they were; those aren't there. `step` hears of each file before
+/// it's fetched, and can stop.
+pub fn fetch(
+    shelf: &dyn Shelf,
+    copy: &Manifest,
+    into: &Path,
+    step: &mut dyn FnMut(&Held) -> bool,
+) -> Result<Vec<(String, Trouble)>> {
+    let here = |e: std::io::Error| Trouble::Here(format!("{}: {e}", into.display()));
+    // A new one: nothing in it can lead anywhere else.
+    fs::create_dir(into).map_err(here)?;
+    let folder = copy.kind.folder(&copy.id)?;
+    let mut bad = Vec::new();
+    for file in &copy.files {
+        if !step(file) {
+            return Err(Trouble::Stopped);
+        }
+        let to = into.join(&file.name);
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir).map_err(here)?;
+        }
+        let got = shelf
+            .get(&format!("{folder}/{}", file.at), file.size, &to)
+            .and_then(|()| Mark::of(&to));
+        let why = match got {
+            Ok(mark) if (mark.size, &mark.sha256) == (file.size, &file.sha256) => continue,
+            Ok(_) => Trouble::Damaged("it isn't what it was".into()),
+            Err(e @ Trouble::Damaged(_)) => e,
+            Err(e) => return Err(e),
+        };
+        match fs::remove_file(&to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(here(e)),
+            _ => bad.push((file.name.clone(), why)),
+        }
+    }
+    Ok(bad)
+}

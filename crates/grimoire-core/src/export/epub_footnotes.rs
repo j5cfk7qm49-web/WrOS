@@ -1,5 +1,6 @@
 //! EPUB notes over the shared parser and maintained pulldown-cmark HTML renderer.
 //! Only controlled markup is injected; manuscript HTML and resources are refused.
+use super::footnote_source::{Lists, Sign};
 use super::*;
 use anyhow::ensure;
 use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd, html};
@@ -9,8 +10,15 @@ use std::collections::HashMap;
 pub(super) struct Footnotes {
     count: usize,
     bytes: usize,
+    pictures: Pictures,
 }
 impl Footnotes {
+    pub fn with(pictures: &Pictures) -> Footnotes {
+        Footnotes {
+            pictures: pictures.clone(),
+            ..Footnotes::default()
+        }
+    }
     pub fn css(&self) -> String {
         if self.count == 0 {
             return EPUB_CSS.into();
@@ -29,7 +37,7 @@ impl Footnotes {
                 body.push_str("</section>\n");
             }
             Ok(body)
-        })?.unwrap_or_else(|| html_blocks(source)))
+        })?.unwrap_or_else(|| html_blocks(source, &self.pictures)))
     }
 
     fn render<'a>(
@@ -48,16 +56,71 @@ impl Footnotes {
         let mut links = Vec::new();
         let mut visible = false;
         let mut empty_heading_end = false;
+        let mut lists = Lists::default();
+        // What an item begins with, until its paragraph does.
+        let mut item = (None, String::new());
+        // The parser says nothing about the paragraph of an item, when no empty
+        // line follows it. That one is opened and closed here.
+        let (mut open, mut bare) = (false, false);
+        // Signs at the start of the next text that its paragraph shows already.
+        let mut read = 0;
+        let mut skip = 0;
         for (index, event) in events.iter().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let inline = matches!(
+                event,
+                Event::Text(_)
+                    | Event::Code(_)
+                    | Event::FootnoteReference(_)
+                    | Event::Start(
+                        Tag::Emphasis | Tag::Strong | Tag::Link { .. } | Tag::Image { .. }
+                    )
+            );
+            if inline && !open && !code {
+                let start;
+                (start, read, first) = opening(first, std::mem::take(&mut item), Some(event));
+                output.push(start);
+                (open, bare) = (true, true);
+            } else if bare
+                && matches!(
+                    event,
+                    Event::Start(
+                        Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Heading { .. }
+                    ) | Event::End(TagEnd::Item)
+                        | Event::Rule
+                )
+            {
+                output.push(markup("</p>\n"));
+                (open, bare) = (false, false);
+            }
             match event {
                 Event::Start(Tag::Paragraph) => {
                     previous = None;
-                    output.push(paragraph(first));
-                    first = false;
+                    let start;
+                    (start, read, first) =
+                        opening(first, std::mem::take(&mut item), events.get(index + 1));
+                    output.push(start);
+                    open = true;
                 }
-                Event::End(TagEnd::Paragraph) => output.push(markup("</p>\n")),
+                Event::End(TagEnd::Paragraph) => {
+                    output.push(markup("</p>\n"));
+                    open = false;
+                }
+                Event::Start(Tag::List(start)) if !note => lists.open(*start),
+                Event::End(TagEnd::List(_)) => lists.close(),
+                Event::Start(Tag::Item) => {
+                    previous = None;
+                    item = lists.next();
+                }
+                Event::End(TagEnd::Item) => {
+                    item = (None, String::new());
+                }
                 Event::Start(Tag::Heading { .. }) => {
                     first = true;
+                    open = true;
                     previous = None;
                     empty_heading_end =
                         matches!(events.get(index + 1), Some(Event::End(TagEnd::Heading(_))));
@@ -79,6 +142,7 @@ impl Footnotes {
                     }
                     empty_heading_end = false;
                     first = true;
+                    open = false;
                 }
                 Event::Start(Tag::BlockQuote(_)) | Event::End(TagEnd::BlockQuote(_)) => {
                     output.push(event.clone());
@@ -118,6 +182,7 @@ impl Footnotes {
                     }
                 }
                 Event::Text(text) | Event::Code(text) => {
+                    let text = &text[std::mem::take(&mut read)..];
                     visible |= !text.trim().is_empty();
                     if code || matches!(event, Event::Code(_)) {
                         previous = text.chars().last().or(previous);
@@ -136,7 +201,10 @@ impl Footnotes {
                         output.push(Event::End(tag.to_end()));
                     }
                     output.push(markup("</p>\n"));
-                    output.push(paragraph(false));
+                    let start;
+                    (start, read, first) =
+                        opening(first, (None, String::new()), events.get(index + 1));
+                    output.push(start);
                     for tag in &inlines {
                         output.push(Event::Start(tag.clone()));
                     }
@@ -149,6 +217,17 @@ impl Footnotes {
                         first = true;
                         visible = true;
                     }
+                }
+                Event::Start(Tag::Image { .. })
+                    if !note
+                        && let Some((line, more)) =
+                            super::footnote_source::picture_at(events, index)
+                        && let Some(said) =
+                            alone(&line).and_then(|found| self.pictures.html(found)) =>
+                {
+                    output.push(Event::InlineHtml(said.into()));
+                    visible = true;
+                    skip = more;
                 }
                 Event::FootnoteReference(label) => {
                     ensure!(
@@ -192,6 +271,33 @@ impl Footnotes {
 fn markup(text: &'static str) -> Event<'static> {
     Event::InlineHtml(text.into())
 }
-fn paragraph(first: bool) -> Event<'static> {
-    markup(if first { "<p class=\"first\">" } else { "<p>" })
+/// The start of a paragraph, how many signs of its text that shows, and whether
+/// the next paragraph stands at the margin.
+fn opening(
+    first: bool,
+    (mut sign, typed): (Option<Sign>, String),
+    next: Option<&Event>,
+) -> (Event<'static>, usize, bool) {
+    let mut read = 0;
+    if sign.is_none()
+        && typed.is_empty()
+        && let Some(Event::Text(text)) = next
+        && let Some((found, words)) = Sign::take(text)
+    {
+        read = text.len() - words.len();
+        sign = Some(found);
+    }
+    let start = match &sign {
+        None if first => format!("<p class=\"first\">{typed}"),
+        None => format!("<p>{typed}"),
+        Some(sign) => {
+            let class = match sign.side {
+                Side::Left => "item",
+                side => html_side(side),
+            };
+            let mark = sign.mark.as_ref().map(|m| format!("{m} "));
+            format!("<p class=\"{class}\">{}", mark.unwrap_or_default())
+        }
+    };
+    (Event::InlineHtml(start.into()), read, sign.is_some())
 }
