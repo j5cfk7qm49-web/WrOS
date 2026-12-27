@@ -863,9 +863,14 @@ mod tests {
     #[test]
     fn a_paper_numbers_only_the_figures_it_shows() {
         let root = tempfile::tempdir().unwrap();
-        crate::project::Template::Essay
-            .scaffold(root.path(), Some("Mills"))
-            .unwrap();
+        // Flat essay sections are laid out together. Use two chapters so
+        // the page must count figures outside the chapter being rendered.
+        std::fs::write(root.path().join("novel.toml"), "template = \"essay\"\n").unwrap();
+        for folder in ["01-First", "02-Next"] {
+            let dir = root.path().join("manuscript").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("01-Scene.md"), "Words.").unwrap();
+        }
         let mut p = Project::load(root.path()).unwrap();
         let first = scene(&p, 0);
         let mill = "![A mill](pictures/mill.png)\n";
@@ -875,6 +880,7 @@ mod tests {
         ] {
             p.nodes[first].body = format!("{mill}\n{example}");
             let c = laid(&p, 1, mill, 0);
+            assert_eq!(c.scenes, [scene(&p, 1)]);
             assert!(
                 c.typst.contains("[#\"Fig. 2. \"#\"A mill\"]"),
                 "{example}: {}",
