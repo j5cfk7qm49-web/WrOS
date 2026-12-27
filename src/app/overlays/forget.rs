@@ -30,6 +30,8 @@ pub enum Forget {
 #[derive(Default)]
 pub(crate) struct OnDrive {
     job: Option<Job<serde_json::Value>>,
+    /// How often the past had been forgotten when it began.
+    times: u64,
     next: Option<Instant>,
 }
 
@@ -232,11 +234,19 @@ impl App {
                 Err(TryRecvError::Disconnected) => false,
             };
             on_drive.job = None;
-            if done && forget::drive_is_clear(&self.project.root).is_ok() {
-                on_drive.next = None;
-                self.deck.shell.notices.push(
-                    "Google Drive has none of this project's old words any more, except in its bin.",
-                );
+            if !done {
+                return;
+            }
+            match forget::drive_is_clear_of(&self.project.root, on_drive.times) {
+                Ok(true) => {
+                    on_drive.next = None;
+                    self.deck.shell.notices.push(
+                        "Google Drive has none of this project's old words any more, except in its bin.",
+                    );
+                }
+                // It was forgotten again meanwhile, so Drive is asked again.
+                Ok(false) => on_drive.next = None,
+                Err(_) => {}
             }
             return;
         }
@@ -246,12 +256,14 @@ impl App {
         }
         on_drive.next = Some(now + AGAIN);
         let root = self.project.root.clone();
+        // Before the look: one that comes in between is asked about again.
+        let times = forget::count(&root);
         if !forget::drive_has_the_past(&root) {
             return;
         }
         if !self.sync_enabled() {
             // Sync knows of no folder there.
-            let _ = forget::drive_is_clear(&root);
+            let _ = forget::drive_is_clear_of(&root, times);
             return;
         }
         let backup = &self.deck.shell.backup;
@@ -267,7 +279,9 @@ impl App {
         let work = move |stop: &_, _| {
             crate::sync_service::run_blocking(&request, Some(script), &env, stop)
         };
-        self.deck.shell.backup.forget.job = spawn_work("wros-forget", work).ok();
+        let on_drive = &mut self.deck.shell.backup.forget;
+        on_drive.times = times;
+        on_drive.job = spawn_work("wros-forget", work).ok();
     }
 }
 

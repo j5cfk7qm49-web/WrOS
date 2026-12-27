@@ -1,7 +1,7 @@
 //! An old project becomes a new one, in a new folder. The old folder stays as
 //! it is, with one small note in it that says where the new one went.
 
-use crate::store::{COPIES, Store, had_one, is_there};
+use crate::store::{COPIES, Store, had_one, is_there, project_of};
 use crate::working::Reader;
 use anyhow::{Context, Result, bail};
 use grimoire_core::{atomic, book_copy, paths, project::Project, projects_shelf, recovery};
@@ -22,15 +22,31 @@ struct Moved {
     #[serde(default)]
     id: Option<String>,
     new: PathBuf,
-    /// Written before the new folder appears. The power can go in between, so
-    /// then only the new folder itself says that it did.
+    /// Written before anything is made. The power can go at any moment, so then
+    /// only the new folder itself says whether it appeared.
     #[serde(default)]
     trying: bool,
+    /// Where it's made until then.
+    #[serde(default)]
+    hidden: Option<PathBuf>,
+    /// The ID of the new project, once it has one. Another project may get the
+    /// folder's name first.
+    #[serde(default)]
+    project: Option<String>,
 }
 
 impl Moved {
+    fn is_a_try_at(&self, old: &Path) -> bool {
+        self.trying && self.old == old
+    }
+
     fn happened(&self) -> bool {
-        !self.trying || is_there(&self.new)
+        if !self.trying {
+            return true;
+        }
+        // One that can't be read just now may well be it.
+        let same = |id| self.project == Some(id);
+        self.project.is_some() && is_there(&self.new) && project_of(&self.new).is_none_or(same)
     }
 }
 
@@ -129,11 +145,11 @@ pub fn unsettled(p: &Project) -> Result<Vec<Unsettled>> {
 }
 
 /// Makes a hidden folder go when it isn't wanted any more.
-struct Hidden(PathBuf);
+struct Hidden<'a>(&'a Path);
 
-impl Drop for Hidden {
+impl Drop for Hidden<'_> {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.0);
     }
 }
 
@@ -147,10 +163,11 @@ pub fn place_for(old: &Path) -> Result<PathBuf> {
     Ok(projects_shelf::free_destination(dir, &name))
 }
 
-/// The same name every time, so the next try clears what a power loss left.
+/// Where it's made: beside it, under a hidden name that nothing has yet.
 fn hidden_for(new: &Path) -> PathBuf {
-    let name = new.file_name().unwrap_or_default().to_string_lossy();
-    new.with_file_name(format!(".{name}.moving"))
+    let (dir, name) = (new.parent(), new.file_name().unwrap_or_default());
+    let name = format!(".{}.moving", name.to_string_lossy());
+    projects_shelf::free_destination(dir.unwrap_or(Path::new("")), &name)
 }
 
 /// Make the new project. It appears in one step, after every word was
@@ -163,15 +180,44 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     if let Some(new) = moved_to(old) {
         bail!("this project was moved already, to {}", new.display());
     }
-    // Read before anything is made: a list that can't be read can't be added to.
-    list()?;
+    // What a power loss left goes first. Only the list says that it's ours: the
+    // writer may have a hidden folder too.
+    let before = list()?.1.into_iter().filter(|m| m.is_a_try_at(old));
+    for left in before.filter_map(|m| m.hidden) {
+        let _ = fs::remove_dir_all(left);
+    }
     let new = place_for(old)?;
-    let hidden = Hidden(hidden_for(&new));
-    let at = &hidden.0;
-    let _ = fs::remove_dir_all(at);
+    let mut moved = Moved {
+        old: old.clone(),
+        id: projects_shelf::project_id_of(old),
+        hidden: Some(hidden_for(&new)),
+        new,
+        trying: true,
+        project: None,
+    };
+    remember(&moved)?;
+    if let Err(e) = make(&mut moved, stop, step) {
+        let _ = give_up(&moved);
+        return Err(e);
+    }
+    moved.trying = false;
+    moved.hidden = None;
+    // It's there now, and the list says so already. The old folder's note is
+    // for other computers, and it may be a folder nobody can write in.
+    let _ = remember(&moved);
+    let _ = leave_note(&moved);
+    Ok(moved.new)
+}
+
+fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Result<()> {
+    let hidden = moved.hidden.clone().context("it has no place yet")?;
+    let at = hidden.as_path();
+    let old = &moved.old.clone();
     book_copy::copy_book_without_sync_identity(old, at, stop, &mut |p| {
         step(Step::Copying { files: p.files });
     })?;
+    // From here on the folder is ours: the copy goes nowhere where one is.
+    let _hidden = Hidden(at);
     // It's a project of its own from here on.
     for own in [".grimoire/project-id", ".grimoire/book-id"] {
         match fs::remove_file(at.join(own)) {
@@ -187,28 +233,17 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     };
     stopped()?;
     step(Step::Building);
-    drop(Store::create(at)?);
+    moved.project = Some(Store::create(at)?.book.project());
     stopped()?;
     step(Step::Checking);
     same_words(old, at)?;
     stopped()?;
     // In the list first, so that a power loss right after the new folder
     // appears can't lead to a second one.
-    let mut moved = Moved {
-        old: old.clone(),
-        id: projects_shelf::project_id_of(old),
-        new: new.clone(),
-        trying: true,
-    };
-    remember(&moved)?;
-    book_copy::rename_new(at, &new)?;
-    atomic::sync_parent(&new);
-    moved.trying = false;
-    // It's there now, and the list says so already. The old folder's note is
-    // for other computers, and it may be a folder nobody can write in.
-    let _ = remember(&moved);
-    let _ = leave_note(&moved);
-    Ok(new)
+    remember(moved)?;
+    book_copy::rename_new(at, &moved.new)?;
+    atomic::sync_parent(&moved.new);
+    Ok(())
 }
 
 fn leave_note(moved: &Moved) -> Result<()> {
@@ -235,8 +270,17 @@ fn hold_list() -> Result<File> {
 fn remember(moved: &Moved) -> Result<()> {
     let _held = hold_list()?;
     let (path, mut all) = list()?;
-    all.retain(|m| m.happened() && m.new != moved.new);
+    // Another project's try stays, whether it's under way or was cut off.
+    all.retain(|m| m.new != moved.new && !m.is_a_try_at(&moved.old));
     all.push(moved.clone());
+    atomic::write(&path, &serde_json::to_vec_pretty(&all)?)
+}
+
+/// It came to nothing, and nothing is left of it.
+fn give_up(moved: &Moved) -> Result<()> {
+    let _held = hold_list()?;
+    let (path, mut all) = list()?;
+    all.retain(|m| !m.is_a_try_at(&moved.old));
     atomic::write(&path, &serde_json::to_vec_pretty(&all)?)
 }
 

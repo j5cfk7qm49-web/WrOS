@@ -25,11 +25,17 @@ pub enum MarkKind {
 }
 
 /// Byte ranges of every note in `text`, fences included. A note may cross
-/// lines; one left open ends with its line.
+/// lines; one left open ends with its line. In a block of source the signs are
+/// the source's own, as they are on the page.
 pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
+    let mut endless = Vec::new();
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
+        if let Some(end) = source_end(text, from, a, &mut endless) {
+            from = end;
+            continue;
+        }
         match text[a + 2..].find("%%").map(|i| a + 2 + i) {
             Some(b) => {
                 out.push((a, b + 2));
@@ -46,6 +52,37 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// The end of the first block of source that begins between `from` and `to`, by
+/// the rule of [`crate::clean::fence_end`]. `endless` has the lengths of fences
+/// that are known to have no end further on.
+fn source_end(text: &str, from: usize, to: usize, endless: &mut Vec<usize>) -> Option<usize> {
+    if !text[from..to].contains("```") {
+        return None;
+    }
+    let mut at = from;
+    if from > 0 && !text[..from].ends_with('\n') {
+        at += text[from..].find('\n')? + 1;
+    }
+    while at < to {
+        let line = text[at..].split('\n').next().unwrap_or_default();
+        let next = at + line.len() + 1;
+        let ticks = line.bytes().take_while(|&b| b == b'`').count();
+        if ticks >= 3 && !line[ticks..].contains('`') && !endless.contains(&ticks) {
+            let mut end = next;
+            for later in text.get(next..).unwrap_or_default().split('\n') {
+                end += later.len();
+                if later == &line[..ticks] {
+                    return Some(end);
+                }
+                end += 1;
+            }
+            endless.push(ticks);
+        }
+        at = next;
+    }
+    None
 }
 
 /// Is this whitespace-separated token a TK, allowing the punctuation around
@@ -439,6 +476,21 @@ mod tests {
         let t = "First para.\n\n%%\nremember the gravel\nand the dog\n%%\n\nSecond para.";
         assert_eq!(count_words(t), 4);
         assert_eq!(strip(t), "First para.\n\nSecond para.");
+    }
+
+    #[test]
+    fn the_signs_in_a_block_of_source_hide_nothing() {
+        let source = "```\n50 %% 7\n```";
+        let t = format!("One two.\n\n{source}\n\nThree %% private %% four.");
+        let out = format!("One two.\n\n{source}\n\nThree four.");
+        assert_eq!(strip(&t), out);
+        let t = format!("One two.\n\n{source}\n\nFour five six.");
+        assert_eq!(strip(&t), t);
+        // A note with such a block in it hides all of it.
+        let t = "One.\n\n%%\n```\nx\n```\n%%\n\nTwo.";
+        assert_eq!(strip(t), "One.\n\nTwo.");
+        // Without an end it's no block, as on the page.
+        assert_eq!(strip("```\nOne %% private %% two."), "```\nOne two.");
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub struct Trial {
     settle: BTreeSet<String>,
     /// The other device forgot the history: its book takes the place of ours.
     newer: bool,
+    /// The version of this book that was judged.
+    when: VersionVector,
 }
 
 /// Is this unit a small file, and not a text?
@@ -581,6 +583,7 @@ impl Book {
             merged: State::default(),
             settle: BTreeSet::new(),
             newer: false,
+            when: self.version(),
         };
         if !trial.add(bytes)? {
             // Its past was trimmed further than ours reaches. It can't be
@@ -639,13 +642,21 @@ impl Book {
             bytes: bytes.to_vec(),
             settle: BTreeSet::new(),
             newer: true,
+            when: self.version(),
         };
         out.wanted();
         Ok(out)
     }
 
-    /// Take a file that fits.
-    pub fn accept(&mut self, trial: Trial) -> Result<()> {
+    /// Take a file that fits. If the book changed since it was judged, it's
+    /// judged again: the writer may have to be asked now.
+    pub fn accept(&mut self, mut trial: Trial) -> Result<()> {
+        if trial.when != self.version() {
+            trial = match self.judge(&trial.bytes)? {
+                Judged::Old => return Ok(()),
+                Judged::Fits(now) | Judged::Asks(now) => now,
+            };
+        }
         if !trial.ask.is_empty() {
             bail!("this needs an answer first");
         }

@@ -585,3 +585,49 @@ fn a_copy_of_a_second_letter_isnt_a_copy_of_the_first() {
     assert_eq!(read("Letter 2.md"), format!("{second} Come home.\n"));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Dropbox says itself what its copy is of. The first letter's words in it
+/// don't make it a copy of that one: they were brought over from there.
+#[test]
+fn a_copy_of_a_second_letter_stays_one_when_it_reads_like_the_first() {
+    let d = book("second-letter-alike");
+    let ch = chapter(&d);
+    let harbor = "The ferry left at dawn with nobody on it but the cook. The gulls went along as far as the bar, and there they sat down on the water and waited.";
+    let second = "No word from you. I sold the piano and kept the stool.";
+    let copy = ch.join("Letter 2 (conflicted copy).md");
+    fs::write(ch.join("Letter.md"), harbor).unwrap();
+    fs::write(ch.join("Letter 2.md"), second).unwrap();
+    fs::write(&copy, format!("{harbor} Nobody came back.")).unwrap();
+
+    assert_eq!(sync::copy_of_path(&copy).unwrap().original, "Letter 2");
+    assert!(sync::copies_of(&ch.join("Letter.md")).is_empty());
+    project::settle(&d, &copy, Settle::TakeCopy, None).unwrap();
+    assert_eq!(text(&ch.join("Letter.md")), harbor);
+    assert!(text(&ch.join("Letter 2.md")).ends_with("Nobody came back."));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The copy of a scene with a very long name has only a part of that name. It
+/// goes where the scene goes all the same, and can be settled.
+#[test]
+fn a_copy_follows_a_scene_with_a_very_long_name() {
+    let d = book("long-name");
+    let harbor = "The ferry left at dawn with nobody on it but the cook, and the gulls went along as far as the bar.";
+    let name = format!("03-{}end.md", "a very long title ".repeat(13));
+    let scene = put(&d, &name, "Long", harbor);
+    let later = text(&scene).replace("the bar.", "the bar. Nobody came back.");
+    let copy = sync::write_conflict_copy(&scene, &later).unwrap();
+
+    let moved = project::move_item(&d, &scene, true).unwrap().target;
+    assert!(moved.exists() && moved != scene);
+    assert!(!copy.exists(), "it went along");
+    let copies = sync::copies_of(&moved);
+    assert_eq!(copies.len(), 1, "{:?}", names(&d));
+    assert_eq!(text(&copies[0].0), later);
+
+    let both = project::settle(&d, &copies[0].0, Settle::KeepBoth, None).unwrap();
+    assert!(text(&both.kept.unwrap()).contains("Nobody came back."));
+    assert!(text(&moved).contains("as far as the bar.\n"));
+    assert!(sync::copies_of(&moved).is_empty());
+    let _ = fs::remove_dir_all(&d);
+}

@@ -17,7 +17,13 @@ pub trait Shelf {
     fn list(&self, folder: &str) -> Result<Vec<Entry>>;
     /// Put a file there, whole or not at all, in place of one with this name.
     /// What arrived is checked against the mark.
-    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()>;
+    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()> {
+        self.put_over(from, name, mark, 0)
+    }
+    /// The same where so many `others` have this name too. They go as well,
+    /// but only once the new one has arrived: one of them may be the only good
+    /// one.
+    fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()>;
     /// Get a file that should have this size. Whoever asks for it checks it.
     fn get(&self, name: &str, size: u64, to: &Path) -> Result<()>;
     /// Delete one file with this name for good, and not into a bin.

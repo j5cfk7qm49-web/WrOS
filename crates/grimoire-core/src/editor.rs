@@ -859,9 +859,14 @@ impl Editor {
     pub fn layout(&self, width: usize) -> Vec<VisRow> {
         let width = width.max(1);
         let mut rows = Vec::with_capacity(self.lines.len());
+        let fences = if self.clean {
+            shown::fences(&self.lines)
+        } else {
+            Vec::new()
+        };
         for (line, text) in self.lines.iter().enumerate() {
             if self.clean && !crate::clean::plain(text) {
-                self.wrap_clean(line, width, &mut rows);
+                self.wrap_clean(line, fences[line], width, &mut rows);
                 continue;
             }
             let chars: Vec<char> = text.chars().collect();

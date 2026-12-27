@@ -26,6 +26,10 @@
 //! (a scene in a folder two people share), and a new file in its place would
 //! shut them out of it. The hidden copy then stays until the last byte is
 //! down, so even a power cut in the middle leaves the new words whole.
+//!
+//! A new file is also written under its own name, on the few drives that have
+//! neither a rename that stops at a taken name nor a second name for a file:
+//! there a rename could replace what another program just saved.
 
 use anyhow::{Context, Result, anyhow};
 use std::fs;
@@ -72,22 +76,31 @@ pub fn is_temp(path: &Path) -> bool {
 
 /// The scene a temporary sibling was for, and the process that was saving it. `None` for any other
 /// file. A long name is cut in the sibling's own ([`NAME_KEPT`]): then it's the one scene in the
-/// folder that starts that way, or a name of its own when that can't be told.
+/// folder that starts that way, or a name of its own when that can't be told. What's left of it can
+/// end in `.md`, or have `.md.` and more numbers in it, and look like the whole name of another.
 pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
     let name = path.file_name()?.to_str()?;
     let rest = name.strip_prefix(".~lock.")?.strip_suffix(".tmp")?;
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // Up to three bytes short, where a letter didn't fit whole.
+    let cut = NAME_KEPT - 3..=NAME_KEPT;
     if let Some(at) = rest.rfind(".md.") {
         let (scene, tail) = (&rest[..at + 3], &rest[at + 4..]);
-        if tail.split('.').all(number) {
+        // The process, and a count after it. A name with more numbers, or as long as a cut one,
+        // needs a closer look.
+        let whole = match tail.split('.').count() {
+            1 => true,
+            2 => !cut.contains(&scene.len()),
+            _ => false,
+        };
+        if whole && tail.split('.').all(number) {
             let pid = tail.split('.').next()?.parse().ok()?;
             return (scene != ".md").then(|| (path.with_file_name(scene), pid));
         }
     }
     let (rest, count) = rest.rsplit_once('.')?;
     let (start, pid) = rest.rsplit_once('.')?;
-    // Up to three bytes short, where a letter didn't fit whole.
-    if !number(count) || !number(pid) || !(NAME_KEPT - 3..=NAME_KEPT).contains(&start.len()) {
+    if !number(count) || !number(pid) || !cut.contains(&start.len()) {
         return None;
     }
     let mut scenes = fs::read_dir(path.parent()?)
@@ -97,12 +110,11 @@ pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
         .map(|e| e.path())
         .filter(|p| {
             let name = p.file_name().and_then(|n| n.to_str());
-            name.is_some_and(|n| {
-                n.starts_with(start) && n.len() > start.len() && n.ends_with(".md")
-            })
+            name.is_some_and(|n| n.starts_with(start) && n.ends_with(".md"))
         });
     let scene = match (scenes.next(), scenes.next()) {
         (Some(only), None) => only,
+        (None, _) if start.ends_with(".md") => path.with_file_name(start),
         _ => path.with_file_name(format!("{start}.md")),
     };
     Some((scene, pid.parse().ok()?))
@@ -133,6 +145,33 @@ pub(crate) fn real(path: &Path) -> PathBuf {
         at = at.parent().unwrap_or(Path::new("")).join(to);
     }
     at
+}
+
+/// Open an ordinary file to read, and to write in as well when `write` is set. Another program can
+/// put something else at the same path, and a pipe would wait for ever for someone to write to it.
+pub(crate) fn open_ordinary(path: &Path, write: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(write);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    Ok(file)
+}
+
+/// What an ordinary file says ([`open_ordinary`]).
+pub(crate) fn read_ordinary(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_ordinary(path, false)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Who may read a file Grimoire makes.
@@ -310,11 +349,11 @@ fn stage_as(path: &Path, bytes: &[u8], rights: Rights) -> Result<(PathBuf, bool)
 fn give_rights(file: &fs::File, _tmp: &Path, path: &Path, rights: Rights, there: bool) -> bool {
     match rights {
         Rights::Same if there => {
-            fs::File::open(path).is_ok_and(|old| preserve_access(&old, file).is_ok())
+            open_ordinary(path, false).is_ok_and(|old| preserve_access(&old, file).is_ok())
         }
         Rights::Copy(like) if there => {
             // When this fails the copy stays closed to everyone else.
-            let _ = fs::File::open(like).and_then(|old| no_wider(&old, file));
+            let _ = open_ordinary(like, false).and_then(|old| no_wider(&old, file));
             true
         }
         _ => true,
@@ -545,11 +584,10 @@ pub(crate) fn write_inside(
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<bool> {
     let mut old = Vec::new();
-    let opened = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .and_then(|mut file| file.read_to_end(&mut old).map(|_| file));
+    let opened = open_ordinary(path, true).and_then(|mut file| {
+        file.read_to_end(&mut old)?;
+        Ok(file)
+    });
     let mut file = match opened {
         Ok(file) => file,
         Err(e) => {
@@ -778,7 +816,11 @@ fn claim(from: &Path, to: &Path) -> io::Result<()> {
 
 /// [`publish_new`] on a drive that can't check and rename in one step (sshfs,
 /// many network drives): take the name first, with a second name for the same
-/// file or with something empty, and then move in.
+/// file or with something empty, and then move in. Over that empty file a
+/// rename could still replace what another program saved there meanwhile, so
+/// staged words are written into it instead ([`pour`]). A file that is only
+/// moved keeps the rename, right behind a last look: a program can have it
+/// open, and what it writes next has to end up in the file that's kept.
 fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     if from.symlink_metadata()?.is_dir() {
         fs::create_dir(to)?;
@@ -798,13 +840,71 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
         // A file has one name here, or this one is on another drive.
         Err(_) => {}
     }
+    #[cfg(unix)]
+    if is_temp(from) {
+        return pour(from, to);
+    }
     drop(fs::File::create_new(to)?);
+    #[cfg(test)]
+    drive::claimed(to);
+    if to.symlink_metadata().is_ok_and(|m| m.len() != 0) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     fs::rename(from, to).inspect_err(|_| {
         // Only the empty one that was made to hold the name.
         if to.metadata().is_ok_and(|m| m.len() == 0) {
             let _ = fs::remove_file(to);
         }
     })
+}
+
+/// Give the words of the staged file `from` the name `to` by writing them into
+/// a new file there, which never replaces another one. They're only ever added
+/// to it, so whatever another program writes into it meanwhile is kept too.
+/// Until they're known to be there, `from` stays.
+#[cfg(unix)]
+fn pour(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let source = open_ordinary(from, false)?;
+    let bytes = read_ordinary(from)?;
+    // Closed to everyone else until it has the rights of the staged file. If
+    // it can't be given those, it stays closed.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    #[cfg(test)]
+    drive::claimed(to);
+    if file.metadata()?.len() != 0 {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let put = (|| -> io::Result<()> {
+        let _ = preserve_access(&source, &file);
+        file.write_all(&bytes)?;
+        if let Ok(when) = source.metadata()?.modified() {
+            let _ = file.set_modified(when);
+        }
+        flush(&file)
+    })();
+    drop(file);
+    match (read_ordinary(to), put) {
+        (Ok(now), Ok(())) if now == bytes => {
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
+        // Cut short, by a full disk or the like. Nobody else's words are in it.
+        (Ok(now), Err(e)) if bytes.starts_with(&now) => {
+            let _ = fs::remove_file(to);
+            Err(e)
+        }
+        (Ok(now), Ok(())) if bytes.starts_with(&now) => {
+            Err(io::Error::other("the drive didn't keep what was written"))
+        }
+        // Another program's words, on their own or before or after these.
+        (Ok(_), _) => Err(io::ErrorKind::AlreadyExists.into()),
+        (Err(_), Err(e)) | (Err(e), Ok(())) => Err(e),
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
@@ -947,7 +1047,7 @@ pub(crate) fn swap_by_hand(
 ) -> io::Result<Replaced> {
     let keep = temp_path(path);
     let kept = link(path, &keep).is_ok();
-    let done = fs::read(path).and_then(|now| {
+    let done = read_ordinary(path).and_then(|now| {
         if !same(&now) {
             return Ok(Replaced::Changed);
         }
@@ -989,6 +1089,30 @@ pub fn sync_parent(path: &Path) {
 pub(crate) mod drive {
     use std::cell::Cell;
     use std::io;
+    use std::path::Path;
+
+    /// A folder for one test, gone with everything in it when that's over.
+    pub(crate) struct Scratch(tempfile::TempDir);
+
+    pub(crate) fn scratch(tag: &str) -> Scratch {
+        let name = format!("grimoire-{tag}-");
+        let made = tempfile::Builder::new().prefix(&name).tempdir();
+        Scratch(made.unwrap())
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            self.0.path()
+        }
+    }
 
     #[derive(Clone, Copy, Default)]
     pub(crate) struct Cant {
@@ -1035,6 +1159,22 @@ pub(crate) mod drive {
         Back
     }
 
+    thread_local! {
+        static CLAIMED: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+    }
+
+    /// Be another program, once, in the instant when a new name is held by an
+    /// empty file.
+    pub(crate) fn when_claimed(other: fn(&Path)) {
+        CLAIMED.set(Some(other));
+    }
+
+    pub(crate) fn claimed(to: &Path) {
+        if let Some(other) = CLAIMED.take() {
+            other(to);
+        }
+    }
+
     /// What this system says when a drive can't do something.
     pub(crate) fn no() -> io::Error {
         #[cfg(unix)]
@@ -1046,15 +1186,9 @@ pub(crate) mod drive {
 
 #[cfg(test)]
 mod tests {
+    use super::drive::scratch;
     use super::*;
     use std::cell::Cell;
-
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-atomic-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1095,7 +1229,8 @@ mod tests {
     #[test]
     fn review_private_scene_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let path = scratch("mode").join("scene.md");
+        let d = scratch("mode");
+        let path = d.join("scene.md");
         // One that others may read, or write in, stays that way too.
         for mode in [0o600, 0o640, 0o664] {
             fs::write(&path, "before").unwrap();
@@ -1213,6 +1348,49 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what}: {e}");
             assert_eq!(fs::read_to_string(d.join("free.md")).unwrap(), "my words");
             assert_eq!(fs::read_to_string(d.join("mine")).unwrap(), "other words");
+        }
+    }
+
+    /// A drive that can't check and rename in one step has the name held by an
+    /// empty file first. What another program saves there meanwhile stays.
+    #[test]
+    fn a_save_that_lands_on_a_name_being_taken_is_kept() {
+        fn in_place(to: &Path) {
+            fs::write(to, "their words").unwrap();
+        }
+        fn replaced(to: &Path) {
+            let new = to.with_extension("new");
+            fs::write(&new, "their words").unwrap();
+            fs::rename(new, to).unwrap();
+        }
+        let _back = drive::that_cant(drive::Cant {
+            swap: true,
+            claim: true,
+            link: true,
+            ..drive::Cant::default()
+        });
+        for (how, other) in [
+            ("in place", in_place as fn(&Path)),
+            ("replaced", replaced as fn(&Path)),
+        ] {
+            for staged in [true, false] {
+                let d = tempfile::tempdir().unwrap();
+                let to = d.path().join("scene.md");
+                let from = if staged {
+                    stage(&to, b"my words").unwrap()
+                } else {
+                    let from = d.path().join("mine.md");
+                    fs::write(&from, "my words").unwrap();
+                    from
+                };
+                drive::when_claimed(other);
+                let done = publish_new(&from, &to);
+                let what = format!("{how}, staged: {staged}, {done:?}");
+                assert_eq!(fs::read_to_string(&to).unwrap(), "their words", "{what}");
+                assert_eq!(fs::read_to_string(&from).unwrap(), "my words", "{what}");
+                let e = done.unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what}");
+            }
         }
     }
 
@@ -1427,5 +1605,27 @@ mod tests {
         assert_eq!(staged_scene(&tmp), Some((long.clone(), std::process::id())));
         fs::write(d.join(format!("02-{}-Two.md", "é".repeat(60))), "words").unwrap();
         assert_eq!(staged_scene(&tmp).unwrap().0, unknown);
+    }
+
+    /// A long name is cut in its hidden copy's, and what's left can look like
+    /// the whole name of another scene.
+    #[test]
+    fn a_long_name_with_an_ending_in_the_middle_is_not_taken_for_a_short_one() {
+        let pid = std::process::id();
+        for letters in [90, 97] {
+            let d = tempfile::tempdir().unwrap();
+            let start = format!("{}.md", "a".repeat(letters));
+            let long = d.path().join(format!("{start}.{}.md", "1".repeat(20)));
+            fs::write(&long, "words").unwrap();
+            let tmp = temp_path(&long);
+            assert_eq!(staged_scene(&tmp), Some((long, pid)), "{letters}");
+        }
+        // One of a hundred letters isn't cut, whether the scene is there or not.
+        let d = tempfile::tempdir().unwrap();
+        let scene = d.path().join(format!("{}.md", "a".repeat(97)));
+        let tmp = temp_path(&scene);
+        assert_eq!(staged_scene(&tmp), Some((scene.clone(), pid)));
+        fs::write(&scene, "words").unwrap();
+        assert_eq!(staged_scene(&tmp), Some((scene, pid)));
     }
 }

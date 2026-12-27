@@ -31,7 +31,7 @@ The box lists what goes and what stays. Type the name of the project's folder, a
 - **Goes on Google Drive:** the project's folder in `WrOS-History`, and complete copies from before. If Drive can't be reached, WrOS tries again whenever the project is open, and tells you once it's done.
 - **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
 
-If words wait for a decision, like recovered ones or a sync conflict, settle those first. If the power goes halfway, WrOS finishes the next time you open the project. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
+If words wait for a decision, like recovered ones or a sync conflict, settle those first. If a folder that has to be cleared, like `typst/`, is only a link to somewhere else, WrOS forgets nothing and says which one: put the folder itself in its place first. If the power goes halfway, WrOS finishes the next time you open the project. It does the same when something can't be cleared, like a folder it isn't allowed to look in: the rest goes, and WrOS names what's left. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
 
 ## Recovery
 
@@ -55,7 +55,7 @@ If the power goes in the middle of a save, WrOS looks for what was left behind w
 
 A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. Once the folder is back, everything is saved where it belongs.
 
-You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Writing totals and sprints from while it was away aren't counted if you close first.
+You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Another project in the same place never gets them. Writing totals and sprints from while it was away aren't counted if you close first.
 
 ## The Trash
 

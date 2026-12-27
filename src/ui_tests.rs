@@ -4541,6 +4541,28 @@ fn a_sync_apps_copy_is_named_in_the_tree_and_the_status_bar_warns() {
 }
 
 #[test]
+fn a_rename_says_which_copy_couldnt_come_along() {
+    let (root, scene, copy) = conflicted("conflict-stays");
+    // Something else has the name the copy would get.
+    let theirs = scene.with_file_name(DROPBOX_COPY.replace("Scene-One", "The-Ferry"));
+    fs::write(&theirs, "Not a copy of anything.\n").unwrap();
+    let mut d = Desk::open(root, 140, 42);
+    let node = (d.app.project.nodes.iter()).position(|n| n.path == scene);
+    let row = (d.app.visible.iter()).position(|&v| Some(v) == node);
+    d.app.sel = row.unwrap();
+    d.key(KeyCode::Char('r'));
+    d.typed("The Ferry");
+    d.key(KeyCode::Enter);
+    assert!(scene.with_file_name("01-The-Ferry.md").is_file());
+    assert_eq!(
+        fs::read_to_string(&theirs).unwrap(),
+        "Not a copy of anything.\n"
+    );
+    assert!(copy.is_file(), "it stays under its old name");
+    assert!(d.app.msg.contains(DROPBOX_COPY), "{}", d.app.msg);
+}
+
+#[test]
 fn settling_takes_the_copy_and_ctrl_z_puts_both_back() {
     let (root, scene, copy) = conflicted("conflict-take");
     let mut d = Desk::open(root.clone(), 140, 42);

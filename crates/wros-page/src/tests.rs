@@ -116,3 +116,59 @@ fn a_picture_it_was_given_is_drawn_and_no_other() {
     engine.take_picture("c.png".into(), b"not a picture".to_vec());
     assert!(engine.lay_out(&with("c.png")).is_err());
 }
+
+#[test]
+fn a_page_that_is_too_wide_to_draw_is_refused() {
+    let mut engine = Engine::new(Vec::new());
+    let page = "#set page(width: 1000000000pt, height: 0.1pt, margin: 0pt)\n";
+    assert_eq!(engine.lay_out(page).unwrap().pages.len(), 1);
+    let cut = Cut {
+        page: 0,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    assert!(engine.draw(cut).is_none());
+}
+
+#[test]
+fn letters_that_are_scaled_say_how_big_they_are() {
+    let mut engine = Engine::new(Vec::new());
+    let page = "#set page(width: 200pt, height: 100pt, margin: 10pt)\n";
+    let mut sizes = |words: &str| -> Vec<(f32, f32)> {
+        let laid = engine.lay_out(&format!("{page}{words}\n")).unwrap();
+        laid.letters.iter().map(|l| (l.width, l.size)).collect()
+    };
+    let plain = sizes("#\"ab\"");
+    let big = sizes("#scale(x: 300%, y: 200%)[#\"ab\"]");
+    assert_eq!((plain.len(), big.len()), (2, 2));
+    for ((width, size), (wide, high)) in plain.into_iter().zip(big) {
+        assert!((wide - width * 3.0).abs() < 0.01, "{width} {wide}");
+        assert!((high - size * 2.0).abs() < 0.01, "{size} {high}");
+    }
+}
+
+#[test]
+fn a_chapter_with_too_many_letters_says_so_and_the_pages_stay() {
+    let mut engine = Engine::new(Vec::new());
+    engine.lay_out(CHAPTER).unwrap();
+    let long = format!(
+        "#set page(width: 400pt, height: auto, margin: 0pt)\n\
+         #let some = block[#\"{}\"]\n\
+         #for _ in range(180) {{ some }}\n",
+        "lamplight ".repeat(1000)
+    );
+    let why = engine.lay_out(&long).map(|laid| laid.letters.len());
+    assert_eq!(why, Err("the chapter is too long to show".to_string()));
+    let cut = Cut {
+        page: 1,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+    };
+    assert!(engine.draw(cut).is_some());
+}

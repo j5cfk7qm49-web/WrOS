@@ -455,21 +455,25 @@ pub fn newest_copy(
     let origin = archive_origin(root).ok()?;
     // Copies from before the name was kept short have all of it.
     let leads = [file_name_for(title, root), safe_name(title, root)];
+    // `Ash 2026-10-01.zip`, `Ash 2026-10-01 2.ZIP`
+    let is_copy = |name: &str, lead: &str| {
+        let dated = name
+            .strip_prefix(lead)
+            .and_then(|n| n.strip_prefix(' '))
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, ext)| ext.eq_ignore_ascii_case("zip"));
+        dated.is_some_and(|(dated, _)| {
+            let (date, number) = dated.split_once(' ').unwrap_or((dated, "1"));
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+                && number.parse::<u64>().is_ok()
+        })
+    };
     fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            let Some(dated) = leads
-                .iter()
-                .find_map(|lead| n.strip_prefix(lead.as_str())?.strip_prefix(' '))
-                .and_then(|n| n.strip_suffix(".zip"))
-            else {
-                return false;
-            };
-            let (date, number) = dated.split_once(' ').unwrap_or((dated, "1"));
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
-                && number.parse::<u64>().is_ok()
+            leads.iter().any(|lead| is_copy(n.as_str(), lead.as_str()))
         })
         .filter_map(|e| {
             let zip = zip::ZipArchive::new(fs::File::open(e.path()).ok()?).ok()?;
@@ -763,11 +767,20 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-shelf-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// A folder that goes when the test ends, however it ends.
+    struct Tmp(tempfile::TempDir);
+
+    impl std::ops::Deref for Tmp {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    fn tmp(tag: &str) -> Tmp {
+        let name = format!("grimoire-shelf-{tag}-");
+        Tmp(tempfile::Builder::new().prefix(&name).tempdir().unwrap())
     }
 
     fn book(dir: &Path, name: &str) -> PathBuf {
@@ -1096,12 +1109,42 @@ mod tests {
         let own = save_copy(&root, "Novel", &out, day()).unwrap();
         assert_eq!(newest_copy(&out, "Novel", &root).unwrap().0, own);
         // One that an older WrOS made doesn't say where it's from.
-        let old = tmp("archive-of-old").join("Novel 2026-10-01.zip");
+        let older = tmp("archive-of-old");
+        let old = older.join("Novel 2026-10-01.zip");
         zip::ZipWriter::new(fs::File::create(&old).unwrap())
             .finish()
             .unwrap();
         let found = newest_copy(old.parent().unwrap(), "Novel", &root);
         assert_eq!(found.unwrap().0, old);
+    }
+
+    /// An empty archive called `name`, as an older WrOS or another program can leave one.
+    fn older_copy(dir: &Path, name: &str) -> PathBuf {
+        let copy = dir.join(name);
+        zip::ZipWriter::new(fs::File::create(&copy).unwrap())
+            .finish()
+            .unwrap();
+        copy
+    }
+
+    #[test]
+    fn the_newest_copy_can_end_in_capitals() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Novel");
+        let copy = older_copy(d.path(), "Ash 2026-10-01.ZIP");
+        let found = newest_copy(d.path(), "Ash", &root).map(|(p, _)| p);
+        assert_eq!(found, Some(copy));
+    }
+
+    #[test]
+    fn the_newest_copy_is_found_by_the_whole_of_a_long_title() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Novel");
+        let title = format!("{} {}", "A".repeat(60), "B".repeat(59));
+        assert_eq!(file_name_for(&title, &root), "A".repeat(60));
+        let copy = older_copy(d.path(), &format!("{title} 2026-10-01.zip"));
+        let found = newest_copy(d.path(), &title, &root).map(|(p, _)| p);
+        assert_eq!(found, Some(copy));
     }
 
     #[test]
@@ -1120,7 +1163,6 @@ mod tests {
             let newest = newest_copy(&d.join("copies"), &title, &root).map(|(p, _)| p);
             assert_eq!(newest, Some(copy));
         }
-        fs::remove_dir_all(&d).unwrap();
     }
 
     /// A book's folder can have the same name as the folder in it that holds

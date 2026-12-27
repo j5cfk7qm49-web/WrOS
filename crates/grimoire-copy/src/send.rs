@@ -87,10 +87,11 @@ impl There<'_> {
     }
 
     fn put(&mut self, source: &Path, at: &str, mark: &Mark) -> Result<()> {
-        // One that isn't right, or two of them.
-        self.delete(at)?;
+        // There can be one that isn't right, or two of them.
+        let there = self.files.get(at).map_or(0, Vec::len);
+        let others = there.saturating_sub(1);
         let name = format!("{}/{at}", self.folder);
-        self.shelf.put(source, &name, mark)?;
+        self.shelf.put_over(source, &name, mark, others)?;
         let entry = Entry {
             name: at.to_string(),
             size: mark.size,

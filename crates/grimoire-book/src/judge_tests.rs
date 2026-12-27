@@ -91,6 +91,74 @@ fn a_new_page_of_the_same_name_on_both_steps_aside() {
     assert_eq!(a.state(), b.state());
 }
 
+/// The chapter or page in this place, and how many there are.
+fn live(b: &Book, place: &str) -> (String, usize) {
+    let s = b.state();
+    let there = s.texts.iter().filter(|(_, t)| !t.gone && t.place == place);
+    let ids: Vec<&String> = there.map(|(id, _)| id).collect();
+    (ids.first().unwrap().to_string(), ids.len())
+}
+
+#[test]
+fn what_both_put_back_is_one_text_again() {
+    const PAGE: &str = "characters/Wren.md";
+    const CHAPTER: &str = "manuscript/02-C2";
+    let (mut a, mut b) = two();
+    let was = a.working();
+    let ids = [PAGE, CHAPTER].map(|at| live(&a, at).0);
+    let texts = a.state().texts.len();
+    edit(&mut a, |w| {
+        w.pages.remove(PAGE);
+        w.folders.remove(1);
+    });
+    fits(&mut b, &a);
+    let back = |w: &mut Working, words: &str| {
+        let mut wren = was.pages[PAGE].clone();
+        wren.typst = format!("keeper lamp {words}");
+        w.pages.insert(PAGE.into(), wren);
+        w.folders.insert(1, was.folders[1].clone());
+        say(w, 1, 0, "b7x1", words);
+    };
+    edit(&mut a, |w| back(w, "mine"));
+    edit(&mut b, |w| back(w, "theirs"));
+    let t = asks(&a, &b);
+    assert!(a.answer_with(&t, Pick::Both).unwrap());
+    fits(&mut b, &a);
+    assert_eq!(a.state(), b.state());
+    assert_eq!(a.state().texts.len(), texts);
+    for (at, id) in [PAGE, CHAPTER].into_iter().zip(ids) {
+        assert_eq!(live(&a, at), (id, 1), "{at}");
+    }
+    let now = a.working().words();
+    for word in ["mine", "theirs"] {
+        let n = now.iter().filter(|w| *w == word).count();
+        assert_eq!(n, 2, "{word}: {now:?}");
+    }
+}
+
+/// The book may change between the judging and the taking.
+#[test]
+fn what_was_changed_since_it_was_judged_stays() {
+    let (mut a, mut b) = two();
+    edit(&mut b, |w| say(w, 1, 0, "b7x0", "theirs"));
+    let Judged::Fits(t) = a.judge(&b.bytes().unwrap()).unwrap() else {
+        panic!("not a quiet change");
+    };
+    edit(&mut a, |w| w.folders[1].place = "manuscript/02-Mine".into());
+    a.accept(t).unwrap();
+    let now = a.working();
+    assert_eq!(now.folders[1].place, "manuscript/02-Mine");
+    assert!(now.folders[1].scenes[0].typst.starts_with("theirs"));
+    // And what fitted then may need the writer now.
+    edit(&mut b, |w| say(w, 0, 0, "b1x1", "theirs"));
+    let Judged::Fits(t) = a.judge(&b.bytes().unwrap()).unwrap() else {
+        panic!("not a quiet change");
+    };
+    edit(&mut a, |w| say(w, 0, 0, "b1x1", "mine"));
+    assert!(a.accept(t).is_err());
+    assert!(a.working().folders[0].scenes[0].typst.contains("mine"));
+}
+
 #[test]
 fn settings_merge_by_line_and_ask_when_they_differ() {
     let (mut a, mut b) = two();

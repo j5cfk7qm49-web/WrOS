@@ -121,11 +121,14 @@ impl Shelf for DriveShelf {
         Ok(files.into_iter().map(entry).collect())
     }
 
-    fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()> {
-        let request = json!({
+    fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()> {
+        let mut request = json!({
             "op": "copy-put", "name": name, "path": text(from)?,
             "size": mark.size, "sha256": mark.sha256,
         });
+        if others > 0 {
+            request["others"] = json!(others);
+        }
         self.ask(&request, mark.size).map(drop)
     }
 
@@ -226,6 +229,19 @@ print(json.dumps({'ok': True, 'data': data}))
                 json!({"op": "copy-list", "name": "projects"}),
             ]
         );
+    }
+
+    #[test]
+    fn it_says_how_many_other_files_have_the_name() {
+        let (dir, shelf) = stand_in();
+        let from = dir.path().join("from");
+        fs::write(&from, "Wren lit the lamp.").unwrap();
+        let mark = Mark::of(&from).unwrap();
+        let name = "projects/ab/cd/book-1.wros";
+        shelf.put_over(&from, name, &mark, 2).unwrap();
+        let asked = fs::read_to_string(dir.path().join("asked")).unwrap();
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked["others"], 2);
     }
 
     #[test]

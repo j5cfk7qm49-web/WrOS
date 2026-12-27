@@ -104,6 +104,19 @@ fn path() -> PathBuf {
         .join("settings.toml")
 }
 
+/// What a line sets: without its quotes, and without the remark after it. A
+/// `#` in quotes or in the middle of a word is the value's own.
+fn value(text: &str) -> &str {
+    let text = text.trim();
+    if let Some((quoted, _)) = text.strip_prefix('"').and_then(|t| t.split_once('"')) {
+        return quoted;
+    }
+    let remark = text
+        .match_indices('#')
+        .find(|(i, _)| *i == 0 || text[..*i].ends_with(char::is_whitespace));
+    remark.map_or(text, |(i, _)| text[..i].trim_end())
+}
+
 impl Settings {
     pub fn load() -> Settings {
         std::fs::read_to_string(path())
@@ -117,6 +130,7 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
+            let v = value(v);
             match k.trim() {
                 "spellcheck" => out.spellcheck = v.trim() != "false",
                 "icons" => out.icons = v.trim() == "true",
@@ -248,6 +262,26 @@ mod tests {
             assert_eq!(settings.pomodoro_chime, enabled);
             assert_eq!(Settings::parse(&settings.to_text()), settings);
         }
+    }
+
+    #[test]
+    fn a_remark_after_a_value_is_no_part_of_it() {
+        let text = "spellcheck = false # mine\n\
+             icons = true # yes\n\
+             line_width = 60 # narrow\n\
+             formatting = false # show the signs\n\
+             headings = \"book\" # as printed\n\
+             outline_beside = false\t# more room\n\
+             voice = \"/voices/#1 low.onnx\" # the \"low\" one\n\
+             spelling = en_GB # not en_US\n\
+             voice_speed = 1.5 # quick\n";
+        let s = Settings::parse(text);
+        assert!(!s.spellcheck && s.icons && !s.formatting && !s.outline_beside);
+        assert_eq!((s.line_width, s.headings), (60, Headings::Book));
+        assert_eq!(s.voice, "/voices/#1 low.onnx");
+        assert_eq!((s.spelling.as_str(), s.voice_speed), ("en_GB", 1.5));
+        // Without quotes, a sign inside a name is the name's.
+        assert_eq!(Settings::parse("voice = low#1\n").voice, "low#1");
     }
 
     #[test]

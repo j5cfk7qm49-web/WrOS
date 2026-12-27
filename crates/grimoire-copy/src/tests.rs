@@ -618,3 +618,42 @@ fn random_weeks_never_lose_a_copy() {
         }
     }
 }
+
+#[test]
+fn a_good_file_goes_only_after_the_new_one_is_there() {
+    for n in 1.. {
+        let shelf = StandIn::default();
+        shelf.sums.set(true);
+        copy(&shelf, &lamp(), "red", 1);
+        // Drive has a second file with the name of the words, and it's wrong.
+        let name = shelf.names().into_iter().find(|n| n.contains("/book-"));
+        let bad = b"Wren lit the damp.".to_vec();
+        let mut files = shelf.files.borrow_mut();
+        files.get_mut(&name.unwrap()).unwrap().push(bad);
+        drop(files);
+        shelf.break_at(n, Break::Before(Trouble::Offline));
+        let _ = try_copy(&shelf, &lamp(), "red", 2);
+        if !shelf.mend() {
+            assert!(n > 3, "only {} requests", n - 1);
+            break;
+        }
+        assert_eq!(newest(&shelf, "red"), Some(lamp()), "request {n}");
+    }
+}
+
+#[test]
+fn a_list_that_is_bigger_than_drive_said_is_refused() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let mut huge = list_of(&shelf);
+    huge["title"] = "x".repeat(33 * 1024 * 1024).into();
+    plant(&shelf, "red", 2, &huge);
+    // Two files with one name: Drive tells the size of one, and sends the other.
+    let name = shelf.names().into_iter().rfind(|n| n.contains("/copy-"));
+    let mut files = shelf.files.borrow_mut();
+    files.get_mut(&name.unwrap()).unwrap().push(b"{}".to_vec());
+    drop(files);
+    let all = look(&shelf).unwrap();
+    assert_eq!(all.found.len(), 1);
+    assert!(matches!(&all.refused[..], [(_, Trouble::Damaged(_))]));
+}

@@ -145,6 +145,9 @@ impl Engine {
                 &mut laid.letters,
             );
         }
+        if laid.letters.len() > MAX_LETTERS {
+            return Err("the chapter is too long to show".into());
+        }
         self.laid = Some(document);
         self.drawn = None;
         Ok(laid)
@@ -167,6 +170,9 @@ impl Engine {
                     self.letters(page, &group.frame, at, out);
                 }
                 FrameItem::Text(text) => {
+                    // How far a point to the right, and one down, reach here.
+                    let across = at.sx.get().hypot(at.ky.get());
+                    let down = at.kx.get().hypot(at.sy.get());
                     let mut x = point.x;
                     // Letters of one word come from one string.
                     let mut known = None;
@@ -174,7 +180,8 @@ impl Engine {
                         let width = glyph.x_advance.at(text.size);
                         let left = x;
                         x += width;
-                        if out.len() >= MAX_LETTERS {
+                        // One too many says that there are too many.
+                        if out.len() > MAX_LETTERS {
                             return;
                         }
                         let (span, from) = glyph.span;
@@ -197,8 +204,8 @@ impl Engine {
                             len: glyph.range().len() as u32,
                             x: stands.x.to_pt() as f32,
                             baseline: stands.y.to_pt() as f32,
-                            width: width.to_pt() as f32,
-                            size: text.size.to_pt() as f32,
+                            width: (width.to_pt() * across) as f32,
+                            size: (text.size.to_pt() * down) as f32,
                         });
                     }
                 }
@@ -218,7 +225,8 @@ impl Engine {
             return None;
         }
         let size = page.frame.size();
-        let whole = |points: f64| (points * f64::from(cut.scale)).round();
+        // As Typst does it: no side is ever less than a pixel.
+        let whole = |points: f64| (points * f64::from(cut.scale)).round().max(1.0);
         if whole(size.x.to_pt()) * whole(size.y.to_pt()) > 4.0 * MAX_PIXELS as f64 {
             return None;
         }

@@ -64,6 +64,8 @@ pub(crate) fn order_number(name: &str) -> Option<(usize, usize, &str)> {
         // `01. The Storm`, `3) The Storm`, `01TheStorm`.
         match after.strip_prefix(['.', ')']) {
             Some(r) if !r.starts_with(|c: char| c.is_ascii_digit()) => r,
+            // `0.5 Miles`
+            Some(_) if width == 1 && after.starts_with('.') => return None,
             _ if from_zero => after,
             _ => return None,
         }
@@ -196,6 +198,19 @@ mod tests {
             ("01TheStorm", "TheStorm"),
             ("0", "0"),
             ("", ""),
+        ] {
+            assert_eq!(from_name(name), title, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_decimal_below_one_belongs_to_the_name() {
+        assert_eq!(order_number("0.5-Miles.md"), None);
+        for (name, title) in [
+            ("0.5-Miles", "0.5 Miles"),
+            ("03-0.5-Miles", "0.5 Miles"),
+            ("01.The-Storm", "The Storm"),
+            ("01TheStorm", "TheStorm"),
         ] {
             assert_eq!(from_name(name), title, "{name}");
         }

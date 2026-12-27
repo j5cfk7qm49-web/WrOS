@@ -388,15 +388,20 @@ impl Printer {
         }
     }
 
+    /// Give up a helper that takes too much memory. Only where a new piece of
+    /// work begins: what it has laid out goes with it.
+    fn afresh(&mut self) {
+        if self.helper.as_ref().is_some_and(|h| h.kib > ENOUGH_KIB) {
+            self.helper = None;
+            self.fresh = false;
+        }
+    }
+
     /// The helper, started if there is none. One that fails isn't kept.
     fn with<T>(
         &mut self,
         work: impl FnOnce(&mut Helper) -> Result<T, Trouble>,
     ) -> Result<T, Trouble> {
-        if self.helper.as_ref().is_some_and(|h| h.kib > ENOUGH_KIB) {
-            self.helper = None;
-            self.fresh = false;
-        }
         let mut helper = match self.helper.take() {
             Some(helper) => helper,
             None => {
@@ -418,6 +423,7 @@ impl Printer {
     fn give_pictures(&mut self) -> Result<(), Trouble> {
         // A helper that has to start afresh does it first, or it would start
         // without them.
+        self.afresh();
         self.with(|_| Ok(()))?;
         let new = |p: &Printer| -> Vec<(String, PathBuf)> {
             let all = p.pictures.iter();
@@ -451,9 +457,10 @@ impl Printer {
     }
 
     fn draw(&mut self, cuts: &[Cut]) -> Result<Vec<(Cut, Vec<u8>)>, Trouble> {
+        self.afresh();
         let mut drawn = Vec::new();
         for &cut in cuts {
-            if !self.fresh || self.helper.as_ref().is_none_or(|h| h.kib > ENOUGH_KIB) {
+            if !self.fresh || self.helper.is_none() {
                 self.lay_out()?;
             }
             if let Some(mut rgba) = self.with(|h| h.draw(cut))? {
@@ -465,6 +472,7 @@ impl Printer {
     }
 
     fn letters(&mut self, font: &str, scale: f32) -> Result<Letters, Trouble> {
+        self.afresh();
         let (typst, chars) = sheet(font);
         let laid = self.with(|h| h.lay_out(&typst))?;
         let page = laid
@@ -622,5 +630,55 @@ mod tests {
         let mut rgba = [255, 255, 255, 255, 0, 0, 0, 255];
         on_paper(&mut rgba, ([240, 238, 230], [20, 30, 40]));
         assert_eq!(rgba, [240, 238, 230, 255, 20, 30, 40, 255]);
+    }
+
+    /// A helper that lays out one page and is big at once.
+    fn big_helper() -> Helper {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut pipe = &theirs;
+            while let Ok(ask) = read_words::<7>(&mut pipe) {
+                let [_, what, a, _, _, _, sides] = ask;
+                let answer: Vec<u8> = if what == LAY_OUT {
+                    pipe.read_exact(&mut vec![0; a as usize]).unwrap();
+                    let page = [1, 200f32.to_bits(), 100f32.to_bits(), 1, 0];
+                    page.iter().flat_map(|w| w.to_le_bytes()).collect()
+                } else {
+                    vec![0; (sides >> 16) as usize * (sides & 0xffff) as usize * 4]
+                };
+                let kib = ENOUGH_KIB + 1;
+                let told = [VERSION, what, FINE, answer.len() as u32, kib];
+                write_words(&mut pipe, &told).unwrap();
+                pipe.write_all(&answer).unwrap();
+            }
+        });
+        Helper {
+            child: Command::new("true").spawn().unwrap(),
+            pipe: ours,
+            kib: 0,
+        }
+    }
+
+    #[test]
+    fn a_helper_that_grew_big_still_draws_what_it_laid_out() {
+        let mut printer = Printer {
+            helper: Some(big_helper()),
+            typst: "A long chapter.".into(),
+            pictures: Vec::new(),
+            given: HashSet::new(),
+            weight: 0,
+            fresh: false,
+            paper: ([255; 3], [0; 3]),
+        };
+        let cut = Cut {
+            page: 0,
+            scale: 1.0,
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 10,
+        };
+        let drawn = printer.draw(&[cut, cut]).unwrap();
+        assert_eq!(drawn.len(), 2);
     }
 }

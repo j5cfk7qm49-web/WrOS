@@ -632,6 +632,17 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
             faults.push(format!("missing from the draft: {w}"));
         }
     }
+    // One side's version is that side's, whichever words the two share.
+    let side = match pick {
+        Pick::Mine => Some(&t.mine),
+        Pick::Theirs => Some(&t.theirs),
+        Pick::Both => None,
+    };
+    if let Some(side) = side {
+        let (took, want) = (only(s), only(side));
+        let other = shown.iter().filter(|w| took.get(*w) != want.get(*w));
+        faults.extend(other.map(|w| format!("not the version that was picked: {w}")));
+    }
     known.clock[d] += 1;
     for w in &shown {
         let at = now.get(w).cloned().unwrap_or_default();

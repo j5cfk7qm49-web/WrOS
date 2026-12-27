@@ -137,9 +137,14 @@ fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
     Ok(normalized_id(&raw).map(str::to_string))
 }
 
+/// The book's id, if it has one and it can be read.
+pub(crate) fn id_of(root: &Path) -> Option<String> {
+    read_validated_id(root).ok().flatten()
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = read_validated_id(root).ok()??;
+    let id = id_of(root)?;
     Some(
         crate::paths::data_dir()
             .join("sessions")
@@ -172,7 +177,10 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    fs::write(&path, format!("{h:016x}\n")).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, format!("{h:016x}\n"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    crate::recovery::away::note_id(root);
+    Ok(())
 }
 
 /// The repository records which folder it's the history of. A book copied
@@ -591,6 +599,65 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
     // never touches the one the next session is made from.
     let index = ScratchIndex::copy_of(root)?;
     stage_all(root, Some(index.path()))?;
+    let at = renamed_since(root, &commit, &was);
+    let now = in_index(root, index.path(), "HEAD", &at)?;
+    // Once it was renamed, whatever has its old name now is another scene.
+    if now.is_some() || at != was {
+        return Ok(now);
+    }
+    in_index(root, index.path(), &commit, &was)
+}
+
+/// The name the last commit has for the file called `was` in `commit`, by the
+/// renames recorded in between. Words written after a rename don't hide it.
+/// The same name when git can't say.
+fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
+    let renames = || -> Result<Vec<u8>> {
+        let range = format!("{commit}..HEAD");
+        let since = git(
+            root,
+            [
+                "rev-list",
+                "--reverse",
+                "--topo-order",
+                "--ancestry-path",
+                &range,
+            ],
+        )
+        .stdout()?;
+        if since.is_empty() {
+            return Ok(since);
+        }
+        git(
+            root,
+            [
+                "diff-tree",
+                "--stdin",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--name-status",
+                "--diff-filter=R",
+                "--",
+                "*.md",
+            ],
+        )
+        .input(since)
+        .stdout()
+    };
+    let mut at = was.to_string();
+    for e in parse_name_status(&renames().unwrap_or_default()) {
+        if e.old_path() == at {
+            at = e.path;
+        }
+    }
+    at
+}
+
+/// Where the file called `was` in `commit` is in `index`, if it's a scene or
+/// note of the project there. The Trash isn't.
+fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option<PathBuf>> {
     let raw = git(
         root,
         [
@@ -599,24 +666,24 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
             "-M",
             "-z",
             "--name-status",
-            &commit,
+            commit,
             // Never one of the plain copies kept beside the scenes.
             "--",
             "*.md",
         ],
     )
-    .index(Some(index.path()))
+    .index(Some(index))
     .stdout()?;
     let now = match parse_name_status(&raw)
         .into_iter()
         .find(|e| e.old_path() == was)
     {
         // Nothing to say about it: it's just where it was.
-        None => Some(native_path(&was)),
+        None => Some(native_path(was)),
         Some(e) if e.status == Status::Deleted => None,
         Some(e) => Some(native_path(&e.path)),
     };
-    Ok(now.filter(|p| root.join(p).is_file()))
+    Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1676,12 +1743,16 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        // Histories kept outside books land in a test folder, never the
-        // machine's own data folder.
+    /// Histories kept outside books land in a test folder, never the
+    /// machine's own data folder.
+    pub(crate) fn own_data() {
         crate::paths::set_data_dir(
             std::env::temp_dir().join(format!("grimoire-sessions-data-{}", std::process::id())),
         );
+    }
+
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+        own_data();
         let d =
             std::env::temp_dir().join(format!("grimoire-sessions-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1766,6 +1837,48 @@ pub(crate) mod tests {
         fs::rename(d.join(native_path(moved)), trash).unwrap();
         assert_eq!(now(), None);
         cleanup(&[&d]);
+    }
+
+    /// A timeline records what is in the Trash as well.
+    #[test]
+    fn a_scene_in_the_trash_of_a_timeline_is_gone() {
+        let Some(d) = book("where-trash") else { return };
+        write(&d, A1, &scene(60));
+        crate::timeline::enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let trash = d.join(".grimoire/trash/01-Scene-One.md");
+        fs::rename(d.join(native_path(A1)), trash).unwrap();
+        crate::timeline::record(&d, &crate::timeline::Entry::Save)
+            .unwrap()
+            .unwrap();
+        assert_eq!(where_now(&d, &then, &native_path(A1)).unwrap(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn a_scene_renamed_and_then_rewritten_is_found_again() {
+        let Some(d) = book("where-rewritten") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let moved = "manuscript/01-Act-One/01-Chapter-One/01-The-Crossing.md";
+        fs::rename(d.join(native_path(A1)), d.join(native_path(moved))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        write(&d, moved, "Nothing here is what it said before.\n");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        assert_eq!(now(), Some(native_path(moved)));
+
+        // Another scene takes the old name. It isn't the one that was there.
+        write(&d, A1, "Somebody else's page.\n");
+        assert_eq!(now(), Some(native_path(moved)));
+        fs::remove_file(d.join(native_path(moved))).unwrap();
+        assert_eq!(now(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
     }
 
     #[expect(

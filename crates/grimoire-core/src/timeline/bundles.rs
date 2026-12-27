@@ -401,7 +401,28 @@ pub fn rebuild(root: &Path, bundles: &[(String, PathBuf)]) -> Result<Option<Stri
     result
 }
 
-fn move_aside(repo: &Path) -> Result<PathBuf> {
+/// The damaged ones that [`rebuild`] moved out of the way of this one.
+pub(super) fn set_aside(repo: &Path) -> Result<Vec<PathBuf>> {
+    let (Some(dir), Some(name)) = (repo.parent(), repo.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let prefix = format!("{}.damaged-", name.to_string_lossy());
+    let looking = || format!("looking through {}", dir.display());
+    let all = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        all => all.with_context(looking)?,
+    };
+    let mut out = Vec::new();
+    for entry in all {
+        let entry = entry.with_context(looking)?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn move_aside(repo: &Path) -> Result<PathBuf> {
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%f");
     let mut suffix = 0;
     loop {

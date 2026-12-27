@@ -5212,6 +5212,7 @@ impl App {
             }
         };
         let (to, pending) = (done.to.clone(), done.pending.clone());
+        let left_behind = done.left_behind.clone();
         self.record(TreeStep::Renamed {
             done,
             new: name.trim().to_string(),
@@ -5230,6 +5231,11 @@ impl App {
                 let at = file.strip_prefix(&self.project.root).unwrap_or(&file);
                 self.msg
                     .push_str(&format!(" · check the links in {}", at.display()));
+            }
+            for copy in left_behind {
+                let name = copy.file_name().unwrap_or_default().to_string_lossy();
+                self.msg
+                    .push_str(&format!(" · its copy {name} couldn't follow"));
             }
         }
     }
