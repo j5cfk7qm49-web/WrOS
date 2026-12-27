@@ -1003,3 +1003,14 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn pending_test_pdf(
+        &mut self,
+    ) -> std::sync::mpsc::Sender<(&'static str, Result<PathBuf, String>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pdf_job = Some(rx);
+        tx
+    }
+}

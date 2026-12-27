@@ -2536,6 +2536,32 @@ mod tests {
     }
 
     #[test]
+    fn box_focus_leaves_the_other_screen_between_bars() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        assert!(app.pair.saved.as_ref().unwrap().on_two_screens());
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(None)).unwrap();
+        let mut desk = Desk {
+            asked_full: Some(true),
+            flight: Some(Flight {
+                layout: app.pair.saved.clone(),
+                mode: Mode::Focus,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: TWO_SCREENS.into(),
+                solo_rollback: None,
+                result,
+            }),
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        assert!(desk.between_bars);
+    }
+
+    #[test]
     fn a_click_on_the_other_screen_keeps_an_arrangement_that_can_be_loaded() {
         let (_dir, mut app) = paired_app();
         app.pair.setup_key = TWO_SCREENS.into();

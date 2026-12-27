@@ -341,3 +341,16 @@ pub(super) fn draw_new_format(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(block, box_area);
     f.render_widget(Paragraph::new(lines), inner);
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn completed_move_for_test(&mut self, to: PathBuf) {
+        let (tx, said) = mpsc::channel();
+        tx.send(Said::Done(Ok(to))).unwrap();
+        self.moving = Some(Moving {
+            stop: Arc::default(),
+            said,
+        });
+        self.overlay = Overlay::NewFormat(NewFormat::Moving(String::new()));
+    }
+}

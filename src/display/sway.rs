@@ -2705,6 +2705,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn box_focus_arranges_the_other_screen() {
+        let mut pair = Layout::pair(DeskView::Write, DeskView::Read);
+        assert!(pair.set_root_ratio(650));
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "root": LayoutNode::Leaf { view: DeskView::Outline, tabs: None },
+            "focus": DeskView::Outline,
+            "screens": { "here":"HDMI-A-1","away":{"eDP-1":pair.root} },
+        }))
+        .unwrap();
+        let tree = FakeTree::with_count(1280, 800, 3).with_second_screen();
+        let (result, _, _) = run_arrange(tree, Arrange::Layout(layout, Some(0)));
+        assert_eq!(result.unwrap().unwrap().slots[1].width, 832);
+    }
+
+    #[test]
     fn views_go_to_their_own_screens_and_stay_there() {
         let layout = over_two_screens();
         // By name: the HDMI screen's window is the first.
