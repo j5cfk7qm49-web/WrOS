@@ -128,7 +128,7 @@ fn entry<'a>(front: &'a str, key: &str) -> Option<Entry<'a>> {
     }
     let (value, below, at) = found?;
     let under = &front[below..at.end];
-    let (value, remark) = apart(value, !under.is_empty());
+    let (value, remark) = apart(value);
     Some(Entry {
         value,
         remark,
@@ -139,10 +139,10 @@ fn entry<'a>(front: &'a str, key: &str) -> Option<Entry<'a>> {
 
 /// A value, and the remark after it: `"The Lamp" # for now`. A `#` after words
 /// without quotes is the writer's own (`She counts to #3`).
-fn apart(value: &str, more_below: bool) -> (&str, &str) {
+fn apart(value: &str) -> (&str, &str) {
     let text = value.trim();
     let word = text.split([' ', '\t']).next().unwrap_or("");
-    let end = if text.starts_with('#') && more_below {
+    let end = if text.starts_with('#') {
         return ("", value.trim_end());
     } else if text.starts_with('[') {
         list_end(text)

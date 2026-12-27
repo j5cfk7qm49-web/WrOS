@@ -533,11 +533,15 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
 
 /// Whether these very words are set aside for the scene at `rel`.
 fn is_set_aside(root: &Path, rel: &Path, words: &str) -> bool {
+    set_aside_with(root, rel, words).is_some()
+}
+
+fn set_aside_with(root: &Path, rel: &Path, words: &str) -> Option<PathBuf> {
     set_aside_folders(root)
         .unwrap_or_default()
-        .iter()
-        .filter_map(|folder| read_safe_recovery_file(root, &folder.join(rel)))
-        .any(|(text, _)| text == words)
+        .into_iter()
+        .map(|dir| dir.join(rel))
+        .find(|at| read_safe_recovery_file(root, at).is_some_and(|(text, _)| text == words))
 }
 
 /// Held while scenes move with the words kept for them, and while words are set aside. Another window

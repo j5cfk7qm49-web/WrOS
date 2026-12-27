@@ -1606,7 +1606,11 @@ impl Project {
     /// After its folder was away: is it this project that's there, and not
     /// another one at the same place? One scene as it was last seen settles it.
     pub fn is_still_there(&self) -> bool {
-        let mut seen = self.nodes.iter().filter(|n| n.seen.is_some()).peekable();
+        let mut seen = self
+            .nodes
+            .iter()
+            .filter(|n| n.seen.is_some() && n.in_manuscript)
+            .peekable();
         seen.peek().is_none() || seen.any(|n| Fingerprint::read(&n.path) == n.seen)
     }
 
@@ -2721,7 +2725,7 @@ pub fn is_here(root: &Path) -> bool {
 /// The folder for one of WrOS's own files in the project, made if it's needed. Nothing is made for a
 /// project whose folder has gone: an empty skeleton would stand where it was.
 pub(crate) fn room_for(root: &Path, file: &Path) -> Result<()> {
-    if fs::metadata(root).is_err() {
+    if !is_here(root) && !root.join(".grimoire").is_dir() {
         bail!(AWAY);
     }
     let dir = file.parent().context("the file has no folder")?;
@@ -2763,6 +2767,7 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
     let target = loop {
         let before = match n {
             1 => format!("{stamp}-"),
+            n if n >= 10 => format!("{stamp}-#{n}-"),
             n => format!("{stamp}-{n}-"),
         };
         let free = names::squeezed(&before, &name, |name| {
@@ -6127,6 +6132,8 @@ mod tests {
         assert!(room_for(&d, &file).is_err());
         assert!(!d.exists());
         fs::create_dir(&d).unwrap();
+        assert!(room_for(&d, &file).is_err());
+        fs::create_dir(d.join("manuscript")).unwrap();
         room_for(&d, &file).unwrap();
         assert!(file.parent().unwrap().is_dir());
         fs::remove_dir_all(&d).unwrap();

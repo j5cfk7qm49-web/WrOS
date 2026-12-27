@@ -107,7 +107,12 @@ pub(crate) fn without_stamp(name: &str) -> &str {
         return name;
     }
     match rest.split_once('-') {
-        Some((count, rest)) if count.len() == 1 && number(count) => rest,
+        Some((count, rest))
+            if (count.len() == 1 && number(count))
+                || count.strip_prefix('#').is_some_and(number) =>
+        {
+            rest
+        }
         _ => rest,
     }
 }

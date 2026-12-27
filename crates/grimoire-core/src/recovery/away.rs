@@ -25,6 +25,11 @@ pub fn folder(root: &Path) -> PathBuf {
     let place = Fingerprint::of_bytes(root.as_os_str().as_encoded_bytes()).hash;
     let name = format!("{}-{place:016x}", names::cut(&names::stem(&name), 60));
     let id = ids().get(root).cloned();
+    if id.is_none()
+        && let Some(at) = selected().get(root)
+    {
+        return at.clone();
+    }
     let mut at = on_this_computer().join(&name);
     let mut n = 2;
     while Record::read(&at).is_some_and(|r| r.id != id) {
@@ -32,6 +37,13 @@ pub fn folder(root: &Path) -> PathBuf {
         n += 1;
     }
     at
+}
+
+// An unidentified project also needs a stable destination while it is
+// away. Choose it while the manuscript can still be compared.
+fn selected() -> MutexGuard<'static, BTreeMap<PathBuf, PathBuf>> {
+    static SELECTED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    SELECTED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The id of each project this run has opened, by its place, as it was when the
@@ -76,14 +88,13 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
     let base = folder(&p.root);
     let file = base.join(this_run()).join(rel);
     let text = n.file_text();
-    if fs::read_to_string(&file).is_ok_and(|kept| kept == text) {
-        return Ok(());
-    }
     if let Some(d) = file.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
     Record::note(&base, p)?;
-    crate::atomic::write_private(&file, text.as_bytes())?;
+    if !fs::read_to_string(&file).is_ok_and(|kept| kept == text) {
+        crate::atomic::write_private(&file, text.as_bytes())?;
+    }
     mine().insert(file.clone());
     // A window that emptied the folder just now can have taken the record with it.
     Record::note(&base, p)?;
@@ -222,8 +233,9 @@ impl Record {
         let same_id = self.id.is_some() && self.id == id;
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if names::same_path(&real(&p.root), &real(old)) {
-            // It can have been put back from a backup without its id, and have
-            // a new one.
+            if self.id.is_some() && id.is_some() {
+                return same_id;
+            }
             return same_id
                 || self.shares_a_scene(p)
                 || (self.id.is_none() && self.looks_the_same(p));
@@ -291,6 +303,20 @@ pub fn bring_home(p: &Project) -> Result<()> {
         Some(id) => ids().insert(p.root.clone(), id),
         None => ids().remove(&p.root),
     };
+    selected().remove(&p.root);
+    if !ids().contains_key(&p.root) {
+        let first = folder(&p.root);
+        let mut at = first.clone();
+        let mut n = 2;
+        while Record::read(&at).is_some_and(|r| r.id.is_some() || !r.is_of(p)) {
+            at = first.with_file_name(format!(
+                "{}-{n}",
+                first.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            n += 1;
+        }
+        selected().insert(p.root.clone(), at);
+    }
     let kept: Vec<PathBuf> = folders_in(&on_this_computer())
         .into_iter()
         .filter(|d| Record::read(d).map_or(*d == folder(&p.root), |r| r.is_of(p)))
@@ -352,9 +378,13 @@ fn bring_one(root: &Path, run: &Path, file: &Path) -> Result<()> {
 
 fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let text = words(&fs::read(file)?).context("it isn't text")?;
-    let kept_already = fs::read(root.join(rel)).is_ok_and(|saved| saved == text.as_bytes())
-        || is_set_aside(root, rel, &text);
-    if !kept_already {
+    let saved = root.join(rel);
+    let here = fs::read(&saved)
+        .is_ok_and(|b| b == text.as_bytes())
+        .then_some(saved);
+    if let Some(at) = here.or_else(|| set_aside_with(root, rel, &text)) {
+        make_sure(root, at.parent().context("the copy has no folder")?)?;
+    } else {
         // Out of the way of the usual copy, and of whatever is saved meanwhile.
         let to = fresh_set_aside(root).join(rel);
         let parent = to.parent().context("the copy has no folder")?;
@@ -443,6 +473,7 @@ mod tests {
         let (p, i) = open_with(&root, "Private words.\n");
         fs::remove_dir_all(&root).unwrap();
         keep(&p, i).unwrap();
+        let original = folder(&root);
         // Neither where it is, nor in the place of the one that's away.
         fs::rename(
             other.join("manuscript/01-One"),
@@ -457,8 +488,8 @@ mod tests {
             bring_home(&q).unwrap();
             assert!(pending(&q).is_empty());
         }
-        assert!(folder(&root).is_dir(), "still waiting for its own project");
-        fs::remove_dir_all(folder(&root)).unwrap();
+        assert!(original.is_dir(), "still waiting for its own project");
+        fs::remove_dir_all(original).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -574,6 +605,7 @@ mod tests {
         let b = folder(r);
         clear(r, &scene_in(r));
         fs::write(scene_in(r), "One.").unwrap();
+        let p = Project::load(r).unwrap();
         bring_home(&p).unwrap();
         assert_ne!(a, b);
         assert!(pending(&p).iter().any(|item| item.text.contains("First.")));

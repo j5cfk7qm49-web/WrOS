@@ -362,7 +362,7 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     fn source(path: &str, text: &str) -> Snapshot {
@@ -448,6 +448,7 @@ mod tests {
         let made = prepare("Shout", &all, Options::default(), "2026-10-26T10:00:00Z").unwrap();
         assert_eq!(made.metrics().sentence_segments, 40);
         let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("manuscript")).unwrap();
         let mut store = load(root.path()).unwrap();
         save(&mut store, made).unwrap();
         let now = prose_metrics::analyze(all[0].clone(), Options::default()).unwrap();

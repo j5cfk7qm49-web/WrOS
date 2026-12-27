@@ -169,7 +169,7 @@ mod tests {
     fn fixture(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("wd-state-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     #[test]

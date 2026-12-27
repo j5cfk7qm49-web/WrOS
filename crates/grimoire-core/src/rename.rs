@@ -93,8 +93,17 @@ fn change(
         Ok(own) => done.links.extend(own),
         Err(e) => {
             // All or nothing: a full disk leaves the old name and title.
+            let mut stuck = Vec::new();
             while let Some((from, to)) = moved.pop() {
-                let _ = review_notes::tracked_rename(&to, &from);
+                if let Err(why) = review_notes::tracked_rename(&to, &from) {
+                    stuck.push(format!("{} ({why})", to.display()));
+                }
+            }
+            if !stuck.is_empty() {
+                return Err(e.context(format!(
+                    "Couldn't move these files back. {}",
+                    stuck.join(", ")
+                )));
             }
             return Err(e);
         }
@@ -299,7 +308,7 @@ fn links_by_name(
         } else if *name == old_stem {
             // By the name of the file, as other apps link.
             let said_the_title = old_stem == note.title && new_stem != new_title;
-            let to = if anothers(&new_stem) {
+            let to = if anothers(&new_stem) || another_file(&new_stem) {
                 &place
             } else {
                 &new_stem
@@ -316,19 +325,21 @@ fn links_by_name(
             let by_title = *name == note.title;
             let says = if by_title { &new_title } else { name };
             let in_a_link = !says.contains(['[', ']', '|', '#', '/', '\\']);
-            Some(if by_title && in_a_link && !anothers(says) {
-                Follow {
-                    place: place.clone(),
-                    bare: says.clone(),
-                    label: None,
-                }
-            } else {
-                Follow {
-                    place: place.clone(),
-                    bare: place.clone(),
-                    label: (!says.contains(['[', ']'])).then(|| says.clone()),
-                }
-            })
+            Some(
+                if by_title && in_a_link && !anothers(says) && !another_file(says) {
+                    Follow {
+                        place: place.clone(),
+                        bare: says.clone(),
+                        label: None,
+                    }
+                } else {
+                    Follow {
+                        place: place.clone(),
+                        bare: place.clone(),
+                        label: (!says.contains(['[', ']'])).then(|| says.clone()),
+                    }
+                },
+            )
         };
         follow.insert(name.clone(), goes);
     }
@@ -691,11 +702,12 @@ mod tests {
                     );
                     let (old, new) = if *file == path {
                         let title = |t: &str| front::title_entry(t).map(str::to_owned);
-                        let (Some(a), Some(_)) = (title(&old), title(&new)) else {
+                        if let (Some(a), Some(_)) = (title(&old), title(&new)) {
+                            (old, front::with_title_entry(&new, &a).unwrap())
+                        } else {
                             assert_eq!(title(&old), title(&new), "{say}");
-                            continue;
-                        };
-                        (old, front::with_title_entry(&new, &a).unwrap())
+                            (old, new)
+                        }
                     } else {
                         (old, new)
                     };

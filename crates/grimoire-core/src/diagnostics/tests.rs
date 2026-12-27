@@ -36,7 +36,7 @@ fn fixture(tag: &str) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(root.join("manuscript")).unwrap();
     root
 }
 fn diagnostic(source: &Snapshot, range: ByteSpan) -> Diagnostic {

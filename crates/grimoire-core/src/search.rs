@@ -376,10 +376,14 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     let mut i = 0;
     while i < len {
         let c = text[i];
-        let run = text[i..len].iter().take_while(|x| **x == c).count();
+        let run = if c == '-' {
+            text[i..len].iter().take_while(|x| **x == c).count()
+        } else {
+            1
+        };
         let (sign, took) = match c {
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
-            '.' if dots && run >= 3 => ('…', 3),
+            '.' if dots && text[i..len].starts_with(&['.'; 3]) => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),
             // The end of a longer row is no dash of its own.
             '-' => {

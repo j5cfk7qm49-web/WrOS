@@ -97,7 +97,13 @@ pub fn rubbed_out(chars: &[char], at: usize) -> usize {
     let at = at.min(chars.len());
     let start = before(chars, at);
     match chars.get(start) {
-        Some(c) if *c >= '\u{590}' && c.is_alphabetic() && at > start => at - 1,
+        Some(c)
+            if matches!(*c, '\u{590}'..='\u{109f}' | '\u{1700}'..='\u{1cff}' | '\u{a800}'..='\u{aaff}' | '\u{11000}'..='\u{11fff}')
+                && c.is_alphabetic()
+                && at > start =>
+        {
+            at - 1
+        }
         _ => start,
     }
 }

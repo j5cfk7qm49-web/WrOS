@@ -235,7 +235,7 @@ pub fn read_date(words: &str, today: NaiveDate) -> Option<NaiveDate> {
     match year {
         Some(year) => on(year),
         // February 29 may be some years away.
-        None => (0..8)
+        None => (0..=8)
             .filter_map(|n| on(today.year() + n))
             .find(|&date| date >= today),
     }

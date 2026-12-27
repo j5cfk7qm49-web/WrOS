@@ -66,6 +66,8 @@
   - If a project's drive is pulled out or its folder is moved while it's open, the project stays on
     the screen and you can keep writing. What you write is kept on the laptop, saved once the folder
     is back, or offered when you open the project again.
+  - If another program saves your project settings or an export at the same moment,
+    WrOS keeps that change and tells you to try again.
   - An export you or an editor has written in is no longer replaced. The next export puts it aside
     under a new name, and says where it is.
   - A sample export no longer replaces the whole book's EPUB and Markdown files.

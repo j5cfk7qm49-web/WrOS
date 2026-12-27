@@ -184,7 +184,7 @@ pub fn facts(root: &Path) -> Facts {
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect();
-            if inside.first().map(String::as_str) == Some(".git") {
+            if rel == Path::new(SOURCES) || inside.first().map(String::as_str) == Some(".git") {
                 continue;
             }
             if inside.first().map(String::as_str) == Some(".grimoire")
@@ -294,7 +294,9 @@ where
 
     let mut entries = entries_of_with(root, read_dir)?;
     // A portable copy must not claim the original project's Drive folder.
-    entries.retain(|(_, inside, _)| !inside.eq_ignore_ascii_case(".grimoire/sync.json"));
+    entries.retain(|(_, inside, _)| {
+        !inside.eq_ignore_ascii_case(".grimoire/sync.json") && inside != SOURCES
+    });
     if entries.len() > MOST_ENTRIES {
         bail!("this project has too many files to save as a single copy (over 100,000)");
     }
@@ -445,6 +447,28 @@ fn archive_origin(root: &Path) -> Result<String> {
     Ok(format!("Grimoire source 1 {:016x}", fp.hash))
 }
 
+const SOURCES: &str = ".grimoire/copy-sources";
+
+fn sources(root: &Path) -> Result<String> {
+    let path = root.join(SOURCES);
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(m) if m.is_file() && m.len() < 65536 => {
+            let lines = fs::read_to_string(path)?;
+            if lines.lines().all(|s| {
+                s.strip_prefix("Grimoire source 1 ").is_some_and(|hash| {
+                    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            }) {
+                Ok(lines)
+            } else {
+                bail!("Unrecognized copy record")
+            }
+        }
+        _ => bail!("Can't read the record of copies"),
+    }
+}
+
 /// The newest copy of this book in `dir`, if there is one: its file and
 /// when it was made.
 pub fn newest_copy(
@@ -453,6 +477,7 @@ pub fn newest_copy(
     root: &Path,
 ) -> Option<(PathBuf, std::time::SystemTime)> {
     let origin = archive_origin(root).ok()?;
+    let earlier = sources(root).unwrap_or_default();
     // Copies from before the name was kept short have all of it.
     let leads = [file_name_for(title, root), safe_name(title, root)];
     // `Ash 2026-10-01.zip`, `Ash 2026-10-01 2.ZIP`
@@ -478,8 +503,10 @@ pub fn newest_copy(
         .filter_map(|e| {
             let zip = zip::ZipArchive::new(fs::File::open(e.path()).ok()?).ok()?;
             // One from before WrOS wrote where a copy is from has nothing there.
-            (zip.comment().is_empty() || zip.comment() == origin.as_bytes())
-                .then_some((e.path(), e.metadata().ok()?.modified().ok()?))
+            (zip.comment().is_empty()
+                || zip.comment() == origin.as_bytes()
+                || earlier.lines().any(|s| s.as_bytes() == zip.comment()))
+            .then_some((e.path(), e.metadata().ok()?.modified().ok()?))
         })
         .max_by_key(|(_, when)| *when)
 }
@@ -755,6 +782,19 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .context("this project's folder has no name")?;
+    let dir = here.join(".grimoire");
+    if !dir.try_exists()? {
+        fs::create_dir(&dir)?;
+    }
+    if !dir.symlink_metadata()?.is_dir() {
+        bail!("The project settings folder is a link or a file.");
+    }
+    let mut earlier = sources(&here)?;
+    let origin = archive_origin(&here)?;
+    if !earlier.lines().any(|line| line == origin) {
+        earlier.push_str(&format!("{origin}\n"));
+        crate::atomic::write_private(&here.join(SOURCES), earlier.as_bytes())?;
+    }
     publish_project(&here, &home_real, &name).map_err(|e| {
         anyhow::anyhow!(
             "it couldn't be moved in one step ({e}), so it's left where it is. \

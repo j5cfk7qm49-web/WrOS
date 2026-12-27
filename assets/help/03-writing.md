@@ -8,6 +8,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - `Home` and `End` go to the start and end of the line; `PgUp` and `PgDn` move a screenful.
 - `Ctrl-←` and `Ctrl-→` move a **word** at a time (`Alt` works too, and `Option` on a Mac). `Ctrl-↑` and `Ctrl-↓` move a paragraph.
 - `Ctrl-Home` and `Ctrl-End` go to the top and the end of the scene.
+- `Backspace` takes an accented Latin letter out in one go.
 - `Ctrl-Backspace` deletes the word before the cursor, and `Ctrl-Delete` the word after it.
 - Click anywhere in the prose to put the cursor there.
 
@@ -18,7 +19,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
 - `Esc` lets go of a selection. With nothing selected, `Esc` opens the menu.
-- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo.
+- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics.
 - `Ctrl-A` selects the whole scene (*Select the whole scene* in `Ctrl-K`).
 
 ## Italics and bold
@@ -45,7 +46,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 *Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
 
-If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first.
+If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first. WrOS also checks that the file has picture data.
 
 A citation, a footnote number and a picture each count as one thing. `Backspace` after one selects it, and a second `Backspace` removes it.
 

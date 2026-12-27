@@ -8,12 +8,12 @@ A project is a folder of plain text files. Each scene and note is its own file, 
 
 The writing journal keeps saved checkpoints and their footnote counts in `.grimoire/writingdeck/journal/` inside the project. See *Writing journal*.
 
-*Project › This project › Where this project is kept…* shows the folder, the number and size of its files, and whether the project is synced or local. It shows the last backup when WrOS has that information, otherwise it shows when you last saved a ZIP copy.
+*Project › This project › Where this project is kept…* shows the folder, the number and size of its files, and whether the project is synced or local. If another program changes the project settings while you save them, WrOS asks you to reopen the project. It shows the last backup when WrOS has that information, otherwise it shows when you last saved a ZIP copy.
 
 - `o` opens the project folder in your file manager.
 - `s` saves a copy as a ZIP file.
 - `c` opens `~/Documents/Copies` when it exists.
-- `m` moves a project from elsewhere into `~/Documents`, adding a number if the folder name is taken, and you carry on writing there. If the project is on another disk, save and open a copy instead.
+- `m` moves a project from elsewhere into `~/Documents`, adding a number if the folder name is taken, and you carry on writing there. You can still see when you last saved a ZIP copy. If the project is on another disk, save and open a copy instead.
 - `n` moves a project from before RC37 to the new format. See below.
 - `p` shows the plain copies that were changed outside WrOS, when there are any. See below.
 

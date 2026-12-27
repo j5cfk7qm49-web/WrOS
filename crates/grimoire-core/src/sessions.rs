@@ -598,8 +598,14 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
     // The book as it stands, in an index of its own: looking something up
     // never touches the one the next session is made from.
     let index = ScratchIndex::copy_of(root)?;
-    stage_all(root, Some(index.path()))?;
-    let at = renamed_since(root, &commit, &was);
+    if matches!(store(root), Store::Outside(_)) {
+        crate::timeline::stage_index(root, index.path())?;
+    } else {
+        stage_all(root, Some(index.path()))?;
+    }
+    let Some(at) = renamed_since(root, &commit, &was) else {
+        return Ok(None);
+    };
     let now = in_index(root, index.path(), "HEAD", &at)?;
     // Once it was renamed, whatever has its old name now is another scene.
     if now.is_some() || at != was {
@@ -611,7 +617,7 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
 /// The name the last commit has for the file called `was` in `commit`, by the
 /// renames recorded in between. Words written after a rename don't hide it.
 /// The same name when git can't say.
-fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
+fn renamed_since(root: &Path, commit: &str, was: &str) -> Option<String> {
     let renames = || -> Result<Vec<u8>> {
         let range = format!("{commit}..HEAD");
         let since = git(
@@ -638,7 +644,7 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
                 "-M",
                 "-z",
                 "--name-status",
-                "--diff-filter=R",
+                "--diff-filter=RD",
                 "--",
                 "*.md",
             ],
@@ -649,10 +655,13 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> String {
     let mut at = was.to_string();
     for e in parse_name_status(&renames().unwrap_or_default()) {
         if e.old_path() == at {
+            if e.status == Status::Deleted {
+                return None;
+            }
             at = e.path;
         }
     }
-    at
+    Some(at)
 }
 
 /// Where the file called `was` in `commit` is in `index`, if it's a scene or

@@ -98,7 +98,15 @@ pub(crate) fn change(root: &Path, changes: &[Setting]) -> Result<()> {
     if text == old {
         return Ok(());
     }
-    crate::atomic::write_text(&path, &text)
+    let seen = if old.is_empty() && !path.try_exists()? {
+        None
+    } else {
+        Some(crate::sync::Fingerprint::of(&old))
+    };
+    if crate::sync::save_guarded(&path, &text, seen)? != crate::sync::SaveOutcome::Written {
+        anyhow::bail!("The settings changed. Open the project again before saving.");
+    }
+    Ok(())
 }
 
 /// `text` with one value set, or taken out. The rest stays to the byte.

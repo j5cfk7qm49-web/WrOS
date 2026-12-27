@@ -194,6 +194,7 @@ pub fn link_at_root(
 /// What a reader sees of a link to `target` that says no words of its own:
 /// the title of the note, when the writer pointed at a file.
 pub fn link_name(p: &Project, target: &str) -> String {
+    let target = target.strip_suffix(".md").unwrap_or(target);
     let path = target.contains('/');
     let mut there = p.nodes.iter().filter(|n| {
         n.kind == Kind::Scene

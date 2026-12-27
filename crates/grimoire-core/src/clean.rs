@@ -415,7 +415,7 @@ impl Line {
         if self.inner().any(|p| p == x) {
             return x;
         }
-        self.place(self.slot(x))
+        self.place(crate::letters::start_of(&self.letters(), self.slot(x)))
     }
 
     fn wrap_at(&self, x: usize) -> Option<usize> {
@@ -754,7 +754,7 @@ pub fn join(a: &str, b: &str) -> Changed {
 pub fn all_look(line: &Line, cells: Range<usize>, which: usize) -> bool {
     let mut words = line.cells[cells]
         .iter()
-        .filter(|c| c.kind == Kind::Word && c.c.is_alphanumeric())
+        .filter(|c| !c.kind.whole() && c.c.is_alphanumeric())
         .peekable();
     words.peek().is_some() && words.all(|c| c.look[which])
 }

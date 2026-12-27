@@ -17,12 +17,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// steps aside first if it isn't as Grimoire left it: the answer is its new
 /// place.
 pub fn put(root: &Path, path: &Path, bytes: &[u8]) -> Result<Option<PathBuf>> {
-    let kept = if fs::read(path).is_ok_and(|old| old == bytes) {
+    let seen = Fingerprint::read(path);
+    let kept = if seen == Some(Fingerprint::of_bytes(bytes)) {
         None
     } else {
         step_aside(root, path)?
     };
-    crate::atomic::write(path, bytes)?;
+    let expected = if kept.is_some() { None } else { seen };
+    if crate::sync::save_bytes_guarded(path, bytes, expected)? != crate::sync::SaveOutcome::Written
+    {
+        anyhow::bail!("The file changed during export. Try again.");
+    }
     remember(root, path, Fingerprint::of_bytes(bytes));
     Ok(kept)
 }

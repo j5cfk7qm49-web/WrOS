@@ -55,7 +55,7 @@ If the power goes in the middle of a save, WrOS looks for what was left behind w
 
 A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. Once the folder is back, everything is saved where it belongs.
 
-You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Another project in the same place never gets them. Writing totals and sprints from while it was away aren't counted if you close first.
+You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Another project in the same place never gets them. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
 
 ## The Trash
 

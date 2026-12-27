@@ -173,7 +173,7 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
         if name == b"IEND" {
             return Some(picture);
         }
-        picture |= name == b"IDAT";
+        picture |= name == b"IDAT" && len > 0;
         at = next;
     }
 }
@@ -182,19 +182,22 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
 /// after it, so any other FF begins a part, up to the one that is the end.
 fn whole_jpeg(bytes: &[u8]) -> Option<bool> {
     let mut at = 2;
+    let mut scan = false;
     let mut picture = false;
     loop {
         let rest = bytes.get(at..)?;
-        at += rest
+        let count = rest
             .windows(2)
             .position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 0xFF))?;
+        picture |= scan && rest[..count].iter().any(|&b| b != 0xff);
+        at += count;
         let part = bytes[at + 1];
         at += 2;
         match part {
             0x01 | 0xD0..=0xD8 => {}
             0xD9 => return Some(picture),
             _ => {
-                picture |= part == 0xDA;
+                scan = part == 0xDA;
                 at += two(bytes, at)?;
             }
         }
@@ -341,6 +344,15 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
         }
         Ok(_) => {}
         Err(_) => std::fs::create_dir(&folder)
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(&folder)?.is_dir()
+                {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
             .with_context(|| format!("couldn't make the {FOLDER} folder"))?,
     }
     let stem = crate::names::stem(&from.file_stem().unwrap_or_default().to_string_lossy());
@@ -361,8 +373,13 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
         }
         // The same picture again is the one that's there, also when it came
         // only a moment ago.
-        if std::fs::symlink_metadata(&to).is_ok_and(|there| there.is_file())
-            && std::fs::read(&to).is_ok_and(|b| b == picture.bytes)
+        use std::io::Read;
+        let size = picture.bytes.len() as u64;
+        if std::fs::symlink_metadata(&to).is_ok_and(|there| there.is_file() && there.len() == size)
+            && std::fs::File::open(&to).is_ok_and(|file| {
+                let mut bytes = Vec::new();
+                file.take(size + 1).read_to_end(&mut bytes).is_ok() && bytes == picture.bytes
+            })
         {
             return Ok(format!("{FOLDER}/{name}"));
         }

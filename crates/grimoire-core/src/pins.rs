@@ -932,7 +932,7 @@ mod view_tests {
     fn moving_the_selection_writes_nothing_until_flushed() {
         let root = std::env::temp_dir().join(format!("pins-view-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut store = Store::load(&root).unwrap();
         store
             .update(|s| {
@@ -959,7 +959,7 @@ mod view_tests {
     fn a_refused_flush_is_tried_once_not_on_every_tick() {
         let root = std::env::temp_dir().join(format!("pins-view-refused-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut store = Store::load(&root).unwrap();
         store
             .update(|s| {

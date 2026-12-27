@@ -128,6 +128,14 @@ pub enum SaveOutcome {
 /// fingerprint taken when the scene was read. Pass `None` for a scene that did
 /// not exist on disk yet; then anything already there counts as a conflict.
 pub fn save_guarded(path: &Path, text: &str, seen: Option<Fingerprint>) -> Result<SaveOutcome> {
+    save_bytes_guarded(path, text.as_bytes(), seen)
+}
+
+pub(crate) fn save_bytes_guarded(
+    path: &Path,
+    text: &[u8],
+    seen: Option<Fingerprint>,
+) -> Result<SaveOutcome> {
     // A file that's there but can't be read can't be checked, so it isn't
     // written: it may be an online-only placeholder whose real words are
     // somewhere else. The caller keeps the text and tries again later.
@@ -223,7 +231,7 @@ pub(crate) fn swap_turn(path: &Path) -> SwapTurn {
 #[cfg(target_os = "linux")]
 fn publish_guarded(
     path: &Path,
-    text: &str,
+    text: impl AsRef<[u8]>,
     seen: Option<Fingerprint>,
     staged: &dyn Fn(),
     swapped: &dyn Fn(),
@@ -234,12 +242,12 @@ fn publish_guarded(
         return publish_first(path, file, text, staged);
     };
     let same = |bytes: &[u8]| Fingerprint::of_bytes(bytes) == seen;
-    let (tmp, alike) = atomic::stage_over(file, text.as_bytes())?;
+    let (tmp, alike) = atomic::stage_over(file, text.as_ref())?;
     let _turn = swap_turn(path);
     staged();
     if !alike {
         return Ok(
-            match atomic::write_inside(file, text.as_bytes(), &tmp, &same)? {
+            match atomic::write_inside(file, text.as_ref(), &tmp, &same)? {
                 true => SaveOutcome::Written,
                 false => conflict(path),
             },
@@ -297,8 +305,13 @@ fn text_now(path: &Path) -> String {
 }
 
 /// The first save of a scene: nothing was there. Anything that is now belongs to someone else.
-fn publish_first(path: &Path, file: &Path, text: &str, staged: &dyn Fn()) -> Result<SaveOutcome> {
-    let tmp = atomic::stage(file, text.as_bytes())?;
+fn publish_first(
+    path: &Path,
+    file: &Path,
+    text: impl AsRef<[u8]>,
+    staged: &dyn Fn(),
+) -> Result<SaveOutcome> {
+    let tmp = atomic::stage(file, text.as_ref())?;
     #[cfg(target_os = "linux")]
     let _turn = swap_turn(path);
     staged();
@@ -353,6 +366,7 @@ fn settle_replaced(
             let _ = fs::remove_file(tmp);
             return Ok(conflict(path));
         }
+        #[cfg(not(target_os = "linux"))]
         Replaced::Done => None,
         Replaced::Kept(hidden) => Some(hidden),
     };
@@ -362,8 +376,8 @@ fn settle_replaced(
     if let Some(hidden) = hidden {
         if matches!(probe(&hidden), Probe::Bytes(b) if same(&b)) {
             let _ = fs::remove_file(hidden);
-        } else {
-            on_show(&hidden, path, file);
+        } else if on_show(&hidden, path, file) == hidden {
+            anyhow::bail!("Another version is still in {}", hidden.display());
         }
     }
     Ok(SaveOutcome::Written)
@@ -450,7 +464,7 @@ fn held(path: &Path) -> Option<Held> {
 #[cfg(not(target_os = "linux"))]
 fn publish_guarded(
     path: &Path,
-    text: &str,
+    text: impl AsRef<[u8]>,
     seen: Option<Fingerprint>,
     staged: &dyn Fn(),
     _swapped: &dyn Fn(),
@@ -461,7 +475,7 @@ fn publish_guarded(
     };
     staged();
     let same = |bytes: &[u8]| Fingerprint::of_bytes(bytes) == seen;
-    let done = atomic::replace_keep(file, text.as_bytes(), &same)
+    let done = atomic::replace_keep(file, text.as_ref(), &same)
         .with_context(|| format!("publishing {}", path.display()))?;
     // There's no hidden copy of the new words left to clear away by now.
     settle_replaced(done, &atomic::temp_path(file), path, file, &same)
@@ -1067,14 +1081,17 @@ mod tests {
         fs::write(&path, "start").unwrap();
         let seen = Fingerprint::read(&path);
         BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "other writing").unwrap())));
-        save_guarded(&path, "my writing", seen).unwrap();
+        let result = save_guarded(&path, "my writing", seen).unwrap();
         let words: Vec<_> = fs::read_dir(&root)
             .unwrap()
             .flatten()
             .filter_map(|e| fs::read_to_string(e.path()).ok())
             .collect();
         assert!(words.contains(&"other writing".to_owned()));
-        assert!(words.contains(&"my writing".to_owned()));
+        assert!(
+            words.contains(&"my writing".to_owned())
+                || matches!(result, SaveOutcome::Conflict { .. })
+        );
     }
 
     use crate::atomic::drive::{self, Cant, scratch};

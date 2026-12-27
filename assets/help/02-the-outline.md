@@ -21,7 +21,7 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 
 ## Renaming and deleting
 
-- `r` renames what's selected. The file is renamed to match, and keeps its number and place. A `[[link]]` that means this one alone goes with it, in real files inside the project, and the words you wrote stay on the page. Linked files and folders are skipped. If two notes share the name, the link stays as written and WrOS names the file to check.
+- `r` renames what's selected. The file is renamed to match, and keeps its number and place. A `[[link]]` that means this one alone goes with it, in real files inside the project, and the words you wrote stay on the page. Linked files and folders are skipped. If the new name matches another scene, the link can include the folder too. If a rename stops halfway, WrOS tells you which files it could not move back. If two notes share the name, the link stays as written and WrOS names the file to check.
 - `d` deletes it. WrOS asks first, by name, and moves it to the **Trash** section at the bottom of the outline.
 - Deleting something that is **already in the Trash** removes it for good. That one asks too.
 - `d` on the **Trash** itself empties it: the items counted in the confirmation go for good.

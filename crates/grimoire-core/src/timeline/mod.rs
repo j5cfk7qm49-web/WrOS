@@ -434,6 +434,10 @@ fn included(root: &Path) -> impl Iterator<Item = String> {
 fn stage(root: &Path, repo: &Path) -> Result<()> {
     let index = repo.join("index");
     clear_stale_lock(&repo.join("index.lock"));
+    stage_index(root, &index)
+}
+
+pub(crate) fn stage_index(root: &Path, index: &Path) -> Result<()> {
     // Older sessions may already track some excluded paths. Drop only their index entries.
     let remove = ["rm", "--cached", "-r", "-f", "--ignore-unmatch", "-q", "--"]
         .into_iter()
@@ -443,13 +447,13 @@ fn stage(root: &Path, repo: &Path) -> Result<()> {
                 .into_iter()
                 .map(|pattern| format!(":(glob){pattern}")),
         );
-    git(root, remove).index(Some(&index)).stdout()?;
+    git(root, remove).index(Some(index)).stdout()?;
 
     let add = ["add", "--all", "--force", "--"]
         .into_iter()
         .map(String::from)
         .chain(included(root));
-    git(root, add).index(Some(&index)).stdout()?;
+    git(root, add).index(Some(index)).stdout()?;
     Ok(())
 }
 

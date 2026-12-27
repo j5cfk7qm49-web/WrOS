@@ -588,8 +588,14 @@ impl Editor {
     /// Several paragraphs put in at the cursor. The marks on both sides stay
     /// whole.
     pub(super) fn put_lines_clean(&mut self, parts: &[&str]) -> bool {
-        if !self.clean || parts.len() < 2 || fenced(&self.lines, self.cy) {
+        if !self.clean || parts.is_empty() || fenced(&self.lines, self.cy) {
             return false;
+        }
+        if let [part] = parts {
+            let now = clean::insert(&self.lines[self.cy], self.cx, part, self.look());
+            self.take(now);
+            self.hist.last = Some((Edit::Whole, Instant::now()));
+            return true;
         }
         let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
         let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();

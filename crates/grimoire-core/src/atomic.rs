@@ -614,6 +614,11 @@ pub(crate) fn write_inside(
         file.set_len(bytes.len() as u64)?;
         flush(&file)
     };
+    // If power goes during the in-place write the complete staged
+    // sibling must already be reachable by name.
+    if let Some(parent) = tmp.parent() {
+        crate::recovery::make_sure(parent, parent)?;
+    }
     let done = put(bytes);
     // When it stopped half-way, the old words go back. If they won't, the
     // hidden copy stays: it has every new word.
@@ -822,9 +827,7 @@ fn claim(from: &Path, to: &Path) -> io::Result<()> {
 /// many network drives): take the name first, with a second name for the same
 /// file or with something empty, and then move in. Over that empty file a
 /// rename could still replace what another program saved there meanwhile, so
-/// staged words are written into it instead ([`pour`]). A file that is only
-/// moved keeps the rename, right behind a last look: a program can have it
-/// open, and what it writes next has to end up in the file that's kept.
+/// the words are written into it instead ([`pour`]).
 fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     if from.symlink_metadata()?.is_dir() {
         fs::create_dir(to)?;
@@ -845,23 +848,13 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
         Err(_) => {}
     }
     #[cfg(unix)]
-    if is_temp(from) {
-        return pour(from, to);
+    {
+        pour(from, to)
     }
-    drop(fs::File::create_new(to)?);
-    #[cfg(test)]
-    drive::claimed(to);
-    if to.symlink_metadata().is_ok_and(|m| m.len() != 0) {
-        return Err(io::ErrorKind::AlreadyExists.into());
+    #[cfg(not(unix))]
+    {
+        Err(io::ErrorKind::Unsupported.into())
     }
-    #[cfg(test)]
-    drive::after_check(to);
-    fs::rename(from, to).inspect_err(|_| {
-        // Only the empty one that was made to hold the name.
-        if to.metadata().is_ok_and(|m| m.len() == 0) {
-            let _ = fs::remove_file(to);
-        }
-    })
 }
 
 /// Give the words of the staged file `from` the name `to` by writing them into
@@ -882,6 +875,8 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
         .open(to)?;
     #[cfg(test)]
     drive::claimed(to);
+    #[cfg(test)]
+    drive::after_check(to);
     if file.metadata()?.len() != 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -896,8 +891,12 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
     drop(file);
     match (read_ordinary(to), put) {
         (Ok(now), Ok(())) if now == bytes => {
-            let _ = fs::remove_file(from);
-            Ok(())
+            if !is_temp(from) && read_ordinary(from)? != bytes {
+                return Err(io::Error::other(
+                    "The original changed while it was being moved.",
+                ));
+            }
+            fs::remove_file(from)
         }
         // Cut short, by a full disk or the like. Nobody else's words are in it.
         (Ok(now), Err(e)) if bytes.starts_with(&now) => {
@@ -986,6 +985,7 @@ pub(crate) enum Replaced {
     /// hidden file, for one more look.
     Kept(PathBuf),
     /// The new words are in, right after a look at what was there.
+    #[cfg(not(target_os = "linux"))]
     Done,
     /// The file had other words in it by then. Nothing was written.
     Changed,
@@ -1044,31 +1044,39 @@ fn swap(tmp: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> io::Result<Rep
     swap_by_hand(tmp, path, same)
 }
 
-/// [`swap`] on a drive that can't: a second name for the old file, a last
-/// look, and the rename right behind it.
+/// Replace on a drive without an atomic exchange.
 pub(crate) fn swap_by_hand(
     tmp: &Path,
     path: &Path,
     same: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<Replaced> {
+    // Keep exactly what vacated the name. A link made before the
+    // last check can refer to an older file by the time we replace it.
     let keep = temp_path(path);
-    let kept = link(path, &keep).is_ok();
-    let done = read_ordinary(path).and_then(|now| {
-        if !same(&now) {
+    if !same(&read_ordinary(path)?) {
+        return Ok(Replaced::Changed);
+    }
+    let reserved = fs::File::create_new(&keep)?;
+    drop(reserved);
+    fs::rename(path, &keep).inspect_err(|_| {
+        let _ = fs::remove_file(&keep);
+    })?;
+    let result = read_ordinary(&keep).and_then(|old| {
+        if !same(&old) {
             return Ok(Replaced::Changed);
         }
-        fs::rename(tmp, path)?;
-        Ok(Replaced::Done)
+        publish_new(tmp, path)?;
+        Ok(Replaced::Kept(keep.clone()))
     });
-    match done {
-        Ok(Replaced::Done) if kept => Ok(Replaced::Kept(keep)),
-        done => {
-            if kept {
-                let _ = fs::remove_file(&keep);
-            }
-            done
-        }
+    if !matches!(result, Ok(Replaced::Kept(_))) {
+        publish_new(&keep, path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("The previous version is in {}. {e}", keep.display()),
+            )
+        })?;
     }
+    result
 }
 
 /// Make the rename itself durable, where the platform allows: a crash just
