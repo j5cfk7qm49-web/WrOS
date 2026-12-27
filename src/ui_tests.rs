@@ -18665,6 +18665,7 @@ fn desk_fix_details() {
     d.key(KeyCode::Enter);
     assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
     let i = d.app.open.unwrap();
+    assert!(d.app.commit_saves());
     let saved = d.app.project.nodes[i].front.clone();
     let parent = scene.parent().unwrap();
     let old = fs::metadata(parent).unwrap().permissions();
