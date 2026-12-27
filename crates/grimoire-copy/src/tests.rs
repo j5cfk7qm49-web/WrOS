@@ -777,3 +777,27 @@ fn r2_a_duplicate_does_not_hide_a_good_file() {
     assert!(look(&shelf).unwrap().found[0].missing.is_empty());
     assert_eq!(bring(&shelf, &one).0, lamp());
 }
+
+#[test]
+fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let dir = tempfile::tempdir().unwrap();
+    for time in 2..=3 {
+        let mut out = outgoing(dir.path(), &lamp_later(), "red", time);
+        out.title = format!("Lamp {time}");
+        let map = out.files.iter_mut().find(|f| f.name == "notes/map.png");
+        map.unwrap().what = What::File(dir.path().join("gone"));
+        let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+        assert_eq!(sent.waiting.len(), 1);
+        assert_eq!(sent.number, time as u64);
+    }
+    let copies = look(&shelf).unwrap().found;
+    assert_eq!(copies.len(), 2);
+    let complete = copies
+        .iter()
+        .find(|c| c.manifest.waiting.is_empty())
+        .unwrap();
+    assert_eq!(bring(&shelf, &complete.manifest).0, lamp());
+    assert!(copies.iter().any(|c| c.manifest.number == 3));
+}
