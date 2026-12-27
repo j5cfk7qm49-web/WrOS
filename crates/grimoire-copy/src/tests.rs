@@ -623,8 +623,8 @@ fn newest_by_number(shelf: &StandIn, from: &str) -> Option<Files> {
 fn weeks(seed: u64, clocks: bool) {
     let mut dice = Dice(seed);
     let shelf = StandIn::default();
-    shelf.sums.set(seed % 2 == 0);
-    shelf.slow.set(seed % 3 == 0);
+    shelf.sums.set(seed.is_multiple_of(2));
+    shelf.slow.set(seed.is_multiple_of(3));
     let devices = ["red", "blue", "green"];
     // For each device: what it has, all it tried to send, and the last
     // that went well.
