@@ -71,11 +71,11 @@ Errors per hundred characters, then seconds for a page on **one thread**. **All 
 - **On real Chinese scans** Tesseract's standard model stays under 5 errors. Then the extra isn't worth it. If PP-OCRv5 goes over 10, neither is ready. Its makers give it 72 of 100 for traditional and 58 for ancient text, on harder samples than mine.
 - **`ocrs`** beats Tesseract's fast model on English.
 
-## For the owner to choose
+## Decided (owner, 2026-12-27)
 
-1. **Chinese:** an extra download (my pick), built in, or Tesseract alone for RC38?
-2. **Headers and footnotes:** set apart but kept (my pick), or taken out?
-3. **Unsure words:** marked faintly in the text (my pick), or only on request?
+1. **Chinese:** PP-OCRv5 is an extra download.
+2. **Headers and footnotes:** set apart, never dropped.
+3. **Unsure words:** marked faintly in the text.
 
 ## Not checked
 
