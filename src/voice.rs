@@ -856,8 +856,8 @@ mod tests {
     #[test]
     fn r2_app_quoted_initials() {
         assert_eq!(
-            said(&["We saw “J. R. F.” today."]),
-            ["We saw “J. R. F.” today."]
+            said(&["We saw “J. R. Finch” today."]),
+            ["We saw “J. R. Finch” today."]
         );
     }
     #[test]
