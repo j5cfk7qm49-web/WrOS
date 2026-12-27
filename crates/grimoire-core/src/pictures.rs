@@ -615,7 +615,8 @@ mod tests {
     #[test]
     fn r2_a_concurrent_folder_creation_is_fine() {
         let d = tempfile::tempdir().unwrap();
-        let photo = d.path().join("Dawn.png");
+        let src = tempfile::tempdir().unwrap();
+        let photo = src.path().join("Dawn.png");
         fs::write(&photo, samples::png(2, 2)).unwrap();
         RACING_FOLDER.set(true);
         bring(d.path(), &photo).unwrap();
@@ -625,7 +626,8 @@ mod tests {
     #[test]
     fn r2_a_larger_picture_is_not_read_for_comparison() {
         let d = tempfile::tempdir().unwrap();
-        let photo = d.path().join("Dawn.png");
+        let src = tempfile::tempdir().unwrap();
+        let photo = src.path().join("Dawn.png");
         fs::write(&photo, samples::png(2, 2)).unwrap();
         let dest = bring(d.path(), &photo).unwrap();
         let big = fs::File::create(d.path().join(&dest)).unwrap();
