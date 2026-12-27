@@ -259,6 +259,8 @@ pub struct Report {
     pub configuration: String,
     pub status: Status,
     pub metrics: Metrics,
+    // Only present when writingdeck-native-1 counted sentences differently.
+    pub(crate) voice_metrics: Option<Metrics>,
     pub findings: Vec<Diagnostic>,
     pub omitted: usize,
     pub elapsed_ms: u64,
@@ -283,6 +285,7 @@ pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
         options,
         status: Status::Complete,
         metrics: Metrics::default(),
+        voice_metrics: None,
         findings: vec![],
         omitted: 0,
         elapsed_ms: 0,
@@ -329,6 +332,13 @@ pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
         }
     }
     let mut sentence_start = 0;
+    let (mut voice_start, mut voice_count, mut voice_squares) = (0, 0, 0);
+    let mut voice_break = |end: usize| {
+        let length = (end - voice_start) as u64;
+        voice_count += 1;
+        voice_squares += length * length;
+        voice_start = end;
+    };
     let mut paragraph_start = 0;
     let mut sentences = vec![];
     let mut paragraphs = vec![];
@@ -339,10 +349,11 @@ pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
             words[i - 1].normalized.as_str(),
             "mr" | "mrs" | "ms" | "dr" | "prof" | "st" | "vs"
         ) || (words[i - 1].letters == 1 && words[i - 1].normalized != "i");
-        let terminal = gap
-            .chars()
-            .any(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'))
-            && !abbreviation;
+        let terminal =
+            gap.contains(['!', '?', '。', '！', '？']) || (!abbreviation && gap.contains('.'));
+        if paragraph || (terminal && !abbreviation) {
+            voice_break(i);
+        }
         if paragraph || terminal {
             sentences.push(sentence_start..i);
             sentence_start = i;
@@ -356,6 +367,15 @@ pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
     paragraphs.push(paragraph_start..words.len());
     metrics.sentence_segments = sentences.len() as u64;
     metrics.paragraph_segments = paragraphs.len() as u64;
+    voice_break(words.len());
+    if voice_count != metrics.sentence_segments {
+        let mut voice = metrics.clone();
+        voice.sentence_segments = voice_count;
+        voice.sentence_word_sum_squares = voice_squares;
+        voice.sentence_word_sum = metrics.analysis_words;
+        voice.paragraph_word_sum = metrics.analysis_words;
+        report.voice_metrics = Some(voice);
+    }
     for range in &sentences {
         let n = range.len() as u64;
         metrics.sentence_words.push(n);
@@ -648,6 +668,24 @@ mod tests {
         assert_eq!(report.metrics.approximate_english_grade, None);
         assert_eq!(report.metrics.mean_sentence_words(), Some(2.5));
         assert_eq!(report.metrics.sentence_standard_deviation(), Some(0.5));
+    }
+    #[test]
+    fn only_a_full_stop_can_belong_to_a_short_form() {
+        let lengths = |text: &str| {
+            let report = analyze(snapshot(text), revision()).unwrap();
+            assert_eq!(
+                report.metrics.sentence_segments,
+                report.metrics.sentence_words.len() as u64
+            );
+            report.metrics.sentence_words
+        };
+        for stop in ['!', '！', '？', '。'] {
+            assert_eq!(lengths(&format!("Choose plan B{stop} Then leave.")), [3, 2]);
+        }
+        assert_eq!(lengths("Was it plan B? Then leave.\n"), [4, 2]);
+        assert_eq!(lengths("Was it Dr.? She left.\n"), [3, 2]);
+        assert_eq!(lengths("We saw Dr. Smith. She left.\n"), [4, 2]);
+        assert_eq!(lengths("It was J. Smith. She left.\n"), [4, 2]);
     }
     #[test]
     fn unicode_literal_wordiness_is_byte_exact_and_current_configuration_bound() {

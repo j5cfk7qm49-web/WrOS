@@ -956,14 +956,14 @@ impl<'a> LayoutBuilder<'a> {
                     let indent = if base_indent + marker_w + first_width > self.measure {
                         base_indent
                     } else {
-                        (base_indent + marker_w).min(self.measure.saturating_sub(2))
+                        base_indent + marker_w
                     };
                     return self.emit_wrapped_runs(
                         block_index,
                         &block.anchor,
                         runs,
                         indent,
-                        indent,
+                        indent.min(self.measure.saturating_sub(2)),
                         None,
                         SpanStyle::default(),
                         0,

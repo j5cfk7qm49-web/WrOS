@@ -68,8 +68,9 @@ Other fixed pages show the text in reading order with the notice **This
 page's original layout is not kept.** If a page has no readable text,
 the reader tells you. If a section cannot be read, try the next section
 or choose another in Contents.
-Long list numbers can wrap onto their own lines. Text above and below a
-picture in a preformatted passage keeps its spacing.
+Long list numbers can wrap onto their own lines. Later paragraphs line up
+with the first word when there is room. A note in a list has its own paragraphs.
+Text above and below a picture in a preformatted passage keeps its spacing.
 
 Ctrl-Z and Ctrl-Y undo and redo typing in the search and bookmark boxes.
 

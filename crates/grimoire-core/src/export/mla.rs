@@ -279,6 +279,17 @@ fn parse<'a>(
             skip -= 1;
             continue;
         }
+        if !typed.is_empty()
+            && matches!(
+                event,
+                Event::Code(_)
+                    | Event::FootnoteReference(_)
+                    | Event::End(TagEnd::Link)
+                    | Event::HardBreak
+            )
+        {
+            items.push(Inline::Text(std::mem::take(&mut typed), false, false));
+        }
         match event {
             Event::Start(Tag::Image { .. })
                 if !in_note
@@ -496,12 +507,12 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
 
 /// The Markdown file is in a folder of its own, so its pictures are one up.
 fn beside_the_pictures(text: &str) -> String {
-    let lines = text.split('\n').map(|line| match alone(line) {
-        Some(found) => {
+    let lines = footnote_source::code_lines(text, false).map(|(line, code)| match alone(line) {
+        Some(found) if !code => {
             let up = format!("../{}", found.file);
             Cow::Owned(crate::pictures::line(found.words, &up))
         }
-        None => Cow::Borrowed(line),
+        _ => Cow::Borrowed(line),
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -566,7 +577,7 @@ impl Paper<'_> {
                 Inline::Break => runs.push_str("<w:r><w:br/></w:r>"),
                 Inline::Picture(line) => {
                     if let Some((shown, words, size)) = self.shown(line) {
-                        runs.push_str(&shown.word(words, size));
+                        runs.push_str(&shown.word(words, size, &mut notes.drawings));
                     }
                 }
                 Inline::Footnote(contents) => {
@@ -873,6 +884,44 @@ mod tests {
             ]
             .map(|(style, words)| (style, words.to_string()))
         );
+    }
+
+    #[test]
+    fn the_hyphen_of_an_item_stands_before_code_notes_and_links() {
+        let source = "- `Lamp` now\n- `Key`\n- [^a] noted\n\
+                      - [](https://example.invalid/mill) linked\n\n[^a]: A note.";
+        let paper = footnote_source::with_scene(source, |events, notes| {
+            parse(events, notes, MARK, &[], &mut Vec::new(), false)
+        });
+        let said: Vec<String> = (paper.unwrap().unwrap().iter())
+            .map(|p| {
+                let words = p.items.iter().map(|item| match item {
+                    Inline::Text(text, ..) => text.as_str(),
+                    _ => "*",
+                });
+                words.collect()
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "- Lamp now",
+                "- Key",
+                "- * noted",
+                "-  (https://example.invalid/mill) linked"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_box_of_code_keeps_its_place_in_markdown() {
+        let mill = "![A mill](pictures/mill.png)";
+        for fence in ["```", "~~~"] {
+            assert_eq!(
+                beside_the_pictures(&format!("{fence}\n{mill}\n{fence}\n\n{mill}\n")),
+                format!("{fence}\n{mill}\n{fence}\n\n![A mill](../pictures/mill.png)\n")
+            );
+        }
     }
 
     #[test]

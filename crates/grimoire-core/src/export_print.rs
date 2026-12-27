@@ -228,13 +228,14 @@ struct Notes {
     /// How a hyphen between spaces is set.
     hyphen: SpacedHyphen,
     pictures: Pictures,
+    drawings: usize,
     /// The most a picture may take, in points.
     room: (f64, f64),
 }
 
 impl Notes {
     /// A picture and the words under it.
-    fn picture(&self, found: crate::pictures::Alone, typed: &str) -> Vec<Para> {
+    fn picture(&mut self, found: crate::pictures::Alone, typed: &str) -> Vec<Para> {
         let Some(shown) = self.pictures.find(found.file) else {
             return vec![Para::text(Style::Centred, typed)];
         };
@@ -242,7 +243,7 @@ impl Notes {
         let words = self.pictures.words(found.words);
         let mut out = vec![Para::new(Style::Picture, Vec::new())];
         out[0].picture = Some(Drawn {
-            word: shown.word(&words, size),
+            word: shown.word(&words, size, &mut self.drawings),
             typst: shown.typst(size),
             office: (shown.name(), size.0, size.1),
         });
@@ -696,6 +697,7 @@ fn build(b: &Book, pr: &Print) -> Result<(Vec<Section>, Vec<Note>)> {
         list: Vec::new(),
         hyphen: b.look.spaced_hyphen,
         pictures: b.pictures.clone(),
+        drawings: 0,
         room: (
             (width - inside - outside) * 72.0,
             (height - top - bottom) * 72.0 * 0.7,

@@ -204,7 +204,7 @@ pub fn prepare(
             analysis_words: report.metrics.analysis_words,
             unique_normalized_words: report.metrics.unique_normalized_words,
         });
-        metrics.push(report.metrics);
+        metrics.push(report.voice_metrics.unwrap_or(report.metrics));
     }
     references.sort_by(|a, b| a.document.cmp(&b.document));
     let metrics = prose_metrics::merge_metrics(&metrics)?;
@@ -276,13 +276,13 @@ pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Resul
         "current analysis is unavailable/incomplete"
     );
     current.metrics.validate()?;
+    let metrics = current.voice_metrics.as_ref().unwrap_or(&current.metrics);
     ensure!(
         current.snapshot.stamp.role == SourceRole::Manuscript,
         "voice comparison requires manuscript prose"
     );
     ensure!(
-        current.metrics.analysis_words >= MIN_COMPARE_WORDS
-            && current.metrics.sentence_segments >= 5,
+        metrics.analysis_words >= MIN_COMPARE_WORDS && metrics.sentence_segments >= 5,
         "need at least 300 current analysis words and five segments; no reliable deviation is claimed for a fragment"
     );
     ensure!(
@@ -290,7 +290,7 @@ pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Resul
         "reference/current footnote scope differs; select a matching profile"
     );
     let baseline = profile.metrics.voice_features();
-    let now = current.metrics.voice_features();
+    let now = metrics.voice_features();
     let mut out = vec![];
     for (feature, reference) in baseline {
         let Some(current) = now.get(&feature).copied() else {
@@ -438,6 +438,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// Profiles that writers saved took "plan B! Then leave" for one sentence.
+    /// A new count beside an old one would show a change that isn't there.
+    #[test]
+    fn a_profile_counts_sentences_as_the_saved_ones_do() {
+        let text = material().replace('.', " Choose plan B! Then leave.");
+        let all = [source("scene.md", &text)];
+        let made = prepare("Shout", &all, Options::default(), "2026-10-26T10:00:00Z").unwrap();
+        assert_eq!(made.metrics().sentence_segments, 40);
+        let root = tempfile::tempdir().unwrap();
+        let mut store = load(root.path()).unwrap();
+        save(&mut store, made).unwrap();
+        let now = prose_metrics::analyze(all[0].clone(), Options::default()).unwrap();
+        assert!(compare(&store.value.profiles[0], &now).unwrap().is_empty());
+        assert_eq!(now.metrics.sentence_segments, 80);
     }
     #[test]
     fn exact_sources_are_not_counted_twice_and_source_snapshots_are_frozen() {

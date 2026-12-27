@@ -116,9 +116,25 @@ pub fn chapter(
             .take_while(|s| !scenes.contains(s))
             .map(|s| &p.nodes[s])
             .filter(|n| n.in_manuscript && n.compile)
-            .flat_map(|n| n.body.lines())
-            .filter(|l| w.picture(l).is_some())
-            .count();
+            .filter(|n| n.body.contains("!["))
+            .map(|n| {
+                let lines: Vec<_> = n.body.lines().map(str::to_string).collect();
+                let notes = Notes::of(&lines);
+                let mut y = 0;
+                let mut count = 0usize;
+                while y < lines.len() {
+                    if !notes.lines.contains(&y) {
+                        if let Some(end) = clean::fence_end(&lines, y) {
+                            y = end;
+                        } else if w.picture(&lines[y]).is_some() {
+                            count += 1;
+                        }
+                    }
+                    y += 1;
+                }
+                count
+            })
+            .sum();
         w.figure = Some(before);
     } else if let Some(f) = folder {
         w.heading(p, f);
@@ -604,7 +620,11 @@ impl Writer<'_> {
         let mut i = 0;
         while i < letters.len() {
             let c = letters[i];
-            let more = letters[i..].iter().take_while(|&&d| d == c).count();
+            let more = if matches!(c, '-' | '.') {
+                letters[i..].iter().take_while(|&&d| d == c).count()
+            } else {
+                1
+            };
             match c {
                 '"' | '\'' => out[i] = Some(typeset::curly(c, &before, &letters[i + 1..])),
                 '-' if more > 1 => {
@@ -618,11 +638,7 @@ impl Writer<'_> {
                 _ => {}
             }
             before.extend(out[i]);
-            i += if matches!(c, '-' | '.') && more > 1 {
-                more
-            } else {
-                1
-            };
+            i += more;
         }
         out
     }
@@ -858,6 +874,35 @@ mod tests {
             c.typst
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_paper_numbers_only_the_figures_it_shows() {
+        let root = tempfile::tempdir().unwrap();
+        // Flat essay sections are laid out together. Use two chapters so
+        // the page must count figures outside the chapter being rendered.
+        std::fs::write(root.path().join("novel.toml"), "template = \"essay\"\n").unwrap();
+        for folder in ["01-First", "02-Next"] {
+            let dir = root.path().join("manuscript").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("01-Scene.md"), "Words.").unwrap();
+        }
+        let mut p = Project::load(root.path()).unwrap();
+        let first = scene(&p, 0);
+        let mill = "![A mill](pictures/mill.png)\n";
+        for example in [
+            format!("```\n{mill}```\n"),
+            format!("As they say.[^1]\n\n[^1]: All day.\n\n    {mill}"),
+        ] {
+            p.nodes[first].body = format!("{mill}\n{example}");
+            let c = laid(&p, 1, mill, 0);
+            assert_eq!(c.scenes, [scene(&p, 1)]);
+            assert!(
+                c.typst.contains("[#\"Fig. 2. \"#\"A mill\"]"),
+                "{example}: {}",
+                c.typst
+            );
+        }
     }
 
     #[test]

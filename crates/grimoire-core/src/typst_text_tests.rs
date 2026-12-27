@@ -268,9 +268,7 @@ fn any_typst_comes_back_letter_for_letter() {
     many(20_000, |_, d| {
         let n = 1 + d.below(10);
         let typst: String = (0..n).map(|_| *d.pick(&bits)).collect();
-        if wrong(&typst_syntax::parse(&typst))
-            || typst.trim_matches('\n').trim() != typst.trim_matches('\n')
-        {
+        if wrong(&typst_syntax::parse(&typst)) {
             return;
         }
         assert_eq!(
@@ -280,6 +278,42 @@ fn any_typst_comes_back_letter_for_letter() {
             to_working(&typst)
         );
     });
+}
+
+/// Typst drops the spaces at either end of a file, but they are the writer's.
+#[test]
+fn typst_with_spaces_at_its_ends_comes_back() {
+    for typst in [
+        "Rain ",
+        " Rain",
+        "\tRain\u{a0}",
+        " One.\n\nTwo.\n\nThree ",
+        "\n\n  Rain \n",
+        "  ",
+        "#table(columns: 2)[a][b] ",
+    ] {
+        let text = to_working(typst);
+        assert_eq!(to_typst(&text), typst, "{text:?}");
+    }
+}
+
+/// Between two paragraphs a space would run into the empty lines beside it, so
+/// there the box waits as it is.
+#[test]
+fn a_box_of_typst_with_spaces_comes_back_wherever_it_stands() {
+    let boxes = ["Rain ", " Rain", " Rain ", "  "];
+    for inside in boxes {
+        let block = format!("```typst\n{inside}\n```");
+        for text in [
+            block.clone(),
+            format!("One.\n{block}"),
+            format!("{block}\nTwo."),
+            format!("One.\n{block}\nTwo."),
+            format!("\n{block}\n\n{block}\n"),
+        ] {
+            assert_eq!(to_working(&to_typst(&text)), text, "{text:?}");
+        }
+    }
 }
 
 /// Every word Typst would print is a word the exports print.

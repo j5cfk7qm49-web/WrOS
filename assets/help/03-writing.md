@@ -78,6 +78,8 @@ If the page ever can't be shown, WrOS says so and you're back in the text with e
 
 *View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own.
 
+Spaces and tabs at the start or end of the scene stay in the source. You may see a block of Typst on the page to keep them there.
+
 If Typst can't read something, its line number is marked and the last row says what's wrong. That part stays on the page as it's written until you put it right, and the rest of the scene isn't touched. You can also use the source for what the page has no button for, such as a table. `Esc` goes back to the page.
 
 ## Undo

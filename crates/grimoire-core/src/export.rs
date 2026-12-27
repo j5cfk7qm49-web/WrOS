@@ -1575,7 +1575,11 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
     // Whether an empty line stands above this one.
     let mut gap = false;
     let mut rest = body;
+    let mut code = body
+        .contains("![")
+        .then(|| footnote_source::in_code(body, false));
     while !rest.is_empty() {
+        let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
         let (l, after) = paragraph(rest);
         rest = after.strip_prefix('\n').unwrap_or(after);
         let (side, mark, words) = signs(l);
@@ -1583,7 +1587,11 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
             gap = true;
             continue;
         } else if let Some(found) = alone(words) {
-            Block::Picture(found, l)
+            if code.as_mut().is_some_and(|inside| inside(offset)) {
+                Block::Para(l)
+            } else {
+                Block::Picture(found, l)
+            }
         } else if side != Side::Left {
             let verse = l[side.sign().len()..].starts_with('>');
             if words.trim().is_empty() {
@@ -2144,7 +2152,7 @@ fn docx_blocks(
                 Para::new(docx_side(side), docx_runs(t, look))
             }
             Block::Picture(found, typed) => {
-                match drawn::word_paras(&footnotes.pictures, found, look) {
+                match drawn::word_paras(&mut footnotes.drawings, &footnotes.pictures, found, look) {
                     Some(paras) => out.extend(paras),
                     None => out.push(Para::new("Centered", docx_text(typed))),
                 }
@@ -3667,6 +3675,35 @@ mod tests {
         let expected = "First line.\n\nSecond line.[^note]\n\n```text\nalpha\nbeta\n```\n\n\
                         [^note]: first\n    continued";
         assert_eq!(md_paragraphs(source, &Pictures::default()), expected);
+    }
+
+    #[test]
+    fn the_hyphen_of_an_item_stands_before_a_note_or_a_link_in_word() {
+        let source = "- [^a] came first.\n- [](https://example.invalid/mill) came next.\n\n\
+                      [^a]: A note.\n";
+        let d = flat_book("hyphen-first", &[("Chapter-One", source)]);
+        let (_, xml, ..) = docx_of(&d, &word_options());
+        let doc = xml_doc(&xml).unwrap();
+        let said: Vec<String> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name((W, "p")))
+            .map(|p| {
+                p.descendants()
+                    .filter_map(|n| match n.tag_name().name() {
+                        "t" => n.text(),
+                        "footnoteReference" => Some("*"),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for want in [
+            "- * came first.",
+            "-  (https://example.invalid/mill) came next.",
+        ] {
+            assert!(said.iter().any(|p| p == want), "{want}: {said:?}");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
