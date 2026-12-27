@@ -111,11 +111,11 @@ impl App {
                 _ => {}
             },
             NewFormat::Moving(_) => {
-                if key == Key::Esc {
-                    // The thread clears away what it made.
-                    self.moving = None;
-                    self.overlay = Overlay::None;
-                    self.msg = "stopped · this project is as it was".into();
+                if key == Key::Esc
+                    && let Some(moving) = &self.moving
+                {
+                    // The conversion may already have published the new project.
+                    moving.stop.store(true, Ordering::Relaxed);
                 }
             }
             NewFormat::Copies { all, sel } => {
@@ -196,8 +196,10 @@ impl App {
             self.deck.shell.notices.push(&what);
         }
         let Some(moving) = &self.moving else { return };
-        let Some(last) = moving.said.try_iter().last() else {
-            return;
+        let last = match moving.said.try_recv() {
+            Ok(first) => moving.said.try_iter().last().unwrap_or(first),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Said::Done(Err("the move stopped".into())),
         };
         match last {
             Said::Step(step) => {

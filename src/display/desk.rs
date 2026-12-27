@@ -504,7 +504,10 @@ impl Desk {
             }
             let flight = self.flight.take()?;
             // True whichever project or screens the request was for.
-            self.between_bars = result.is_ok() && self.asked_full == Some(false);
+            self.between_bars = result.is_ok()
+                && (self.asked_full == Some(false)
+                    || (flight.mode == Mode::Focus
+                        && flight.layout.as_ref().is_some_and(Layout::on_two_screens)));
             if let Ok(Some(tiles)) = &result {
                 self.on.clone_from(&tiles.on);
                 app.pair.on.clone_from(&tiles.on);
@@ -1072,7 +1075,11 @@ impl Desk {
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
-        self.bars.draw(app, !Self::covers_bars(app));
+        self.bars.draw(
+            app,
+            !Self::covers_bars(app),
+            self.between_bars && self.full.is_some(),
+        );
         if self.companions.is_empty() {
             return None;
         }

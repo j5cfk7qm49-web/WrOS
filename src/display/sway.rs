@@ -857,18 +857,18 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         }
     }
 
+    let visible = |group: &&Group<'_>| wide_id.is_none_or(|id| !group.ids.contains(&id));
+    for group in groups.iter().filter(visible) {
+        if !group.alone() {
+            arrange_group(conn, group.tree, group.ids)?;
+        }
+    }
     if let Some(id) = wide_id {
         if windows.iter().any(|w| w.id == id && w.fullscreen_mode == 0) {
             conn.command(&target(id, "fullscreen enable"))?;
         }
         conn.command(&target(id, "focus"))?;
     } else {
-        for group in &groups {
-            if group.alone() {
-                continue;
-            }
-            arrange_group(conn, group.tree, group.ids)?;
-        }
         conn.command(&target(focus_id, "focus"))?;
     }
 
@@ -897,8 +897,13 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         if final_windows[slot].fullscreen_mode == 0 {
             return Err(failure());
         }
-    } else if final_windows.iter().any(|w| w.fullscreen_mode != 0)
-        || !groups.iter().all(|group| group.matches(&checked))
+    } else if final_windows.iter().any(|w| w.fullscreen_mode != 0) {
+        return Err(failure());
+    }
+    if !groups
+        .iter()
+        .filter(visible)
+        .all(|group| group.matches(&checked))
     {
         return Err(failure());
     }

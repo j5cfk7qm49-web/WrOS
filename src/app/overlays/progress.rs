@@ -36,8 +36,12 @@ fn words(n: i64) -> String {
 /// so it holds still while the words come.
 fn at_day_start(app: &App) -> usize {
     let now = app.daily_progress();
-    now.total
-        .saturating_sub(usize::try_from(now.written).unwrap_or(0))
+    let change = now.written.unsigned_abs() as usize;
+    if now.written < 0 {
+        now.total.saturating_add(change)
+    } else {
+        now.total.saturating_sub(change)
+    }
 }
 
 /// Each chapter's length, in order, with its part. A chapter is whatever in

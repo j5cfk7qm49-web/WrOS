@@ -191,6 +191,8 @@ While there are any, the status bar says `⚠ 1 conflict`.
 
 ## Settling a conflict
 
+If a missing scene comes back while you compare a copy, WrOS keeps both. Compare them again before choosing.
+
 *Settle conflicts…* (menu or `Ctrl-K`) lists every copy. Choose one and it opens beside its scene, with how much longer or shorter it is. Then:
 
 - `1` **take the copy**: the scene's own words go into its history first;

@@ -27,6 +27,9 @@ pub(super) struct Bars {
     screens: Vec<Screen>,
     /// The screen the menus and boxes open on.
     front: Option<OutputId>,
+    focused: Option<OutputId>,
+    /// In Focus the bars can still be used on the other screen.
+    other_screen: bool,
     over: Option<Over>,
     /// The box this one takes the place of, until this one is on the screen.
     leaving: Option<Over>,
@@ -220,10 +223,11 @@ impl Bars {
                 }
             }
         }
+        let focused = wanted.iter().find(|(.., focused)| *focused);
+        self.focused = focused.map(|(id, ..)| *id);
         // An open menu stays on the screen it was opened on.
         let gone = |front| self.screens.iter().all(|screen| screen.output != front);
         if self.over.is_none() || self.front.is_none_or(gone) {
-            let focused = wanted.iter().find(|(.., focused)| *focused);
             self.front = focused.or(wanted.first()).map(|(id, ..)| *id);
         }
     }
@@ -249,18 +253,24 @@ impl Bars {
     }
 
     /// `shown` is false while a view covers the whole screen, bars and all.
-    pub(super) fn draw(&mut self, app: &mut App, shown: bool) {
+    pub(super) fn draw(&mut self, app: &mut App, shown: bool, other_screen: bool) {
+        self.other_screen = !shown && other_screen;
         if self.screens.is_empty() {
             return;
         }
         if !shown {
             self.close_over();
-            return;
+            if !self.other_screen {
+                return;
+            }
         }
         // The one in front last: what a click lands on is where it was drawn last.
         self.screens
             .sort_by_key(|screen| Some(screen.output) == self.front);
         for screen in &mut self.screens {
+            if self.other_screen && self.focused == Some(screen.output) {
+                continue;
+            }
             if let Err(error) = screen.draw(app) {
                 return self.fail_with(&error);
             }
@@ -377,6 +387,7 @@ impl Bars {
             .iter()
             .position(|screen| is(&screen.top, window) || is(&screen.bottom, window))?;
         let screen = &mut self.screens[at];
+        let active = app.bars_apart || (self.other_screen && self.focused != Some(screen.output));
         let row = if is(&screen.top, window) {
             0
         } else {
@@ -388,8 +399,8 @@ impl Bars {
                 button: PointerButton::Left,
                 pressed: true,
                 ..
-            } if app.bars_apart && (!app.pair_modal() || app.overlay.is_menu()) => {
-                if self.front != Some(screen.output) {
+            } if active && (!app.pair_modal() || app.overlay.is_menu()) => {
+                if self.other_screen || self.front != Some(screen.output) {
                     // What it lands on is where this screen's bars drew it.
                     self.front = Some(screen.output);
                     screen.draw(app).ok()?;
@@ -397,7 +408,7 @@ impl Bars {
                 app.desk_click(cell.column, row + cell.row);
             }
             WindowEvent::PointerMove { cell, .. }
-                if app.bars_apart && self.front == Some(screen.output) =>
+                if active && (self.other_screen || self.front == Some(screen.output)) =>
             {
                 app.bar_hover(cell.column, row + cell.row);
             }
