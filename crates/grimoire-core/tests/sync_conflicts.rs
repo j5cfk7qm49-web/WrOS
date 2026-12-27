@@ -341,6 +341,23 @@ fn taking_the_copy_keeps_the_scenes_words_in_history_and_the_copy_in_the_trash()
 }
 
 #[test]
+fn taking_the_copy_refuses_an_original_that_appeared_after_comparison() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let copy = root.join("Scene (conflicted copy).md");
+    let scene = root.join("Scene.md");
+    fs::write(&copy, "The lamp.").unwrap();
+    let seen = sync::Fingerprint::read(&scene);
+    let shown = sync::Fingerprint::read(&copy);
+    assert!(sync::copy_of_path(&copy).is_some());
+    fs::write(&scene, "The candle.").unwrap();
+    let result = project::settle_compared(root, &copy, Settle::TakeCopy, seen, shown);
+    assert_eq!(text(&scene), "The candle.");
+    assert_eq!(text(&copy), "The lamp.");
+    assert!(result.is_err());
+}
+
+#[test]
 fn taking_the_copy_refuses_when_the_scene_changed_meanwhile() {
     let d = book("take-guard");
     let copy = put(&d, "01-Scene-One (conflicted).md", "Scene One", "Copy.");

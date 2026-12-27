@@ -84,7 +84,7 @@ impl App {
     /// Is a view of it open, behind a tab or on another desk too?
     pub(crate) fn on_the_desk(&self, view: DeskView) -> bool {
         self.desk_view == view
-            || self.pair.mode != Mode::Solo
+            || (self.pair.mode != Mode::Solo || self.pair.alone_with_tabs(self.desk_view))
                 && self.pair.saved.as_ref().is_some_and(|l| l.holds(view))
             || self.pair.desk_with(view).is_some()
     }

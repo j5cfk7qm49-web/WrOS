@@ -24,6 +24,8 @@ pub(crate) struct Source {
     mistakes: Vec<(usize, Mistake)>,
     /// Something typed that isn't on the page yet, since when.
     waits: Option<Instant>,
+    /// The page changed while this draft was waiting. Leave it here to copy.
+    detached: bool,
     /// Where the words are on the screen, and how many rows it has.
     area: std::cell::Cell<Rect>,
     /// The row at the top of it.
@@ -39,6 +41,7 @@ impl Source {
             shades: Vec::new(),
             mistakes: Vec::new(),
             waits: None,
+            detached: false,
             area: std::cell::Cell::new(Rect::default()),
             top: std::cell::Cell::new(0),
         };
@@ -112,6 +115,10 @@ impl App {
             self.msg = "open a scene first, then its source".into();
             return;
         };
+        if self.project.nodes[open].read_only || self.project.nodes[open].never_read() {
+            self.msg = "This scene can only be read. Its source can't be edited.".into();
+            return;
+        }
         self.flush();
         let mut source = Source::of(&self.project.nodes[open].path, &self.editor.text());
         let line = same_place(&self.editor.lines, self.editor.cy, typst_text::to_typst);
@@ -121,7 +128,11 @@ impl App {
     }
 
     fn close_source(&mut self) {
+        let warned = self.source.as_ref().is_some_and(|s| s.detached);
         self.page_follows_source();
+        if !warned && self.source.as_ref().is_some_and(|s| s.detached) {
+            return;
+        }
         self.overlay = Overlay::None;
         if let Some(source) = self.source.take() {
             let (lines, at) = (&source.editor.lines, source.editor.cy);
@@ -135,6 +146,7 @@ impl App {
     pub(crate) fn follow_scene_in_source(&mut self) {
         let text = self.editor.text();
         if let Some(source) = &mut self.source
+            && !source.detached
             && source.waits.is_none()
             && source.text != text
         {
@@ -153,6 +165,12 @@ impl App {
             self.overlay = Overlay::None;
             return;
         };
+        if source.detached
+            && k.code != KeyCode::Esc
+            && !(ctrl && matches!(k.code, KeyCode::Char('a' | 'A' | 'c' | 'C')))
+        {
+            return;
+        }
         let (width, height) = (source.width(), source.area.get().height.max(1));
         let editor = &mut source.editor;
         match k.code {
@@ -160,15 +178,24 @@ impl App {
             KeyCode::Char(c) if ctrl => match c.to_ascii_lowercase() {
                 's' => {
                     self.page_follows_source();
+                    if self.source.as_ref().is_some_and(|s| s.detached) {
+                        return;
+                    }
                     return self.save();
                 }
                 'z' if !shift && c == 'z' => {
                     self.page_follows_source();
+                    if self.source.as_ref().is_some_and(|s| s.detached) {
+                        return;
+                    }
                     self.undo();
                     return self.follow_scene_in_source();
                 }
                 'z' | 'y' => {
                     self.page_follows_source();
+                    if self.source.as_ref().is_some_and(|s| s.detached) {
+                        return;
+                    }
                     self.redo();
                     return self.follow_scene_in_source();
                 }
@@ -293,9 +320,16 @@ impl App {
         // It is only ever about the scene it was opened for, wherever that is
         // by now.
         let here = self.open.map(|i| self.project.nodes[i].path.as_path());
-        if here != Some(source.scene.as_path()) && self.editor.text() != source.text {
+        if here != Some(source.scene.as_path())
+            || self.editor.text() != source.text
+            || self.open.is_some_and(|i| {
+                let node = &self.project.nodes[i];
+                node.read_only || node.never_read()
+            })
+        {
+            source.detached = true;
             self.clip = source.editor.text();
-            self.msg = "another scene is open now · what you typed in the source can be pasted with Ctrl-V".into();
+            self.msg = "The scene changed. Your source edits were kept off the page.".into();
             return;
         }
         let text = typst_text::to_working(&source.said());
@@ -308,7 +342,9 @@ impl App {
 
     pub(crate) fn paste_source(&mut self, text: &str) {
         self.follow_scene_in_source();
-        if let Some(source) = &mut self.source {
+        if let Some(source) = &mut self.source
+            && !source.detached
+        {
             source
                 .editor
                 .insert_str_as(text, grimoire_core::measure::Origin::Paste);
@@ -410,6 +446,10 @@ pub(crate) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(counted), numbers);
     f.render_widget(Paragraph::new(shown), words);
     let said = match source.mistakes.first() {
+        _ if source.detached => Span::styled(
+            "The scene changed. Copy your edits with Ctrl-A, Ctrl-C before closing.",
+            Style::default().fg(t.warn),
+        ),
         Some((line, m)) => {
             let more = match source.mistakes.len() {
                 1 => String::new(),

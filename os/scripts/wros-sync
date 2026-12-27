@@ -771,6 +771,8 @@ class Service:
         at = copy_name(name)
         require(isinstance(path, str) and os.path.isabs(path) and not os.path.lexists(path),
                 'Choose a new file for what comes from Google Drive.')
+        require(not any(folder.is_symlink() for folder in Path(path).parents),
+                'Choose a folder without symbolic links for what comes from Google Drive.')
         room = shutil.disk_usage(os.path.dirname(path)).free - FREE_AFTER
         if room < (size or 0) or room <= 0:
             raise CopyTrouble('here', 'There is not enough free space on this laptop.')

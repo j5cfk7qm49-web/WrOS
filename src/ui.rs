@@ -317,7 +317,7 @@ fn draw_surface(
             _ => app.draw_box_view(f, main, &t),
         }
     } else if app.desk_view == DeskView::Second {
-        draw_second(f, app, main, &t);
+        draw_second(f, app, main, &t, pictures);
     } else {
         draw_write(f, app, main, &t, compact, pictures);
     }
@@ -535,7 +535,13 @@ fn draw_page_beside(
 }
 
 /// The second editor in a tile of its own.
-fn draw_second(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
+fn draw_second(
+    f: &mut Frame,
+    app: &mut App,
+    main: Rect,
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
     // Nothing of Write is here for a click to land on.
     app.rect_tree = Rect::default();
     app.rect_codex = Rect::default();
@@ -545,7 +551,9 @@ fn draw_second(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
     app.scene_visible = false;
     app.views.secondary_room = true;
     if app.view_open(Pane::Secondary).is_some() {
-        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, main, t, None));
+        app.with_editor_view(Pane::Secondary, |app| {
+            draw_editor(f, app, main, t, pictures)
+        });
         return;
     }
     let block = pane_block("Second editor", true, t);

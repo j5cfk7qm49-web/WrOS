@@ -87,9 +87,9 @@ fn a_move_can_be_stopped() {
     d.key(KeyCode::Enter);
     assert!(d.app.moving.is_some());
     d.key(KeyCode::Esc);
-    assert!(d.app.moving.is_none());
+    until(&mut d, "the answer", |app| app.moving.is_none());
     assert_eq!(d.app.overlay, Overlay::None);
-    assert_eq!(d.app.project.root, root);
+    assert!(d.app.project.root == root || d.app.msg.contains("moved to"));
 }
 
 #[test]

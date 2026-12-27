@@ -504,7 +504,10 @@ impl Desk {
             }
             let flight = self.flight.take()?;
             // True whichever project or screens the request was for.
-            self.between_bars = result.is_ok() && self.asked_full == Some(false);
+            self.between_bars = result.is_ok()
+                && (self.asked_full == Some(false)
+                    || (flight.mode == Mode::Focus
+                        && flight.layout.as_ref().is_some_and(Layout::on_two_screens)));
             if let Ok(Some(tiles)) = &result {
                 self.on.clone_from(&tiles.on);
                 app.pair.on.clone_from(&tiles.on);
@@ -1072,7 +1075,11 @@ impl Desk {
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
-        self.bars.draw(app, !Self::covers_bars(app));
+        self.bars.draw(
+            app,
+            !Self::covers_bars(app),
+            self.between_bars && self.full.is_some(),
+        );
         if self.companions.is_empty() {
             return None;
         }
@@ -2533,6 +2540,32 @@ mod tests {
         feed_discovery(&mut desk, &app, purpose, "DP-2:1920x1080", "DP-2");
         assert!(desk.poll_discovery(&mut app));
         assert_eq!(app.pair.on, "DP-2");
+    }
+
+    #[test]
+    fn box_focus_leaves_the_other_screen_between_bars() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        assert!(app.pair.saved.as_ref().unwrap().on_two_screens());
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(None)).unwrap();
+        let mut desk = Desk {
+            asked_full: Some(true),
+            flight: Some(Flight {
+                layout: app.pair.saved.clone(),
+                mode: Mode::Focus,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: TWO_SCREENS.into(),
+                solo_rollback: None,
+                result,
+            }),
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        assert!(desk.between_bars);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 *Project › This project › Goals…* holds what you're aiming for, in four rows. Go from one to the next with `↑↓`, `Tab` or a click, and type:
 
 - **The whole project**: how many words the finished draft should have. 80,000 to begin with.
-- **Done by**: a day you'd like to be finished, if there is one. Write it the way you'd say it: `March 1`, `1 March 2027`, `2027-03-01`, `12 weeks`, `in 3 months`. The line below says which day that is and how many words a day it takes from here. Empty is fine, and most projects are happier without one.
+- **Done by**: a day you'd like to be finished, if there is one. Write it the way you'd say it: `March 1`, `1 March 2027`, `2027-03-01`, `12 weeks`, `in 3 months`. The line below says which day that is and how many words a day it takes from here. WrOS uses the word count at the start of today, even if you have cut words since then. Empty is fine, and most projects are happier without one.
 - **Each day**: how many words make a good day. With a date it's worked out for you, and you can still write your own.
 - **Start from**: numbers to begin with, one `←→` or click away. *A novel* is 80,000 words, 1,000 a day. *A short story* is 5,000 words, 500 a day. *A month of drafting* is 50,000 words in thirty days, today the first of them, so 1,667 a day.
 

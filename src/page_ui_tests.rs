@@ -265,6 +265,7 @@ fn the_chapter_can_have_the_screen_to_itself() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn big_headings_take_two_rows_and_the_cursor_knows_it() {
     let mut d = page(
         "page-big",

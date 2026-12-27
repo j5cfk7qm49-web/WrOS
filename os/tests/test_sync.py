@@ -2381,6 +2381,23 @@ class Copies(unittest.TestCase):
             self.service.copy_get('projects/a/red/gone.wros', str(self.base / 'gone'))
         self.assertEqual(raised.exception.kind, 'missing')
 
+    def test_a_download_refuses_links_to_another_folder(self):
+        self.put()
+        into = self.base / 'into'
+        into.mkdir()
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (outside / 'mine').write_bytes(b'mine')
+        (into / 'link').symlink_to(outside / 'mine')
+        (into / 'dangling').symlink_to(outside / 'new')
+        (into / 'parent').symlink_to(outside, target_is_directory=True)
+        for name in ('link', 'dangling', 'parent/new'):
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.service.copy_get('projects/a/red/book-1.wros', str(into / name))
+                self.assertEqual(list(outside.iterdir()), [outside / 'mine'])
+                self.assertEqual((outside / 'mine').read_bytes(), b'mine')
+
     def test_each_trouble_has_its_own_name(self):
         said = {
             'full': b"googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded",

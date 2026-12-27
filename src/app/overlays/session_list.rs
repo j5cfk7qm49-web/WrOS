@@ -27,7 +27,9 @@ impl App {
             _ => return,
         }
         self.overlay = Overlay::None;
-        self.commit_saves();
+        if !self.commit_saves() {
+            return;
+        }
         self.save_resume(true);
         match sessions::enable(&self.project.root) {
             Ok(()) => {

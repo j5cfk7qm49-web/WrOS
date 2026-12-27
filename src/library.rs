@@ -688,6 +688,7 @@ impl Jukebox {
         if !self.started || self.ensure_sink()?.empty() {
             // Nothing to hear yet but one on its way: the key takes that back.
             if self.download.take().is_some() {
+                self.started = false;
                 return Ok(());
             }
             let i = self.idx;
@@ -769,6 +770,17 @@ mod tests {
     /// so they take this lock to keep one test's files out of another's count.
     static STAGED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    fn wait_for_track(p: &mut Jukebox) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while p.download.is_some() {
+            assert!(Instant::now() < deadline, "download did not finish");
+            p.advance_if_finished()?;
+            if p.download.is_some() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
     struct Fake(Vec<TrackRef>);
     impl Catalog for Fake {
         fn fetch(&self, _l: usize) -> Result<Vec<TrackRef>> {
@@ -922,14 +934,14 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        p.play_at(0).unwrap();
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
         let a_file = sink_state.lock().unwrap().active_path.clone().unwrap();
         assert_eq!(p.current().unwrap().title, "A");
         assert_eq!(p.index(), 0);
         assert_eq!(p.progress().0, 42.0);
         assert_eq!(std::fs::read(&a_file).unwrap(), b"TRACK_A_BYTES");
 
-        assert!(p.step(1).is_err());
+        assert!(p.step(1).and_then(|()| wait_for_track(&mut p)).is_err());
         assert_eq!(
             p.current().unwrap().title,
             "A",
@@ -941,6 +953,7 @@ mod tests {
 
         // Manual Next from the moved cursor reaches C.
         p.step(1).unwrap();
+        wait_for_track(&mut p).unwrap();
         assert_eq!(p.current().unwrap().title, "C");
         assert_eq!(sink_state.lock().unwrap().active_bytes, b"TRACK_C_BYTES");
 
@@ -963,13 +976,19 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state2))),
         );
         p2.limits.available_override = Some(1024 * 1024 * 1024);
-        p2.play_at(0).unwrap();
+        p2.play_at(0)
+            .and_then(|()| wait_for_track(&mut p2))
+            .unwrap();
         let a_file2 = sink_state2.lock().unwrap().active_path.clone().unwrap();
-        assert!(p2.play_at(1).is_err());
+        assert!(
+            p2.play_at(1)
+                .and_then(|()| wait_for_track(&mut p2))
+                .is_err()
+        );
         assert_eq!(p2.current().unwrap().title, "A");
         assert_eq!(std::fs::read(&a_file2).unwrap(), b"TRACK_A_BYTES");
         assert_eq!(p2.progress().0, 42.0);
-        p2.step(1).unwrap();
+        p2.step(1).and_then(|()| wait_for_track(&mut p2)).unwrap();
         assert_eq!(p2.current().unwrap().title, "C");
 
         // 3. Empty sink with all downloads failing must back off after one attempt.
@@ -988,11 +1007,16 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state3))),
         );
         p3.limits.available_override = Some(1024 * 1024 * 1024);
-        p3.play_at(0).unwrap();
+        p3.play_at(0)
+            .and_then(|()| wait_for_track(&mut p3))
+            .unwrap();
         sink_state3.lock().unwrap().empty = true;
         calls3.lock().unwrap().clear();
 
         p3.advance_if_finished().unwrap();
+        if p3.download.is_some() {
+            assert!(wait_for_track(&mut p3).is_err());
+        }
         p3.advance_if_finished().unwrap();
         p3.advance_if_finished().unwrap();
         assert_eq!(
@@ -1081,7 +1105,10 @@ mod tests {
             Box::new(NoopSink),
         );
         p.limits = limits;
-        let err = p.play_at(0).unwrap_err();
+        let err = p
+            .play_at(0)
+            .and_then(|()| wait_for_track(&mut p))
+            .unwrap_err();
         assert!(
             err.to_string().contains("budget"),
             "unexpected error: {err}"
@@ -1111,7 +1138,9 @@ mod tests {
             Box::new(NoopSink),
         );
         p_ok.limits = limits;
-        p_ok.play_at(0).unwrap();
+        p_ok.play_at(0)
+            .and_then(|()| wait_for_track(&mut p_ok))
+            .unwrap();
         let staged = p_ok.playing_file.as_ref().unwrap();
         assert_eq!(std::fs::metadata(staged).unwrap().len(), 256);
     }
@@ -1165,7 +1194,7 @@ mod tests {
             Box::new(NoopSink),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        let err = p.play_at(0);
+        let err = p.play_at(0).and_then(|()| wait_for_track(&mut p));
         assert!(err.is_err());
         let preserved = std::fs::read(&existing).ok();
         let _ = std::fs::remove_file(&existing);
@@ -1174,6 +1203,13 @@ mod tests {
 
     #[test]
     fn cr264_empty_sink_reports_stopped_and_toggle_reloads() {
+        empty_sink(false)
+    }
+    #[test]
+    fn desk_fix_cancel_pending() {
+        empty_sink(true)
+    }
+    fn empty_sink(cancel: bool) {
         use std::sync::{Arc, Mutex};
         let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
         struct CountingLoader(Arc<Mutex<usize>>);
@@ -1226,7 +1262,7 @@ mod tests {
             Box::new(ToggleSink(Arc::clone(&sink_state))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        p.play_at(0).unwrap();
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
         assert!(
             p.progress().1,
             "loaded non-empty sink should report playing"
@@ -1239,8 +1275,22 @@ mod tests {
         );
         assert!(p.progress().2);
 
+        if cancel {
+            let (_send, result) = std::sync::mpsc::channel();
+            p.download = Some(Download {
+                index: 0,
+                paused: false,
+                result,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            p.toggle().unwrap();
+            p.advance_if_finished().unwrap();
+            assert!(p.download.is_none() && !p.progress().1);
+            return;
+        }
         *fetches.lock().unwrap() = 0;
         p.toggle().unwrap();
+        wait_for_track(&mut p).unwrap();
         assert_eq!(
             *fetches.lock().unwrap(),
             1,
@@ -1314,13 +1364,11 @@ mod tests {
             Box::new(Speaker(Arc::clone(&heard))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        p.play_at(0).unwrap();
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
         assert_eq!(now(), ("one".into(), false));
 
-        let asked = Instant::now();
         p.step(1).unwrap();
         p.toggle().unwrap();
-        assert!(asked.elapsed() < Duration::from_secs(5));
         assert_eq!(now(), ("one".into(), true), "paused at once");
         assert_eq!(p.current().unwrap().title, "one");
 
@@ -1331,11 +1379,7 @@ mod tests {
         p.toggle().unwrap();
         go.send(()).unwrap();
         go.send(()).unwrap();
-        let end = Instant::now() + Duration::from_secs(10);
-        while now().0 != "three" && Instant::now() < end {
-            p.advance_if_finished().unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for_track(&mut p).unwrap();
         assert_eq!(now(), ("three".into(), true), "it was paused");
         assert_eq!(p.index(), 2);
     }

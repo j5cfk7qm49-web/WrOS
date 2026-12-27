@@ -206,6 +206,20 @@ impl App {
             };
             self.forgetting = None;
             self.overlay = Overlay::None;
+            // Even if reopening fails, Undo must not bring back forgotten words.
+            if done.is_ok() || forget::is_under_way(&self.project.root) {
+                self.editor.take_history();
+                if let Some(other) = &mut self.views.other {
+                    other.editor.take_history();
+                }
+                self.undo_stash.clear();
+                self.tree_undo.clear();
+                self.tree_redo.clear();
+                self.replace_undoable = false;
+                self.replace_redoable = false;
+                self.pre_snapshotted.clear();
+                self.unkept.clear();
+            }
             self.reopen_after_forgetting();
             self.msg = match done {
                 Ok(()) if forget::drive_has_the_past(&self.project.root) && self.sync_enabled() => {

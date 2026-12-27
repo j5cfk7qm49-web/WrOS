@@ -317,8 +317,8 @@ impl Press {
         Ok(Press { asks, told })
     }
 
-    pub fn ask(&self, ask: Ask) {
-        let _ = self.asks.send(ask);
+    pub fn ask(&self, ask: Ask) -> bool {
+        self.asks.send(ask).is_ok()
     }
 
     #[cfg(test)]
@@ -367,13 +367,20 @@ impl Printer {
             }
             let told = match (chapter, draw) {
                 (Some((turn, typst, pictures)), None) => {
-                    self.typst = typst;
-                    self.pictures = pictures;
+                    let last = std::mem::replace(&mut self.typst, typst);
+                    let files = std::mem::replace(&mut self.pictures, pictures);
                     self.fresh = false;
                     match self.lay_out() {
                         Ok(laid) => Told::Laid(turn, laid),
-                        Err(Trouble::Unreadable(why)) => Told::Unreadable(turn, why),
-                        Err(Trouble::Gone(why)) => Told::Gone(why),
+                        Err(error) => {
+                            // A later draw still belongs to the last successful layout.
+                            self.typst = last;
+                            self.pictures = files;
+                            match error {
+                                Trouble::Unreadable(why) => Told::Unreadable(turn, why),
+                                Trouble::Gone(why) => Told::Gone(why),
+                            }
+                        }
                     }
                 }
                 (_, Some((turn, cuts))) => match self.draw(&cuts) {
@@ -593,6 +600,38 @@ fn sheet(font: &str) -> (String, HashMap<u32, (String, [bool; 2])>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desk_fix_redraw_after_bad_chapter() {
+        let press = Press::start(([255; 3], [0; 3])).unwrap();
+        let receive = || {
+            press
+                .told
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .unwrap()
+        };
+        let layout = |turn, text: &str| {
+            press.ask(Ask::LayOut {
+                turn,
+                typst: text.into(),
+                pictures: Vec::new(),
+            });
+            receive()
+        };
+        assert!(matches!(layout(1, "Ink."), Told::Laid(1, _)));
+        assert!(matches!(layout(2, "#let ="), Told::Unreadable(2, _)));
+        press.ask(Ask::Draw {
+            turn: 1,
+            cuts: vec![Cut {
+                page: 0,
+                scale: 1.0,
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 10,
+            }],
+        });
+        assert!(matches!(receive(),Told::Drawn(1,pixels) if pixels.len()==1));
+    }
     #[test]
     fn an_answer_that_makes_no_sense_is_refused() {
         let words =

@@ -323,16 +323,18 @@ impl App {
     /// Save what the box holds and go back to where it was opened from. When
     /// the settings can't be written the box stays, with everything in it, and
     /// the same key once more leaves without saving: nobody is shut in.
-    fn keep_and_go_back(&mut self, now: ProjectMeta, said: &str) {
+    fn keep_and_go_back(&mut self, now: ProjectMeta, said: &str) -> bool {
+        let mut kept = true;
         if now != self.project.meta {
             if self.stuck_on.as_ref() == Some(&now) {
+                kept = false;
                 self.msg = "closed without saving".into();
             } else if self.save_meta(now.clone()) {
                 self.msg = said.into();
             } else {
                 self.msg.push_str(". Esc again closes without saving");
                 self.stuck_on = Some(now);
-                return;
+                return false;
             }
         }
         self.stuck_on = None;
@@ -345,6 +347,7 @@ impl App {
             _ => None,
         };
         self.overlay = back.map_or(Overlay::None, |b| *b);
+        kept
     }
 
     pub(super) fn on_look_key(&mut self, key: Key) {
@@ -396,7 +399,9 @@ impl App {
                     paperback,
                     ..self.project.meta.clone()
                 };
-                self.keep_and_go_back(now, "paperback look saved");
+                if !self.keep_and_go_back(now, "paperback look saved") {
+                    return;
+                }
                 let saved = pages(&self.project.meta.paperback).trim;
                 if let Overlay::Export { trim, .. } = &mut self.overlay {
                     *trim = saved;

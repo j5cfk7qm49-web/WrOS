@@ -631,3 +631,30 @@ fn number_keys_with_super_give_their_number() {
         assert_eq!(sym == u32::from('2'), layout == "fr");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn system_super_number_cancels_a_pending_accent() {
+    let mut xkb = crate::client::XkbState::default();
+    assert!(xkb.load_named_layout("us", "intl"));
+    assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
+    assert!(xkb.translate_key(40, true).is_none());
+    xkb.update_modifiers(0x40, 0, 0, 0);
+    let (sym, text, held) = xkb.translate_key(3, true).unwrap();
+    assert!(held.logo);
+    assert_eq!((sym, text), (u32::from('2'), None));
+    xkb.update_modifiers(0, 0, 0, 0);
+    assert_eq!(xkb.translate_key(18, true).unwrap().1.as_deref(), Some("e"));
+}
+
+#[test]
+fn system_clearing_cells_stops_at_the_frame_edge() {
+    let size = PixelSize {
+        width: 24,
+        height: 32,
+    };
+    let bytes = buffer_bytes(size).unwrap();
+    let mut frames = vec![0xff; bytes * 2];
+    crate::shm::clear_cells(&[CellPos { column: 0, row: 2 }], size, &mut frames);
+    assert!(frames[bytes..].iter().all(|&byte| byte == 0xff));
+}

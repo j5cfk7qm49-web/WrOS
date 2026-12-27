@@ -186,7 +186,13 @@ pub fn shelve(file: &Path, sum: &str, library: &Path) -> Result<bool> {
     if crate::Mark::of(new.path())?.sha256 != sum {
         return Ok(false);
     }
-    new.persist(&to).map_err(|e| io(e.error))?;
+    // A local file that appeared during the download belongs to the writer.
+    if let Err(e) = new.persist_noclobber(&to) {
+        if e.error.kind() == ErrorKind::AlreadyExists && crate::Mark::of(&to)?.sha256 == sum {
+            return Ok(true);
+        }
+        return Err(io(e.error));
+    }
     grimoire_core::atomic::sync_parent(&to);
     Ok(true)
 }
@@ -397,6 +403,21 @@ mod tests {
         change.join().unwrap();
         assert!(!taken);
         assert!(!there.is_file());
+    }
+
+    #[test]
+    fn shelving_never_overwrites_a_file_that_is_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Library");
+        fs::create_dir_all(library.join("files")).unwrap();
+        let got = dir.path().join("got");
+        fs::write(&got, "pages about lamps").unwrap();
+        let sum = Mark::of(&got).unwrap().sha256;
+        let there = library.join("files").join(&sum);
+        fs::write(&there, "pages about lambs").unwrap();
+        let result = shelve(&got, &sum, &library);
+        assert_eq!(fs::read(there).unwrap(), b"pages about lambs");
+        assert!(result.is_err());
     }
 
     #[test]

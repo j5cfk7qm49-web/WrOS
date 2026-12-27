@@ -96,6 +96,7 @@ pub(crate) struct Others {
 /// How a run ended.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Ended {
+    Skipped,
     Done,
     /// There's more to send.
     More,
@@ -106,7 +107,8 @@ pub(crate) enum Ended {
 #[derive(Default)]
 pub(crate) struct Copier {
     state: PathBuf,
-    agreed: bool,
+    failure: Option<String>,
+    start_error: Option<String>,
     pub kept: Kept,
     job: Option<Job<Ended>>,
     /// Ends what is under way.
@@ -147,13 +149,12 @@ impl Copier {
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
         new.state = state.to_path_buf();
-        new.agreed = state.join(AGREED).is_file();
         new.kept = read(state);
         new
     }
 
     pub(crate) fn agreed(&self) -> bool {
-        self.agreed
+        !self.state.as_os_str().is_empty() && self.state.join(AGREED).is_file()
     }
 
     /// The writer has read what goes to Drive, and said yes or no.
@@ -171,7 +172,6 @@ impl Copier {
             }
         };
         done.map_err(|e| format!("That can't be saved: {e:#}"))?;
-        self.agreed = yes;
         self.next = yes.then(Instant::now);
         Ok(())
     }
@@ -216,7 +216,7 @@ impl Copier {
     /// Is it time for a run?
     pub(crate) fn is_due(&mut self, now: Instant) -> bool {
         let next = *self.next.get_or_insert(now + SOON);
-        self.agreed && self.job.is_none() && now >= next
+        self.job.is_none() && now >= next && self.agreed()
     }
 
     /// What the open project's thread needs to know whether there is something
@@ -232,13 +232,14 @@ impl Copier {
         asks: Vec<Ask>,
         others: Option<Others>,
     ) {
-        if self.job.is_some() {
+        if self.job.is_some() || !self.agreed() {
             return;
         }
         self.next = Some(Instant::now() + EVERY);
         self.stop = Arc::default();
         let run = Run {
-            shelf: DriveShelf::new(script, env, self.stop.clone()),
+            shelf: DriveShelf::new(script, env, self.stop.clone())
+                .with_consent(self.state.join(AGREED)),
             state: self.state.clone(),
             stop: self.stop.clone(),
             marks: self.marks.clone(),
@@ -247,16 +248,23 @@ impl Copier {
         };
         let work = move |_: &AtomicBool, say: Shared| run.all(asks, others, &say);
         // Without a thread it's tried again at the next turn.
-        self.job = spawn_work("wros-copy", work).ok();
+        match spawn_work("wros-copy", work) {
+            Ok(job) => self.job = Some(job),
+            Err(why) => self.start_error = Some(why),
+        }
     }
 
     /// Take in a run that has ended. Something to tell the writer, if there is.
     pub(crate) fn tick(&mut self) -> Option<String> {
         use std::sync::mpsc::TryRecvError;
-        let ended = match self.job.as_ref()?.result.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            Ok(ended) => ended,
-            Err(TryRecvError::Disconnected) => Err("the copy's thread ended".into()),
+        let ended = if let Some(why) = self.start_error.take() {
+            Err(why)
+        } else {
+            match self.job.as_ref()?.result.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                Ok(ended) => ended,
+                Err(TryRecvError::Disconnected) => Err("the copy's thread ended".into()),
+            }
         };
         self.job = None;
         self.kept = read(&self.state);
@@ -266,6 +274,14 @@ impl Copier {
             _ => EVERY,
         };
         self.next = Some(Instant::now() + wait);
+        if let Err(why) = ended {
+            let message = format!("Could not check the copy on Google Drive. {why}");
+            self.failure = Some(message.clone());
+            return Some(message);
+        }
+        if !self.stop.load(Ordering::Relaxed) && ended != Ok(Ended::Skipped) {
+            self.failure = None;
+        }
         let late = |t: &&Thing| t.behind.is_some_and(|since| Utc::now() - since >= TELL);
         let Some(late) = self.kept.things.values().find(late) else {
             self.told = false;
@@ -283,7 +299,7 @@ impl Copier {
     /// Is it time for the last copy before WrOS closes? It's asked for once.
     /// A run that is under way is stopped first: it may take long.
     pub(crate) fn last_one_is_due(&mut self) -> bool {
-        if !self.agreed || !matches!(self.leaving, Leaving::No | Leaving::Asked) {
+        if !self.agreed() || !matches!(self.leaving, Leaving::No | Leaving::Asked) {
             return false;
         }
         self.leaving = Leaving::Asked;
@@ -305,7 +321,7 @@ impl Copier {
                 self.leaving = Leaving::Done;
             }
         }
-        !self.agreed || self.leaving == Leaving::Done
+        !self.agreed() || self.leaving == Leaving::Done
     }
 
     /// The writer stays, or wrote something: there will be another last copy.
@@ -324,7 +340,7 @@ impl Copier {
         if let Some(job) = &self.job {
             return job.status_line().replacen("Working:", "Copying:", 1);
         }
-        self.kept.line()
+        self.failure.clone().unwrap_or_else(|| self.kept.line())
     }
 }
 
@@ -428,7 +444,7 @@ impl Run {
         let lock = File::create(self.state.join("copies.lock")).map_err(|e| e.to_string())?;
         let _alone = match Alone::new(lock) {
             // Another window does it.
-            Err(TryLockError::WouldBlock) => return Ok(Ended::Done),
+            Err(TryLockError::WouldBlock) => return Ok(Ended::Skipped),
             other => other.map_err(|e| e.to_string())?,
         };
         let mut kept = read(&self.state);
@@ -486,7 +502,7 @@ impl Run {
         down: &mut Option<Trouble>,
         say: &Shared,
     ) -> Result<(), String> {
-        if self.stop.load(Ordering::Relaxed) {
+        if self.stop.load(Ordering::Relaxed) || !self.state.join(AGREED).is_file() {
             return Ok(());
         }
         let before = kept.things.get(root).cloned();
@@ -665,7 +681,8 @@ impl From<Trouble> for Refused {
 fn own_id(kept: &Kept, root: &Path, id: &str) -> String {
     let taken = |id: &str| {
         let mut others = kept.things.iter().filter(|(at, _)| *at != root);
-        others.any(|(at, t)| t.id == id && books::is_book(at))
+        // A missing folder may only be on a drive that is unplugged.
+        others.any(|(_, t)| t.id == id)
     };
     let known = kept.things.get(root).map(|t| t.id.as_str());
     let known = known.filter(|k| k.strip_prefix(id).is_some_and(|n| n.starts_with('-')));
@@ -845,6 +862,64 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_cannot_take_the_drive_history_of_an_unplugged_project() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        let id = red.thing(&lamp).id.clone();
+        let twin = red.documents().join("Twin");
+        fs::rename(&lamp, &twin).unwrap();
+        fs::write(twin.join("novel.toml"), "title = \"Twin\"\n").unwrap();
+        red.run();
+        assert_ne!(red.thing(&twin).id, id);
+        assert_eq!(red.titles(), ["The Lamp", "Twin"]);
+    }
+
+    #[test]
+    fn a_failed_check_replaces_complete_until_a_check_succeeds() {
+        let mut red = Laptop::new();
+        red.project("The Lamp");
+        red.run();
+        assert!(red.copier.line().starts_with("Complete"));
+        let lock = red.dir.path().join("state/copies.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let message = red.run().expect("the failure reaches the writer");
+        assert!(red.copier.line().contains(&message));
+        assert!(!red.copier.line().starts_with("Complete"));
+        fs::remove_dir(lock).unwrap();
+        red.run();
+        assert!(red.copier.line().starts_with("Complete"));
+    }
+
+    #[test]
+    fn stopping_copies_in_another_window_stops_scheduled_and_final_runs() {
+        let mut red = Laptop::new();
+        let mut other = Copier::new(&red.dir.path().join("state"));
+        red.copier.agree(false).unwrap();
+        other.now();
+        assert!(!other.is_due(Instant::now()));
+        assert!(!other.last_one_is_due());
+        assert!(other.last_one_done());
+        assert!(!other.agreed());
+    }
+
+    #[test]
+    fn stopping_copies_in_another_window_stops_a_prepared_upload() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let book = BookFile::start(&lamp).unwrap();
+        let (send, packed) = std::sync::mpsc::channel();
+        red.begin(vec![Ask::Open(lamp, packed)], None);
+        let mut other = Copier::new(&red.dir.path().join("state"));
+        other.agree(false).unwrap();
+        let _ = send.send(book.pack(String::new()).recv().unwrap());
+        red.wait();
+        assert!(red.asked().is_empty());
+        drop(book);
+    }
+
+    #[test]
     fn a_project_copied_by_hand_has_copies_of_its_own() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");
@@ -960,10 +1035,22 @@ mod tests {
             None
         );
         assert!(red.copier.last_one_is_due());
-        red.begin(Vec::new(), None);
+        red.asked();
+        let lamp = red.documents().join("The Lamp");
+        let book = BookFile::start(&lamp).unwrap();
+        red.begin(vec![Ask::Open(lamp, book.pack(String::new()))], None);
+        let log = red.dir.path().join("drive/asked");
+        while !fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
+            red.copier.tick();
+            assert!(red.copier.is_running(), "no final request reached Drive");
+            std::thread::yield_now();
+        }
         red.copier.leaving = Leaving::Copying(Instant::now() - PATIENCE);
-        assert!(!red.copier.last_one_done() || !red.copier.is_running());
+        assert!(!red.copier.last_one_done());
+        assert!(red.copier.stop.load(Ordering::Relaxed));
         red.wait();
+        assert_eq!(red.asked().len(), 1);
+        drop(book);
         assert!(red.copier.last_one_done());
         // And letting go of a run that hangs ends it.
         let from = Instant::now();

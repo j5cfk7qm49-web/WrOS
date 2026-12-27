@@ -102,7 +102,12 @@ pub fn clear_cells(cells: &[CellPos], size: PixelSize, dst: &mut [u8]) {
         let from = usize::from(cell.column) * CELL_WIDTH * BYTES_PER_PIXEL;
         let to = (from + CELL_WIDTH * BYTES_PER_PIXEL).min(stride);
         let top = usize::from(cell.row) * CELL_HEIGHT;
-        for row in dst.chunks_exact_mut(stride).skip(top).take(CELL_HEIGHT) {
+        for row in dst
+            .chunks_exact_mut(stride)
+            .take(size.height as usize)
+            .skip(top)
+            .take(CELL_HEIGHT)
+        {
             if let Some(pixels) = row.get_mut(from..to) {
                 pixels.fill(0);
             }

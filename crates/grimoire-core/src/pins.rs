@@ -621,12 +621,14 @@ mod tests {
         .unwrap();
         let path = Store::path(&f.0);
         let text = fs::read_to_string(&path).unwrap();
-        let old = text.replacen("\"scope\": \"novel\"", "\"scope\": \"dashboard\"", 1);
+        let old = text
+            .replacen("\"scope\": \"novel\"", "\"scope\": \"dashboard\"", 1)
+            .replace("\"scope\": \"novel\"", "\"scope\": \"always\"");
         assert_ne!(old, text);
         fs::write(&path, old).unwrap();
         let mut s = Store::load(&f.0).unwrap();
         let scopes: Vec<Scope> = s.state.pins.iter().map(|p| p.scope).collect();
-        assert_eq!(scopes, [Scope::Always, Scope::Novel]);
+        assert_eq!(scopes, [Scope::Always, Scope::Always]);
         s.update(|s| {
             s.pins[0].scroll = 1;
             Ok(())

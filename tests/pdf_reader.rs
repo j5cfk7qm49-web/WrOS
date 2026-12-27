@@ -188,17 +188,19 @@ fn bad_lengths_versions_geometry_and_offsets_retire_the_session() {
 
 #[test]
 fn stalled_open_and_stalled_page_have_deadlines() {
+    // Allow time for scheduling and reaping the worker on a busy builder.
+    const SCHEDULING: Duration = Duration::from_secs(10);
     let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     assert!(matches!(fixture("open-hang", SHORT), Err(Error::TimedOut)));
-    assert!(start.elapsed() < Duration::from_secs(60));
+    assert!(start.elapsed() < SHORT + SCHEDULING);
     let mut session = fixture("hang", SHORT).unwrap();
     let start = Instant::now();
     assert!(matches!(
         session.request(Request::Page(0), || false),
         Err(Error::TimedOut)
     ));
-    assert!(start.elapsed() < Duration::from_secs(60));
+    assert!(start.elapsed() < SHORT + SCHEDULING);
     healthy();
 }
 

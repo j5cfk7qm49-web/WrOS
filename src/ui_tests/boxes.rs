@@ -128,7 +128,7 @@ fn review_cleanup_releases_frame_keyboard_and_cursor() {
 /// Opening the look or the author's details to read them changes nothing.
 #[test]
 fn a_look_into_the_boxes_leaves_the_settings_alone() {
-    let mut d = export_desk("only-looking", "Words.");
+    let mut d = export_desk("only-looking-boxes", "Words.");
     let was = settings(&d);
     d.app.open_author(None);
     d.keys(&[KeyCode::Down, KeyCode::Up, KeyCode::Esc]);
@@ -137,4 +137,174 @@ fn a_look_into_the_boxes_leaves_the_settings_alone() {
     d.keys(&[KeyCode::Down, KeyCode::Up, KeyCode::Esc]);
     assert_eq!(d.app.overlay, Overlay::None);
     assert_eq!(settings(&d), was);
+}
+
+fn box_desk() -> Desk {
+    let root = grimoire_core::paths::home().join("Draft");
+    fs::create_dir_all(&root).unwrap();
+    project::scaffold(&root).unwrap();
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    fs::write(root.join(".grimoire/progress.toml"), "").unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    d.app.focus = Focus::Editor;
+    d
+}
+
+#[test]
+fn box_read_only_source_cannot_change_the_draft() {
+    if !shelf_home("boxes::box_read_only_source_cannot_change_the_draft") {
+        return;
+    }
+    let mut d = box_desk();
+    let i = d.app.open.unwrap();
+    d.app.project.nodes[i].read_only = true;
+    let old = d.app.editor.text();
+    d.app.open_source();
+    if d.app.overlay == Overlay::Source {
+        // A readable replacement on disk must not unlock the open viewer.
+        d.app.paste("Ink. ");
+        d.app.paste("More ink. ");
+        d.key(KeyCode::Esc);
+    }
+    assert_eq!(d.app.editor.text(), old);
+    assert!(d.app.project.nodes[i].read_only);
+}
+
+#[test]
+fn box_source_keeps_a_newer_page() {
+    if !shelf_home("boxes::box_source_keeps_a_newer_page") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.open_source();
+    d.app.paste("*Unfinished");
+    d.app.editor.follow("Newer.");
+    d.app.page_follows_source();
+    assert_eq!(d.app.editor.text(), "Newer.");
+    assert!(d.app.clip.contains("Unfinished"));
+}
+
+#[test]
+fn box_source_stays_with_the_original_scene() {
+    if !shelf_home("boxes::box_source_stays_with_the_original_scene") {
+        return;
+    }
+    let mut d = box_desk();
+    let old = d.app.editor.text();
+    d.app.open_source();
+    d.app.paste("*Unfinished");
+    let i = d.app.open.unwrap();
+    d.app.project.nodes[i].path = d.root.join("other.md");
+    d.app.page_follows_source();
+    assert_eq!(d.app.editor.text(), old);
+    assert!(d.app.clip.contains("Unfinished"));
+}
+
+#[test]
+fn box_forget_undo_stays_empty_after_failed_reopen() {
+    if !shelf_home("boxes::box_forget_undo_stays_empty_after_failed_reopen") {
+        return;
+    }
+    let mut d = box_desk();
+    d.typed("Earlier. ");
+    let current = d.app.editor.text();
+    let away = d.root.with_extension("away");
+    fs::rename(&d.root, &away).unwrap();
+    assert!(d.app.load_book(&d.root).is_err());
+    d.app.forgetting = Some(crate::backup_service::spawn_work("finished", |_, _| Ok(())).unwrap());
+    while d.app.forgetting.is_some() {
+        d.app.tick_forget();
+        std::thread::yield_now();
+    }
+    fs::rename(away, &d.root).unwrap();
+    d.app.undo();
+    assert_eq!(d.app.editor.text(), current);
+}
+
+#[test]
+fn box_sessions_wait_for_a_save() {
+    if !shelf_home("boxes::box_sessions_wait_for_a_save") {
+        return;
+    }
+    let mut d = box_desk();
+    d.typed("Pending. ");
+    let path = d.app.project.nodes[d.app.open.unwrap()].path.clone();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    d.app.overlay = Overlay::SessionsOff;
+    d.key(KeyCode::Enter);
+    assert!(!d.app.sessions_on, "{}", d.app.msg);
+}
+
+#[test]
+fn box_discard_preserves_the_export_size() {
+    if !shelf_home("boxes::box_discard_preserves_the_export_size") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.open_export();
+    d.keys(&[KeyCode::Down, KeyCode::Down, KeyCode::Left]);
+    let rows = export_rows(&d);
+    go_to(&mut d, rows.paperback);
+    d.key(KeyCode::Enter);
+    fs::write(d.root.join("project.toml"), "[").unwrap();
+    d.keys(&[KeyCode::Esc, KeyCode::Esc]);
+    assert!(d.shows("◂ 5.5 × 8.5 in ▸"), "{}", d.screen());
+}
+
+#[test]
+fn box_pdf_reply_belongs_to_the_waiting_export() {
+    if !shelf_home("boxes::box_pdf_reply_belongs_to_the_waiting_export") {
+        return;
+    }
+    let mut d = box_desk();
+    let send = d.app.pending_test_pdf();
+    d.app.open_export();
+    let rows = export_rows(&d);
+    go_to(&mut d, rows.button);
+    d.key(KeyCode::Enter);
+    send.send(("PDF", Ok(d.root.join("earlier.pdf")))).unwrap();
+    d.app.tick_pdf();
+    let Overlay::Export {
+        done: Some(lines), ..
+    } = &d.app.overlay
+    else {
+        panic!()
+    };
+    assert!(lines.iter().any(|l| l.contains("last PDF")));
+    assert!(!lines.iter().any(|l| l.contains("earlier.pdf")));
+}
+
+#[test]
+fn box_goal_after_cuts_uses_the_morning_total() {
+    if !shelf_home("boxes::box_goal_after_cuts_uses_the_morning_total") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.productivity.config.include_footnotes = true;
+    let morning = d.app.daily_progress().total + 100;
+    d.app.baseline.total = morning;
+    assert_eq!(d.app.daily_progress().written, -100);
+    d.app.project.meta.finish_by = Some(chrono::Local::now().date_naive());
+    d.app.run_action(palette::Action::Goals);
+    d.typed(&(morning + 100).to_string());
+    let Overlay::Goals { day, .. } = &d.app.overlay else {
+        panic!()
+    };
+    assert_eq!(day, "100");
+}
+
+#[test]
+fn box_escape_keeps_the_completed_move() {
+    if !shelf_home("boxes::box_escape_keeps_the_completed_move") {
+        return;
+    }
+    let mut d = box_desk();
+    let to = d.root.with_extension("new");
+    fs::create_dir(&to).unwrap();
+    project::scaffold(&to).unwrap();
+    d.app.completed_move_for_test(to.clone());
+    d.key(KeyCode::Esc);
+    d.app.tick_book_file(std::time::Instant::now());
+    assert_eq!(d.app.project.root, to);
 }

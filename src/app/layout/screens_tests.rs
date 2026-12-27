@@ -154,3 +154,30 @@ fn a_name_that_could_be_a_command_isnt_believed() {
     kept.screens.here = "x\"; exec sh; \"".into();
     assert!(!kept.valid());
 }
+
+#[test]
+fn desk_fix_restore_screens() {
+    let mut desk = state();
+    desk.command(Command::ToScreen, Read);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("desk.json");
+    super::super::save_record(&path, BOTH, desk.saved.as_ref()).unwrap();
+    assert_eq!(
+        super::super::load_record(&path, super::super::DEFAULT_SETUP),
+        desk.saved
+    );
+}
+#[test]
+fn desk_fix_swap_tabs() {
+    let mut desk = state();
+    desk.command(Command::ToScreen, Read);
+    desk.command(Command::OpenBelow(Outline), Read);
+    assert!(desk.switch(Read, Outline));
+    desk.command(Command::NextShow, Outline);
+    assert!(layout(&desk).tabs(Outline).is_some());
+    desk.command(Command::Swap, Outline);
+    let moved = layout(&desk);
+    assert_eq!(moved.screen_of(Outline), Some("eDP-1"));
+    assert_eq!(moved.screen_of(Read), Some("eDP-1"));
+    assert!(moved.valid());
+}

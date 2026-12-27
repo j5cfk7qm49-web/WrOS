@@ -85,7 +85,7 @@ impl Node {
         }
     }
 
-    fn tile_mut(&mut self, view: DeskView) -> Option<&mut Self> {
+    pub(super) fn tile_mut(&mut self, view: DeskView) -> Option<&mut Self> {
         match self {
             Self::Leaf { .. } => self.all_views().contains(&view).then_some(self),
             Self::Container { children, .. } => children.iter_mut().find_map(|c| c.tile_mut(view)),

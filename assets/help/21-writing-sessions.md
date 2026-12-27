@@ -38,7 +38,7 @@ Your journal, productivity figures and review notes go to Drive with the timelin
 
 ## Outside WrOS
 
-Writing sessions work as before and need Git installed. *Writing sessions* in `Ctrl-K` offers to turn them on for this project (`Enter`). Each session is kept when you quit or use *Save this session now*. History stays on this computer, outside the project's folder, in Grimoire's data folder (`~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows). Grimoire never pushes it automatically.
+Writing sessions work as before and need Git installed. *Writing sessions* in `Ctrl-K` offers to turn them on for this project (`Enter`). WrOS saves your words before turning sessions on. If saving fails, try again after fixing the save problem. Each session is kept when you quit or use *Save this session now*. History stays on this computer, outside the project's folder, in Grimoire's data folder (`~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows). Grimoire never pushes it automatically.
 
 ## Older projects
 

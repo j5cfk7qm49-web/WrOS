@@ -1155,6 +1155,19 @@ impl App {
     }
 
     pub fn new(project: Project) -> Result<Self> {
+        // Tests that open a project directly must not run the writer's startup
+        // migrations or start background work with their settings.
+        if cfg!(test) {
+            return Self::with(
+                project,
+                Setup {
+                    music: music::Config::default(),
+                    theme: theme::default_theme(),
+                    settings: Settings::default(),
+                    background: false,
+                },
+            );
+        }
         let mut app = Self::with(project, Setup::from_config())?;
         app.state_file = Some(books::state_path());
         app.sync_boot_theme_if_changed(Path::new("/etc/wros/boot-theme.toml"));
@@ -1167,6 +1180,9 @@ impl App {
     /// An App from what [`Setup`] hands it: nothing read from ~/.config, and
     /// with `background` off no threads started — how the tests build one.
     pub fn with(mut project: Project, setup: Setup) -> Result<Self> {
+        // Recovery looks for stranded words even with background work off.
+        #[cfg(test)]
+        crate::ui_tests::own_data();
         let deck = wros::Deck::load(&project.root, setup.background);
         let views = documents::Views::new(&project.root)?;
         let pins = pins::Pins::load(&project.root);
@@ -1845,6 +1861,8 @@ impl App {
         }
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
+            // Quit can be tried again before the next tick sees the edit.
+            self.deck.shell.backup.copies.stay();
             let now = Instant::now();
             if let Some(book) = &mut self.book_file {
                 book.saved(now);
@@ -5720,7 +5738,7 @@ impl App {
         path: &Path,
         from: &Option<String>,
         to: &Option<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
             anyhow::bail!("it isn't there any more");
         };
@@ -5729,10 +5747,15 @@ impl App {
         }
         self.apply_frontmatter_and_reindex(i, to.clone());
         self.mark_changed(i);
-        if !self.commit_saves() {
-            anyhow::bail!("it couldn't be saved");
+        let saved = self.commit_saves();
+        if self.project.nodes[i].dirty && &self.project.nodes[i].front == to {
+            self.apply_frontmatter_and_reindex(i, from.clone());
+            self.mark_changed(i);
+            let _ = self.keep_safe(&[i]);
+            return Ok(false);
         }
-        Ok(())
+        anyhow::ensure!(saved, "it couldn't be saved");
+        Ok(true)
     }
 
     /// Ctrl-Z (`back`) or Ctrl-Y outside the editor: take back the last thing
@@ -5921,9 +5944,6 @@ impl App {
                 } else {
                     self.put_details(&path, &before, &after)
                 };
-                let page = self.on_the_page();
-                self.replace_undoable = page && !back;
-                self.replace_redoable = page && back;
                 let show = Some(path.clone());
                 let step = TreeStep::Details {
                     what: what.clone(),
@@ -5931,7 +5951,22 @@ impl App {
                     before,
                     after,
                 };
-                (result, step, show, what)
+                if matches!(result, Ok(false)) {
+                    if back {
+                        self.tree_undo.push(step);
+                    } else {
+                        self.tree_redo.push(step);
+                    }
+                    self.msg = format!(
+                        "couldn't {} {what}. Try again when the scene can be saved.",
+                        if back { "undo" } else { "redo" }
+                    );
+                    return;
+                }
+                let page = self.on_the_page();
+                self.replace_undoable = page && !back;
+                self.replace_redoable = page && back;
+                (result.map(|_| ()), step, show, what)
             }
             TreeStep::Settled {
                 what,
@@ -7777,6 +7812,16 @@ mod clipboard_tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), line);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn library_is_empty(&mut self) -> bool {
+        self.commonplace.has_nothing()
+    }
+    pub(crate) fn step_details(&mut self, back: bool) {
+        self.tree_step(back);
     }
 }
 

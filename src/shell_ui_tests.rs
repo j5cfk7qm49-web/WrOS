@@ -5513,6 +5513,30 @@ fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
+    if !shelf_home("shell_ui_tests::a_second_edit_before_retrying_quit_gets_a_final_copy") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-retry", true), 120, 60);
+    let dir = copy_stub(&mut desk);
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    desk.app.focus = Focus::Editor;
+    desk.typed("A lamp. ");
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    // No periodic tick between the next edit and Quit.
+    desk.typed("A wick. ");
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-"), "{asked}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn quitting_copies_the_last_words_first() {
     // The other projects come from the Documents folder.
     if !shelf_home("shell_ui_tests::quitting_copies_the_last_words_first") {
@@ -5531,6 +5555,27 @@ fn quitting_copies_the_last_words_first() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
+    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+    let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
+    let copy = grimoire_copy::look(&shelf)
+        .unwrap()
+        .found
+        .remove(0)
+        .manifest;
+    let tmp = tempfile::tempdir().unwrap();
+    let got = tmp.path().join("got");
+    let restored = tmp.path().join("restored");
+    grimoire_copy::fetch(&shelf, &copy, &got, &mut |_| true).unwrap();
+    grimoire_copy::unfold(&got, &restored).unwrap();
+    let scene = desk.app.project.nodes[desk.app.open.unwrap()]
+        .path
+        .strip_prefix(&desk.app.project.root)
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(restored.join(scene))
+            .unwrap()
+            .contains("Zanzibar.")
+    );
     // Drive that can't be reached doesn't keep anyone here.
     let said = r#"{"ok":true,"data":{"trouble":"offline","why":"Why."}}"#;
     std::fs::write(dir.join("says"), said).unwrap();

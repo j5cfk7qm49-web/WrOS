@@ -130,7 +130,13 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     // `No. 7` is a number, and `No. Never.` is an answer.
     let number = small == "no" && chars.get(gap).is_some_and(char::is_ascii_digit);
     // The initials of J. R. Finch, but not the end of `It was I.`
+    let previous = chars[start..from]
+        .split(|c| c.is_whitespace())
+        .rfind(|part| !part.is_empty());
+    let paired = matches!(chars.get(gap..), Some([c, '.', ..]) if c.is_uppercase())
+        || matches!(previous, Some([c, '.']) if c.is_uppercase());
     let initials = word != "I"
+        && (word.contains('.') || paired)
         && word
             .split('.')
             .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));
@@ -923,6 +929,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn desk_fix_plan_b() {
+        assert_eq!(
+            said(&["She chose plan B. Then she left."]),
+            ["She chose plan B.", "Then she left."]
+        );
+    }
     #[test]
     fn a_full_stop_is_not_always_an_end() {
         assert_eq!(

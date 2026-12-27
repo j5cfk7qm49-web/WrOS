@@ -602,9 +602,10 @@ impl App {
         } = &mut self.overlay
         {
             for (waiting, line) in said {
-                match lines.iter_mut().find(|l| l.starts_with(&waiting)) {
-                    Some(slot) => *slot = line,
-                    None => lines.insert(0, line),
+                // Only one export can run. Its waiting row belongs to that
+                // export alone. A later refusal has no such row.
+                if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&waiting)) {
+                    *slot = line;
                 }
             }
             if finished {
@@ -872,6 +873,17 @@ fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], t: &Theme) 
         if made {
             app.lands(place, kit::press(KeyCode::Char('o')));
         }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn pending_test_pdf(
+        &mut self,
+    ) -> std::sync::mpsc::Sender<(&'static str, Result<PathBuf, String>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pdf_job = Some(rx);
+        tx
     }
 }
 

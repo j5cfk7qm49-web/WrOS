@@ -40,13 +40,28 @@ struct Desk {
 
 /// What WrOS keeps outside a project goes to a folder of the tests' own, never
 /// to that of whoever runs them. Tests with a process of their own choose one.
-fn own_data() {
+pub(crate) fn own_data() {
     static SET: std::sync::Once = std::sync::Once::new();
     SET.call_once(|| {
-        if std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR").is_none() {
-            let name = format!("grimoire-ui-data-{}", std::process::id());
-            grimoire_core::paths::set_data_dir(std::env::temp_dir().join(name));
+        if let Some(base) = std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR")
+            .or_else(|| std::env::var_os("GRIMOIRE_TIMELINE_TEST_DIR"))
+            && grimoire_core::paths::data_dir() == PathBuf::from(base).join("data")
+        {
+            return;
         }
+        // A thread can finish while another still needs this process's folder.
+        static DIR: std::sync::Mutex<Option<tempfile::TempDir>> = std::sync::Mutex::new(None);
+        #[cfg(unix)]
+        extern "C" fn clean() {
+            if let Ok(mut dir) = DIR.lock() {
+                dir.take();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::atexit(clean) }, 0);
+        grimoire_core::paths::set_data_dir(dir.path().to_owned());
+        *DIR.lock().unwrap() = Some(dir);
     });
 }
 
@@ -6340,6 +6355,21 @@ fn shelf_home(name: &str) -> bool {
         String::from_utf8_lossy(&out.stderr)
     );
     false
+}
+
+#[test]
+fn system_opening_without_the_book_fixture_isolates_recovery() {
+    if !shelf_home("system_opening_without_the_book_fixture_isolates_recovery") {
+        return;
+    }
+    let root = import_fixture("Rain", "The rain stopped.");
+    let default = recovery::away::folder(&root);
+    let desk = Desk::open(root, 100, 30);
+    recovery::away::keep(&desk.app.project, desk.app.open.unwrap()).unwrap();
+    let kept = recovery::away::folder(&desk.root);
+    assert!(kept.is_dir());
+    assert!(!default.exists());
+    fs::remove_dir_all(kept).unwrap();
 }
 
 fn import_fixture(name: &str, text: &str) -> PathBuf {
@@ -18638,4 +18668,135 @@ fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
         folding.contains("rc35 can show smaller totals"),
         "{folding}"
     );
+}
+
+fn review_desk() -> Desk {
+    let root = grimoire_core::paths::home().join("Draft");
+    fs::create_dir_all(&root).unwrap();
+    project::scaffold(&root).unwrap();
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    fs::write(root.join(".grimoire/progress.toml"), "").unwrap();
+    fs::create_dir_all(root.join("research")).unwrap();
+    fs::write(root.join("research/side.md"), "Other words.").unwrap();
+    let mut d = Desk::open(root, 160, 40);
+    d.app.focus = Focus::Editor;
+    d
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_fix_details() {
+    if !shelf_home("desk_fix_details") {
+        return;
+    }
+    let mut d = review_desk();
+    let scene = first_scene(&d.app.project.root);
+    d.menu(&["Project", "Scene details…"]);
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
+    let i = d.app.open.unwrap();
+    assert!(d.app.commit_saves());
+    let saved = d.app.project.nodes[i].front.clone();
+    let parent = scene.parent().unwrap();
+    let old = fs::metadata(parent).unwrap().permissions();
+    let mut locked = old.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(parent, locked).unwrap();
+    d.app.step_details(true);
+    fs::set_permissions(parent, old).unwrap();
+    assert!(d.app.msg.contains("couldn't undo"), "{}", d.app.msg);
+    assert_eq!(d.app.project.nodes[i].front, saved);
+    d.app.step_details(true);
+    assert_ne!(d.app.project.nodes[i].front, saved, "{}", d.app.msg);
+}
+#[test]
+fn desk_fix_citation_retry() {
+    if !shelf_home("desk_fix_citation_retry") {
+        return;
+    }
+    let mut d = review_desk();
+    let path = d.app.project.root.join("sources.json");
+    let good = r#"[{"id":"ink","type":"book","title":"Rain","author":[{"family":"Quill"}]}]"#;
+    fs::write(&path, "!".repeat(good.len())).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    d.app.check_sources_again();
+    fs::write(&path, good).unwrap();
+    fs::File::open(path).unwrap().set_modified(stamp).unwrap();
+    d.app.check_sources_again();
+    assert_eq!(
+        d.app.editor.names.get("ink").map(String::as_str),
+        Some("Quill")
+    );
+}
+#[test]
+fn desk_fix_help_tab() {
+    if !shelf_home("desk_fix_help_tab") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Help, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    d.app
+        .run_action(palette::Action::DeskPair(Command::OpenBeside(Help)));
+    d.app.switch_desk_view(Write);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::NextShow));
+    assert!(d.app.pair.alone_with_tabs(Write));
+    assert!(d.app.on_the_desk(Help));
+}
+#[test]
+fn desk_fix_close_second() {
+    if !shelf_home("desk_fix_close_second") {
+        return;
+    }
+    let mut d = review_desk();
+    let original = d.app.editor.text();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    assert!(d.app.second_apart());
+    // Another key can arrive before Write is drawn.
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::F(11), KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert!(!d.app.second_apart());
+    assert_eq!(d.app.focus, Focus::Editor);
+    assert_eq!(d.app.editor.text(), original);
+}
+#[test]
+fn desk_fix_unfiled() {
+    if !shelf_home("desk_fix_unfiled") {
+        return;
+    }
+    let mut d = review_desk();
+    assert!(d.app.library_is_empty());
+    let store = d.app.commonplace.open_store().unwrap();
+    // With an empty day already there, a note at the front uses graph placements.
+    store
+        .ensure_today(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        .unwrap();
+    let (_, place) = store
+        .create_placed_note(None, None, "Ink", None, Default::default())
+        .unwrap();
+    store.remove_placement(place).unwrap();
+    assert_eq!(store.unfiled(0, 1).unwrap().len(), 1);
+    assert!(!d.app.library_is_empty());
+}
+#[test]
+fn desk_fix_update_with_missing_folder() {
+    if !shelf_home("desk_fix_update_with_missing_folder") {
+        return;
+    }
+    let mut d = review_desk();
+    d.typed("Ink");
+    let root = &d.app.project.root;
+    fs::rename(root, root.with_extension("away")).unwrap();
+    assert!(d.app.words_are_safe());
+    assert!(d.app.parting_words().is_some());
+    assert!(!d.app.may_update());
 }

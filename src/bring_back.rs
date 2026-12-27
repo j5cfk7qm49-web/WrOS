@@ -16,7 +16,7 @@ use grimoire_core::book_copy::rename_new;
 use grimoire_core::projects_shelf::free_destination;
 use grimoire_core::{atomic, shelf};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,6 +43,9 @@ pub(crate) struct Coming {
     library: PathBuf,
     /// Its files are those that aren't here yet.
     copy: Manifest,
+    /// Set only after this job is saved. Never take a record path from JSON.
+    #[serde(skip)]
+    record: Option<PathBuf>,
 }
 
 /// Where Commonplace is, and where the places in its books are kept.
@@ -60,6 +63,7 @@ pub(crate) struct Notes {
     _alone: Alone,
     copy: Manifest,
     pub lacks: Vec<String>,
+    places: Vec<(tempfile::TempPath, PathBuf)>,
 }
 
 /// What a job came back with.
@@ -84,6 +88,7 @@ pub(crate) struct BringBack {
     /// The copies that are on Drive, once somebody looked.
     pub there: Option<Looked>,
     pub coming: Option<Coming>,
+    more: VecDeque<Coming>,
     job: Option<Job<Got>>,
     /// The job is one the writer asked for and waits for.
     asked: bool,
@@ -103,8 +108,23 @@ impl BringBack {
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
         new.state = state.to_path_buf();
-        let bytes = fs::read(state.join(COMING)).unwrap_or_default();
-        new.coming = serde_json::from_slice(&bytes).ok();
+        for entry in fs::read_dir(state).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if (name == COMING
+                || name
+                    .strip_prefix("coming-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .is_some_and(|s| s.parse::<u32>().is_ok()))
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && let Ok(bytes) = fs::read(entry.path())
+                && let Ok(mut job) = serde_json::from_slice::<Coming>(&bytes)
+            {
+                job.record = Some(entry.path());
+                new.more.push_back(job);
+            }
+        }
+        new.coming = new.more.pop_front();
         new
     }
 
@@ -170,7 +190,7 @@ impl BringBack {
         script: PathBuf,
         env: Env,
         asked: bool,
-        work: impl FnOnce(&dyn Shelf, &Path, &Shared) -> Result<Got, String> + Send + 'static,
+        work: impl FnOnce(&DriveShelf, &Path, &Shared) -> Result<Got, String> + Send + 'static,
     ) {
         if self.job.is_some() {
             if !asked || self.asked {
@@ -188,8 +208,13 @@ impl BringBack {
         self.job = spawn_work("wros-bring-back", work).ok();
     }
 
-    /// Take in what a job came back with. An error is only for what the writer
-    /// asked for.
+    /// Give each restored library a turn, even if one can't make progress.
+    fn rotate(&mut self, pending: Option<Coming>) {
+        self.more.extend(pending);
+        self.coming = self.more.pop_front();
+    }
+
+    /// Take in what a job came back with.
     pub(crate) fn tick(&mut self) -> Option<Result<Got, String>> {
         let got = match self.job.as_ref()?.result.try_recv() {
             Err(TryRecvError::Empty) => return None,
@@ -198,7 +223,7 @@ impl BringBack {
         };
         self.job = None;
         self.next = Some(Instant::now() + AGAIN);
-        let before = self.still_there().map_or(0, |(n, _)| n);
+        let before = self.coming.as_ref().map_or(0, |c| c.copy.files.len());
         match got {
             Ok(Got::There(there)) => {
                 self.there = Some(there.clone());
@@ -209,11 +234,17 @@ impl BringBack {
                 if left.copy.files.len() < before {
                     self.next = None;
                 }
-                self.coming = (!all_here).then(|| left.clone());
+                self.rotate((!all_here).then(|| left.clone()));
                 let wanted = left.library.join("store").is_dir();
-                (wanted && (all_here || gone > 0)).then_some(Ok(Got::Media { left, gone }))
+                (wanted && (self.coming.is_none() || gone > 0))
+                    .then_some(Ok(Got::Media { left, gone }))
             }
-            Err(_) if !self.asked => None,
+            Err(why) if !self.asked => {
+                let pending = self.coming.take();
+                self.rotate(pending);
+                Some(Err(why))
+            }
+            Ok(Got::Notes(_)) if self.stop.load(Ordering::Relaxed) => None,
             other => Some(other),
         }
     }
@@ -226,6 +257,9 @@ impl BringBack {
         library: &Path,
         empty: bool,
     ) -> Result<(PathBuf, bool), String> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(Trouble::Stopped.to_string());
+        }
         let new = notes.dir.path().join("new");
         let parent = library.parent().ok_or("Commonplace has no folder")?;
         let shown = |e: anyhow::Error| format!("The notes can't be put in place: {e:#}");
@@ -245,29 +279,54 @@ impl BringBack {
         atomic::sync_parent(&to);
         let mut copy = notes.copy.clone();
         copy.files.retain(|f| f.name.starts_with(MEDIA));
+        let mut saved = Ok(());
         if !copy.files.is_empty() {
-            let coming = Coming {
+            let mut coming = Coming {
                 library: to.clone(),
                 copy,
+                record: None,
             };
-            keep(&self.state, &coming).map_err(|e| {
-                format!("The notes are back, but their books can't be fetched: {e}")
-            })?;
-            self.coming = Some(coming);
+            saved = keep(&self.state, &mut coming).map_err(|e| {
+                format!("The notes are back in {}. WrOS can't save the download list. Keep WrOS open while it tries again. {e}", crate::books::pretty(&to))
+            });
+            self.more.push_back(coming);
+            if self.coming.is_none() {
+                self.coming = self.more.pop_front();
+            }
             self.next = None;
         }
+        // A reader may have saved a newer place since we checked.
+        for (file, path) in &notes.places {
+            match fs::hard_link(file, path) {
+                Ok(()) => atomic::sync_parent(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(format!(
+                        "The notes are back. A reading place could not be saved. {e}"
+                    ));
+                }
+            }
+        }
+        saved?;
         Ok((to, there))
     }
 
     /// How many books, PDFs and recordings are still on Drive, and their size.
     pub(crate) fn still_there(&self) -> Option<(usize, u64)> {
-        let copy = &self.coming.as_ref()?.copy;
-        Some((copy.files.len(), copy.size()))
+        self.coming
+            .iter()
+            .chain(&self.more)
+            .map(|c| (c.copy.files.len(), c.copy.size()))
+            .reduce(|(n, size), (m, bytes)| (n + m, size.saturating_add(bytes)))
     }
 
     /// The checksums of `library`'s files that are still on Drive.
     pub(crate) fn sums(&self, library: &Path) -> BTreeSet<String> {
-        let coming = self.coming.iter().filter(|c| c.library == library);
+        let coming = self
+            .coming
+            .iter()
+            .chain(&self.more)
+            .filter(|c| c.library == library);
         let files = coming.flat_map(|c| &c.copy.files);
         files.map(|f| f.sha256.clone()).collect()
     }
@@ -389,7 +448,7 @@ fn unusable(trouble: &Trouble) -> String {
 }
 
 fn project(
-    shelf: &dyn Shelf,
+    shelf: &DriveShelf,
     state: &Path,
     copy: &Manifest,
     documents: &Path,
@@ -409,6 +468,9 @@ fn project(
     let name = shelf::file_name_for(&copy.title, Path::new("Project"));
     let at = loop {
         let to = free_destination(documents, &name);
+        if shelf.stopped() {
+            return Err(Trouble::Stopped.to_string());
+        }
         match rename_new(&new, &to) {
             Ok(()) => break to,
             // Somebody was quicker.
@@ -422,7 +484,7 @@ fn project(
 }
 
 fn notes(
-    shelf: &dyn Shelf,
+    shelf: &DriveShelf,
     state: &Path,
     copy: Manifest,
     library: &Library,
@@ -437,19 +499,86 @@ fn notes(
     let bad = get(shelf, &first, dir.path(), say)?;
     tell(say, "checking every note", None);
     let (got, new) = (dir.path().join("got"), dir.path().join("new"));
-    unfold_brain(&got, &new, &library.places).map_err(|e| unusable(&e))?;
+    if shelf.stopped() {
+        return Err(Trouble::Stopped.to_string());
+    }
+    // The app can still cancel while unpacking, or before it takes the result.
+    let staged: Vec<_> = library
+        .places
+        .iter()
+        .map(|(key, _)| (*key, dir.path().join(key)))
+        .collect();
+    unfold_brain(&got, &new, &staged).map_err(|e| unusable(&e))?;
+    let mut places = Vec::new();
+    for ((_, from), (_, to)) in staged.iter().zip(&library.places) {
+        if from.is_dir() {
+            stage_places(from, to, &mut places).map_err(|e| e.to_string())?;
+        }
+    }
     // A place in a book that is here already stays, and isn't lacking.
     let lacks = lacking(&copy, bad, Vec::new());
     Ok(Got::Notes(Notes {
         dir,
         _alone: alone,
+        places,
         copy,
         lacks,
     }))
 }
 
-fn keep(state: &Path, coming: &Coming) -> Result<(), String> {
-    let path = state.join(COMING);
+// Stage on the reader's filesystem, which can be separate from Documents.
+fn stage_places(
+    from: &Path,
+    to: &Path,
+    out: &mut Vec<(tempfile::TempPath, PathBuf)>,
+) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    if !to.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::other("The reading places need a folder."));
+    }
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let path = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            stage_places(&entry.path(), &path, out)?;
+        } else if !path.try_exists()? {
+            let mut file = tempfile::NamedTempFile::new_in(to)?;
+            std::io::copy(&mut File::open(entry.path())?, &mut file)?;
+            file.as_file().sync_all()?;
+            out.push((file.into_temp_path(), path));
+        }
+    }
+    Ok(())
+}
+
+// The restore lock covers choosing a free record as well as writing it.
+// Keep the original name and format for the first library.
+fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
+    let mut path = state.join(COMING);
+    if let Some(record) = &coming.record {
+        path.clone_from(record);
+    } else {
+        let mut i = 0u32;
+        loop {
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.to_string()),
+                Ok(m) if m.is_file() => {
+                    // A retry may have saved the list before being interrupted.
+                    if let Ok(bytes) = fs::read(&path)
+                        && let Ok(saved) = serde_json::from_slice::<Coming>(&bytes)
+                        && saved == *coming
+                    {
+                        coming.record = Some(path);
+                        return Ok(());
+                    }
+                    i += 1;
+                    path = state.join(format!("coming-{i}.json"));
+                }
+                Ok(_) => return Err("The download list needs a regular file.".into()),
+            }
+        }
+    }
     if coming.copy.files.is_empty() {
         return match fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -458,7 +587,9 @@ fn keep(state: &Path, coming: &Coming) -> Result<(), String> {
     }
     fs::create_dir_all(state).map_err(|e| e.to_string())?;
     let text = serde_json::to_vec(coming).map_err(|e| e.to_string())?;
-    atomic::write(&path, &text).map_err(|e| format!("{e:#}"))
+    atomic::write(&path, &text).map_err(|e| format!("{e:#}"))?;
+    coming.record = Some(path);
+    Ok(())
 }
 
 /// One of the books, the smallest first, so that what is known stays up to
@@ -467,23 +598,71 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     let _alone = alone(state)?;
     let library = coming.library.clone();
     let parent = library.parent().ok_or("Commonplace has no folder")?;
-    if !library.join("store").is_dir() {
-        // It was deleted or moved, and nobody waits for its books.
-        coming.copy.files.clear();
-        keep(state, &coming)?;
-        return Ok(Got::Media {
-            left: coming,
-            gone: 0,
-        });
+    if let Some(path) = &coming.record {
+        // A different window may already have finished or reused this slot.
+        match fs::read(path) {
+            Ok(bytes) => {
+                let current: Coming = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if current.library == library {
+                    coming.copy = current.copy;
+                } else {
+                    coming.copy.files.clear();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => coming.copy.files.clear(),
+            Err(e) => return Err(e.to_string()),
+        }
+        if coming.copy.files.is_empty() {
+            return Ok(Got::Media {
+                left: coming,
+                gone: 0,
+            });
+        }
+    } else {
+        keep(state, &mut coming)?;
+    }
+    match library.join("store").symlink_metadata() {
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // It was deleted or moved, and nobody waits for its books.
+            coming.copy.files.clear();
+            keep(state, &mut coming)?;
+            return Ok(Got::Media {
+                left: coming,
+                gone: 0,
+            });
+        }
+        _ => return Err("Commonplace can't be opened. Downloads will try again.".into()),
     }
     let mut all = std::mem::take(&mut coming.copy.files);
     all.sort_by_key(|f| f.size);
-    all.retain(|f| {
-        let here = fs::metadata(library.join(&f.name));
-        !here.is_ok_and(|m| m.len() == f.size)
-    });
+    let mut conflict = None;
+    let mut missing = Vec::new();
+    for file in all {
+        let path = library.join(&file.name);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(file),
+            Ok(m)
+                if m.is_file()
+                    && m.len() == file.size
+                    && grimoire_copy::Mark::of(&path)
+                        .is_ok_and(|mark| mark.sha256 == file.sha256) => {}
+            _ => {
+                conflict = Some(path);
+                coming.copy.files.push(file);
+            }
+        }
+    }
+    if missing.is_empty()
+        && let Some(path) = conflict
+    {
+        return Err(format!(
+            "WrOS can't verify {}. Move it aside to let the download finish.",
+            crate::books::pretty(&path)
+        ));
+    }
     let mut gone = 0;
-    if let Some(file) = all.first().cloned() {
+    if let Some(file) = missing.first().cloned() {
         let one = room(parent, file.size.saturating_mul(2)).and_then(|()| {
             let mut copy = coming.copy.clone();
             copy.files = vec![file.clone()];
@@ -503,11 +682,11 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
         // Otherwise it's tried again later.
         if let Ok(there) = one {
             gone = usize::from(!there);
-            all.remove(0);
+            missing.remove(0);
         }
     }
-    coming.copy.files = all;
-    keep(state, &coming)?;
+    coming.copy.files.extend(missing);
+    keep(state, &mut coming)?;
     Ok(Got::Media { left: coming, gone })
 }
 
@@ -785,6 +964,136 @@ mod tests {
         assert_eq!(size(12), "1 kB");
         assert_eq!(size(3_400_000), "3 MB");
         assert_eq!(size(2_350_000_000), "2.4 GB");
+    }
+
+    #[test]
+    fn stopping_before_placement_does_not_publish_notes_or_places() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let place = library.places[0].1.join("a.json");
+        fs::remove_file(&place).unwrap();
+        let copy = red.look().found.remove(0).manifest;
+        red.start(copy);
+        // The result has arrived but the app hasn't taken it in yet.
+        let got = red
+            .back
+            .job
+            .as_ref()
+            .unwrap()
+            .result
+            .recv()
+            .unwrap()
+            .unwrap();
+        let Got::Notes(notes) = got else {
+            panic!("no notes")
+        };
+        red.back.cancel();
+        assert!(red.back.settle(&notes, &library.path, false).is_err());
+        drop(notes);
+        assert!(!place.exists());
+        assert_eq!(red.names(), ["Commonplace"]);
+    }
+
+    #[test]
+    fn restored_places_leave_current_progress_and_links_alone() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let place = library.places[0].1.join("a.json");
+        fs::write(&place, "page 10").unwrap();
+        let notes = red.notes();
+        red.back.settle(&notes, &library.path, false).unwrap();
+        drop(notes);
+        assert_eq!(fs::read(&place).unwrap(), b"page 10");
+        fs::remove_file(&place).unwrap();
+        let missing = red.dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&missing, &place).unwrap();
+        let notes = red.notes();
+        red.back.settle(&notes, &library.path, false).unwrap();
+        assert!(!missing.exists());
+        assert!(place.is_symlink());
+    }
+
+    fn waiting_for_lamps() -> (Laptop, PathBuf) {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library().path;
+        let notes = red.notes();
+        let (at, _) = red.back.settle(&notes, &library, false).unwrap();
+        (red, at)
+    }
+
+    #[test]
+    fn an_unreadable_store_keeps_its_downloads_after_restart() {
+        let (mut red, at) = waiting_for_lamps();
+        let store = at.join("store");
+        let safe = at.join("safe");
+        fs::rename(&store, &safe).unwrap();
+        std::os::unix::fs::symlink(&store, &store).unwrap();
+        red.media();
+        fs::remove_file(&store).unwrap();
+        fs::rename(&safe, &store).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(red.back.still_there(), Some((1, 17)));
+        assert!(matches!(red.media(), Some(Ok(Got::Media { gone: 0, .. }))));
+    }
+
+    #[test]
+    fn matching_length_does_not_make_a_different_file_complete() {
+        let (mut red, at) = waiting_for_lamps();
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        let file = at.join("files").join(&sum);
+        fs::create_dir_all(at.join("files")).unwrap();
+        fs::write(&file, "pages about lambs").unwrap();
+        let result = red.media();
+        assert_eq!(fs::read(&file).unwrap(), b"pages about lambs");
+        assert!(matches!(result, Some(Err(_))), "{result:?}");
+        assert!(red.back.sums(&at).contains(&sum));
+        fs::remove_file(&file).unwrap();
+        red.media();
+        assert_eq!(fs::read(file).unwrap(), b"pages about lamps");
+        assert_eq!(red.back.still_there(), None);
+    }
+
+    #[test]
+    fn both_restored_libraries_get_their_files_after_restart() {
+        let (mut red, first) = waiting_for_lamps();
+        let notes = red.notes();
+        let (second, _) = red.back.settle(&notes, &red.library().path, false).unwrap();
+        drop(notes);
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        assert!(red.back.sums(&first).contains(&sum));
+        assert!(red.back.sums(&second).contains(&sum));
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(red.back.still_there(), Some((2, 34)));
+        red.media();
+        red.media();
+        assert_eq!(red.back.still_there(), None);
+        for at in [first, second] {
+            assert_eq!(
+                fs::read(at.join("files").join(&sum)).unwrap(),
+                b"pages about lamps"
+            );
+        }
+    }
+
+    #[test]
+    fn installed_notes_keep_their_downloads_when_the_list_cannot_be_saved() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library().path;
+        let notes = red.notes();
+        let list = red.dir.path().join("state").join(COMING);
+        fs::create_dir(&list).unwrap();
+        let _ = red.back.settle(&notes, &library, false);
+        drop(notes);
+        let at = red.documents().join("Commonplace from Google Drive");
+        assert!(at.join("store").is_dir());
+        fs::remove_dir(list).unwrap();
+        assert_eq!(red.back.still_there(), Some((1, 17)));
+        red.media();
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        assert_eq!(
+            fs::read(at.join("files").join(sum)).unwrap(),
+            b"pages about lamps"
+        );
     }
 
     #[test]

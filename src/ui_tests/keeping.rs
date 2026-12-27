@@ -624,6 +624,7 @@ fn review_conflict_requires_the_displayed_revision() {
 #[test]
 fn review_partial_settlement_can_be_undone() {
     let (root, scene, copy) = conflicted("partial-settle");
+    let theirs = fs::read_to_string(&copy).unwrap();
     let old = fs::read_to_string(&scene).unwrap();
     let mut d = Desk::open(root.clone(), 120, 35);
     d.app.open_conflicts();
@@ -636,6 +637,8 @@ fn review_partial_settlement_can_be_undone() {
     d.key(KeyCode::Enter);
     assert!(copy.exists());
     assert!(!d.app.msg.contains("left both as they were"));
+    assert_ne!(theirs, old);
+    assert_eq!(fs::read_to_string(&scene).unwrap(), theirs);
     d.ctrl('z');
     assert_eq!(fs::read_to_string(scene).unwrap(), old);
 }

@@ -1745,6 +1745,12 @@ impl App {
             }
             Command::ReplaceWith(other) => {
                 if self.pair.available
+                    && let Err(message) = self.pair.check_open(command, self.desk_view)
+                {
+                    self.msg = message.into();
+                    return;
+                }
+                if self.pair.available
                     && let Err(error) = self.prepare_paired_view(other)
                 {
                     self.msg = format!("Could not open {} · {error}", other.label());
@@ -1771,6 +1777,14 @@ impl App {
             self.activate_paired_view(layout.focus);
         }
         if second && !self.second_apart() {
+            use grimoire_core::documents::Pane;
+            if self.views.active == Pane::Secondary {
+                if self.focus == super::Focus::Secondary {
+                    self.activate_editor(Pane::Primary);
+                } else {
+                    self.swap_editor_context(Pane::Primary);
+                }
+            }
             self.views.secondary_visible = false;
         }
         self.forget_closed_box_views();

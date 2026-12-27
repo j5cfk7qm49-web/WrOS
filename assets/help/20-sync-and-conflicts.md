@@ -112,8 +112,12 @@ as your files take here. The page says how much that is before you say yes.
   Big files go on the next time you start WrOS.
 - It waits while the battery is at 20% or less.
 - The Backups page says when the last copy was made, and names files that can't be copied. If a copy
-  has been behind for a day, WrOS tells you.
-- *Copy everything now* looks right away. *Stop keeping a complete copy* leaves what is on Drive.
+  has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
+  until WrOS can check again.
+- *Copy everything now* looks right away. *Stop keeping a complete copy* stops uploads of complete
+  copies in every window. What is on Drive stays there.
+- A project copied by hand gets its own copies on Drive even if the original is on an
+  unplugged stick.
 - A project in the old format isn't copied. Move it first: see *Your projects*.
 
 The copy is in the folder `WrOS-Copy` on Drive. Leave its files as they are: WrOS checks each one,
@@ -124,10 +128,17 @@ copies are on Google Drive*. On a new laptop you can also get there with *File �
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
 two of each project, so if the newest is damaged, take the one before.
 
+- You can cancel before WrOS puts the project or notes in place.
 - A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS
   compares every word before the folder appears. Sync is off in it until you turn it on.
 - Commonplace comes back with its notes first, so you can use it at once. Its books, PDFs and
-  recordings follow in the background, and go on after a restart.
+  recordings follow in the background for each copy you bring back. Your reading places
+  stay as they are. WrOS adds only missing places.
+- WrOS won't download a file through a symbolic link.
+- Downloads go on after a restart. If WrOS says it can't save the list, keep WrOS open
+  while it tries again. If a folder can't be opened, WrOS waits and tries again.
+- WrOS checks a file that's here before it counts it as back. If the files differ,
+  move the one here aside so the download can finish.
 - If Commonplace has notes already, they stay. The one from Drive goes beside it, into
   *Commonplace from Google Drive* in Documents. To use that one instead, quit WrOS, give the
   folder *Commonplace* another name, and name the new one *Commonplace*.
@@ -181,6 +192,8 @@ A name alone isn't enough: *Letter 2* beside *Letter* may be the second letter. 
 While there are any, the status bar says `⚠ 1 conflict`.
 
 ## Settling a conflict
+
+If a missing scene comes back while you compare a copy, WrOS keeps both. Compare them again before choosing.
 
 *Settle conflicts…* (menu or `Ctrl-K`) lists every copy. Choose one and it opens beside its scene, with how much longer or shorter it is. Then:
 

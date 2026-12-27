@@ -2,14 +2,15 @@
 #[test]
 fn suggested_commands_pass_one_absolute_path_to_the_shell() {
     use std::{fs, process::Command};
-    let home = std::env::temp_dir().join(format!("grimoire-cli-projects-{}", std::process::id()));
-    fs::create_dir_all(&home).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
     fs::write(home.join("The Long Night.md"), "# One\nHello.\n").unwrap();
     let cli = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_grimoire"))
             .args(args)
-            .current_dir(&home)
-            .env("HOME", &home)
+            .current_dir(home)
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", home.join("data"))
             .output()
             .unwrap()
     };
@@ -40,7 +41,7 @@ fn suggested_commands_pass_one_absolute_path_to_the_shell() {
         if args[0] == "import" {
             assert!(
                 std::path::Path::new(std::str::from_utf8(&checked.stdout).unwrap())
-                    .starts_with(&home)
+                    .starts_with(home)
             );
         }
     }
@@ -52,7 +53,6 @@ fn suggested_commands_pass_one_absolute_path_to_the_shell() {
     ] {
         assert!(!cli(args).status.success());
     }
-    fs::remove_dir_all(home).unwrap();
 }
 
 /// `grimoire export | head -1`: nobody reads the rest of what it says, and
@@ -60,8 +60,8 @@ fn suggested_commands_pass_one_absolute_path_to_the_shell() {
 #[test]
 fn a_command_finishes_when_nobody_reads_what_it_says() {
     use std::process::{Command, Stdio};
-    let home = std::env::temp_dir().join(format!("grimoire-cli-unread-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
     let book = home.join("book");
     std::fs::create_dir_all(book.join("manuscript")).unwrap();
     std::fs::write(book.join("manuscript/01-Scene.md"), "She took the lamp.").unwrap();
@@ -77,8 +77,9 @@ fn a_command_finishes_when_nobody_reads_what_it_says() {
             let mut child = Command::new(env!("CARGO_BIN_EXE_grimoire"))
                 .args(args)
                 .current_dir(&book)
-                .env("HOME", &home)
-                .env("USERPROFILE", &home)
+                .env("HOME", home)
+                .env("XDG_DATA_HOME", home.join("data"))
+                .env("USERPROFILE", home)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -97,7 +98,6 @@ fn a_command_finishes_when_nobody_reads_what_it_says() {
         assert_eq!(made, 3, "a Word file, an ebook and a Markdown file");
         std::fs::remove_dir_all(book.join("exports")).unwrap();
     }
-    std::fs::remove_dir_all(home).unwrap();
 }
 
 /// A name from a very old disk isn't text to this system: said, and no crash.

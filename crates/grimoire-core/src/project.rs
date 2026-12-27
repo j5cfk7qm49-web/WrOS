@@ -3712,6 +3712,14 @@ pub struct Settled {
 /// never overwritten. Nothing is ever deleted: what's let go goes to the
 /// trash, and the original's text to its history.
 pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) -> Result<Settled> {
+    // Callers without a comparison can take the scene as it is now.
+    // In settle_compared, None means the writer saw no scene.
+    let seen = if how == Settle::TakeCopy && seen.is_none() {
+        sync::copy_of_path(copy)
+            .and_then(|of| Fingerprint::read(&copy.with_file_name(format!("{}.md", of.original))))
+    } else {
+        seen
+    };
     settle_compared(root, copy, how, seen, Fingerprint::read(copy))
 }
 
@@ -3733,13 +3741,18 @@ pub fn settle_compared(
             out.moves.push((copy.to_path_buf(), to));
         }
         // The scene is gone: the copy takes its place, and its name.
-        Settle::TakeCopy if original.symlink_metadata().is_err() => {
+        Settle::TakeCopy if seen.is_none() => {
             anyhow::ensure!(
                 Fingerprint::read(copy) == copy_seen,
                 "the copy changed. Compare it again"
             );
-            crate::atomic::publish_new(copy, &original)
-                .with_context(|| format!("putting it in the place of {}", original.display()))?;
+            crate::atomic::publish_new(copy, &original).with_context(|| {
+                if original.symlink_metadata().is_ok() {
+                    "The scene is back. Compare the two again.".to_string()
+                } else {
+                    format!("putting it in the place of {}", original.display())
+                }
+            })?;
             out.moves.push((copy.to_path_buf(), original.clone()));
         }
         Settle::TakeCopy => {
@@ -3752,7 +3765,6 @@ pub fn settle_compared(
             let ours = fs::read_to_string(&original)
                 .with_context(|| format!("reading {}", original.display()))?;
             crate::history::snapshot(root, &original, &ours, None)?;
-            let seen = seen.or(Some(Fingerprint::of(&ours)));
             match sync::save_guarded(&original, &theirs, seen)? {
                 SaveOutcome::Written => {}
                 SaveOutcome::Conflict { .. } => anyhow::bail!(
