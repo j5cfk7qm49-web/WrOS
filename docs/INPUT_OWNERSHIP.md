@@ -1,6 +1,6 @@
 # Input ownership and terminal reads
 
-The Linux editor reads terminal or native device events through an unprivileged child
+The Linux editor reads terminal events through an unprivileged child
 process. It re-executes the same installed binary in a private mode before any
 project, configuration, rescue or `App` initialization. There is no companion
 executable to find or install. The independent MIT `wros-input` crate has no
@@ -10,13 +10,8 @@ The parser needs a process boundary because crossterm can retain an incomplete
 escape sequence or bracketed paste internally. Pausing a thread and draining
 complete events cannot discard that private partial state. See crossterm's
 [read/poll contract](https://docs.rs/crossterm/0.29.0/crossterm/event/index.html).
-The terminal child keeps its existing blocking read while idle. Native graphical
-writing uses libinput/XKB in the same private process, polling device, seat and
-keyboard-settings descriptors with no idle timer. Root-owned XKB and Compose
-data from the Nix store supply Colemak and compose; no owner configuration or
-prose enters the reader. Native input is restricted to the existing authenticated tty1 session
-and logind's seat0 device grants. A PTY or unavailable native keyboard falls back
-to the terminal reader.
+The terminal child keeps its existing blocking read while idle. The Wayland
+writing session doesn't use this reader: its keys come from sway.
 
 ## Terminal read readiness
 
@@ -35,10 +30,7 @@ checks whitespace and literal backslashes in a hidden field.
 
 `Input::pause()` stops delivery and discards its bounded pending queue, retires
 and reaps the reader, joins its pipe-decoding thread and flushes kernel terminal
-typeahead. The terminal parser is killed; a native reader handles SIGTERM by
-closing all libinput descriptors and synchronously releasing logind's controller.
-It must exit successfully: a crash, forced kill or failed release produces no
-native retirement proof. Only then does pause return an opaque, single-use
+typeahead. The terminal parser is killed. Only then does pause return an opaque, single-use
 `Paused` proof. Process exit discards complete and partial parser state, including
 an unfinished paste or compose sequence. Failure produces no proof and no automatic
 restart. Dropping the proof keeps input paused.
@@ -110,10 +102,9 @@ Previous keyboard/login evidence retains its original source.
 
 ## Super (rc13)
 
-In the native session the input process reports a tap of Super on its own
-(press and release with no other key between) as one `KeyCode::Modifier(LeftSuper)`
+In the graphical session a tap of Super on its own (press and release with no
+other key between) arrives as one `KeyCode::Modifier(LeftSuper)`
 press, sent on the release. The app opens Find anything with the menu bar
 for it. Super held with another key sends nothing at all: on WrOS Super is
 not a second Ctrl, and a chord never types its letter into the page. The
-console cannot see Super; under Foot or the window renderer Ctrl+K is the way
-into Find anything.
+console cannot see Super; there, Ctrl+K is the way into Find anything.
