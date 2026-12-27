@@ -559,62 +559,130 @@ impl Dice {
     }
 }
 
+/// Play this many, or `WROS_COPY_RUNS`. `WROS_COPY_FROM` leaves out so many of
+/// the first ones.
+fn rounds(few: u64, play: fn(u64)) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let number = |name: &str| std::env::var(name).ok()?.parse().ok();
+    let runs = number("WROS_COPY_RUNS").unwrap_or(few);
+    let next = AtomicU64::new(number("WROS_COPY_FROM").unwrap_or(0));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= runs {
+                        return;
+                    }
+                    play(seed);
+                }
+            });
+        }
+    });
+}
+
 /// Weeks of writing on up to three devices, with a place that is slow to say
 /// what it has and breaks off. At any time the newest copy of each device is
 /// one of the states it sent, and no older than the last that went well.
 #[test]
 fn random_weeks_never_lose_a_copy() {
-    for seed in 0..60 {
-        let mut dice = Dice(seed);
-        let shelf = StandIn::default();
-        shelf.sums.set(seed % 2 == 0);
-        shelf.slow.set(seed % 3 == 0);
-        let devices = ["red", "blue", "green"];
-        // For each device: what it has, all it tried to send, and the last
-        // that went well.
-        let mut have: Vec<(Files, Vec<Files>, usize, u64)> =
-            vec![(lamp(), Vec::new(), 0, 0); 1 + dice.below(3)];
-        for time in 1..40 {
-            let who = dice.below(have.len());
-            let (project, tried, good, last) = &mut have[who];
-            for _ in 0..1 + dice.below(3) {
-                let at = format!("notes/{}.png", dice.below(5));
-                match dice.below(4) {
-                    0 => drop(project.remove(&at)),
-                    // The same few pictures, on every device.
-                    1 | 2 => drop(project.insert(at, vec![b'x'; dice.below(4)])),
-                    _ => {
-                        let words = format!("Words of {who} at {time}.");
-                        project.insert(BOOK.into(), words.into_bytes());
-                    }
+    rounds(60, |seed| weeks(seed, false));
+}
+
+/// The same with clocks that are a day early or late, and get put right.
+#[test]
+fn random_weeks_with_wrong_clocks_never_lose_a_copy() {
+    rounds(60, |seed| weeks(seed, true));
+}
+
+/// A laptop's clock was a day ahead, and then somebody put it right.
+#[test]
+#[ignore = "fails today: `look` goes by the laptop's clock (DUET REPORT 16)"]
+fn after_a_wrong_clock_the_newest_copy_still_comes_first() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    for (day, project) in [("26", lamp()), ("25", lamp_later())] {
+        let mut out = outgoing(dir.path(), &project, "red", 1);
+        out.time = format!("2026-12-{day}T10:00:00Z");
+        send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    }
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
+}
+
+/// The one this device made last, whatever its clock said.
+fn newest_by_number(shelf: &StandIn, from: &str) -> Option<Files> {
+    let mut all = look(shelf).unwrap().found;
+    all.retain(|f| f.manifest.device.id == from && f.missing.is_empty());
+    all.sort_by_key(|f| std::cmp::Reverse(f.manifest.number));
+    all.iter().find_map(|f| {
+        let (files, bad) = bring(shelf, &f.manifest);
+        bad.is_empty().then_some(files)
+    })
+}
+
+fn weeks(seed: u64, clocks: bool) {
+    let mut dice = Dice(seed);
+    let shelf = StandIn::default();
+    shelf.sums.set(seed % 2 == 0);
+    shelf.slow.set(seed % 3 == 0);
+    let devices = ["red", "blue", "green"];
+    // For each device: what it has, all it tried to send, and the last
+    // that went well.
+    let mut have: Vec<(Files, Vec<Files>, usize, u64)> =
+        vec![(lamp(), Vec::new(), 0, 0); 1 + dice.below(3)];
+    let mut days = [0; 3];
+    for time in 1..40 {
+        let who = dice.below(have.len());
+        let (project, tried, good, last) = &mut have[who];
+        for _ in 0..1 + dice.below(3) {
+            let at = format!("notes/{}.png", dice.below(5));
+            match dice.below(4) {
+                0 => drop(project.remove(&at)),
+                // The same few pictures, on every device.
+                1 | 2 => drop(project.insert(at, vec![b'x'; dice.below(4)])),
+                _ => {
+                    let words = format!("Words of {who} at {time}.");
+                    project.insert(BOOK.into(), words.into_bytes());
                 }
             }
-            tried.push(project.clone());
-            if dice.below(2) == 0 {
-                let how = [Break::Before, Break::After][dice.below(2)];
-                shelf.break_at(1 + dice.below(12), how(Trouble::Offline));
+        }
+        tried.push(project.clone());
+        if dice.below(2) == 0 {
+            let how = [Break::Before, Break::After][dice.below(2)];
+            shelf.break_at(1 + dice.below(12), how(Trouble::Offline));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = outgoing(dir.path(), project, devices[who], time);
+        out.last = *last;
+        if clocks {
+            if dice.below(6) == 0 {
+                days[who] = dice.below(3);
             }
-            let dir = tempfile::tempdir().unwrap();
-            let mut out = outgoing(dir.path(), project, devices[who], time);
-            out.last = *last;
-            match send(&shelf, &out, &mut Marks::default(), &mut || true) {
-                Ok(sent) => (*good, *last) = (tried.len(), sent.number),
-                Err(e) => assert_eq!(e, Trouble::Offline),
-            }
-            shelf.mend();
-            // Twice, for a place that is slow.
-            look(&shelf).unwrap();
-            for (device, (_, tried, good, _)) in devices.iter().zip(&have) {
-                let Some(now) = newest(&shelf, device) else {
-                    assert_eq!(*good, 0, "seed {seed}, {time}: {device} has no copy");
-                    continue;
-                };
-                let since = &tried[good.saturating_sub(1)..];
-                assert!(
-                    since.contains(&now),
-                    "seed {seed}, {time}: {device}: {now:?}"
-                );
-            }
+            let day = format!("2026-12-{}T", 24 + days[who]);
+            out.time = out.time.replace("2026-12-25T", &day);
+        }
+        match send(&shelf, &out, &mut Marks::default(), &mut || true) {
+            Ok(sent) => (*good, *last) = (tried.len(), sent.number),
+            Err(e) => assert_eq!(e, Trouble::Offline),
+        }
+        shelf.mend();
+        // Twice, for a place that is slow.
+        look(&shelf).unwrap();
+        for (device, (_, tried, good, _)) in devices.iter().zip(&have) {
+            let now = if clocks {
+                newest_by_number(&shelf, device)
+            } else {
+                newest(&shelf, device)
+            };
+            let Some(now) = now else {
+                assert_eq!(*good, 0, "seed {seed}, {time}: {device} has no copy");
+                continue;
+            };
+            let since = &tried[good.saturating_sub(1)..];
+            assert!(
+                since.contains(&now),
+                "seed {seed}, {time}: {device}: {now:?}"
+            );
         }
     }
 }
