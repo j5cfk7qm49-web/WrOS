@@ -1097,7 +1097,12 @@ pub enum Overlay {
         sel: usize,
         /// Only this POV's cards are lit.
         pov: Option<String>,
-        typing: Option<(CardField, String)>,
+        typing: Option<(
+            CardField,
+            String,
+            PathBuf,
+            Option<grimoire_core::sync::Fingerprint>,
+        )>,
     },
     /// A scene's kept versions, with what changed since each.
     History {

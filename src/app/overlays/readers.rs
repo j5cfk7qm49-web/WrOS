@@ -256,6 +256,21 @@ impl App {
             return;
         };
         if done.is_some() {
+            let last = self.reads.get().1.max(0) as usize;
+            let at = (*sel).min(last);
+            let next = match key {
+                Key::Up => Some(at.saturating_sub(1)),
+                Key::Down => Some((at + 1).min(last)),
+                Key::PageUp => Some(at.saturating_sub(8)),
+                Key::PageDown => Some((at + 8).min(last)),
+                Key::Home => Some(0),
+                Key::End => Some(last),
+                _ => None,
+            };
+            if let Some(next) = next {
+                *sel = next;
+                return;
+            }
             // The files are made: `o` shows them in the computer's own
             // file manager, and the list stays up to read.
             if matches!(key, Key::Char('o' | 'O')) {
@@ -386,7 +401,8 @@ impl App {
             return;
         }
         let lines = self.run_export(&opts, with_pdf);
-        if let Overlay::Export { done, .. } = &mut self.overlay {
+        if let Overlay::Export { done, sel, .. } = &mut self.overlay {
+            *sel = 0;
             *done = Some(lines);
         }
     }
@@ -663,7 +679,7 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         return paper::draw_review(f, area, review, t);
     }
     if let Some(lines) = done {
-        return draw_made(f, app, area, lines, t);
+        return draw_made(f, app, area, lines, *sel, t);
     }
     let sel = *sel;
     let at = Places::after(parts.len());
@@ -819,7 +835,7 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 const WIDE: usize = 72;
 
 /// What came of it: the files that were made, and what was left out.
-fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], t: &Theme) {
+fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], scroll: usize, t: &Theme) {
     let files = lines.iter().filter(|l| l.starts_with(['✓', '…'])).count();
     let mut rows: Vec<(bool, Line)> = Vec::new();
     for line in lines {
@@ -859,15 +875,22 @@ fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], t: &Theme) 
             _ => "Done. You'll find them in the project's exports folder.",
         },
         foot: if files == 0 {
-            "Esc close"
+            "↑↓ scroll   Esc close"
         } else {
-            "o open the folder   Esc close"
+            "↑↓ scroll   o open the folder   Esc close"
         },
         width: WIDE as u16 + kit::EDGES,
         rows: rows.len() as u16,
     }
     .open(f, app, area, t);
-    for (n, (made, line)) in rows.into_iter().enumerate().take(body.height as usize) {
+    let last = rows.len().saturating_sub(body.height as usize);
+    app.reads.set((0, last as isize));
+    for (n, (made, line)) in rows
+        .into_iter()
+        .skip(scroll.min(last))
+        .enumerate()
+        .take(body.height as usize)
+    {
         let place = kit::line_of(body, n as u16);
         f.render_widget(line, place);
         if made {

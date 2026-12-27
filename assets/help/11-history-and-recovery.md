@@ -28,7 +28,7 @@ Maybe a deleted sentence is nobody's business, not even in the past of your proj
 The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
 
 - **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
-- **Goes on Google Drive:** the project's folder in `WrOS-History`, and complete copies from before. If Drive can't be reached, WrOS tries again whenever the project is open, and tells you once it's done.
+- **Goes on Google Drive:** the project's folder in `WrOS-History`, and complete copies from before. Until Drive confirms the cleanup, WrOS tries again whenever the project is open, and tells you once it's done.
 - **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
 
 If words wait for a decision, like recovered ones or a sync conflict, settle those first. If a folder that has to be cleared, like `typst/`, is only a link to somewhere else, WrOS forgets nothing and says which one: put the folder itself in its place first. If the power goes halfway, WrOS finishes the next time you open the project. It does the same when something can't be cleared, like a folder it isn't allowed to look in: the rest goes, and WrOS names what's left. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.

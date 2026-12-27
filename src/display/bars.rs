@@ -51,6 +51,7 @@ struct Screen {
 struct Over {
     output: OutputId,
     at: Rect,
+    rect: PixelRect,
     terminal: Terminal,
 }
 
@@ -185,7 +186,13 @@ impl Bars {
     }
 
     /// Have bars on the screens of this setup. `on` is the one with the keyboard.
-    pub(super) fn sync(&mut self, presenter: &Rc<RefCell<Presenter>>, setup: &str, on: &str) {
+    pub(super) fn sync(
+        &mut self,
+        presenter: &Rc<RefCell<Presenter>>,
+        setup: &str,
+        on: &str,
+        popup: bool,
+    ) {
         if self.failed {
             return;
         }
@@ -227,7 +234,7 @@ impl Bars {
         self.focused = focused.map(|(id, ..)| *id);
         // An open menu stays on the screen it was opened on.
         let gone = |front| self.screens.iter().all(|screen| screen.output != front);
-        if self.over.is_none() || self.front.is_none_or(gone) {
+        if !popup || self.front.is_none_or(gone) {
             self.front = focused.or(wanted.first()).map(|(id, ..)| *id);
         }
     }
@@ -259,7 +266,13 @@ impl Bars {
             return;
         }
         if !shown {
-            self.close_over();
+            app.bars_apart = self.other_screen
+                && self.front.is_some()
+                && self.front != self.focused
+                && app.box_over_the_desk();
+            if !app.bars_apart {
+                self.close_over();
+            }
             if !self.other_screen {
                 return;
             }
@@ -308,16 +321,17 @@ impl Bars {
             self.close_over();
             return Ok(());
         };
+        let rect = pixels(at, size, height);
         if self
             .over
             .as_ref()
-            .is_none_or(|over| over.at != at || over.output != output)
+            .is_none_or(|over| over.at != at || over.output != output || over.rect != rect)
         {
-            let rect = pixels(at, size, height);
             let id = presenter.borrow_mut().open_overlay(output, rect)?;
             let next = Over {
                 output,
                 at,
+                rect,
                 terminal: terminal(&presenter, id)?,
             };
             // Two in a row before the first was seen: that one goes at once.
@@ -374,7 +388,10 @@ impl Bars {
         if let Some(last) = &self.leaving
             && is(&last.terminal, window)
         {
-            return Some(None);
+            return Some(match event {
+                WindowEvent::Key { .. } => wros_wayland::to_crossterm_event(event),
+                _ => None,
+            });
         }
         if let Some(over) = &self.over
             && is(&over.terminal, window)
@@ -447,8 +464,8 @@ fn over_input(app: &mut App, event: &WindowEvent, (x, y): (u16, u16)) -> Option<
 }
 
 #[cfg(test)]
-#[path = "bars_tests.rs"]
-mod tests;
+pub(crate) use tests::exercise_popup;
 
 #[cfg(test)]
-pub(crate) use tests::exercise_popup;
+#[path = "bars_tests.rs"]
+mod tests;

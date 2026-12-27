@@ -130,7 +130,7 @@ struct Plan {
     promise: Option<u16>,
 }
 
-fn plan(room: u16) -> Plan {
+fn plan(room: u16, description_rows: u16) -> Plan {
     let ways = WAYS.len() as u16;
     let mut left = room.saturating_sub(ways);
     let mut full = false;
@@ -144,7 +144,7 @@ fn plan(room: u16) -> Plan {
     // The most wanted first; where one has no room, the ones after it aren't
     // squeezed in either.
     let name = take(2);
-    let about = take(3);
+    let about = take(1 + description_rows);
     let gap = take(1);
     let says = name && take(1);
     let picture = take(6);
@@ -184,8 +184,8 @@ fn plan(room: u16) -> Plan {
     y += ways + u16::from(gap);
     if about {
         y += 1;
-        plan.about = Some((y, 2));
-        y += 2;
+        plan.about = Some((y, description_rows));
+        y += description_rows;
     }
     if promise {
         plan.promise = Some(y + 1);
@@ -245,7 +245,12 @@ pub(super) fn draw_welcome(f: &mut Frame, app: &App, sel: usize, area: Rect, t: 
         Rect::new(area.x, body.bottom(), area.width, 1),
     );
 
-    let plan = plan(body.height).below(body.y);
+    let column_width = COLUMN.min(body.width.saturating_sub(4).max(1));
+    let about = wrapped(
+        WAYS.get(sel).map_or("", |w| w.about),
+        column_width.saturating_sub(2),
+    );
+    let plan = plan(body.height, about.len() as u16).below(body.y);
     if let Some((y, rows)) = plan.picture {
         draw_world(
             f,
@@ -297,7 +302,7 @@ pub(super) fn draw_welcome(f: &mut Frame, app: &App, sel: usize, area: Rect, t: 
 
     // The ways in. In a window with fewer rows than that, the ones around
     // the picked one.
-    let column = middle(COLUMN.min(body.width.saturating_sub(4).max(1)));
+    let column = middle(column_width);
     let (top, gap) = plan.ways;
     let seen = (body.bottom().saturating_sub(top) as usize).min(WAYS.len());
     let first = kit::first_shown(sel, WAYS.len(), seen);
@@ -319,9 +324,8 @@ pub(super) fn draw_welcome(f: &mut Frame, app: &App, sel: usize, area: Rect, t: 
         width: column.width.saturating_sub(2),
         height: rows,
     };
-    let about = WAYS.get(sel).map_or("", |w| w.about);
     f.render_widget(
-        Paragraph::new(wrapped(about, under.width)).style(Style::default().fg(t.dim)),
+        Paragraph::new(about).style(Style::default().fg(t.dim)),
         under,
     );
     if let Some(y) = plan.promise {
@@ -526,7 +530,7 @@ mod tests {
     #[test]
     fn the_page_fits_any_window_and_nothing_lies_on_anything() {
         for room in WAYS.len() as u16..90 {
-            let p = plan(room);
+            let p = plan(room, 2);
             let mut all = rows(&p);
             let n = all.len();
             assert!(all.is_sorted(), "{room}: {p:?}");
@@ -573,13 +577,13 @@ mod tests {
             ]
         };
         for room in WAYS.len() as u16..90 {
-            let (less, more) = (pieces(&plan(room)), pieces(&plan(room + 1)));
+            let (less, more) = (pieces(&plan(room, 2)), pieces(&plan(room + 1, 2)));
             for (a, b) in less.iter().zip(more) {
                 assert!(
                     !*a || b,
                     "{room}: {:?} then {:?}",
-                    plan(room),
-                    plan(room + 1)
+                    plan(room, 2),
+                    plan(room + 1, 2)
                 );
             }
         }

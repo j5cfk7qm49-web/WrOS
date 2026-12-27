@@ -24,7 +24,7 @@ Open a session, open a scene in it, and look at what changed.
 - `Enter` brings the scene back the way it was at the end of that session.
 - `b` brings it back the way it was before it.
 
-The words you have now aren't lost. They go into the scene's history first, and `Ctrl-Z` takes the whole thing back.
+Both replace the scene details too. The words you have now aren't lost. They go into the scene's history first, and `Ctrl-Z` takes the whole thing back.
 
 It doesn't matter if you've renamed or moved the scene since then: WrOS finds it. And if the scene isn't in the project any more, it comes back as a scene, in the folder it was in.
 

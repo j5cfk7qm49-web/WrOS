@@ -16,6 +16,8 @@ preset), and **Close this view** (the last remaining view cannot be closed). The
 four focus directions and four divider moves stay on their keys and in **Find
 anything** (`Ctrl-K`).
 
+In Focus, you can still open a box from the bar on another screen. It stays on that screen.
+
 The menu bar runs along the top of the screen and the status bars along the
 bottom, whatever is open between them. On the bar, the tile of the view with
 the keyboard is filled and the tiles of the others you can see are bright.

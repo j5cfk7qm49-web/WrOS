@@ -542,20 +542,34 @@ impl App {
         else {
             return;
         };
-        let one = |i: usize| fields[i].trim().to_string();
-        let some = |rows: std::ops::Range<usize>| -> Vec<String> {
-            rows.map(one).filter(|l| !l.is_empty()).collect()
+        let old = &self.project.meta.contact;
+        let one = |i: usize, was: &str| {
+            if fields[i] == was {
+                was.to_owned()
+            } else {
+                fields[i].trim().to_string()
+            }
+        };
+        let some = |rows: std::ops::Range<usize>, was: &[String]| -> Vec<String> {
+            let now = &fields[rows];
+            if now.starts_with(was) && now[was.len()..].iter().all(String::is_empty) {
+                return was.to_vec();
+            }
+            now.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
         };
         let phone = 2 + address;
         let contact = Contact {
-            legal_name: one(1),
-            address: some(2..phone),
-            phone: one(phone),
-            email: one(phone + 1),
-            agent: some(phone + 2..fields.len()),
+            legal_name: one(1, &old.legal_name),
+            address: some(2..phone, &old.address),
+            phone: one(phone, &old.phone),
+            email: one(phone + 1, &old.email),
+            agent: some(phone + 2..fields.len(), &old.agent),
         };
         let now = ProjectMeta {
-            author: one(0),
+            author: one(0, &self.project.meta.author),
             contact,
             ..self.project.meta.clone()
         };

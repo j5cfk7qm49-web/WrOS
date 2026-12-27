@@ -343,8 +343,12 @@ impl Desk {
             .take_output_changes()
             .is_empty();
         self.screens_changed |= changed;
-        self.bars
-            .sync(&primary.presenter, app.pair.active_setup(), &self.on);
+        self.bars.sync(
+            &primary.presenter,
+            app.pair.active_setup(),
+            &self.on,
+            app.box_over_the_desk(),
+        );
         app.bars_apart = self.bars.ready() && self.between_bars && !Self::covers_bars(app);
     }
 
@@ -1109,6 +1113,7 @@ impl Desk {
             None
         };
         if let Some(slot) = self.full.filter(|&slot| slot < views.len()) {
+            let popup_on_other_screen = app.bars_apart;
             // The views on another screen are still between their bars.
             app.bars_apart = self.bars.ready() && self.between_bars;
             for (other, &view) in views.iter().enumerate() {
@@ -1124,7 +1129,7 @@ impl Desk {
                     return None;
                 }
             }
-            app.bars_apart = false;
+            app.bars_apart = popup_on_other_screen;
             if slot == 0 {
                 return Some(draw_view(primary, app, (views[0], None), false, true));
             }

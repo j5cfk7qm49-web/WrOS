@@ -163,7 +163,16 @@ impl App {
         };
         *sel = at;
 
-        if let Some((field, buf)) = typing {
+        if let Some((field, buf, path, seen)) = typing {
+            if key == Key::Enter
+                && card.is_none_or(|c| {
+                    let node = &self.project.nodes[c.idx];
+                    node.path != *path || node.seen != *seen
+                })
+            {
+                self.msg = "The card changed. Nothing saved. Esc cancels your edit.".into();
+                return;
+            }
             if line::edit(buf, &mut self.caret, key, 200, |_| true) {
                 return;
             }
@@ -234,11 +243,18 @@ impl App {
             }
             (Key::Char('e'), Some(card)) => {
                 let now = card.synopsis.clone().unwrap_or_default();
-                *typing = Some((CardField::Synopsis, now));
+                let node = &self.project.nodes[card.idx];
+                *typing = Some((CardField::Synopsis, now, node.path.clone(), node.seen));
                 self.caret = None;
             }
             (Key::Char('v'), Some(card)) => {
-                *typing = Some((CardField::Pov, card.pov.clone().unwrap_or_default()));
+                let node = &self.project.nodes[card.idx];
+                *typing = Some((
+                    CardField::Pov,
+                    card.pov.clone().unwrap_or_default(),
+                    node.path.clone(),
+                    node.seen,
+                ));
                 self.caret = None;
             }
             (Key::Enter, Some(card)) => {
@@ -514,7 +530,7 @@ pub(super) fn draw_cork(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         }
         let Some(seen) = seen else { continue };
         match typing {
-            Some((field, buf)) if n == sel => type_on_card(f, app, seen, *field, buf, t),
+            Some((field, buf, ..)) if n == sel => type_on_card(f, app, seen, *field, buf, t),
             Some(_) => {}
             None => app.lands(seen, Hit::Row(n)),
         }

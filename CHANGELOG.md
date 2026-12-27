@@ -227,6 +227,8 @@
   still being made, it could turn up in the second list of results.
 - **The prose dashboard** now counts a sentence that ends in a single letter followed by `?` or `!`.
   Voice comparisons still count sentences the way they did when you saved your profile.
+- **The corkboard** no longer saves what you type on the wrong card if the scenes change order.
+- **After an export**, you can scroll to see every file and message on a short screen.
 - **Turning on writing sessions** waits until WrOS can save your changes.
 
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect

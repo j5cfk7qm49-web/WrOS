@@ -422,7 +422,7 @@ pub(super) fn draw_session_diff(f: &mut Frame, app: &App, area: Rect, t: &Theme)
     let (body, first) = diff_lines(&pieces, room, t);
     let page = kit::Sheet {
         title: &format!("WRITING SESSIONS · {}", title.to_uppercase()),
-        says,
+        says: &format!("Restoring replaces scene details too. {says}"),
         foot: match back {
             [Some(_), Some(_)] => {
                 "↑↓ read on   Enter bring it back   b as it was before   Esc back"

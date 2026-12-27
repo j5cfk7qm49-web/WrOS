@@ -244,7 +244,9 @@ impl App {
         if let Some(job) = &on_drive.job {
             let done = match job.result.try_recv() {
                 Err(TryRecvError::Empty) => return,
-                Ok(done) => done.is_ok(),
+                Ok(done) => done.is_ok_and(|reply| {
+                    reply.get("cleared").and_then(serde_json::Value::as_bool) == Some(true)
+                }),
                 Err(TryRecvError::Disconnected) => false,
             };
             on_drive.job = None;

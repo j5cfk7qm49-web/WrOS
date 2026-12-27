@@ -224,6 +224,7 @@ pub(super) fn draw_paper_details(f: &mut Frame, app: &App, area: Rect, t: &Theme
 pub(super) fn read_review(showing: &mut Option<crate::app::ExportReview>, key: Key) {
     let Some(review) = showing else { return };
     let last = review.max_scroll.get();
+    review.scroll = review.scroll.min(last);
     review.scroll = match key {
         Key::Esc => {
             *showing = None;
