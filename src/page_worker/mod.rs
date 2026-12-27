@@ -317,8 +317,8 @@ impl Press {
         Ok(Press { asks, told })
     }
 
-    pub fn ask(&self, ask: Ask) {
-        let _ = self.asks.send(ask);
+    pub fn ask(&self, ask: Ask) -> bool {
+        self.asks.send(ask).is_ok()
     }
 
     #[cfg(test)]
@@ -367,13 +367,20 @@ impl Printer {
             }
             let told = match (chapter, draw) {
                 (Some((turn, typst, pictures)), None) => {
-                    self.typst = typst;
-                    self.pictures = pictures;
+                    let last = std::mem::replace(&mut self.typst, typst);
+                    let files = std::mem::replace(&mut self.pictures, pictures);
                     self.fresh = false;
                     match self.lay_out() {
                         Ok(laid) => Told::Laid(turn, laid),
-                        Err(Trouble::Unreadable(why)) => Told::Unreadable(turn, why),
-                        Err(Trouble::Gone(why)) => Told::Gone(why),
+                        Err(error) => {
+                            // A later draw still belongs to the last successful layout.
+                            self.typst = last;
+                            self.pictures = files;
+                            match error {
+                                Trouble::Unreadable(why) => Told::Unreadable(turn, why),
+                                Trouble::Gone(why) => Told::Gone(why),
+                            }
+                        }
                     }
                 }
                 (_, Some((turn, cuts))) => match self.draw(&cuts) {

@@ -1246,72 +1246,126 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
     } else {
         vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
     };
-    let mut buf = Vec::new();
+    let mut windows = Vec::new();
     for (offset, size) in ranges {
-        buf.extend(read_slice_at(source, offset, size).unwrap_or_default());
-        buf.push(b'\n');
+        let Some(bytes) = read_slice_at(source, offset, size) else {
+            return Default::default();
+        };
+        windows.push((offset, bytes));
     }
-    document_xmp_packet(&buf, MAX_PACKET).map_or_else(Default::default, parse_xmp)
+    document_xmp_packet(&windows, MAX_PACKET).map_or_else(Default::default, parse_xmp)
 }
 
-/// The document's own packet in a file whose objects can't be looked up. An edit writes the object
-/// again further on, so its last copy counts. Pictures have packets too: when different objects say
-/// different things, none is taken.
-fn document_xmp_packet(buf: &[u8], max_len: usize) -> Option<&str> {
-    let mut found: Option<(Option<&[u8]>, &str, usize)> = None;
-    let mut at = 0;
-    while let Some((start, packet)) = extract_xmp_packet(&buf[at..], max_len) {
-        let start = at + start;
-        at = start + packet.len();
-        let object = object_before(buf, start);
-        if let Some((other, text, _)) = found
-            && text != packet
-            && (object.is_none() || object != other)
-        {
+/// Without an object list, accept only packets that agree after rewrites.
+/// Each window starts a new scan. Only object identities cross a gap.
+fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
+    let mut candidates = std::collections::HashMap::new();
+    let mut unnamed = None;
+    for (offset, buf) in windows {
+        let mut at = 0;
+        let mut header = None;
+        loop {
+            let next = extract_xmp_packet(&buf[at..], max_len);
+            let start = next.map_or(buf.len(), |(n, _)| at + n);
+            for (i, word) in buf[at..start].windows(3).enumerate() {
+                if word != b"obj" {
+                    continue;
+                }
+                let pos = at + i;
+                if let Some(id) = object_header(buf, pos) {
+                    if let Some(old) = candidates.get_mut(&id) {
+                        *old = None;
+                    }
+                    header = Some((offset + pos as u64, id));
+                }
+            }
+            let Some((_, packet)) = next else {
+                break;
+            };
+            let current = header.filter(|(pos, _)| offset + start as u64 - pos <= 4096);
+            if let Some((_, id)) = current {
+                candidates.insert(id, Some(packet));
+            } else {
+                if unnamed.is_some_and(|old| old != packet) {
+                    return None;
+                }
+                unnamed = Some(packet);
+            }
+            at = start + packet.len();
+        }
+    }
+    let mut agreed = unnamed;
+    for latest in candidates.into_values() {
+        let packet = latest?;
+        if agreed.is_some_and(|old| old != packet) {
             return None;
         }
-        found = Some((object, packet, at));
+        agreed = Some(packet);
     }
-    let (object, packet, end) = found?;
-    let written_again = object.is_some_and(|name| {
-        let mut from = end;
-        while let Some(next) = find_bytes(&buf[from..], name) {
-            from += next + name.len();
-            if !buf[from - name.len() - 1].is_ascii_digit() {
-                return true;
-            }
-        }
-        false
-    });
-    (!written_again).then_some(packet)
+    agreed
 }
 
-/// `12 0 obj`, as written at the start of the object that `at` is in.
-fn object_before(buf: &[u8], at: usize) -> Option<&[u8]> {
-    const HEADER: usize = 4096;
-    let before = &buf[at.saturating_sub(HEADER)..at];
-    let end = before.windows(4).rposition(|word| word == b" obj")?;
-    let digits = |to: usize| {
-        let from = before[..to].iter().rposition(|b| !b.is_ascii_digit())? + 1;
-        (from < to).then_some(from)
+/// Read the number and generation immediately before an obj token.
+fn object_header(buf: &[u8], pos: usize) -> Option<(u32, u16)> {
+    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
+    if buf
+        .get(pos + 3)
+        .is_some_and(|&b| !space(b) && !is_pdf_delimiter(b))
+    {
+        return None;
+    }
+    let mut end = pos;
+    let mut previous = || {
+        let old = end;
+        while end > 0 && space(buf[end - 1]) {
+            end -= 1;
+        }
+        if old == end {
+            return None;
+        }
+        let stop = end;
+        while end > 0 && buf[end - 1].is_ascii_digit() {
+            end -= 1;
+        }
+        std::str::from_utf8(&buf[end..stop]).ok()
     };
-    let generation = digits(end)?;
-    let number = digits(generation.checked_sub(1)?)?;
-    Some(&before[number..end + 4])
+    let generation = previous()?.parse().ok()?;
+    let number = previous()?.parse().ok()?;
+    if end > 0 && !space(buf[end - 1]) && !is_pdf_delimiter(buf[end - 1]) {
+        return None;
+    }
+    Some((number, generation))
 }
 
 /// The first packet and where it starts.
 fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> {
-    let start_markers: &[&[u8]] = &[b"<x:xmpmeta", b"<rdf:RDF"];
-    let end_markers: &[&[u8]] = &[b"</x:xmpmeta>", b"</rdf:RDF>"];
-    let packet = |(start_tag, end_tag): (&&[u8], &&[u8])| {
-        let start = find_bytes(haystack, start_tag)?;
-        let tail = &haystack[start..haystack.len().min(start + max_len)];
-        let slice = &tail[..find_bytes(tail, end_tag)? + end_tag.len()];
-        Some((start, std::str::from_utf8(slice).ok()?))
-    };
-    let packets = start_markers.iter().zip(end_markers).filter_map(packet);
-    packets.min_by_key(|(start, _)| *start)
+    let tags: [(&[u8], &[u8]); 2] = [
+        (b"<x:xmpmeta", b"</x:xmpmeta>"),
+        (b"<rdf:RDF", b"</rdf:RDF>"),
+    ];
+    let mut scanned = [0; 2];
+    for (start, &byte) in haystack.iter().enumerate() {
+        if byte != b'<' {
+            continue;
+        }
+        for (i, (open, close)) in tags.iter().enumerate() {
+            if !haystack[start..].starts_with(open) {
+                continue;
+            }
+            let stop = haystack.len().min(start + max_len);
+            let from = start.max(scanned[i]);
+            if let Some(n) = find_bytes(&haystack[from..stop], close) {
+                let end = from + n + close.len();
+                if let Ok(packet) = std::str::from_utf8(&haystack[start..end]) {
+                    return Some((start, packet));
+                }
+            } else {
+                // A later packet may end just beyond this one's limit.
+                scanned[i] = stop.saturating_sub(close.len() - 1);
+            }
+        }
+    }
+    None
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {

@@ -72,7 +72,7 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 - The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
 - The page needs the desk. The text console has text only.
 
-If the page ever can't be shown, WrOS says so and you're back in the text with every word in place.
+If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
 
 ## The source
 
@@ -85,6 +85,8 @@ If Typst can't read something, its line number is marked and the last row says w
 ## Undo
 
 `Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back.
+
+If a change to scene details cannot be saved, try undo or redo again when the file is back. Citation names also return when the sources can be read again.
 
 ## Saving
 

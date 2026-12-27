@@ -1306,6 +1306,9 @@ impl State {
                 Some(UNAVAILABLE)
             };
         }
+        if let Err(why) = self.check_other_desk(command) {
+            return Some(why);
+        }
         let alone_with_tabs = self.alone_with_tabs(current);
         if command == Command::Close && self.mode == Mode::Solo && !alone_with_tabs {
             return Some(CANNOT_CLOSE_LAST);
@@ -1515,12 +1518,25 @@ impl State {
     }
 
     pub fn check_open(&self, command: Command, current: DeskView) -> Result<(), &'static str> {
+        self.check_other_desk(command)?;
         let (other, axis) = match command {
             Command::OpenBeside(other) => (other, Orientation::Horizontal),
             Command::OpenBelow(other) => (other, Orientation::Vertical),
             _ => return Ok(()),
         };
         self.proposed_open(current, other, axis).map(|_| ())
+    }
+
+    fn check_other_desk(&self, command: Command) -> Result<(), &'static str> {
+        if let Command::OpenBeside(view)
+        | Command::OpenBelow(view)
+        | Command::ReplaceWith(view)
+        | Command::PairWith(view) = command
+            && self.desk_with(view).is_some()
+        {
+            return Err("That view is on another desk.");
+        }
+        Ok(())
     }
 
     fn proposed_open(
@@ -1694,8 +1710,10 @@ fn record_desks(record: &Record, setup_key: &str) -> Option<(Layout, Desks)> {
     let mut layout = layout.clone().filter(Layout::valid)?;
     let desks = record.desks.get(key).filter(|desks| desks.valid(&layout));
     let mut desks = desks.cloned().unwrap_or_default();
-    layout.fit(setup_key);
-    desks.fit(setup_key);
+    if setup_key != DEFAULT_SETUP {
+        layout.fit(setup_key);
+        desks.fit(setup_key);
+    }
     Some((layout, desks))
 }
 

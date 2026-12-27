@@ -237,19 +237,22 @@ impl PageView {
         self.echo.is_some()
     }
 
-    fn ask(&mut self, ask: Ask) {
+    fn ask(&mut self, ask: Ask) -> bool {
         if self.press.is_none() {
             match Press::start(PAPER) {
                 Ok(press) => self.press = Some(press),
                 Err(e) => {
                     self.says = Some(format!("the page can't be shown: {e}"));
-                    return;
+                    return false;
                 }
             }
         }
-        if let Some(press) = &self.press {
-            press.ask(ask);
+        if self.press.as_ref().is_some_and(|p| p.ask(ask)) {
+            return true;
         }
+        self.press = None;
+        self.says = Some("The page helper stopped. Your words are safe.".into());
+        false
     }
 
     /// What the page's helper has said since.
@@ -357,8 +360,7 @@ impl PageView {
             }
             return;
         }
-        self.drawing = true;
-        self.ask(Ask::Draw { turn, cuts });
+        self.drawing = self.ask(Ask::Draw { turn, cuts });
     }
 }
 
@@ -520,16 +522,20 @@ impl App {
             } else {
                 "Liberation Serif"
             };
-            view.ask(Ask::Letters { font, scale });
+            if !view.ask(Ask::Letters { font, scale }) {
+                view.letters_for = None;
+                return;
+            }
         }
         view.turn += 1;
         let turn = view.turn;
-        view.ask(Ask::LayOut {
+        if view.ask(Ask::LayOut {
             turn,
             typst,
             pictures,
-        });
-        view.asked = Some((turn, sheets));
+        }) {
+            view.asked = Some((turn, sheets));
+        }
     }
 
     /// The open scene's number on the page that is shown, if it is on it.
@@ -904,6 +910,20 @@ pub(crate) fn draw(
         f.render_widget(wait, area);
         return true;
     };
+    // Leave the warning clear of the page pixels, even after the status changes.
+    let mut area = area;
+    if !app.page_is_new() && area.height > 0 {
+        let warning = if app.page_view.failed.is_some() || !app.page_view.busy() {
+            "Showing the last good page. Switch to text to see changes."
+        } else {
+            "Updating the page."
+        };
+        area.height -= 1;
+        f.render_widget(
+            Paragraph::new(warning),
+            Rect::new(area.x, area.bottom(), area.width, 1),
+        );
+    }
     let scroll = app.page_view.scroll;
     let corner = (
         i32::from(area.x) * CELL.0 as i32,

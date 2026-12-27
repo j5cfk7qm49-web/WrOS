@@ -5722,7 +5722,7 @@ impl App {
         path: &Path,
         from: &Option<String>,
         to: &Option<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
             anyhow::bail!("it isn't there any more");
         };
@@ -5731,10 +5731,15 @@ impl App {
         }
         self.apply_frontmatter_and_reindex(i, to.clone());
         self.mark_changed(i);
-        if !self.commit_saves() {
-            anyhow::bail!("it couldn't be saved");
+        let saved = self.commit_saves();
+        if self.project.nodes[i].dirty && &self.project.nodes[i].front == to {
+            self.apply_frontmatter_and_reindex(i, from.clone());
+            self.mark_changed(i);
+            let _ = self.keep_safe(&[i]);
+            return Ok(false);
         }
-        Ok(())
+        anyhow::ensure!(saved, "it couldn't be saved");
+        Ok(true)
     }
 
     /// Ctrl-Z (`back`) or Ctrl-Y outside the editor: take back the last thing
@@ -5923,9 +5928,6 @@ impl App {
                 } else {
                     self.put_details(&path, &before, &after)
                 };
-                let page = self.on_the_page();
-                self.replace_undoable = page && !back;
-                self.replace_redoable = page && back;
                 let show = Some(path.clone());
                 let step = TreeStep::Details {
                     what: what.clone(),
@@ -5933,7 +5935,22 @@ impl App {
                     before,
                     after,
                 };
-                (result, step, show, what)
+                if matches!(result, Ok(false)) {
+                    if back {
+                        self.tree_undo.push(step);
+                    } else {
+                        self.tree_redo.push(step);
+                    }
+                    self.msg = format!(
+                        "couldn't {} {what}. Try again when the scene can be saved.",
+                        if back { "undo" } else { "redo" }
+                    );
+                    return;
+                }
+                let page = self.on_the_page();
+                self.replace_undoable = page && !back;
+                self.replace_redoable = page && back;
+                (result.map(|_| ()), step, show, what)
             }
             TreeStep::Settled {
                 what,

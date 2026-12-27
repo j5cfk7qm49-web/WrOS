@@ -117,16 +117,16 @@ impl App {
         if file == self.cite_names.file {
             return;
         }
+        // A temporary read error can clear without a change to the stamp.
+        let Ok(snapshot) = sources::Snapshot::open(&self.project.root) else {
+            return;
+        };
+        let names = snapshot
+            .sources
+            .iter()
+            .filter_map(|(key, record)| Some((key.to_string(), cite_name(record)?)))
+            .collect();
         self.cite_names.file = file;
-        // Sources that can't be read are the sources box's to talk about.
-        let names: HashMap<String, String> = sources::Snapshot::open(&self.project.root)
-            .map(|s| {
-                s.sources
-                    .iter()
-                    .filter_map(|(key, record)| Some((key.to_string(), cite_name(record)?)))
-                    .collect()
-            })
-            .unwrap_or_default();
         self.cite_names.names = Arc::new(names);
         self.dress_editors();
     }

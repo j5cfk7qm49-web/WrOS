@@ -45,6 +45,8 @@ to Write. If four views are open already, it opens inside Write as before.
 **Outline beside Write** opens the project notes as a view too. While one of
 these views shows, it has a tile on the bar beside the four.
 
+Pictures can appear in the second editor too. Closing its tile takes you back to the first editor.
+
 ## Tabs and stacks
 
 When there isn't room for everything side by side, let views share one place.
@@ -76,7 +78,11 @@ A view is open on one desk at a time. If you ask for one that's on another desk,
 with its tile, Super+1 to Super+4 or **Open a view**, WrOS goes there. Your
 desks come back when you open the project again.
 
+Each view has one desk. Go to that desk to use it. Help can also be behind a tab.
+
 ## Two screens
+
+Swapping tiles between screens takes the tabs with them. WrOS keeps the saved arrangement while it checks which screens are connected.
 
 With a second screen connected, **Super+Ctrl+Tab** (**Take this view to the next
 screen**, also under **View › Desks**) moves the view you're in to it. Press it

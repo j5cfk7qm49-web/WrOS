@@ -116,9 +116,8 @@ impl Layout {
         }
         self.turn_to(a);
         for tree in self.screens.away.values_mut() {
-            if tree.contains(b) {
-                tree.replace_view(b, a);
-                self.root.replace_view(a, b);
+            if let (Some(first), Some(second)) = (self.root.tile_mut(a), tree.tile_mut(b)) {
+                std::mem::swap(first, second);
                 break;
             }
         }

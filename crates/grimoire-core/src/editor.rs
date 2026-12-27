@@ -544,36 +544,39 @@ impl Editor {
     ) -> usize {
         // What goes in is worked out for the whole line first, as in a
         // replace across the project, so both write the same signs.
-        let hits: Vec<_> = self
-            .lines
-            .iter()
-            .enumerate()
-            .flat_map(|(line, text)| {
-                let found = matches(text);
-                let put = crate::search::spliced(text, &found, query, with).1;
-                found
-                    .into_iter()
-                    .zip(put)
-                    .map(move |((a, b), put)| (line, a, b, put))
-            })
-            .collect();
-        if hits.is_empty() {
-            return 0;
-        }
         let old = (self.cy, self.cx);
-        self.remember(Edit::Whole);
-        for (line, a, b, put) in hits.iter().rev() {
-            let (line, a, b) = (*line, *a, *b);
-            self.measure_range((line, a), (line, b), put, Origin::Replace);
-            let chars: Vec<char> = self.lines[line].chars().collect();
-            self.lines[line] = chars[..a].iter().chain(chars[b..].iter()).collect();
-            self.cy = line;
-            self.cx = a;
-            self.insert_raw(put);
+        let mut count = 0;
+        // Work upwards so a replacement containing a line break cannot move
+        // the original ranges still to be changed.
+        for line in (0..self.lines.len()).rev() {
+            let hits = matches(&self.lines[line]);
+            if hits.is_empty() {
+                continue;
+            }
+            if count == 0 {
+                self.remember(Edit::Whole);
+            }
+            count += hits.len();
+            let (out, put) = crate::search::spliced(&self.lines[line], &hits, query, with);
+            if self.measuring {
+                for ((a, b), text) in hits.into_iter().zip(put).rev() {
+                    self.measure_range((line, a), (line, b), &text, Origin::Replace);
+                }
+            }
+            if out.contains('\n') {
+                self.cy = line;
+                self.cx = 0;
+                self.lines[line].clear();
+                self.insert_raw(&out);
+            } else {
+                self.lines[line] = out;
+            }
         }
-        self.place(old.0, old.1);
-        self.hist.last = Some((Edit::Whole, Instant::now()));
-        hits.len()
+        if count > 0 {
+            self.place(old.0, old.1);
+            self.hist.last = Some((Edit::Whole, Instant::now()));
+        }
+        count
     }
 
     /// Put the cursor at (line, char), clamped, with nothing selected.

@@ -676,9 +676,12 @@ impl App {
         self.update_notice("Saving, then restarting the writing app.");
         self.deck.app_restart_requested = true;
     }
-    /// The same save and conflict gate the installer and power paths use.
+    /// Recovery on this computer needs the project back before it can be offered.
     fn writing_is_safe(&mut self) -> bool {
-        self.words_are_safe() && !self.tree_stale && self.conflicts().is_empty()
+        self.words_are_safe()
+            && self.project.dirty_count() == 0
+            && !self.tree_stale
+            && self.conflicts().is_empty()
     }
     /// Forget the cached recovery status and read it again from the system.
     pub(crate) fn refresh_recovery(&mut self) {
