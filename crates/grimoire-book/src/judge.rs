@@ -829,6 +829,7 @@ impl Book {
                 // can leave a second piece with the chapter's fallback name.
                 let scene = fresh_id();
                 let mut fixed = t.clone();
+                fixed.place.clone_from(&place);
                 fixed.typst = format!(
                     "\n\n#scene(\"{scene}\")\n\n{}",
                     t.typst.trim_start_matches('\n')
