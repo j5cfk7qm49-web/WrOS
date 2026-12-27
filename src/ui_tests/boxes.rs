@@ -308,3 +308,78 @@ fn box_escape_keeps_the_completed_move() {
     d.app.tick_book_file(std::time::Instant::now());
     assert_eq!(d.app.project.root, to);
 }
+
+#[test]
+fn r2_box_author_lines() {
+    if !shelf_home("boxes::r2_box_author_lines") {
+        return;
+    }
+    let mut d = box_desk();
+    let contact = &mut d.app.project.meta.contact;
+    contact.address = vec!["Road".into(), String::new(), "Town".into()];
+    contact.phone = " 123 ".into();
+    let before = contact.clone();
+    d.app.open_author(None);
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.project.meta.contact, before);
+}
+
+#[test]
+fn r2_box_last_result() {
+    if !shelf_home("boxes::r2_box_last_result") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.open_export();
+    let Overlay::Export { done, .. } = &mut d.app.overlay else {
+        panic!()
+    };
+    *done = Some((0..80).map(|n| format!("Result {n}")).collect());
+    d.draw();
+    d.key(KeyCode::End);
+    assert!(d.shows("Result 79"));
+}
+
+#[test]
+fn r2_box_incomplete_clear() {
+    if !shelf_home("boxes::r2_box_incomplete_clear") {
+        return;
+    }
+    let mut d = box_desk();
+    let dir = d.root.join(".grimoire/book");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("forgot.json"),
+        r#"{"number":1,"keep_drafts":true}"#,
+    )
+    .unwrap();
+    d.app.incomplete_clear();
+    assert!(grimoire_book::forget::drive_has_the_past(&d.root));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r2_box_resize_pixels() {
+    if !shelf_home("boxes::r2_box_resize_pixels") {
+        return;
+    }
+    crate::display::exercise_popup(&mut box_desk().app, 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r2_box_other_screen() {
+    if !shelf_home("boxes::r2_box_other_screen") {
+        return;
+    }
+    crate::display::exercise_popup(&mut box_desk().app, 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r2_box_outgoing_key() {
+    if !shelf_home("boxes::r2_box_outgoing_key") {
+        return;
+    }
+    crate::display::exercise_popup(&mut box_desk().app, 3);
+}

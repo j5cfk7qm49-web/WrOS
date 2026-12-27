@@ -265,3 +265,14 @@ pub(super) fn draw_review(f: &mut Frame, area: Rect, review: &crate::app::Export
     review.max_scroll.set(max);
     f.render_widget(paragraph.scroll((review.scroll.min(max), 0)), body);
 }
+
+#[test]
+fn r2_box_review_up() {
+    let mut showing = Some(crate::app::ExportReview {
+        lines: vec![],
+        scroll: 100,
+        max_scroll: 10.into(),
+    });
+    read_review(&mut showing, Key::Up);
+    assert_eq!(showing.unwrap().scroll, 9);
+}

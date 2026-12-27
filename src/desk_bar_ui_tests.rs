@@ -149,6 +149,9 @@ fn a_click_in_a_view_never_lands_on_a_bar() {
 
 #[test]
 fn the_bar_marks_every_view_on_the_screen() {
+    if !shelf_home("desk_bar_ui_tests::the_bar_marks_every_view_on_the_screen") {
+        return;
+    }
     let mut d = Desk::open(book("rc37-bar-open-views", true), WIDE, TALL);
     assert_eq!(d.app.pair.shown(DeskView::Write), [DeskView::Write]);
     d.app.pair.available = true;
@@ -161,6 +164,20 @@ fn the_bar_marks_every_view_on_the_screen() {
     let mut wanted = [DeskView::Write, DeskView::Read];
     wanted.sort_by_key(|view| *view as u8);
     assert_eq!(shown, wanted);
+    d.app.linux_console = true;
+    d.app.tile_glyphs = false;
+    let mut top = ratatui::Terminal::new(TestBackend::new(WIDE, TOP_ROWS)).unwrap();
+    top.draw(|f| ui::draw_top_bar(f, &mut d.app)).unwrap();
+    let hits = d.app.bar_hits.borrow();
+    let tile = |v| {
+        let (at, _) = hits
+            .iter()
+            .find(|(_, hit)| *hit == BarHit::Tile(v))
+            .unwrap();
+        &top.backend().buffer()[(at.x, at.y)]
+    };
+    assert_ne!(tile(DeskView::Write).bg, tile(DeskView::Outline).bg);
+    assert_ne!(tile(DeskView::Read).fg, tile(DeskView::Outline).fg);
 }
 
 /// #297: every waiting move is handled, and only a menu change draws in between.

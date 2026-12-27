@@ -289,3 +289,15 @@ fn the_boxes_about_sessions_fit_a_small_window() {
         d.key(KeyCode::Esc);
     }
 }
+
+#[test]
+fn r2_box_details_warning() {
+    if !shelf_home("sessions::r2_box_details_warning") {
+        return;
+    }
+    let Some((root, _)) = two_sessions("details-warning") else {
+        return;
+    };
+    let d = in_the_newest(&root, 120, 40);
+    assert!(d.shows("scene details"), "{}", d.screen());
+}

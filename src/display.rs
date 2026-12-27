@@ -161,3 +161,6 @@ pub fn wait_with(
         each();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use bars::exercise_popup;

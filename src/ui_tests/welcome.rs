@@ -122,3 +122,12 @@ fn every_world_fits_over_the_door() {
         }
     }
 }
+
+#[test]
+fn r2_box_whole_description() {
+    if !shelf_home("welcome::r2_box_whole_description") {
+        return;
+    }
+    let d = at_the_door("whole-description", 34, 35);
+    assert!(d.shows("go."), "{}", d.screen());
+}

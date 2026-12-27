@@ -1604,6 +1604,45 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     }
 }
 
+#[cfg(any(test, feature = "test-presenter"))]
+impl WaylandPresenter {
+    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
+    /// the way the registry would have bound them.
+    pub fn layer_presenter(
+        outputs: &[u32],
+        with_shell: bool,
+    ) -> Result<(WaylandPresenter, std::os::unix::net::UnixStream), Box<dyn std::error::Error>>
+    {
+        let (client, wire) = std::os::unix::net::UnixStream::pair()?;
+        let connection = Connection::from_socket(client)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let mut state = ClientState {
+            compositor: Some(registry.bind(1, 5, &qh, ())),
+            shm: Some(registry.bind(2, 1, &qh, ())),
+            ..ClientState::default()
+        };
+        if with_shell {
+            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
+        }
+        for &name in outputs {
+            state.output_table.add(OutputId(name));
+            state
+                .output_proxies
+                .insert(name, registry.bind(name, 4, &qh, name));
+            state.output_table.mark_done(OutputId(name));
+        }
+        let presenter = WaylandPresenter {
+            connection,
+            queue,
+            state,
+            primary_window: None,
+        };
+        Ok((presenter, wire))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1673,46 +1712,11 @@ mod tests {
         Ok(())
     }
 
-    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
-    /// the way the registry would have bound them.
-    fn layer_presenter(
-        outputs: &[u32],
-        with_shell: bool,
-    ) -> Result<(WaylandPresenter, UnixStream), Box<dyn std::error::Error>> {
-        let (client, wire) = UnixStream::pair()?;
-        let connection = Connection::from_socket(client)?;
-        let queue = connection.new_event_queue();
-        let qh = queue.handle();
-        let registry = connection.display().get_registry(&qh, ());
-        let mut state = ClientState {
-            compositor: Some(registry.bind(1, 5, &qh, ())),
-            shm: Some(registry.bind(2, 1, &qh, ())),
-            ..ClientState::default()
-        };
-        if with_shell {
-            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
-        }
-        for &name in outputs {
-            state.output_table.add(OutputId(name));
-            state
-                .output_proxies
-                .insert(name, registry.bind(name, 4, &qh, name));
-            state.output_table.mark_done(OutputId(name));
-        }
-        let presenter = WaylandPresenter {
-            connection,
-            queue,
-            state,
-            primary_window: None,
-        };
-        Ok((presenter, wire))
-    }
-
     #[test]
     fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>>
     {
         use std::io::Read;
-        let (mut p, mut wire) = layer_presenter(&[10, 11], false)?;
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[10, 11], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         p.state.wm_base = Some(registry.bind(4, 5, &qh, ()));
@@ -1787,7 +1791,7 @@ mod tests {
 
     #[test]
     fn rc36_i244_rebind_only_the_removed_device() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
@@ -1873,7 +1877,7 @@ mod tests {
 
     #[test]
     fn what_was_typed_before_the_keyboard_went_is_kept() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
@@ -1906,7 +1910,7 @@ mod tests {
     #[test]
     fn missing_layer_shell_is_a_value_and_opening_is_unsupported()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10], false)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], false)?;
         assert_eq!(presenter.layer_shell_support(), LayerShellSupport::Absent);
         let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
         assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
@@ -1917,7 +1921,7 @@ mod tests {
     fn a_layer_open_that_cannot_flush_leaves_nothing_behind()
     -> Result<(), Box<dyn std::error::Error>> {
         // Nobody reads the other end, so the socket fills and a flush eventually fails.
-        let (mut presenter, _wire) = layer_presenter(&[10], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], true)?;
         let mut opened = 0;
         let mut failed = false;
         for _ in 0..100_000 {
@@ -1939,7 +1943,7 @@ mod tests {
     #[test]
     fn bars_register_and_unplugging_an_output_drops_only_its_surfaces()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10, 11], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10, 11], true)?;
         assert_eq!(
             presenter.layer_shell_support(),
             LayerShellSupport::Available { version: 4 }

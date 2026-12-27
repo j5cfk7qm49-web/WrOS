@@ -515,3 +515,21 @@ fn a_name_on_a_card_is_whole_before_there_is_a_bar() {
     let whole = |r: &String| r.contains("Lighthouse Man") && r.contains("of 1,500 words");
     assert!(d.rows().iter().any(whole), "{}", d.screen());
 }
+
+#[test]
+fn r2_box_card_reload() {
+    if !shelf_home("cork::r2_box_card_reload") {
+        return;
+    }
+    let mut d = board_desk("card-reload", 120, 40);
+    d.key(KeyCode::Char('e'));
+    d.typed("Extra.");
+    let path = d
+        .root
+        .join("manuscript/01-Act-One/01-Interlude/00-Earlier.md");
+    fs::write(&path, "Earlier.").unwrap();
+    d.app.reload_tree().unwrap();
+    d.key(KeyCode::Enter);
+    assert_eq!(fs::read_to_string(path).unwrap(), "Earlier.");
+    assert!(d.shows("Extra."));
+}

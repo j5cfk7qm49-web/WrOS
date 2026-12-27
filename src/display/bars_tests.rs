@@ -44,3 +44,48 @@ fn a_panel_at_the_bottom_stands_on_the_bars() {
     assert_eq!(panel.y, 55 * 16 + 8);
     assert_eq!(panel.y + panel.height as i32, 1080 - 32);
 }
+
+pub(crate) fn exercise_popup(app: &mut App, case: u8) {
+    let (p, _wire) = Presenter::layer_presenter(&[10, 11], true).unwrap();
+    let output = p.outputs()[0].id;
+    let presenter = Rc::new(RefCell::new(p));
+    let screen = Screen::open(&presenter, output, ((120, 40), 640)).unwrap();
+    let mut bars = Bars {
+        screens: vec![screen],
+        front: Some(output),
+        ..Default::default()
+    };
+    app.overlay = Overlay::Widget {
+        kind: crate::gauges::Widget::Clock,
+        sel: 0,
+    };
+    app.bars_apart = true;
+    bars.draw(app, true, false);
+    let window = state(&bars.over.as_ref().unwrap().terminal).unwrap().id;
+    match case {
+        1 => {
+            bars.screens[0].height += 7;
+            bars.draw(app, true, false);
+            assert_ne!(
+                window,
+                state(&bars.over.as_ref().unwrap().terminal).unwrap().id
+            );
+        }
+        2 => {
+            app.bars_apart = false;
+            bars.draw(app, false, true);
+            assert!(bars.over.is_some());
+        }
+        _ => {
+            bars.leaving = bars.over.take();
+            let event = WindowEvent::Key {
+                window,
+                keysym: 120,
+                text: Some("x".into()),
+                modifiers: Default::default(),
+                pressed: true,
+            };
+            assert!(matches!(bars.input(app, &event), Some(Some(Event::Key(_)))));
+        }
+    }
+}

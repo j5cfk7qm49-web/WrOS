@@ -120,6 +120,9 @@ pty-qa = []
 test-driver = ["dep:taria-ratatui"]
 audio = ["dep:rodio", "dep:cpal"]
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wros-wayland = { path = "crates/wros-wayland", features = ["test-presenter"] }
+
 [dev-dependencies]
 # The real app in a pseudo-terminal: vt100 reads its screen, insta keeps snapshots.
 insta = "1.49"

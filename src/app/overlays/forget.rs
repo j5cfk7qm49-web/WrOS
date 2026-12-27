@@ -430,3 +430,21 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(block, box_area);
     f.render_widget(Paragraph::new(lines), inner);
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn incomplete_clear(&mut self) {
+        let on_drive = &mut self.deck.shell.backup.forget;
+        on_drive.times = forget::count(&self.project.root);
+        on_drive.job = Some(
+            spawn_work("test-clear", |_, _| {
+                Ok(serde_json::json!({"cleared":false}))
+            })
+            .unwrap(),
+        );
+        while self.deck.shell.backup.forget.is_running() {
+            self.tick_forget();
+            std::thread::yield_now();
+        }
+    }
+}
