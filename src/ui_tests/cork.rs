@@ -530,6 +530,7 @@ fn r2_box_card_reload() {
     fs::write(&path, "Earlier.").unwrap();
     d.app.reload_tree().unwrap();
     d.key(KeyCode::Enter);
+    assert!(d.app.commit_saves());
     assert_eq!(fs::read_to_string(path).unwrap(), "Earlier.");
     assert!(d.shows("Extra."));
 }
