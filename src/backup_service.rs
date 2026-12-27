@@ -589,6 +589,8 @@ pub(crate) struct Terms<'a> {
     pub answer: u64,
     /// The laptop doesn't shut down while it works.
     pub holds: bool,
+    /// Only complete copies require continuing consent from all windows.
+    pub consent: Option<&'a std::path::Path>,
 }
 
 impl<'a> Terms<'a> {
@@ -599,6 +601,7 @@ impl<'a> Terms<'a> {
             time: Duration::from_secs(1900),
             answer: 2 * 1024 * 1024,
             holds: true,
+            consent: None,
         }
     }
 }
@@ -613,6 +616,11 @@ pub(crate) fn run_helper(
     progress: Option<Shared>,
     terms: &Terms,
 ) -> Result<Vec<u8>, String> {
+    let stopped =
+        || cancelled.load(Ordering::Relaxed) || terms.consent.is_some_and(|file| !file.is_file());
+    if terms.consent.is_some() && stopped() {
+        return Err(terms.cancelled.into());
+    }
     let unavailable = || terms.unavailable.to_owned();
     let installed_session = crate::installed_session()
         && script.parent() == Some(std::path::Path::new(wros_sys::paths::LIBEXEC_DIR));
@@ -680,7 +688,7 @@ pub(crate) fn run_helper(
     });
     let start = Instant::now();
     let status = loop {
-        if cancelled.load(Ordering::Relaxed) || start.elapsed() >= terms.time {
+        if stopped() || start.elapsed() >= terms.time {
             terminate(&mut child);
             // A descendant may still own stdout. Do not let joining its
             // reader turn cancellation into another unbounded wait.

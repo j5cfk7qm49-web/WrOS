@@ -1845,6 +1845,8 @@ impl App {
         }
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
+            // Quit can be tried again before the next tick sees the edit.
+            self.deck.shell.backup.copies.stay();
             let now = Instant::now();
             if let Some(book) = &mut self.book_file {
                 book.saved(now);

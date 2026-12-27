@@ -17,6 +17,7 @@ pub(crate) struct DriveShelf {
     env: Vec<(&'static str, PathBuf)>,
     /// Set by whoever can't wait: what is under way ends at once.
     stop: Arc<AtomicBool>,
+    consent: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +53,7 @@ fn terms(size: u64) -> Terms<'static> {
         time: Duration::from_secs(3600 + size / 50_000),
         answer: 64 * 1024 * 1024,
         holds: false,
+        consent: None,
     }
 }
 
@@ -61,12 +63,26 @@ impl DriveShelf {
         env: Vec<(&'static str, PathBuf)>,
         stop: Arc<AtomicBool>,
     ) -> Self {
-        Self { script, env, stop }
+        Self {
+            script,
+            env,
+            stop,
+            consent: None,
+        }
+    }
+
+    pub(crate) fn with_consent(mut self, path: PathBuf) -> Self {
+        self.consent = Some(path);
+        self
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.consent.as_ref().is_some_and(|p| !p.is_file())
     }
 
     fn ask(&self, request: &Value, size: u64) -> Result<Reply> {
         let here = |why: &str| Trouble::Here(why.to_string());
-        if self.stop.load(Ordering::Relaxed) {
+        if self.stopped() {
             return Err(Trouble::Stopped);
         }
         let input = request.to_string();
@@ -76,10 +92,13 @@ impl DriveShelf {
             &self.env,
             &self.stop,
             None,
-            &terms(size),
+            &Terms {
+                consent: self.consent.as_deref(),
+                ..terms(size)
+            },
         );
         let answer = answer.map_err(|why| match why.as_str() {
-            CUT_OFF if self.stop.load(Ordering::Relaxed) => Trouble::Stopped,
+            CUT_OFF if self.stopped() => Trouble::Stopped,
             CUT_OFF => Trouble::Offline,
             _ => Trouble::Here(why),
         })?;

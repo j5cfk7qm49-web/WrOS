@@ -186,7 +186,13 @@ pub fn shelve(file: &Path, sum: &str, library: &Path) -> Result<bool> {
     if crate::Mark::of(new.path())?.sha256 != sum {
         return Ok(false);
     }
-    new.persist(&to).map_err(|e| io(e.error))?;
+    // A local file that appeared during the download belongs to the writer.
+    if let Err(e) = new.persist_noclobber(&to) {
+        if e.error.kind() == ErrorKind::AlreadyExists && crate::Mark::of(&to)?.sha256 == sum {
+            return Ok(true);
+        }
+        return Err(io(e.error));
+    }
     grimoire_core::atomic::sync_parent(&to);
     Ok(true)
 }
