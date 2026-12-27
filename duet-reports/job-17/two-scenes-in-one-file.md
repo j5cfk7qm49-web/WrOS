@@ -1,6 +1,6 @@
 # Two pieces of a chapter can want the same file
 
-Found the same way as [the first one](both-loses-a-paragraph.md), on `claude/rc37-fix-open` at `46bca128` with the pinned `loro` 1.20.0. The version of `loro` plays no part in it.
+Found the same way as [the first one](both-loses-a-paragraph.md), on `claude/rc37-fix-open` at `46bca128` with the pinned `loro` 1.20.0. The version of `loro` plays no part in it. **It is the same fault as the first one of job 16.**
 
 **What a writer would see.** Two laptops, and two questions answered with *both*. Afterwards the third chapter has two pieces, and both belong in a file with the same name, `99-Found-….md`. The project's folder gets only one of them. The next time the folder is taken in, the other piece counts as deleted, so it leaves the book too. Its words are only left in the book's history.
 
