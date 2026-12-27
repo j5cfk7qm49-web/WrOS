@@ -11,6 +11,7 @@ pub(super) struct Footnotes {
     notes: Vec<String>,
     bytes: usize,
     pub pictures: Pictures,
+    pub drawings: usize,
 }
 
 impl Footnotes {
@@ -66,6 +67,25 @@ impl Footnotes {
             if skip > 0 {
                 skip -= 1;
                 continue;
+            }
+            if !typed.is_empty()
+                && matches!(
+                    event,
+                    Event::FootnoteReference(_) | Event::End(TagEnd::Link) | Event::HardBreak
+                )
+            {
+                let p = paragraph(
+                    &mut current,
+                    note,
+                    front,
+                    heading,
+                    quote,
+                    look,
+                    first,
+                    &mut sign,
+                );
+                p.runs.push_str(&docx_text(&typed));
+                typed.clear();
             }
             match event {
                 Event::Start(Tag::Image { .. })
@@ -295,9 +315,9 @@ impl Footnotes {
     }
 
     /// A picture on a line of its own, and how many events more it takes.
-    fn picture(&self, events: &[Event], at: usize, look: &Look) -> Option<(Vec<Para>, usize)> {
+    fn picture(&mut self, events: &[Event], at: usize, look: &Look) -> Option<(Vec<Para>, usize)> {
         let (line, more) = super::footnote_source::picture_at(events, at)?;
-        let paras = drawn::word_paras(&self.pictures, alone(&line)?, look)?;
+        let paras = drawn::word_paras(&mut self.drawings, &self.pictures, alone(&line)?, look)?;
         Some((paras, more))
     }
 

@@ -507,6 +507,7 @@ fn usual_heading(id: &str) -> Option<u8> {
 /// What a list writes before its paragraphs at one level: "Chapter %1", and
 /// the kind of number that takes the place of `%1`.
 struct ListLevel {
+    start: usize,
     text: String,
     kind: String,
 }
@@ -517,6 +518,7 @@ struct ListLevel {
 struct Lists {
     plans: HashMap<String, String>,
     levels: HashMap<(String, u8), ListLevel>,
+    starts: HashMap<String, [Option<usize>; 9]>,
 }
 
 impl Lists {
@@ -527,6 +529,15 @@ impl Lists {
                 "num" => {
                     if let (Some(id), Some(plan)) = (attr(n, "numId"), val(n, "abstractNumId")) {
                         out.plans.insert(id.to_string(), plan.to_string());
+                        for level in n.children().filter(|c| word(*c) == "lvlOverride") {
+                            if let Some(at @ 0..=8) =
+                                attr(level, "ilvl").and_then(|s| s.parse::<usize>().ok())
+                                && let Some(start) = number(level, "startOverride")
+                                    .or_else(|| number(child(level, "lvl")?, "start"))
+                            {
+                                out.starts.entry(id.to_string()).or_default()[at] = Some(start);
+                            }
+                        }
                     }
                 }
                 "abstractNum" => {
@@ -539,6 +550,7 @@ impl Lists {
                         };
                         let text = val(level, "lvlText").unwrap_or("");
                         let level = ListLevel {
+                            start: number(level, "start").unwrap_or(1),
                             text: text.chars().take(MAX_LIST_TEXT).collect(),
                             kind: val(level, "numFmt").unwrap_or("decimal").to_string(),
                         };
@@ -551,6 +563,13 @@ impl Lists {
         out
     }
 
+    fn start(&self, list: &str, at: u8) -> usize {
+        self.starts
+            .get(list)
+            .and_then(|levels| levels[at as usize])
+            .unwrap_or_else(|| self.level(list, at).map_or(1, |level| level.start))
+    }
+
     fn level(&self, list: &str, at: u8) -> Option<&ListLevel> {
         let plan = self.plans.get(list)?;
         self.levels.get(&(plan.clone(), at))
@@ -560,7 +579,8 @@ impl Lists {
 /// `n` as a list writes it.
 fn counted_as(kind: &str, n: usize) -> String {
     match kind {
-        "upperRoman" => crate::export::to_roman(n),
+        // A start supplied by a file must not expand into millions of Cs.
+        "upperRoman" if (1..=3999).contains(&n) => crate::export::to_roman(n),
         "cardinalText" => crate::manuscript::numbered("", n).trim().to_string(),
         _ => n.to_string(),
     }
@@ -737,18 +757,24 @@ impl<'a, 'i> Reader<'a, 'i> {
         let this = self.lists.level(&id, at).map(|l| l.text.clone());
         // A level that the plan leaves out counts for its list alone.
         let counter = match (&this, self.lists.plans.get(&id)) {
-            (Some(_), Some(plan)) => format!("plan {plan}"),
+            (Some(_), Some(plan)) if !self.lists.starts.contains_key(&id) => format!("plan {plan}"),
             _ => format!("list {id}"),
         };
         let counts = self.counted.entry(counter).or_default();
+        // Store occurrences so a start of zero survives a restart too.
         counts[at as usize] += 1;
         counts[at as usize + 1..].fill(0);
+        let value = |k| {
+            self.lists
+                .start(&id, k)
+                .saturating_add(counts[k as usize].saturating_sub(1))
+        };
         let Some(mut text) = this else {
-            return counts[at as usize].to_string();
+            return value(at).to_string();
         };
         for k in 0..=at {
             let kind = self.lists.level(&id, k).map_or("", |l| &l.kind);
-            let n = counts[k as usize].max(1);
+            let n = value(k);
             text = text.replace(&format!("%{}", k + 1), &counted_as(kind, n));
         }
         text.trim().trim_end_matches([':', '.', ')']).to_string()
@@ -1046,7 +1072,9 @@ impl<'a, 'i> Reader<'a, 'i> {
     /// The paragraphs in `n`, which isn't a part of the text around it.
     fn apart(&mut self, n: Xml<'a, 'i>) -> Vec<String> {
         let out = std::mem::take(&mut self.out);
+        let quoted = self.quoted.take();
         self.inside(n);
+        self.quoted = quoted;
         std::mem::replace(&mut self.out, out)
             .into_iter()
             .filter_map(|b| match b {

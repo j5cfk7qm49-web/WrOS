@@ -46,6 +46,11 @@ pub fn to_typst(text: &str) -> String {
 
 /// [`to_typst`], with the paragraphs that had to be kept as they were.
 pub fn turn(text: &str) -> Turned {
+    turn_in(text, true)
+}
+
+// A paragraph checked on its own still needs its original context.
+fn turn_in(text: &str, whole_scene: bool) -> Turned {
     let mut out = Turned::default();
     let inner = text.trim_matches('\n');
     if inner.is_empty() {
@@ -58,7 +63,7 @@ pub fn turn(text: &str) -> Turned {
     while !rest.is_empty() {
         let len = unit(rest);
         let one = &rest[..len];
-        match fenced_source(one)
+        match fenced_source(one, whole_scene && one.len() == inner.len())
             .map(str::to_string)
             .or_else(|| paragraph(one))
         {
@@ -139,7 +144,7 @@ fn paragraph(text: &str) -> Option<String> {
 
 /// The Typst in a block of source, once Typst can read it. A line that begins
 /// a scene can't be one: the book file has those.
-fn fenced_source(text: &str) -> Option<&str> {
+fn fenced_source(text: &str, alone: bool) -> Option<&str> {
     let ticks = fence(text.lines().next()?);
     let inside = text
         .get(ticks..)?
@@ -148,7 +153,9 @@ fn fenced_source(text: &str) -> Option<&str> {
         .strip_suffix('\n')?;
     let fits = ticks > 0
         && !inside.is_empty()
-        && inside.trim() == inside
+        // Between paragraphs, boundary spaces can merge with a paragraph
+        // break. A whole source block has only the outer newlines to preserve.
+        && (inside.trim() == inside || alone && inside.trim_matches('\n') == inside)
         && !inside.contains("#scene(")
         && !wrong(&typst_syntax::parse(inside));
     fits.then_some(inside)
@@ -695,7 +702,7 @@ pub fn to_working(typst: &str) -> String {
             out.push_str(&waits);
             let _ = write!(back, "#md({})", string(&waits));
         } else {
-            out.push_str(&shown(piece));
+            out.push_str(&shown(piece, piece.len() == inner.len()));
             back.push_str(piece);
         }
     }
@@ -709,9 +716,13 @@ pub fn to_working(typst: &str) -> String {
 }
 
 /// One paragraph of Typst as working text.
-fn shown(piece: &str) -> String {
+fn shown(piece: &str, whole_scene: bool) -> String {
     hear(piece)
-        .filter(|text| !text.is_empty() && unit(text) == text.len() && turn(text).typst == piece)
+        .filter(|text| {
+            !text.is_empty()
+                && unit(text) == text.len()
+                && turn_in(text, whole_scene).typst == piece
+        })
         .unwrap_or_else(|| source(piece))
 }
 

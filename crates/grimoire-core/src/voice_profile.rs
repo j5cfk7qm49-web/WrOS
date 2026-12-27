@@ -204,7 +204,7 @@ pub fn prepare(
             analysis_words: report.metrics.analysis_words,
             unique_normalized_words: report.metrics.unique_normalized_words,
         });
-        metrics.push(report.metrics);
+        metrics.push(report.voice_metrics.unwrap_or(report.metrics));
     }
     references.sort_by(|a, b| a.document.cmp(&b.document));
     let metrics = prose_metrics::merge_metrics(&metrics)?;
@@ -276,13 +276,13 @@ pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Resul
         "current analysis is unavailable/incomplete"
     );
     current.metrics.validate()?;
+    let metrics = current.voice_metrics.as_ref().unwrap_or(&current.metrics);
     ensure!(
         current.snapshot.stamp.role == SourceRole::Manuscript,
         "voice comparison requires manuscript prose"
     );
     ensure!(
-        current.metrics.analysis_words >= MIN_COMPARE_WORDS
-            && current.metrics.sentence_segments >= 5,
+        metrics.analysis_words >= MIN_COMPARE_WORDS && metrics.sentence_segments >= 5,
         "need at least 300 current analysis words and five segments; no reliable deviation is claimed for a fragment"
     );
     ensure!(
@@ -290,7 +290,7 @@ pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Resul
         "reference/current footnote scope differs; select a matching profile"
     );
     let baseline = profile.metrics.voice_features();
-    let now = current.metrics.voice_features();
+    let now = metrics.voice_features();
     let mut out = vec![];
     for (feature, reference) in baseline {
         let Some(current) = now.get(&feature).copied() else {

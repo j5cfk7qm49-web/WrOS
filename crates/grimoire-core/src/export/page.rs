@@ -116,9 +116,25 @@ pub fn chapter(
             .take_while(|s| !scenes.contains(s))
             .map(|s| &p.nodes[s])
             .filter(|n| n.in_manuscript && n.compile)
-            .flat_map(|n| n.body.lines())
-            .filter(|l| w.picture(l).is_some())
-            .count();
+            .filter(|n| n.body.contains("!["))
+            .map(|n| {
+                let lines: Vec<_> = n.body.lines().map(str::to_string).collect();
+                let notes = Notes::of(&lines);
+                let mut y = 0;
+                let mut count = 0usize;
+                while y < lines.len() {
+                    if !notes.lines.contains(&y) {
+                        if let Some(end) = clean::fence_end(&lines, y) {
+                            y = end;
+                        } else if w.picture(&lines[y]).is_some() {
+                            count += 1;
+                        }
+                    }
+                    y += 1;
+                }
+                count
+            })
+            .sum();
         w.figure = Some(before);
     } else if let Some(f) = folder {
         w.heading(p, f);
@@ -604,7 +620,11 @@ impl Writer<'_> {
         let mut i = 0;
         while i < letters.len() {
             let c = letters[i];
-            let more = letters[i..].iter().take_while(|&&d| d == c).count();
+            let more = if matches!(c, '-' | '.') {
+                letters[i..].iter().take_while(|&&d| d == c).count()
+            } else {
+                1
+            };
             match c {
                 '"' | '\'' => out[i] = Some(typeset::curly(c, &before, &letters[i + 1..])),
                 '-' if more > 1 => {
@@ -618,11 +638,7 @@ impl Writer<'_> {
                 _ => {}
             }
             before.extend(out[i]);
-            i += if matches!(c, '-' | '.') && more > 1 {
-                more
-            } else {
-                1
-            };
+            i += more;
         }
         out
     }

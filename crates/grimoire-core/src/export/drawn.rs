@@ -25,7 +25,13 @@ impl Pictures {
         let mut all: Vec<(String, Picture)> = Vec::new();
         let mut size = 0;
         for text in texts {
-            for line in text.lines().filter(|l| l.contains("![")) {
+            if !text.contains("![") {
+                continue;
+            }
+            for (line, code) in footnote_source::code_lines(text, false) {
+                if code || !line.contains("![") {
+                    continue;
+                }
                 let Some(found) = pictures::alone(Side::of(line).1) else {
                     continue;
                 };
@@ -183,7 +189,7 @@ impl Shown<'_> {
     }
 
     /// The picture as a run of a Word paragraph, `width` by `height` points.
-    pub fn word(&self, words: &str, (width, height): (f64, f64)) -> String {
+    pub fn word(&self, words: &str, (width, height): (f64, f64), drawings: &mut usize) -> String {
         let emu = |points: f64| (points * 12_700.0).round() as i64;
         let (w, h) = (emu(width), emu(height));
         // Word turns nothing by itself, so it is told what the camera said. Its
@@ -195,7 +201,9 @@ impl Shown<'_> {
         } else {
             format!(" rot=\"{}\"", u32::from(turn) * 5_400_000)
         };
-        let n = self.number;
+        // A drawing has its own ID even when two runs share one media part.
+        *drawings += 1;
+        let n = *drawings;
         let words = xml_escape(words);
         format!(
             "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" \
@@ -256,6 +264,7 @@ impl Look {
 
 /// A picture and the words under it, as paragraphs of the manuscript.
 pub(super) fn word_paras(
+    drawings: &mut usize,
     pictures: &Pictures,
     found: pictures::Alone,
     look: &Look,
@@ -264,7 +273,7 @@ pub(super) fn word_paras(
     let (width, height) = look.picture_room();
     let words = pictures.words(found.words);
     let size = shown.picture.fit(width, height);
-    let mut out = vec![Para::new("Picture", shown.word(&words, size))];
+    let mut out = vec![Para::new("Picture", shown.word(&words, size, drawings))];
     if !words.is_empty() {
         out.push(Para::new("Caption", docx_text(&look.text(&words))));
     }

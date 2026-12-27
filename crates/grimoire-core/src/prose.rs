@@ -481,7 +481,8 @@ impl Styled {
                 open.push(k);
             }
             let next = self.chars.get(i + 1);
-            let sign_next = next.is_some_and(|n| n.0.is_ascii_punctuation() || n.1 != style)
+            let sign_next = next
+                .is_some_and(|n| n.0.is_ascii_punctuation() || n.0 == '\n' || n.1 != style)
                 || (next.is_none() && !open.is_empty());
             // Two of these would begin a note, and hide the rest of the line.
             let note = c == '%' && i > 0 && self.chars[i - 1].0 == '%';
@@ -623,9 +624,10 @@ pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t
             label => label.to_string(),
         };
         // `![[…]]` puts a picture there in other programs: not a link.
-        let picture = text[..start]
-            .strip_suffix('!')
-            .is_some_and(|t| t.is_empty() || t.ends_with(char::is_whitespace));
+        let picture = text[..start].strip_suffix('!').is_some_and(|t| {
+            !t.trim_end_matches(['*', '_', '”', '’', '"', '\''])
+                .ends_with(char::is_alphanumeric)
+        });
         if picture {
             continue;
         }

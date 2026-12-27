@@ -131,9 +131,11 @@ fn labels_in<'n>(text: &str, notes: &'n Notes) -> Vec<&'n str> {
     if notes.is_empty() {
         return Vec::new();
     }
-    text.match_indices("[^")
-        .filter_map(|(at, _)| {
-            let label = text[at + 2..].split(']').next()?;
+    // Word labels never contain brackets. Only the last opener before
+    // each closing bracket can name a note.
+    text.split_inclusive(']')
+        .filter_map(|part| {
+            let (_, label) = part.strip_suffix(']')?.rsplit_once("[^")?;
             notes.get_key_value(label).map(|(label, _)| label.as_str())
         })
         .collect()
@@ -225,6 +227,11 @@ pub fn read(path: &Path) -> Result<Draft> {
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
     }
+    ensure!(
+        draft.shape.parts.len() <= MAX_SCENES,
+        "{} splits into more than 10,000 parts, too many for one project",
+        path.display()
+    );
     ensure!(
         draft.scenes() <= MAX_SCENES && draft.chapters() <= MAX_SCENES,
         "{} splits into more than 10,000 chapters or scenes, too many for one project",

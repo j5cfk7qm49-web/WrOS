@@ -14,7 +14,13 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 - **Typography**: curly quotes and apostrophes, real dashes and ellipses. Your own files stay exactly as you typed them.
 - **Nothing half-finished goes out quietly**: empty scenes and chapters are left out, `%% notes %%` are removed, and every TK is listed before anything is written.
 
+- A picture written as an example inside a closed Markdown code fence stays text. You can use the same picture more than once outside the fence, including in Word.
+- In a scene with footnotes, code keeps its backslashes and signs such as `{.right}`. In Word and MLA papers, a list item keeps its hyphen before the first word, code, link or note number.
+- A picture from another app written as `(![[map.png]])` keeps its brackets.
+
 ## Essay papers and sources
+
+On the page, figure numbers skip examples in blocks of source and pictures in footnotes.
 
 Essay projects start with the **MLA 9 paper** layout. In Export, open
 **Paper details…** to enter your name, running surname, instructor, course and

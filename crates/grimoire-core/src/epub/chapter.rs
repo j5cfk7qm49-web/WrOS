@@ -292,6 +292,7 @@ struct PendingFigure {
 }
 
 struct PendingNote {
+    outer_lists: Vec<ListState>,
     id: String,
     anchor: NodeAnchor,
     xml_depth: usize,
@@ -566,6 +567,7 @@ fn parse_in_archive_measured(
                         .clone()
                         .unwrap_or_else(|| format!("note-{}", notes.len() + 1));
                     active_note = Some(PendingNote {
+                        outer_lists: std::mem::take(&mut list_stack),
                         id: note_id,
                         anchor: anchor.clone(),
                         xml_depth,
@@ -1083,6 +1085,7 @@ fn parse_in_archive_measured(
                     flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     if let Some(done) = active_note.take() {
+                        list_stack = done.outer_lists;
                         notes.push(NoteTarget {
                             id: done.id,
                             anchor: done.anchor,

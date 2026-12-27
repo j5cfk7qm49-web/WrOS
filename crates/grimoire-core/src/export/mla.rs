@@ -279,6 +279,17 @@ fn parse<'a>(
             skip -= 1;
             continue;
         }
+        if !typed.is_empty()
+            && matches!(
+                event,
+                Event::Code(_)
+                    | Event::FootnoteReference(_)
+                    | Event::End(TagEnd::Link)
+                    | Event::HardBreak
+            )
+        {
+            items.push(Inline::Text(std::mem::take(&mut typed), false, false));
+        }
         match event {
             Event::Start(Tag::Image { .. })
                 if !in_note
@@ -496,12 +507,12 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
 
 /// The Markdown file is in a folder of its own, so its pictures are one up.
 fn beside_the_pictures(text: &str) -> String {
-    let lines = text.split('\n').map(|line| match alone(line) {
-        Some(found) => {
+    let lines = footnote_source::code_lines(text, false).map(|(line, code)| match alone(line) {
+        Some(found) if !code => {
             let up = format!("../{}", found.file);
             Cow::Owned(crate::pictures::line(found.words, &up))
         }
-        None => Cow::Borrowed(line),
+        _ => Cow::Borrowed(line),
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -566,7 +577,7 @@ impl Paper<'_> {
                 Inline::Break => runs.push_str("<w:r><w:br/></w:r>"),
                 Inline::Picture(line) => {
                     if let Some((shown, words, size)) = self.shown(line) {
-                        runs.push_str(&shown.word(words, size));
+                        runs.push_str(&shown.word(words, size, &mut notes.drawings));
                     }
                 }
                 Inline::Footnote(contents) => {
