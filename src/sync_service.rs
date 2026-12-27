@@ -180,6 +180,12 @@ fn run<T: DeserializeOwned>(
     }
 }
 
+/// As if another call had the helper.
+#[cfg(test)]
+pub(crate) fn hold_helper() -> std::sync::MutexGuard<'static, ()> {
+    HELPER.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

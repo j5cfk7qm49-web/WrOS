@@ -200,3 +200,31 @@ fn an_answer_from_google_drive_counts_only_for_the_forget_it_was_asked_for() {
     });
     assert_eq!(asked(), 2);
 }
+
+/// The history of the project may be on its way to Google Drive at that moment.
+#[test]
+fn clearing_google_drive_waits_for_its_turn() {
+    let mut d = talkative("forget-drive-turn");
+    let root = d.app.project.root.clone();
+    fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("wros-sync");
+    fs::write(
+        &script,
+        r#"print('{"ok": true, "data": {"cleared": true}}')"#,
+    )
+    .unwrap();
+    let backup = &mut d.app.deck.shell.backup;
+    backup.sync.script = Some(script);
+    backup.status.google_connected = true;
+    backup.forget = Default::default();
+    let held = crate::sync_service::hold_helper();
+    crate::book_file::forget(&root, false).unwrap();
+    until(&mut d, "the question", |app| {
+        app.deck.shell.backup.forget.is_running()
+    });
+    // Long enough for one that doesn't wait to give up.
+    std::thread::sleep(Duration::from_millis(300));
+    drop(held);
+    until(&mut d, "the answer", |_| !forget::drive_has_the_past(&root));
+}
