@@ -810,7 +810,7 @@ mod tests {
         )
         .unwrap();
         let zip = ::zip::ZipArchive::new(fs::File::open(&out.files[0]).unwrap()).unwrap();
-        assert!(zip.file_names().any(|n| n.starts_with("word/media/")));
+        assert!(zip.file_names().any(|n| n.unwrap().starts_with("word/media/")));
     }
     #[test]
     fn mla_export_uses_real_page_notes_and_leaves_source_intact() {
