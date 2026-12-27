@@ -476,6 +476,7 @@ impl XkbState {
             if self.modifiers.logo
                 && let Some(digit) = number_on(state, code)
             {
+                self.reset_compose();
                 return Some((digit, None, self.modifiers));
             }
             let sym = state.key_get_one_sym(code);

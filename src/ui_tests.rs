@@ -40,13 +40,28 @@ struct Desk {
 
 /// What WrOS keeps outside a project goes to a folder of the tests' own, never
 /// to that of whoever runs them. Tests with a process of their own choose one.
-fn own_data() {
+pub(crate) fn own_data() {
     static SET: std::sync::Once = std::sync::Once::new();
     SET.call_once(|| {
-        if std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR").is_none() {
-            let name = format!("grimoire-ui-data-{}", std::process::id());
-            grimoire_core::paths::set_data_dir(std::env::temp_dir().join(name));
+        if let Some(base) = std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR")
+            .or_else(|| std::env::var_os("GRIMOIRE_TIMELINE_TEST_DIR"))
+            && grimoire_core::paths::data_dir() == PathBuf::from(base).join("data")
+        {
+            return;
         }
+        // A thread can finish while another still needs this process's folder.
+        static DIR: std::sync::Mutex<Option<tempfile::TempDir>> = std::sync::Mutex::new(None);
+        #[cfg(unix)]
+        extern "C" fn clean() {
+            if let Ok(mut dir) = DIR.lock() {
+                dir.take();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::atexit(clean) }, 0);
+        grimoire_core::paths::set_data_dir(dir.path().to_owned());
+        *DIR.lock().unwrap() = Some(dir);
     });
 }
 

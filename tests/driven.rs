@@ -21,6 +21,7 @@ mod program;
 const BINARY: &str = env!("CARGO_BIN_EXE_grimoire");
 const WAIT: Duration = Duration::from_secs(15);
 /// Held while a terminal opens and while an app starts, so that no app starts with another's terminal.
+#[cfg(not(target_os = "linux"))]
 static STARTING: Mutex<()> = Mutex::new(());
 
 /// A temporary home with the tutorial's demo book in it.
@@ -85,34 +86,56 @@ impl App {
         height: u16,
         configure: impl FnOnce(&mut Command),
     ) -> Self {
-        let (mut master, mut slave) = (0, 0);
-        let opening = STARTING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let size = libc::winsize {
             ws_row: height,
             ws_col: width,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        let opened = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                &size,
-            )
+        // Other tests can start programs at any point, including while we open the
+        // terminal. Set close-on-exec as each end opens so none can hold it open.
+        #[cfg(target_os = "linux")]
+        let (master, slave) = unsafe {
+            let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+            let fd = libc::posix_openpt(flags);
+            assert!(fd >= 0, "posix_openpt: {}", std::io::Error::last_os_error());
+            let master = OwnedFd::from_raw_fd(fd);
+            assert_eq!(libc::grantpt(fd), 0);
+            assert_eq!(libc::unlockpt(fd), 0);
+            let peer = libc::ioctl(fd, libc::TIOCGPTPEER, flags);
+            assert!(
+                peer >= 0,
+                "TIOCGPTPEER: {}",
+                std::io::Error::last_os_error()
+            );
+            let slave = OwnedFd::from_raw_fd(peer);
+            assert_eq!(libc::ioctl(peer, libc::TIOCSWINSZ, &size), 0);
+            (master, slave)
         };
-        assert_eq!(opened, 0, "openpty");
-        // The app must not hold the other end of its own terminal, or closing it here does nothing.
-        assert_eq!(
-            unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) },
-            0
-        );
-        drop(opening);
-        let (master, slave) =
-            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        #[cfg(not(target_os = "linux"))]
+        let (master, slave) = {
+            let (mut master, mut slave) = (0, 0);
+            let opening = STARTING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let opened = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    &size,
+                )
+            };
+            assert_eq!(opened, 0, "openpty");
+            // The app must not hold the other end of its own terminal, or closing it here does nothing.
+            assert_eq!(
+                unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) },
+                0
+            );
+            drop(opening);
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) }
+        };
         let socket = home.dir.join("driver.sock");
         let mut command = Command::new(BINARY);
         command
@@ -138,6 +161,7 @@ impl App {
             });
         }
         let child = {
+            #[cfg(not(target_os = "linux"))]
             let _starting = STARTING
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());

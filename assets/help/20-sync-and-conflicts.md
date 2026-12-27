@@ -133,6 +133,7 @@ two of each project, so if the newest is damaged, take the one before.
 - Commonplace comes back with its notes first, so you can use it at once. Its books, PDFs and
   recordings follow in the background for each copy you bring back. Your reading places
   stay as they are. WrOS adds only missing places.
+- WrOS won't download a file through a symbolic link.
 - Downloads go on after a restart. If WrOS says it can't save the list, keep WrOS open
   while it tries again. If a folder can't be opened, WrOS waits and tries again.
 - WrOS checks a file that's here before it counts it as back. If the files differ,

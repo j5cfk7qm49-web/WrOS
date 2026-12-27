@@ -1155,6 +1155,19 @@ impl App {
     }
 
     pub fn new(project: Project) -> Result<Self> {
+        // Tests that open a project directly must not run the writer's startup
+        // migrations or start background work with their settings.
+        if cfg!(test) {
+            return Self::with(
+                project,
+                Setup {
+                    music: music::Config::default(),
+                    theme: theme::default_theme(),
+                    settings: Settings::default(),
+                    background: false,
+                },
+            );
+        }
         let mut app = Self::with(project, Setup::from_config())?;
         app.state_file = Some(books::state_path());
         app.sync_boot_theme_if_changed(Path::new("/etc/wros/boot-theme.toml"));
@@ -1167,6 +1180,9 @@ impl App {
     /// An App from what [`Setup`] hands it: nothing read from ~/.config, and
     /// with `background` off no threads started — how the tests build one.
     pub fn with(mut project: Project, setup: Setup) -> Result<Self> {
+        // Recovery looks for stranded words even with background work off.
+        #[cfg(test)]
+        crate::ui_tests::own_data();
         let deck = wros::Deck::load(&project.root, setup.background);
         let views = documents::Views::new(&project.root)?;
         let pins = pins::Pins::load(&project.root);
