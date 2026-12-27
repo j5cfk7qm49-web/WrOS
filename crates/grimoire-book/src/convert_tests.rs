@@ -1,16 +1,30 @@
 use super::*;
 use crate::working::tests::{files, project};
 
-fn own_data() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    SET.call_once(|| {
-        let name = format!("wros-book-data-{}", std::process::id());
-        paths::set_data_dir(std::env::temp_dir().join(name));
-    });
+static TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static DATA: std::sync::Mutex<Option<tempfile::TempDir>> = std::sync::Mutex::new(None);
+
+pub(super) fn data_dir() -> PathBuf {
+    DATA.lock().unwrap().as_ref().unwrap().path().to_path_buf()
+}
+
+struct Data {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        DATA.lock().unwrap().take();
+    }
+}
+
+fn own_data() -> Data {
+    let held = TEST.lock().unwrap_or_else(|e| e.into_inner());
+    *DATA.lock().unwrap() = Some(tempfile::tempdir().unwrap());
+    Data { _held: held }
 }
 
 fn go(old: &Path) -> Result<PathBuf> {
-    own_data();
     convert(old, &AtomicBool::new(false), &mut |_| {})
 }
 
@@ -37,6 +51,7 @@ fn beside(old: &Path) -> Vec<String> {
 
 #[test]
 fn the_new_project_has_everything_and_the_old_one_only_a_note() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     fs::write(old.join(".grimoire/project-id"), "0123456789abcdef").unwrap();
@@ -62,6 +77,7 @@ fn the_new_project_has_everything_and_the_old_one_only_a_note() {
 
 #[test]
 fn a_project_is_moved_once() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     let new = go(&old).unwrap();
@@ -77,9 +93,9 @@ fn a_project_is_moved_once() {
 
 #[test]
 fn stopping_at_any_step_leaves_nothing() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    own_data();
     let before = files(&old);
     for at in [Step::Copying { files: 2 }, Step::Building, Step::Checking] {
         let stop = AtomicBool::new(false);
@@ -98,9 +114,9 @@ fn stopping_at_any_step_leaves_nothing() {
 
 #[test]
 fn a_try_that_was_cut_off_is_cleared_by_the_next() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    own_data();
     let new = place_for(&old).unwrap();
     remember(&moved(&old, &new, "", true)).unwrap();
     let left = hidden_for(&new);
@@ -111,9 +127,9 @@ fn a_try_that_was_cut_off_is_cleared_by_the_next() {
 
 #[test]
 fn a_hidden_folder_that_wros_didnt_make_stays() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    own_data();
     let theirs = hidden_for(&place_for(&old).unwrap());
     fs::create_dir(&theirs).unwrap();
     fs::write(theirs.join("letters.txt"), "My own words.").unwrap();
@@ -137,10 +153,10 @@ fn a_hidden_folder_that_wros_didnt_make_stays() {
 
 #[test]
 fn a_move_that_failed_never_leads_to_another_project() {
+    let _data = own_data();
     let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (old, other) = (project(dir.path()), project(away.path()));
     drop(Store::create(&other).unwrap());
-    own_data();
     let new = place_for(&old).unwrap();
     // Another project gets the name while this one is still made.
     let done = convert(&old, &AtomicBool::new(false), &mut |s| {
@@ -160,9 +176,9 @@ fn a_move_that_failed_never_leads_to_another_project() {
 
 #[test]
 fn a_move_under_way_stays_in_the_list_while_another_is_made() {
+    let _data = own_data();
     let (dir, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (old, other) = (project(dir.path()), project(two.path()));
-    own_data();
     let new = place_for(&old).unwrap();
     let made = dir.path().join("made");
     fs::create_dir_all(made.join("manuscript")).unwrap();
@@ -176,9 +192,9 @@ fn a_move_under_way_stays_in_the_list_while_another_is_made() {
 
 #[test]
 fn what_isnt_settled_is_named() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    own_data();
     let named = |old: &Path| -> Vec<String> {
         let p = Project::load(old).unwrap();
         let all = unsettled(&p).unwrap();
@@ -216,9 +232,9 @@ fn what_isnt_settled_is_named() {
 
 #[test]
 fn the_power_going_as_the_new_folder_appears_doesnt_make_a_second() {
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    own_data();
     let new = place_for(&old).unwrap();
     // Before it appeared: nothing happened, and it can be tried again.
     remember(&moved(&old, &new, "", true)).unwrap();
@@ -235,7 +251,7 @@ fn the_power_going_as_the_new_folder_appears_doesnt_make_a_second() {
 /// In two windows, or two at once in one.
 #[test]
 fn projects_moved_at_the_same_moment_are_all_in_the_list() {
-    own_data();
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let start = std::sync::Barrier::new(8);
     std::thread::scope(|s| {
@@ -258,7 +274,7 @@ fn projects_moved_at_the_same_moment_are_all_in_the_list() {
 
 #[test]
 fn r2_two_windows_converting_one_project() {
-    own_data();
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     let mut other = None;
@@ -272,7 +288,7 @@ fn r2_two_windows_converting_one_project() {
 
 #[test]
 fn r2_a_move_without_a_sync_guard_is_reported() {
-    own_data();
+    let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     let result = convert(&old, &AtomicBool::new(false), &mut |step| {

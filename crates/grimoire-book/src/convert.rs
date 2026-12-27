@@ -4,11 +4,15 @@
 use crate::store::{COPIES, Store, had_one, is_there, project_of};
 use crate::working::Reader;
 use anyhow::{Context, Result, bail};
-use grimoire_core::{atomic, book_copy, paths, project::Project, projects_shelf, recovery};
+#[cfg(not(test))]
+use grimoire_core::paths::data_dir;
+use grimoire_core::{atomic, book_copy, project::Project, projects_shelf, recovery};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use tests::data_dir;
 
 /// The note in the old project's folder.
 const NOTE: &str = ".grimoire/moved-to-new-format.json";
@@ -71,7 +75,7 @@ pub fn is_old(root: &Path) -> bool {
 }
 
 fn list() -> Result<(PathBuf, Vec<Moved>)> {
-    let path = paths::data_dir().join(LIST);
+    let path = data_dir().join(LIST);
     match fs::read(&path) {
         Ok(b) => Ok((
             path,
@@ -174,6 +178,13 @@ fn hidden_for(new: &Path) -> PathBuf {
 /// compared; stopped before that, nothing is left.
 pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Result<PathBuf> {
     let old = &std::path::absolute(old)?;
+    // Hold the old directory across the whole move. A second window
+    // must not mistake an active staging folder for an abandoned one.
+    #[cfg(target_os = "linux")]
+    let _moving = {
+        crate::alone::Alone::new(File::open(old)?)
+            .context("This project is already being moved.")?
+    };
     if is_there(old) {
         bail!("this project is in the new format already");
     }
@@ -205,7 +216,12 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     // It's there now, and the list says so already. The old folder's note is
     // for other computers, and it may be a folder nobody can write in.
     let _ = remember(&moved);
-    let _ = leave_note(&moved);
+    leave_note(&moved).with_context(|| {
+        format!(
+            "The new project is in {}. The old project may still sync. Turn off sync there.",
+            moved.new.display()
+        )
+    })?;
     Ok(moved.new)
 }
 
@@ -255,7 +271,7 @@ fn leave_note(moved: &Moved) -> Result<()> {
 /// be moved at the same moment, in two windows. It takes a moment, so whoever
 /// comes second waits.
 fn hold_list() -> Result<File> {
-    let dir = paths::data_dir();
+    let dir = data_dir();
     fs::create_dir_all(&dir)?;
     let file = File::options()
         .create(true)

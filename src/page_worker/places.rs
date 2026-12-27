@@ -225,7 +225,7 @@ impl Places {
         let (row, _) = self.stands(at)?;
         // Far off any paper, and still near enough to tell two letters apart.
         const FAR: f32 = 1.0e5;
-        Some((self.in_row(row, -FAR)?, self.in_row(row, FAR)?))
+        Some((self.in_row(row, -FAR)?, self.row_from(at, 0, FAR)?))
     }
 
     /// Is the cursor in something the page can't change?

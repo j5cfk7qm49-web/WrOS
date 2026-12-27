@@ -617,6 +617,16 @@ impl Book {
         let others = state.texts.iter().filter(|(k, t)| *k != id && !t.gone);
         let elsewhere: HashSet<String> = others.flat_map(|(_, t)| ids(&t.typst)).collect();
         let (stay, come): (Vec<&String>, Vec<&String>) = new.iter().partition(|s| here.contains(s));
+        // Existing scenes go back to their own files, in filename order.
+        if !stay
+            .iter()
+            .copied()
+            .eq(here.iter().filter(|s| new.contains(s)))
+        {
+            return Err(anyhow!(
+                "The scenes are in a different order. Move them in the outline first."
+            ));
+        }
         let mut used: HashSet<String> = stay
             .into_iter()
             .map(|s| details(&state, s).file.to_lowercase())

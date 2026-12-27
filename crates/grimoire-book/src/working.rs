@@ -130,6 +130,13 @@ impl Reader {
             self.pages(root, dir, &mut out)?;
         }
         small_files(root, &mut out)?;
+        if !root.is_dir() {
+            bail!("The project folder is missing.");
+        }
+        if !self.known.is_empty() {
+            let current = out.prose();
+            self.known.retain(|at, _| current.contains_key(at));
+        }
         Ok(out)
     }
 

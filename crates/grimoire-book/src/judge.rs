@@ -765,7 +765,11 @@ impl Book {
             new.describe(id, answer.scenes.get(id).unwrap_or(d))?;
         }
         let names = new.state().files;
-        for name in names.keys().chain(want.files.keys()) {
+        for name in names
+            .keys()
+            .chain(want.files.keys())
+            .chain(answer.files.keys())
+        {
             let text = if asked(name) {
                 answer.files.get(name)
             } else {

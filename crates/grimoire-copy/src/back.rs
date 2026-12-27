@@ -28,17 +28,25 @@ pub struct Looked {
 pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
     let mut out = Looked::default();
     for kind in Kind::ALL {
-        let mut folders: BTreeMap<String, BTreeMap<String, Entry>> = BTreeMap::new();
+        let mut folders: BTreeMap<String, BTreeMap<String, Vec<Entry>>> = BTreeMap::new();
         for entry in shelf.list(kind.dir())? {
             if let Some((id, at)) = entry.name.split_once('/')
                 && let Ok(folder) = kind.folder(id)
             {
                 let at = at.to_string();
-                folders.entry(folder).or_default().insert(at, entry);
+                folders
+                    .entry(folder)
+                    .or_default()
+                    .entry(at)
+                    .or_default()
+                    .push(entry);
             }
         }
         for (folder, files) in folders {
-            for (at, entry) in &files {
+            for (at, entries) in &files {
+                let Some(entry) = entries.last() else {
+                    continue;
+                };
                 let Some((device, name)) = at.split_once('/') else {
                     continue;
                 };
@@ -47,7 +55,11 @@ pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
                 }
                 match Manifest::get(shelf, &folder, device, name, entry.size) {
                     Ok(manifest) => {
-                        let gone = |f: &&Held| files.get(&f.at).is_none_or(|e| e.size != f.size);
+                        let gone = |f: &&Held| {
+                            !files
+                                .get(&f.at)
+                                .is_some_and(|all| all.iter().any(|e| e.size == f.size))
+                        };
                         let missing = manifest.files.iter().filter(gone);
                         out.found.push(Found {
                             missing: missing.map(|f| f.name.clone()).collect(),

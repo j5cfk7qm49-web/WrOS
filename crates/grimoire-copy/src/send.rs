@@ -203,7 +203,14 @@ pub fn send(
                 None => format!("{FILES}/{}", mark.sha256),
             };
             let there_is = source.must.as_ref().and_then(|must| there.good(must));
-            let known = there_is.or_else(|| marks.known(source));
+            let known = there_is.or_else(|| {
+                marks.known(source).filter(|mark| {
+                    source
+                        .must
+                        .as_ref()
+                        .is_none_or(|(sum, _)| *sum == mark.sha256)
+                })
+            });
             let mark = match known.filter(|mark| there.has(&place(mark), mark)) {
                 Some(mark) => mark,
                 None => {
@@ -260,6 +267,11 @@ pub fn send(
     } else {
         let here = |e: String| Trouble::Here(e);
         let text = serde_json::to_vec_pretty(&new).map_err(|e| here(e.to_string()))?;
+        if text.len() as u64 > crate::manifest::MOST {
+            return Err(Trouble::Here(
+                "The list of files is too big to bring back.".into(),
+            ));
+        }
         let mark = Mark::of_bytes(&text);
         let dir = tempfile::tempdir().map_err(|e| here(e.to_string()))?;
         let from = dir.path().join("copy.json");

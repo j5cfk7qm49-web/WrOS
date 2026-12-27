@@ -155,7 +155,14 @@ pub fn unfold_brain(got: &Path, to: &Path, places: &[(&str, PathBuf)]) -> Result
         unpack(&got.join(PLACES), &mut left, SMALL, |at| {
             let (name, at) = at.split_once('/')?;
             let folder = places.iter().find(|(n, _)| *n == name)?;
-            Some(folder.1.join(at))
+            let mut path = folder.1.clone();
+            for part in at.split('/') {
+                if path.is_symlink() {
+                    return None;
+                }
+                path.push(part);
+            }
+            (!path.is_symlink()).then_some(path)
         })?;
     }
     for (name, path) in below(&got.join("files")).map_err(io)? {

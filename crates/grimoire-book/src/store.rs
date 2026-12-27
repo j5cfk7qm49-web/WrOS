@@ -609,9 +609,10 @@ impl Store {
             bail!("{AWAY}");
         }
         let there = self.reader.read(&self.root)?;
-        let want = working(&self.book.state());
-        let (had, folders) = (every_folder(&there), every_folder(&want));
-        let (there, want) = (every_file(&there), every_file(&want));
+        let intended = working(&self.book.state());
+        let want = &intended;
+        let (had, folders) = (every_folder(&there), every_folder(want));
+        let (there, want) = (every_file(&there), every_file(want));
         let writing = self.root.join(DIR).join(WRITING);
         let noted = self.note_write(&there, &want, &had, &folders)?;
         // Somebody may type between the look and the write. Their words win.
@@ -646,10 +647,11 @@ impl Store {
         for at in had.difference(&folders) {
             put_folder(&self.root, at, &folders)?;
         }
-        let now = self.look()?;
+        self.look()?;
         self.persist()?;
         self.book.merged = false;
-        self.remember(&now)?;
+        // A later edit is still due to be taken in.
+        self.remember(&intended)?;
         if noted {
             fs::remove_file(&writing)?;
         }
@@ -687,6 +689,7 @@ impl Store {
     fn write_copies(&mut self) -> Result<BTreeMap<String, String>> {
         let mut marks = BTreeMap::new();
         for (at, new) in copies(&self.book.state()).into_values() {
+            no_copy_link(&self.root, &at)?;
             let mark = mark_of(new.as_bytes());
             let path = self.root.join(&at);
             let before = self.seen.copies.get(&at);
@@ -722,6 +725,7 @@ impl Store {
             marks.insert(at, mark);
         }
         for (at, mark) in &self.seen.copies {
+            no_copy_link(&self.root, at)?;
             let path = self.root.join(at);
             if !marks.contains_key(at)
                 && fs::read(&path).is_ok_and(|b| mark_of(&b) == *mark)
@@ -748,7 +752,8 @@ impl Store {
         edited: &Edited,
         write: impl FnMut(&Path, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
-        let words = without_head(&edited.typst);
+        no_copy_link(&self.root, &edited.file)?;
+        let words = without_head(&edited.typst, &edited.file);
         self.book.take_copy(&edited.text, words)?;
         // From here on it's the book's own words, so it may be written over.
         let mark = mark_of(edited.typst.as_bytes());
@@ -758,6 +763,7 @@ impl Store {
 
     /// The changed copy stays out of the book. It's kept beside the new one.
     pub fn leave_copy(&mut self, edited: &Edited) -> Result<()> {
+        no_copy_link(&self.root, &edited.file)?;
         set_aside(&self.root.join(&edited.file))?;
         self.seen.copies.remove(&edited.file);
         self.seen.copies = self.write_copies()?;
@@ -808,8 +814,15 @@ fn may_write(root: &Path, at: &str) -> Result<()> {
     if !place.map_or_else(|| is_file_of_a_project(at), is_chapter_of_a_project) {
         bail!("the book has a file for {at}, and that isn't a place for it");
     }
+    no_copy_link(root, place.unwrap_or(at))
+}
+
+fn no_copy_link(root: &Path, at: &str) -> Result<()> {
     let mut path = root.to_path_buf();
-    for part in place.unwrap_or(at).split('/') {
+    for part in at.split('/') {
+        if matches!(part, "" | "." | "..") {
+            bail!("The file must be inside the project.");
+        }
         path.push(part);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_symlink() => {
@@ -862,7 +875,10 @@ fn remove_same(path: &Path, mark: &str) -> Result<bool> {
 
 fn same_words(a: &str, b: &str) -> bool {
     let words = |t: &str| -> Vec<String> {
-        let lines = t.lines().filter(|l| !l.starts_with("#scene(\""));
+        let lines = t.lines().filter(|l| {
+            !crate::doc::scene_in(l)
+                .is_some_and(|id| id.len() == 10 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        });
         lines.map(str::to_string).collect()
     };
     words(a) == words(b)
@@ -902,12 +918,17 @@ fn head_of(at: &str) -> String {
     format!("#import \"{up}wros.typ\": *; #show: wros\n")
 }
 
-fn without_head(copy: &str) -> &str {
-    match copy.split_once('\n') {
-        Some((first, rest)) if first.starts_with("#import \"") && first.contains("wros.typ\"") => {
-            rest
+fn without_head<'a>(copy: &'a str, at: &str) -> &'a str {
+    let head = head_of(at);
+    let Some(rest) = copy.strip_prefix(head.trim_end()) else {
+        return copy;
+    };
+    match rest.strip_prefix(';') {
+        Some(words) => words.trim_start_matches([' ', '\t']),
+        None if rest.starts_with('\n') || rest.starts_with("\r\n") => {
+            rest.trim_start_matches(['\r', '\n'])
         }
-        _ => copy,
+        None => copy,
     }
 }
 

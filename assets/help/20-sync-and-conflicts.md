@@ -128,6 +128,8 @@ copies are on Google Drive*. On a new laptop you can also get there with *File �
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
 two of each project, so if the newest is damaged, take the one before.
 The latest copy from the same laptop comes first even if its clock went back.
+If an upload disappears before it finishes or its file list is too big to bring back,
+WrOS reports the problem and keeps the previous copy.
 
 - You can cancel before WrOS puts the project or notes in place.
 - A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS

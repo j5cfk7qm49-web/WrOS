@@ -9,7 +9,7 @@ use std::fs;
 /// What this version writes. A later one is refused, and left alone.
 pub const FORMAT: u32 = 1;
 /// The biggest manifest that is read.
-const MOST: u64 = 32 * 1024 * 1024;
+pub(crate) const MOST: u64 = 32 * 1024 * 1024;
 /// The folder for files that are the same whichever device sent them.
 pub(crate) const FILES: &str = "files";
 

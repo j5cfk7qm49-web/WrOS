@@ -29,6 +29,8 @@ If a newer WrOS saved the book file, an older one leaves it alone and asks you t
 
 If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
+Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
+
 A scene you copy into another chapter's copy becomes a new scene there, with a number after its name if that name is taken. One scene can't be in the same copy twice: WrOS says so and leaves everything as it is, until you take one of the two out. If another program saves in a copy at the very moment WrOS writes it, your version stays and WrOS asks about it. Its own is beside yours, with your laptop's name and the date.
 
 ## Moving an older project to the new format
@@ -41,7 +43,7 @@ A few things to know first:
 
 - **Settle what's open.** Recovered words, conflict copies and files WrOS can't read have to be dealt with first. The box names each one.
 - **Move it once, on one laptop.** WrOS won't move the same project twice. Two moved copies would be two projects.
-- **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it.
+- **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it. If WrOS says the old project may still sync, turn off sync there. The message tells you where the new project is.
 - **The new project starts out on this laptop.** If the old one was on Google Drive, turn sync on again in the new one.
 - **A `typst` folder of your own needs another place.** WrOS keeps its copies in `typst/` at the top of the project, and that folder doesn't sync. If you made one with that name, WrOS asks you to rename it first, or to move your files to another folder, like `research/`.
 - **Linked folders and files stay behind.** WrOS doesn't follow a link to somewhere else, so it asks you to replace it with the real folder or file. The same goes later: what's behind a link stays out of the book file.

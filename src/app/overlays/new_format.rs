@@ -171,7 +171,11 @@ impl App {
                 let done = convert::convert(&root, &stopped, &mut |s| {
                     let _ = say.send(Said::Step(s));
                 });
-                if done.is_ok() || stopped.load(Ordering::Relaxed) || tries == TRIES {
+                if done.is_ok()
+                    || stopped.load(Ordering::Relaxed)
+                    || tries == TRIES
+                    || convert::moved_to(&root).is_some()
+                {
                     break done;
                 }
             };
@@ -221,7 +225,7 @@ impl App {
         let new = match done {
             Ok(new) => new,
             Err(e) => {
-                self.msg = format!("the project didn't move: {e}");
+                self.msg = e;
                 return;
             }
         };

@@ -410,7 +410,7 @@ class Service:
                 'Google Drive authorization expired or was revoked. Reauthorize Google Drive '
                 'in Settings › Accounts › Backups.')
 
-    def scan_remote(self, folder, *, recursive=True):
+    def scan_remote(self, folder, *, recursive=True, copies=False):
         flags = ['-R'] if recursive else []
         result = self.rclone('lsjson', *flags, '--hash', '--files-only', '--no-mimetype',
                              REMOTE + f'{LIVE}/{folder}', check=False)
@@ -421,11 +421,16 @@ class Service:
             self.rclone('lsjson', REMOTE + LIVE)  # raises Offline or an authorization error
             raise Offline('Google Drive could not be listed; nothing changed.')
         rows = json.loads(result.stdout or b'[]')
+        copies = copies or recursive and any(row.get('Path') == COPIES_SIGN for row in rows)
         remote, sizes, count, total = {}, {}, 0, 0
         for row in rows:
             path = row.get('Path', '')
             require(safe_relative(path), 'Google Drive returned an unsafe file path; sync stopped.')
             if synced_name(path):
+                if copies and is_copy(path):
+                    if path == COPIES_SIGN:
+                        remote[path] = None
+                    continue
                 # The same limits as on the laptop, for the same files, so nothing put on Drive
                 # can fill it.
                 size = row.get('Size')
@@ -764,7 +769,8 @@ class Service:
         # have others of that name, and only now is there no more need for them.
         for _ in range(others):
             self.copy_erase(final)
-        self.copy_rclone('moveto', part, final, '--ignore-times', '--drive-use-trash=false')
+        if self.copy_rclone('moveto', part, final, '--ignore-times', '--drive-use-trash=false') is None:
+            raise CopyTrouble('offline', 'The upload disappeared before it could be saved.')
         return {}
 
     def copy_get(self, name, path, size=0):
@@ -858,7 +864,7 @@ class Service:
             if not copies and os.path.lexists(root / COPIES):
                 copies = self.remote_digest(REMOTE + f'{LIVE}/{folder}/{COPIES_SIGN}') is not None
             local = scan_local(root, copies)
-            remote = self.scan_remote(folder)
+            remote = self.scan_remote(folder, copies=copies)
             copies = copies or any(COPIES_SIGN in side for side in (local, remote))
             if copies:
                 local, remote, base = ({path: md5 for path, md5 in side.items() if not is_copy(path)}
