@@ -724,3 +724,56 @@ fn a_list_that_is_bigger_than_drive_said_is_refused() {
     assert_eq!(all.found.len(), 1);
     assert!(matches!(&all.refused[..], [(_, Trouble::Damaged(_))]));
 }
+
+#[test]
+fn r2_a_manifest_must_fit_before_publication() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 1);
+    out.title = "x".repeat(32 * 1024 * 1024);
+    assert!(send(&shelf, &out, &mut Marks::default(), &mut || true).is_err());
+    assert!(look(&shelf).unwrap().refused.is_empty());
+}
+
+#[test]
+fn r2_a_changed_requirement_checks_the_cached_file() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 1);
+    let mut marks = Marks::default();
+    let n = out
+        .files
+        .iter()
+        .position(|f| f.name == "notes/map.png")
+        .unwrap();
+    let What::File(path) = &out.files[n].what else {
+        unreachable!()
+    };
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    out.files[n].must = Some(("a".repeat(64), None));
+    let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    assert_eq!(sent.waiting.len(), 1);
+}
+
+#[test]
+fn r2_a_duplicate_does_not_hide_a_good_file() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let one = look(&shelf).unwrap().found.remove(0).manifest;
+    let book = one.files.iter().find(|f| f.name == BOOK).unwrap();
+    let at = format!("projects/the-lamp/{}", book.at);
+    shelf
+        .files
+        .borrow_mut()
+        .get_mut(&at)
+        .unwrap()
+        .push(Vec::new());
+    assert!(look(&shelf).unwrap().found[0].missing.is_empty());
+    assert_eq!(bring(&shelf, &one).0, lamp());
+}

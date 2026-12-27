@@ -315,3 +315,27 @@ fn a_draft_of_both_has_the_sources_of_both() {
         assert!(now.contains(title), "{title}: {now}");
     }
 }
+
+#[test]
+fn r2_take_a_setting_deleted_here() {
+    let (mut a, mut b) = two();
+    // Make the delete later in the document's logical clock.
+    edit(&mut b, |w| {
+        w.files.insert("project.toml".into(), "title = 9\n".into());
+    });
+    for i in 0..3 {
+        edit(&mut a, |w| {
+            w.files
+                .insert("project.toml".into(), format!("title = {i}\n"));
+        });
+    }
+    edit(&mut a, |w| {
+        w.files.remove("project.toml");
+    });
+    let t = asks(&a, &b);
+    assert!(a.answer_with(&t, Pick::Theirs).unwrap());
+    assert_eq!(
+        a.state().files.get("project.toml"),
+        b.state().files.get("project.toml")
+    );
+}

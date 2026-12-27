@@ -335,6 +335,14 @@ mod tests {
     }
 
     #[test]
+    fn r2_end_stays_on_a_row_that_breaks_inside_a_word() {
+        let places = laid(&["Thelampwentout"]);
+        let end = places.ends(at(0, 1)).unwrap().1;
+        assert_eq!(end, at(0, 4));
+        assert_eq!(places.caret(end).unwrap().baseline, 15.0);
+    }
+
+    #[test]
     fn rows_are_walked_and_their_ends_found() {
         let places = laid(&["The lamp", "went out"]);
         assert_eq!(places.row_from(at(0, 1), 1, 10.0), Some(at(0, 6)));

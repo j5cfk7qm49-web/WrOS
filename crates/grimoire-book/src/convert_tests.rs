@@ -255,3 +255,43 @@ fn projects_moved_at_the_same_moment_are_all_in_the_list() {
     let here = all.iter().filter(|m| m.new.starts_with(dir.path()));
     assert_eq!(here.count(), 80);
 }
+
+#[test]
+fn r2_two_windows_converting_one_project() {
+    own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let mut other = None;
+    let first = convert(&old, &AtomicBool::new(false), &mut |step| {
+        if step == Step::Building {
+            other = Some(go(&old));
+        }
+    });
+    assert!(first.is_ok() && other.unwrap().is_err());
+}
+
+#[test]
+fn r2_a_move_without_a_sync_guard_is_reported() {
+    own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let result = convert(&old, &AtomicBool::new(false), &mut |step| {
+        if step == Step::Checking {
+            fs::create_dir(old.join(NOTE)).unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert!(moved_to(&old).unwrap().is_dir());
+}
+
+#[test]
+fn r2_the_conversion_register_goes_with_its_test() {
+    let register = {
+        let _data = own_data();
+        let dir = tempfile::tempdir().unwrap();
+        let old = project(dir.path());
+        go(&old).unwrap();
+        list().unwrap().0
+    };
+    assert!(!register.exists());
+}

@@ -437,6 +437,13 @@ class Sync(unittest.TestCase):
     def typst_files(self, root):
         return {p.relative_to(root).as_posix(): p.read_text() for p in (root / 'typst').rglob('*') if p.is_file()}
 
+    def test_r2_generated_copies_do_not_fill_the_remote_limit(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        self.write_files(self.remote, {'typst/wros.typ': 'Helpers.', 'typst/old.typ': 'Old.' * 10000})
+        with mock.patch.object(module, 'MAX_BYTES', 20000):
+            self.assertEqual(self.sync()['status'], 'synced')
+
     def test_the_typst_copies_wros_makes_stay_out_of_the_sync(self):
         copies = {'typst/wros.typ': 'Helpers.', 'typst/manuscript/01-Part/01-Scene.typ': 'Opening.'}
         self.write_files(self.book, copies)
@@ -2276,6 +2283,16 @@ class Copies(unittest.TestCase):
             said = module.copies(self.service, {'op': 'copy-list', 'name': 'projects'})
         self.assertEqual(said['trouble'], 'here')
         self.assertIn('still running', said['why'])
+
+    def test_r2_a_missing_partial_file_is_not_published(self):
+        run = self.service.copy_rclone
+
+        def lose(*args, **kwargs):
+            return None if args[0] == 'moveto' else run(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'copy_rclone', side_effect=lose):
+            with self.assertRaises(module.CopyTrouble):
+                self.put()
 
     def test_a_file_gets_its_name_only_once_it_is_whole(self):
         rclone = self.service.rclone

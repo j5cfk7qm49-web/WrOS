@@ -293,6 +293,23 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn r2_reading_places_cannot_follow_a_link() {
+        let shelf = StandIn::default();
+        Desk::new().copy(&shelf, true);
+        let one = look(&shelf).unwrap().found.remove(0).manifest;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let places = dir.path().join("places");
+        fs::create_dir(&places).unwrap();
+        std::os::unix::fs::symlink(outside.path(), places.join("sub")).unwrap();
+        fetch(&shelf, &one, &got, &mut |_| true).unwrap();
+        let _ = unfold_brain(&got, &dir.path().join("library"), &[("pdf", places)]);
+        assert!(!outside.path().join("a.pdf.json").exists());
+    }
+
+    #[test]
     fn brain_comes_back_whole() {
         let shelf = StandIn::default();
         let mut red = Desk::new();

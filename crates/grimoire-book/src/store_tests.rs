@@ -1090,3 +1090,90 @@ fn a_file_that_cant_be_read_is_never_written_over() {
     assert!(!shut(&copy, 0o644));
     assert_eq!(fs::read_to_string(&copy).unwrap(), "My own words.");
 }
+
+#[test]
+fn r2_words_on_the_import_line_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    change(&root, HARBOUR, "#show: wros", "#show: wros; A new dawn.");
+    let edit = store.edited_copies().unwrap().remove(0);
+    store.take_copy(&edit, guarded).unwrap();
+    assert!(
+        store
+            .book
+            .working()
+            .words()
+            .join(" ")
+            .contains("A new dawn.")
+    );
+}
+
+#[test]
+fn r2_rebuilding_keeps_prose_on_a_marker_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    drop(Store::create(&root).unwrap());
+    let line = first_scene(&root);
+    let line = line.lines().next().unwrap();
+    change(&root, HARBOUR, line, &format!("{line} Another dawn."));
+    fs::remove_dir_all(root.join(".grimoire")).unwrap();
+    drop(Store::create(&root).unwrap());
+    assert!(
+        files(&root).iter().any(|(p, v)| p.starts_with("typst/")
+            && String::from_utf8_lossy(v).contains("Another dawn."))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r2_copies_stay_in_the_project() {
+    for folder in ["typst", "typst/manuscript"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let away = tempfile::tempdir().unwrap();
+        let path = root.join(folder);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(away.path(), path).unwrap();
+        let _ = Store::create(&root);
+        assert!(files(away.path()).is_empty());
+    }
+}
+
+#[test]
+fn r2_a_late_edit_does_not_count_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let far = from_far(&store, dir.path());
+    accept(&mut store, &far);
+    store
+        .write_out(|p, t| {
+            guarded(p, t)?;
+            if p == root.join(WREN) {
+                fs::write(p, "The tide turned.")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(!store.is_current().unwrap());
+}
+
+#[test]
+fn r2_reordered_scenes_are_never_silently_reverted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    let parts: Vec<_> = copy.split("#scene(").collect();
+    let swapped = format!("{}#scene({}\n\n#scene({}", parts[0], parts[2], parts[1]);
+    fs::write(root.join(HARBOUR), &swapped).unwrap();
+    let edit = store.edited_copies().unwrap().remove(0);
+    if store.take_copy(&edit, guarded).is_err() {
+        assert_eq!(store.edited_copies().unwrap(), [edit]);
+        return;
+    }
+    store.take_in(true).unwrap();
+    let after = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    assert!(after.find("The tide").unwrap() < after.find("Wren lit").unwrap());
+}

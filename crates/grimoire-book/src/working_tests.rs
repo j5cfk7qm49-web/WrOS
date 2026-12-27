@@ -473,3 +473,39 @@ fn source_that_cant_be_read_stays_one_block_in_the_book() {
     );
     assert!(page.typst.ends_with(")\n\nYes.\n"));
 }
+
+#[test]
+fn r2_a_missing_root_is_not_an_empty_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut r = Reader::default();
+    r.read(&root).unwrap();
+    fs::rename(&root, dir.path().join("away")).unwrap();
+    assert!(r.read(&root).is_err());
+}
+
+#[test]
+fn r2_a_file_back_at_an_old_path_has_its_own_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let path = root.join("notes/ideas/Later.md");
+    let put = |words: &str| {
+        fs::write(&path, words).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+    };
+    let mut reader = Reader::default();
+    put("Rain.");
+    reader.read(&root).unwrap();
+    fs::remove_file(&path).unwrap();
+    reader.read(&root).unwrap();
+    put("Wind.");
+    assert_eq!(
+        reader.read(&root).unwrap().pages["notes/ideas/Later.md"].raw(),
+        "Wind."
+    );
+}
