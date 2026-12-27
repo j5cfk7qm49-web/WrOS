@@ -81,10 +81,11 @@ If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
 Drive gets your scenes, notes and the project's other files. The book file and the plain
 copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
-`typst/` is on Drive already, sync leaves it as it is, and you can delete it there. When
-you import a project from Drive, WrOS makes them again. A `typst` folder you made yourself
-still syncs, as long as WrOS keeps no copies in it. So does one inside another folder, like
-`research/typst`.
+those copies are on Drive already, sync leaves them as they are, and you can delete them
+there. When you import a project from Drive, WrOS makes them again.
+A `typst` folder you made yourself still syncs, as long as WrOS keeps no copies in it. Don't
+delete that one on Drive: sync would take it away here too. One inside another folder, like
+`research/typst`, always syncs.
 Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
 that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
 If there isn't enough, sync tells you which file has to wait and sends the rest.

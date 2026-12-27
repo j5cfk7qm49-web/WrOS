@@ -10,7 +10,8 @@ the app, described here, is new.
   back matter. Saving is one safe step, and a damaged file falls back to the one before it.
 - Each chapter is ordinary Typst text, and a plain copy of it lies beside the book for any other program.
 - When two devices changed the same chapter in a risky way, WrOS keeps both and asks.
-- An old project is converted once, into a new folder. The old folder is never touched.
+- An old project is converted once, into a new folder. Nothing the writer made in the old folder is touched. WrOS adds one small
+  note in its `.grimoire` that says where the project went.
 
 ## The choice that shapes the rest: working files
 
@@ -30,6 +31,8 @@ the page  →  working files (as today, guarded saves)  →  book file (Typst, p
   working files that differ, with today's guarded saves and history.
 - Words are therefore on the disk twice, each able to restore the other. A crash between the two steps loses nothing:
   the next opening sees which files differ from the last record and takes them in.
+- That always comes first. Another device's book file is judged only once the book has taken in the folder, so an edit that
+  was saved just before a crash counts as this laptop's own, and a different one from there is asked about.
 
 Costs: about twice the text on disk (a 100,000-word project is about 0.6 MB of text), and one conversion step
 between what is typed and what is stored. That step must be exact, so it is built to be checked: see *Exact both ways*.
@@ -96,7 +99,8 @@ An entry is never removed, only marked deleted. Trash and restore work on the ma
 
 ## Paragraph IDs
 
-As accepted: a paragraph is a run of non-blank lines, its ID is a mark on the break before it, and the ID follows the
+As accepted: a paragraph is a run of non-blank lines of the Typst text. Each line of the working files is one, because the
+converter puts a blank line between them. Its ID is a mark on the break before it, and the ID follows the
 words. The book file works out which letters survived from the old and the new text (common words first, then letters),
 and gives each paragraph the ID most of its surviving letters had.
 
@@ -119,8 +123,9 @@ Built and tested with simulated devices. The screens stay simple, as decided.
    and one in the old project say so.
 3. Copy into a hidden folder beside the old one, make the book, write it, open it again, and compare every word of every
    scene in order. Stop on any difference.
-4. Rename the finished folder into place in one step, and only then write the marks. Stopping before that leaves
-   nothing behind but a folder the next try clears.
+4. Write in the list where the new project will be, then rename the finished folder into place in one step, then write the note
+   in the old project. Stopped before the rename, only a hidden folder is left, and the next try clears it because the list
+   names it. Stopped right after it, the list already leads to the new project, so there is never a second one.
    The list of moved projects in the data folder is changed under a file lock, because two windows can move two
    projects at once. Moving the same project in two windows at once isn't handled: one can disturb the other's hidden
    folder, but nothing of the old project is lost.

@@ -314,7 +314,7 @@
       "version": "0.1.2",
       "package_vcs_commit": "c4df9518ec23a424a867b3d50967f0aaafe3c0fd",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",
@@ -544,7 +544,7 @@
       "version": "1.1.0",
       "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",
@@ -558,7 +558,7 @@
       "version": "1.1.0",
       "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",
@@ -572,7 +572,7 @@
       "version": "1.1.0",
       "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",
@@ -586,7 +586,7 @@
       "version": "1.1.0",
       "package_vcs_commit": "8273dfb09d493971b7bb12fe614d740cdc857175",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",
@@ -600,7 +600,7 @@
       "version": "0.239.0",
       "package_vcs_commit": "35f8671bce74190ef0b00ce36c399b053b490374",
       "notice_vcs_commit": "9dfd3a08500b7896045f907433cf7b4b02434fad",
-      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has not been read for a NOTICE file.",
+      "reason": "The archive offers Apache-2.0 as one of its licenses and has no text of it. WrOS uses it under Apache-2.0; the standard text is retained from the Typst repository. The package's own repository has no NOTICE file at that commit.",
       "files": [
         {
           "file": "os/licenses/upstream/typst-LICENSE.txt",

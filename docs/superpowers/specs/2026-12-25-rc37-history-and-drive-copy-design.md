@@ -128,7 +128,8 @@ trait Shelf {
 Offered in the welcome screen, *Import a project* and the Backups page.
 
 1. List what is there, with titles, dates and sizes. Refuse unknown formats by name. Check for free space.
-2. Download into a hidden folder and check every file. A damaged or missing one is named; the device's earlier copy is offered instead.
+2. Download into a hidden folder and check every file, for Brain only the notes (step 5). A damaged or missing one is named; the
+   device's earlier copy is offered instead.
 3. A project: put the book file in place, let it write the folder, add the other files, open it and compare every word.
    Then move the folder into place in one step. The project keeps its ID, paragraph IDs and links; the device ID is new.
 4. Brain: restore into a new folder with Brain's own check. It goes into place only if there is no Brain, or an empty one. If there are notes already,
@@ -171,7 +172,8 @@ The screen lists what will go, with counts, and what stays. The writer types the
   Drive is cleared whenever the project is open and Drive answers. Until then no timeline goes to Drive.
 - A project with a `.git` folder of its own is refused, because that history may be the writer's.
 - Afterwards the timeline begins anew.
-- The book gets a new number, so an older copy on Drive or another device can't bring the old words back.
+- The book gets a new number. Only Forget raises it, never an edit, so it says which past a book has. A file with a lower number is
+  old however much was written in it. Its device is asked about what it wrote since, and gives up the old past.
 - Brain has no Forget in RC37. Its notes keep their past, and the help says so.
 
 **Trimming** the book's past regularly isn't switched on in RC37. The rule is built and tested. Whether it is needed depends on the measured size.

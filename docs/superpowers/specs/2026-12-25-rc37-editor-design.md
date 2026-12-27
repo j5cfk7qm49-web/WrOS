@@ -98,7 +98,8 @@ the project. RC36 prints the line as it stands.
 - *Edit › Format › Insert picture…* copies the file into `pictures/` and puts the line in after the paragraph, as one Undo. Nothing there is
   overwritten, and the same file twice is one copy. Taking the line out leaves the copy.
 - In clean text on the desk the picture lies under its words, over empty rows that belong to the line: at most 14 rows and the width of
-  the page. The cursor steps over them. `wros-page` reads the file, so a broken one can't hurt the app.
+  the page. The cursor steps over them. The app hands the file's bytes to `wros-page`, which decodes them, so a broken
+  picture can't hurt the app and the helper opens no files of the project.
 - Every export prints it at 150 dots to the inch, never wider than the text or higher than 70% of the page, turned as the camera says.
   In an MLA paper it is *Fig. 1* and on. A picture that is gone or unreadable stops the export, and the preflight names it first.
 - On the page and in the text, one that is gone, or has over 24 million dots, shows as its words.
