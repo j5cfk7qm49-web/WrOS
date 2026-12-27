@@ -60,7 +60,7 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 | `p` | open Pages |
 | `t` | open Today |
 | `Shift-C` | make a study card linked to the selected note |
-| `i` | open or close a note's details beside the list |
+| `i` | open or close a note's details beside the list, or in its place in a small window or beside Write |
 | `Delete` | take the note out of this place |
 | `Shift-Delete` | delete the note everywhere, after asking |
 | `Ctrl-Z` | undo the last place change |
