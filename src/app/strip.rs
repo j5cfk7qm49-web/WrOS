@@ -95,3 +95,10 @@ fn places(views: &[DeskView], strip: Rect, stacked: bool) -> Vec<(Rect, DeskView
     }
     out
 }
+
+#[test]
+fn r2_app_narrow_tabs() {
+    use DeskView::{Outline, Read, Write};
+    let tabs = places(&[Write, Read, Outline], Rect::new(0, 0, 2, 1), false);
+    assert!(tabs.iter().any(|(r, _)| r.width > 0));
+}

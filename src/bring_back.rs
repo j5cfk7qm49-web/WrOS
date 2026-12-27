@@ -104,6 +104,8 @@ impl Drop for BringBack {
 
 type Env = Vec<(&'static str, PathBuf)>;
 
+#[cfg(test)]
+thread_local! {static NO_THREAD:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 impl BringBack {
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
@@ -205,7 +207,14 @@ impl BringBack {
         let shelf = DriveShelf::new(script, env, self.stop.clone());
         let state = self.state.clone();
         let work = move |_: &AtomicBool, say: Shared| work(&shelf, &state, &say);
-        self.job = spawn_work("wros-bring-back", work).ok();
+        let started = spawn_work("wros-bring-back", work);
+        #[cfg(test)]
+        let started = if NO_THREAD.replace(false) {
+            Err("no thread".into())
+        } else {
+            started
+        };
+        self.job = started.ok();
     }
 
     /// Give each restored library a turn, even if one can't make progress.
@@ -875,6 +884,56 @@ mod tests {
         all
     }
 
+    #[test]
+    fn r2_app_reports_a_bad_list() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join(COMING), b"?").unwrap();
+        let mut back = BringBack::new(d.path());
+        assert!(matches!(back.tick(), Some(Err(_))));
+    }
+    #[test]
+    fn r2_app_reports_a_failed_start() {
+        let mut red = laptop(Laptop::commonplace);
+        NO_THREAD.set(true);
+        let (script, env) = red.drive();
+        red.back.look(script, env);
+        assert!(matches!(red.back.tick(), Some(Err(_))));
+    }
+    #[test]
+    fn r2_app_no_notes_without_a_durable_list() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library().path;
+        fs::remove_dir_all(&library).unwrap();
+        let notes = red.notes();
+        let obstacle = red.dir.path().join("blocked");
+        fs::write(&obstacle, "Other").unwrap();
+        red.back.state = obstacle;
+        assert!(red.back.settle(&notes, &library, false).is_err());
+        assert!(!library.exists());
+    }
+    #[test]
+    fn r2_app_the_last_download_remembers_damage() {
+        let mut red = laptop(|red| {
+            red.commonplace();
+            let mut brain = red.open(&red.library().path);
+            let work = bibliography_for_work(Builtin::Book, "Lights", &[]);
+            let key = brain
+                .create_work(Place::default(), Edition::new(work, 1))
+                .unwrap();
+            let file = red.dir.path().join("light.pdf");
+            fs::write(&file, "More pages about the lights.").unwrap();
+            brain.attach_media(key, &file).unwrap();
+        });
+        let library = red.library().path;
+        fs::remove_dir_all(&library).unwrap();
+        let notes = red.notes();
+        red.back.settle(&notes, &library, false).unwrap();
+        drop(notes);
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        fs::write(red.on_drive(&sum), "pages about lambs").unwrap();
+        assert!(matches!(red.media(), Some(Ok(Got::Media { gone: 1, .. }))));
+        assert!(matches!(red.media(), Some(Ok(Got::Media { gone: 1, .. }))));
+    }
     #[test]
     fn a_project_comes_into_a_new_folder() {
         let mut red = laptop(|red| drop(red.project()));

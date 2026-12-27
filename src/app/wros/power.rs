@@ -554,3 +554,12 @@ impl App {
         self.observe_deck(tutorial::Event::SessionUnlocked);
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn expire_copy_wait(&mut self) {
+        self.power_hold(PowerWait::Shutdown, "the final copy");
+        self.deck.power_wait.as_mut().unwrap().since -= POWER_WAIT_LIMIT;
+        self.tick_power_wait();
+    }
+}

@@ -18800,3 +18800,129 @@ fn desk_fix_update_with_missing_folder() {
     assert!(d.app.parting_words().is_some());
     assert!(!d.app.may_update());
 }
+
+#[test]
+fn r2_app_update_checks_the_ledger() {
+    if !shelf_home("r2_app_update_checks_the_ledger") {
+        return;
+    }
+
+    let mut d = metric_writer("r2-ledger", 100, 30);
+    metric_clock(&mut d);
+    d.typed("A line. ");
+    d.ctrl('s');
+    let directory = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
+    let file = fs::read_dir(directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(file, b"{\"version\":999}").unwrap();
+    d.typed("Next.");
+    d.ctrl('s');
+    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert!(!d.app.may_update());
+}
+
+#[test]
+fn r2_app_timeout_allows_another_final_copy() {
+    if !shelf_home("r2_app_timeout_allows_another_final_copy") {
+        return;
+    }
+
+    let mut d = review_desk();
+    let copies = &mut d.app.deck.shell.backup.copies;
+    copies.agree(true).unwrap();
+    assert!(copies.last_one_is_due());
+    d.app.expire_copy_wait();
+    assert!(d.app.deck.shell.backup.copies.last_one_is_due());
+}
+
+#[test]
+fn r2_app_second_alone_hears_pictures() {
+    if !shelf_home("r2_app_second_alone_hears_pictures") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.text_pictures.pending_reply();
+    d.draw();
+    assert!(!d.app.text_pictures.busy());
+}
+
+#[test]
+fn r2_app_hide_second_alone() {
+    if !shelf_home("r2_app_hide_second_alone") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.hide_secondary();
+    assert_eq!(d.app.desk_view, Write);
+    assert!(!d.app.second_apart());
+}
+
+#[test]
+fn r2_app_terminal_can_switch() {
+    if !shelf_home("r2_app_terminal_can_switch") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.pair.available = false;
+    d.app.switch_desk_view(Write);
+    assert_eq!(d.app.desk_view, Write);
+}
+
+#[test]
+fn r2_app_terminal_ignores_saved_second() {
+    if !shelf_home("r2_app_terminal_ignores_saved_second") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.switch_desk_view(Write);
+    d.app.pair.available = false;
+    assert!(!d.app.second_apart());
+}

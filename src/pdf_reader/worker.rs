@@ -2128,6 +2128,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn r2_app_long_dictionary() {
+        let packet = "<x:xmpmeta><rdf:RDF></rdf:RDF></x:xmpmeta>";
+        let pdf = format!(
+            "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n2 0 obj\n<< /Note ({}) >>\nstream\n{packet}\nendstream\nendobj",
+            "a".repeat(5000)
+        );
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+    }
+    #[test]
+    fn r2_app_object_number_in_a_string() {
+        let packet = "<x:xmpmeta><rdf:RDF></rdf:RDF></x:xmpmeta>";
+        let pdf = format!(
+            "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n3 0 obj\n<< /Note (2 0 obj) >>\nendobj"
+        );
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+    }
     /// The DOI read from a PDF that lists its objects in a compressed stream, which the reader
     /// can't follow. `objects` are the metadata objects in file order; `None` is a compressed one.
     fn doi_without_a_plain_object_list(objects: &[(u32, Option<&str>)]) -> Option<String> {

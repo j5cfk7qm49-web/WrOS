@@ -260,3 +260,14 @@ pub(super) fn hash_of(what: impl Hash) -> u64 {
     what.hash(&mut hasher);
     hasher.finish()
 }
+
+#[cfg(test)]
+impl TextPictures {
+    pub(crate) fn pending_reply(&mut self) {
+        let (asks, _asked) = std::sync::mpsc::channel();
+        let (tell, told) = std::sync::mpsc::channel();
+        self.press = Some(Press::with(asks, told));
+        self.asked = Some(("ink".into(), 1, 1));
+        tell.send(Told::Gone("stopped".into())).unwrap();
+    }
+}

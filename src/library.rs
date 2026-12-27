@@ -1302,6 +1302,30 @@ mod tests {
     /// A server that takes its time: the keys work meanwhile, and what was
     /// paused doesn't start by itself when its track comes.
     #[test]
+    fn r2_app_stalled_tracks_have_bounded_work() {
+        struct Blocked(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+        impl TrackLoader for Blocked {
+            fn fetch(
+                &self,
+                _: &TrackRef,
+                _: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                self.0.lock().unwrap().recv()?;
+                Ok(())
+            }
+        }
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut p = Jukebox::new(Box::new(Fake(vec![t("one"), t("two")])));
+        p.loader = Arc::new(Blocked(std::sync::Mutex::new(wait)));
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        for _ in 0..10 {
+            p.step(1).unwrap();
+        }
+        let retained = Arc::strong_count(&p.loader);
+        drop(release);
+        assert!(retained <= 4, "{retained} copies of the loader");
+    }
+    #[test]
     fn a_slow_track_holds_up_neither_pause_nor_next() {
         use std::sync::Mutex;
         use std::sync::mpsc::{Receiver, channel};

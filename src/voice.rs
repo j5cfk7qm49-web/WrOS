@@ -854,6 +854,24 @@ mod tests {
     }
 
     #[test]
+    fn r2_app_quoted_initials() {
+        assert_eq!(
+            said(&["We saw “J. R. F.” today."]),
+            ["We saw “J. R. F.” today."]
+        );
+    }
+    #[test]
+    fn r2_app_initial_i() {
+        assert_eq!(said(&["I. M. Finch left."]), ["I. M. Finch left."]);
+    }
+    #[test]
+    fn r2_app_after_guillemets() {
+        assert_eq!(
+            said(&["(« Oui. ») Elle sortit."]),
+            ["(« Oui. »)", "Elle sortit."]
+        );
+    }
+    #[test]
     fn prose_splits_into_sentences_quotes_and_all() {
         assert_eq!(
             said(&[

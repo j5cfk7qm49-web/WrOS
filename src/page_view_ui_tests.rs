@@ -491,3 +491,72 @@ fn desk_fix_second_picture() {
     l.draw();
     assert!(l.d.app.editor.pictures.contains_key("pictures/ink.png"));
 }
+
+#[test]
+fn r2_app_echo_expires() {
+    if !shelf_home("page_view_ui_tests::r2_app_echo_expires") {
+        return;
+    }
+    let mut l = Leaf::open("echo-expires", 120, 40);
+    l.d.ctrl('p');
+    l.settle();
+    let (asks, _asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
+    l.d.app.editor.place(2, 8);
+    l.d.key(KeyCode::Char('n'));
+    l.draw();
+    assert!(l.d.app.page_view.has_echo());
+    l.d.key(KeyCode::Enter);
+    l.draw();
+    assert!(!l.d.app.page_view.has_echo());
+}
+
+#[test]
+fn r2_app_caret_leaves_echo() {
+    if !shelf_home("page_view_ui_tests::r2_app_caret_leaves_echo") {
+        return;
+    }
+    let mut l = Leaf::open("caret-echo", 120, 40);
+    l.d.ctrl('p');
+    l.settle();
+    let (asks, _asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
+    l.d.app.editor.place(2, 8);
+    l.d.key(KeyCode::Char('n'));
+    l.draw();
+    assert!(l.d.app.page_view.has_echo());
+    let was = l.caret().unwrap();
+    l.d.app.editor.place(0, 0);
+    l.draw();
+    assert_ne!(l.caret(), Some(was));
+}
+
+#[test]
+fn r2_app_another_scene_gets_a_page() {
+    if !shelf_home("page_view_ui_tests::r2_app_another_scene_gets_a_page") {
+        return;
+    }
+    let mut l = review_leaf();
+    let (asks, _asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
+
+    l.d.app.run_action(palette::Action::Page);
+    l.draw();
+    tell.send(crate::page_worker::Told::Gone("stopped".into()))
+        .unwrap();
+    l.draw();
+    assert!(!l.d.app.page_busy());
+    let i = l.d.app.open.unwrap();
+    l.d.app.project.nodes[i].path.set_file_name("Another.md");
+    l.draw();
+    assert!(l.d.app.page_busy());
+}

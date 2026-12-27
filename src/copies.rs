@@ -905,6 +905,31 @@ mod tests {
     }
 
     #[test]
+    fn r2_app_stop_waiting_for_pack() {
+        let red = Laptop::new();
+        let root = red.project("Lamp");
+        let (script, env) = drive(&red.dir.path().join("drive"));
+        let stop = Arc::new(AtomicBool::new(true));
+        let run = Run {
+            shelf: DriveShelf::new(script, env, stop.clone()),
+            state: red.dir.path().join("state"),
+            stop,
+            marks: Default::default(),
+            until: Instant::now(),
+        };
+        let (send, packed) = std::sync::mpsc::channel();
+        send.send(Err(Trouble::Here("late reply".into()))).unwrap();
+        assert!(matches!(
+            run.ready(
+                &root,
+                Some(Ask::Open(root.clone(), packed)),
+                "",
+                red.dir.path()
+            ),
+            Err(Refused::Trouble(Trouble::Stopped))
+        ));
+    }
+    #[test]
     fn stopping_copies_in_another_window_stops_a_prepared_upload() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");

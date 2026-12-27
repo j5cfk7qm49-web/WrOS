@@ -263,3 +263,18 @@ fn records_with_tabs_are_checked_and_an_older_wros_can_read_them() {
         assert!(!layout.valid(), "{layout:?}");
     }
 }
+
+#[test]
+fn r2_app_full_stack_can_show_tabs() {
+    let mut l = Layout::one(Write);
+    l.root = row(&[Write, Read, Outline, Study]);
+    l.show(Show::Stack).unwrap();
+    let mut desk = state(l);
+    desk.command(Command::OpenBeside(DeskView::Help), Write);
+    desk.switch(DeskView::Help, Write);
+    assert_eq!(desk.saved.as_ref().unwrap().showing(), Show::Stack);
+    assert!(
+        desk.arrange_choices(Write)
+            .contains(&Command::Show(Show::Tabs))
+    );
+}

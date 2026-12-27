@@ -163,3 +163,12 @@ fn desk_fix_unique_views() {
         assert_eq!(views(&desk), [Read, Outline]);
     }
 }
+
+#[test]
+fn r2_app_screen_edits_stay_on_their_desk() {
+    let mut s = state();
+    s.take_to_desk(1, Read).unwrap();
+    s.queue_screen_edit(Command::OpenBeside(Study), Read);
+    s.go_to_desk(0, Read).unwrap();
+    assert!(s.edits_waiting_for_screens.is_empty());
+}
