@@ -769,6 +769,14 @@ mod tests {
     /// so they take this lock to keep one test's files out of another's count.
     static STAGED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    fn wait_for_track(p: &mut Jukebox) -> Result<()> {
+        if let Some(d) = &p.download {
+            let came = d.result.recv_timeout(Duration::from_secs(60));
+            assert!(!matches!(came, Err(RecvTimeoutError::Timeout)));
+            p.arrived(came)?;
+        }
+        Ok(())
+    }
     struct Fake(Vec<TrackRef>);
     impl Catalog for Fake {
         fn fetch(&self, _l: usize) -> Result<Vec<TrackRef>> {
@@ -1174,6 +1182,13 @@ mod tests {
 
     #[test]
     fn cr264_empty_sink_reports_stopped_and_toggle_reloads() {
+        empty_sink(false)
+    }
+    #[test]
+    fn desk_fix_cancel_pending() {
+        empty_sink(true)
+    }
+    fn empty_sink(cancel: bool) {
         use std::sync::{Arc, Mutex};
         let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
         struct CountingLoader(Arc<Mutex<usize>>);
@@ -1227,6 +1242,7 @@ mod tests {
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
         p.play_at(0).unwrap();
+        wait_for_track(&mut p).unwrap();
         assert!(
             p.progress().1,
             "loaded non-empty sink should report playing"
@@ -1239,6 +1255,19 @@ mod tests {
         );
         assert!(p.progress().2);
 
+        if cancel {
+            let (_send, result) = std::sync::mpsc::channel();
+            p.download = Some(Download {
+                index: 0,
+                paused: false,
+                result,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            p.toggle().unwrap();
+            p.advance_if_finished().unwrap();
+            assert!(p.download.is_none() && !p.progress().1);
+            return;
+        }
         *fetches.lock().unwrap() = 0;
         p.toggle().unwrap();
         assert_eq!(

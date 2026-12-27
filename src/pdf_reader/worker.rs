@@ -2139,6 +2139,46 @@ mod tests {
     }
 
     #[test]
+    fn desk_fix_all_agreeing_objects() {
+        let one = Some("10.1000/one");
+        assert_eq!(
+            doi_without_a_plain_object_list(&[(2, one), (12, one), (2, None)]),
+            None
+        );
+    }
+
+    fn read_raw_doi(pdf: &[u8]) -> Option<String> {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, pdf).unwrap();
+        read_xmp(Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        })
+        .0
+        .doi
+    }
+    const RDF: &str = "<rdf:RDF><prism:doi>10.1000/one</prism:doi></rdf:RDF>";
+    #[test]
+    fn desk_fix_object_whitespace() {
+        let pdf = format!("%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n2\t0 obj\nsqueezed\nendobj");
+        assert_eq!(read_raw_doi(pdf.as_bytes()), None);
+    }
+    #[test]
+    fn desk_fix_disjoint_windows() {
+        let n = 2 * 1024 * 1024;
+        let mut pdf = vec![b' '; 3 * n];
+        let (a, b) = RDF.split_at(9);
+        pdf[n - a.len()..n].copy_from_slice(a.as_bytes());
+        pdf[2 * n..2 * n + b.len()].copy_from_slice(b.as_bytes());
+        assert_eq!(read_raw_doi(&pdf), None);
+    }
+    #[test]
+    fn desk_fix_forward_rdf_scan() {
+        let pdf = format!("<rdf:RDF>{}{}", " ".repeat(270_000), RDF.repeat(2000));
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+    }
+    #[test]
     fn find_pdf_dict_start_skips_comments() {
         let raw = b"1 0 obj\n% << fake >>\n<< /Type /Catalog /Metadata 2 0 R";
         let pos = find_pdf_dict_start(raw).unwrap();

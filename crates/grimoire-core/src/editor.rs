@@ -2390,3 +2390,20 @@ mod revision_stamp_tests {
         assert_eq!(ed.undo_step(), Some(Some(Some("A".into()))));
     }
 }
+
+#[test]
+fn desk_fix_many_hits_in_one_scene() {
+    crate::dice::ends_within(15, || {
+        let original = "a ".repeat(50_000);
+        let mut e = Editor::from_text(&original);
+        e.place(0, 4);
+        assert_eq!(
+            e.replace_matches("a", "ink", crate::search::Opts::LOOSE),
+            50000
+        );
+        assert_eq!(e.text(), "ink ".repeat(50000));
+        assert_eq!((e.cy, e.cx), (0, 4));
+        e.undo();
+        assert_eq!(e.text(), original);
+    });
+}

@@ -8833,3 +8833,13 @@ mod spelling_tests {
         assert_eq!(ranked.len(), 3);
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn library_is_empty(&mut self) -> bool {
+        self.commonplace.has_nothing()
+    }
+    pub(crate) fn step_details(&mut self, back: bool) {
+        self.tree_step(back);
+    }
+}

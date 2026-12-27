@@ -147,3 +147,19 @@ fn desks_that_share_a_view_are_not_believed() {
     desks.others.insert(7, Layout::one(Study));
     assert!(!desks.valid(&Layout::pair(Outline, Read)));
 }
+
+#[test]
+fn desk_fix_unique_views() {
+    for open in [
+        Command::OpenBeside(Write),
+        Command::OpenBelow(Write),
+        Command::ReplaceWith(Write),
+        Command::PairWith(Write),
+    ] {
+        let mut desk = state();
+        desk.take_to_desk(1, Read).unwrap();
+        desk.command(Command::OpenBeside(Outline), Read);
+        desk.command(open, Read);
+        assert_eq!(views(&desk), [Read, Outline]);
+    }
+}

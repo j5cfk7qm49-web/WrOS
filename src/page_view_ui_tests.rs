@@ -417,3 +417,77 @@ fn a_note_starts_on_the_page_of_its_number() {
     }
     assert!(wrong.is_empty(), "{} are apart: {wrong:?}", wrong.len());
 }
+
+fn review_leaf() -> Leaf {
+    Leaf {
+        d: review_desk(),
+        pictures: Vec::new(),
+    }
+}
+#[test]
+fn desk_fix_disconnected() {
+    if !shelf_home("page_view_ui_tests::desk_fix_disconnected") {
+        return;
+    }
+    let mut l = review_leaf();
+    let (asks, asked) = std::sync::mpsc::channel();
+    drop(asked);
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
+    l.d.app.run_action(palette::Action::Page);
+    l.draw();
+    assert!(!l.d.app.page_busy());
+}
+#[test]
+fn desk_fix_old_page() {
+    if !shelf_home("page_view_ui_tests::desk_fix_old_page") {
+        return;
+    }
+    let mut l = review_leaf();
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
+    l.d.key(KeyCode::Char('x'));
+    l.draw();
+    let turn = asked
+        .try_iter()
+        .find_map(|a| match a {
+            crate::page_worker::Ask::LayOut { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .unwrap();
+    tell.send(crate::page_worker::Told::Unreadable(
+        turn,
+        "bad input".into(),
+    ))
+    .unwrap();
+    l.draw();
+    l.d.app.msg.clear();
+    l.draw();
+    assert!(!l.pictures.is_empty());
+    assert!(l.d.shows("last good page"), "{}", l.d.screen());
+}
+#[test]
+fn desk_fix_second_picture() {
+    if !shelf_home("page_view_ui_tests::desk_fix_second_picture") {
+        return;
+    }
+    let mut l = review_leaf();
+    let root = &l.d.app.project.root;
+    fs::create_dir_all(root.join("pictures")).unwrap();
+    fs::write(root.join("pictures/ink.png"), RED).unwrap();
+    let note = root.join("research/side.md");
+    l.d.app.pair.available = true;
+    choose_secondary(&mut l.d, &note);
+    assert!(l.d.app.second_apart());
+    l.d.app.editor.place(0, 0);
+    l.d.app.paste("![Ink](pictures/ink.png)\n");
+    l.draw();
+    assert!(l.d.app.editor.pictures.contains_key("pictures/ink.png"));
+}

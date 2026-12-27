@@ -235,3 +235,11 @@ impl App {
         false
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn check_sources_again(&mut self) {
+        self.cite_names.looked = None;
+        self.look_up_cite_names();
+    }
+}

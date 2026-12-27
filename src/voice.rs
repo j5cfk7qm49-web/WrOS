@@ -924,6 +924,13 @@ mod tests {
     }
 
     #[test]
+    fn desk_fix_plan_b() {
+        assert_eq!(
+            said(&["She chose plan B. Then she left."]),
+            ["She chose plan B.", "Then she left."]
+        );
+    }
+    #[test]
     fn a_full_stop_is_not_always_an_end() {
         assert_eq!(
             said(&["Was it J. R. Finch, of No. 7? \"No. It was I.\" E.L. Marsh left."]),

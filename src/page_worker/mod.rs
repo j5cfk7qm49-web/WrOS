@@ -594,6 +594,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desk_fix_redraw_after_bad_chapter() {
+        let press = Press::start(([255; 3], [0; 3])).unwrap();
+        let receive = || {
+            press
+                .told
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .unwrap()
+        };
+        let layout = |turn, text: &str| {
+            press.ask(Ask::LayOut {
+                turn,
+                typst: text.into(),
+                pictures: Vec::new(),
+            });
+            receive()
+        };
+        assert!(matches!(layout(1, "Ink."), Told::Laid(1, _)));
+        assert!(matches!(layout(2, "#let ="), Told::Unreadable(2, _)));
+        press.ask(Ask::Draw {
+            turn: 1,
+            cuts: vec![Cut {
+                page: 0,
+                scale: 1.0,
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 10,
+            }],
+        });
+        assert!(matches!(receive(),Told::Drawn(1,pixels) if pixels.len()==1));
+    }
+    #[test]
     fn an_answer_that_makes_no_sense_is_refused() {
         let words =
             |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };

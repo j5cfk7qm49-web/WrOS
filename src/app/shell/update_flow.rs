@@ -1605,3 +1605,10 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
         assert_eq!(*calls.lock().unwrap(), expected);
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn may_update(&mut self) -> bool {
+        self.writing_is_safe()
+    }
+}

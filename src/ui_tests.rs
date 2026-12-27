@@ -18639,3 +18639,121 @@ fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
         "{folding}"
     );
 }
+
+fn review_desk() -> Desk {
+    let root = grimoire_core::paths::home().join("Draft");
+    fs::create_dir_all(&root).unwrap();
+    project::scaffold(&root).unwrap();
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    fs::write(root.join(".grimoire/progress.toml"), "").unwrap();
+    fs::create_dir_all(root.join("research")).unwrap();
+    fs::write(root.join("research/side.md"), "Other words.").unwrap();
+    let mut d = Desk::open(root, 160, 40);
+    d.app.focus = Focus::Editor;
+    d
+}
+#[test]
+fn desk_fix_details() {
+    if !shelf_home("desk_fix_details") {
+        return;
+    }
+    let mut d = review_desk();
+    let scene = first_scene(&d.app.project.root);
+    d.menu(&["Project", "Scene details…"]);
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
+    let i = d.app.open.unwrap();
+    let saved = d.app.project.nodes[i].front.clone();
+    let moved = scene.with_extension("away");
+    fs::rename(&scene, &moved).unwrap();
+    fs::create_dir(&scene).unwrap();
+    d.app.step_details(true);
+    assert!(d.app.msg.contains("couldn't undo"), "{}", d.app.msg);
+    fs::remove_dir(&scene).unwrap();
+    fs::rename(moved, scene).unwrap();
+    assert_eq!(d.app.project.nodes[i].front, saved);
+    d.app.step_details(true);
+    assert_ne!(d.app.project.nodes[i].front, saved, "{}", d.app.msg);
+}
+#[test]
+fn desk_fix_citation_retry() {
+    if !shelf_home("desk_fix_citation_retry") {
+        return;
+    }
+    let mut d = review_desk();
+    let path = d.app.project.root.join("sources.json");
+    let good = r#"[{"id":"ink","type":"book","title":"Rain","author":[{"family":"Quill"}]}]"#;
+    fs::write(&path, "!".repeat(good.len())).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    d.app.check_sources_again();
+    fs::write(&path, good).unwrap();
+    fs::File::open(path).unwrap().set_modified(stamp).unwrap();
+    d.app.check_sources_again();
+    assert_eq!(
+        d.app.editor.names.get("ink").map(String::as_str),
+        Some("Quill")
+    );
+}
+#[test]
+fn desk_fix_help_tab() {
+    if !shelf_home("desk_fix_help_tab") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Help, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    d.app
+        .run_action(palette::Action::DeskPair(Command::OpenBeside(Help)));
+    d.app.switch_desk_view(Write);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::NextShow));
+    assert!(d.app.pair.alone_with_tabs(Write));
+    assert!(d.app.on_the_desk(Help));
+}
+#[test]
+fn desk_fix_close_second() {
+    if !shelf_home("desk_fix_close_second") {
+        return;
+    }
+    let mut d = review_desk();
+    let original = d.app.editor.text();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    assert!(d.app.second_apart());
+    d.key(KeyCode::F(11));
+    assert_eq!(d.app.focus, Focus::Editor);
+    assert_eq!(d.app.editor.text(), original);
+}
+#[test]
+fn desk_fix_unfiled() {
+    if !shelf_home("desk_fix_unfiled") {
+        return;
+    }
+    let mut d = review_desk();
+    assert!(d.app.library_is_empty());
+    let store = d.app.commonplace.open_store().unwrap();
+    let (_, place) = store
+        .create_placed_note(None, None, "Ink", None, Default::default())
+        .unwrap();
+    store.remove_placement(place).unwrap();
+    assert_eq!(store.unfiled(0, 1).unwrap().len(), 1);
+    assert!(!d.app.library_is_empty());
+}
+#[test]
+fn desk_fix_update_with_missing_folder() {
+    if !shelf_home("desk_fix_update_with_missing_folder") {
+        return;
+    }
+    let mut d = review_desk();
+    d.typed("Ink");
+    let root = &d.app.project.root;
+    fs::rename(root, root.with_extension("away")).unwrap();
+    assert!(d.app.words_are_safe());
+    assert!(d.app.parting_words().is_some());
+    assert!(!d.app.may_update());
+}
