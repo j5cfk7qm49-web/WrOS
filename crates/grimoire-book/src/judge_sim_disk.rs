@@ -644,3 +644,43 @@ fn a_scene_carried_on_both_laptops_stands_there_once() {
         assert!(says(store, "A storm came first."));
     }
 }
+
+/// A paragraph is carried to another chapter and changed a little on one
+/// laptop, while the other one writes in its old chapter. The writer is asked
+/// about both chapters, or else it may stand in both.
+#[test]
+#[ignore = "fails today: words are told apart by spaces (DUET REPORT 16)"]
+fn a_carried_paragraph_is_known_in_every_script() {
+    for (was, now) in [
+        (
+            "The lamp in the old tower went out in the night and nobody saw it.",
+            "The lamp in the old tower went out in the storm and nobody saw it.",
+        ),
+        (
+            "旧塔里的灯在夜里熄灭了，没有人看见，海浪一直拍打着岸边的石头。",
+            "旧塔里的灯在风暴中熄灭了，没有人看见，海浪一直拍打着岸边的石头。",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let [mut red, mut blue] = two_laptops(dir.path());
+        let from = format!("{HARBOUR}/02-Tide.md");
+        let put = |store: &mut Store, at: &str, words: &str| {
+            write(&store.root().join(at), Some(words)).unwrap();
+        };
+        let to = "manuscript/02-Quay/01-Rope.md";
+        put(&mut red, &from, &format!("First.\n\n{was}\n\nLast."));
+        put(&mut red, to, "The rope was wet.");
+        red.take_in(true).unwrap();
+        sync(&mut blue, &red);
+        put(&mut red, &from, "First.\n\nLast.");
+        put(&mut red, to, &format!("The rope was wet.\n\n{now}"));
+        red.take_in(true).unwrap();
+        put(&mut blue, &from, &format!("First.\n\n{was}\n\nLast words."));
+        blue.take_in(true).unwrap();
+        let judged = blue.book.judge(&red.book.bytes().unwrap()).unwrap();
+        let Judged::Asks(trial) = judged else {
+            panic!("not asked: {now}");
+        };
+        assert_eq!(trial.ask.len(), 2, "{now}");
+    }
+}
