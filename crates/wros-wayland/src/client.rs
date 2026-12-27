@@ -129,6 +129,7 @@ impl ShmPool {
         window_id: WindowId,
         pool_id: u64,
         size: PixelSize,
+        format: wl_shm::Format,
         qh: &QueueHandle<State>,
     ) -> io::Result<Self>
     where
@@ -172,7 +173,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 0),
         );
@@ -181,7 +182,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 1),
         );
@@ -471,6 +472,13 @@ impl XkbState {
             };
             let code_u32 = evdev_key.checked_add(8)?;
             let code = xkb::Keycode::new(code_u32);
+            // With Super, a number key is its number whatever Shift makes of it.
+            if self.modifiers.logo
+                && let Some(digit) = number_on(state, code)
+            {
+                self.reset_compose();
+                return Some((digit, None, self.modifiers));
+            }
             let sym = state.key_get_one_sym(code);
             let utf8 = if pressed {
                 let s = state.key_get_utf8(code);
@@ -493,6 +501,16 @@ impl XkbState {
         let text = composed_text.or(fallback_utf8);
         Some((sym.raw(), text, self.modifiers))
     }
+}
+
+/// The digit a key can type, on any of its levels.
+fn number_on(state: &xkb::State, code: xkb::Keycode) -> Option<u32> {
+    let map = state.get_keymap();
+    let layout = state.key_get_layout(code);
+    (0..map.num_levels_for_key(code, layout))
+        .flat_map(|level| map.key_get_syms_by_level(code, layout, level))
+        .map(|sym| sym.raw())
+        .find(|sym| (0x30..=0x39).contains(sym))
 }
 
 struct ClientState {
@@ -897,7 +915,18 @@ impl WaylandPresenter {
         if needs_pool {
             self.state.next_pool_id = self.state.next_pool_id.saturating_add(1);
             let pool_id = self.state.next_pool_id;
-            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, &qh)?;
+            // Everything else is solid, which spares the compositor blending it.
+            let see_through = self
+                .state
+                .table
+                .window(id)
+                .is_some_and(|slot| slot.config.app_id == crate::layer::NAMESPACE_OVERLAY);
+            let format = if see_through {
+                wl_shm::Format::Argb8888
+            } else {
+                wl_shm::Format::Xrgb8888
+            };
+            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, format, &qh)?;
             if let Some(live) = self.state.live.get_mut(&id)
                 && let Some(old) = live.pool.replace(new_pool)
             {
@@ -941,6 +970,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM blit failed"));
         }
         crate::image::composite(&slot.images, pixels_size, dst);
+        crate::shm::clear_cells(&slot.holes, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 
@@ -1383,15 +1413,17 @@ impl ClientState {
         let state = self;
         let keys = caps.contains(wl_seat::Capability::Keyboard);
         let pointer = caps.contains(wl_seat::Capability::Pointer);
-        if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
-            // Preserve unrelated input and lifecycle events in delivery order.
+        if !pointer && state.pointer.is_some() {
+            // What the pointer did last goes with it, so that no button stays down. What was
+            // typed stays, also when the keyboard goes: it's the writer's words.
             state.before_detach.extend(state.table.drain_events());
-            state.before_detach.retain(|event| match event {
-                WindowEvent::Key { .. } => keys,
-                WindowEvent::PointerMove { .. }
-                | WindowEvent::PointerButton { .. }
-                | WindowEvent::PointerScroll { .. } => pointer,
-                _ => true,
+            state.before_detach.retain(|event| {
+                !matches!(
+                    event,
+                    WindowEvent::PointerMove { .. }
+                        | WindowEvent::PointerButton { .. }
+                        | WindowEvent::PointerScroll { .. }
+                )
             });
         }
         if keys {
@@ -1836,6 +1868,38 @@ mod tests {
         assert!(p.state.seat.is_some() && p.state.seat.as_ref() != Some(&seat));
         registry_event(&mut p.state, wl_registry::Event::GlobalRemove { name: 6 });
         assert!(p.state.seat.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_typed_before_the_keyboard_went_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let (keys, pointer) = (wl_seat::Capability::Keyboard, wl_seat::Capability::Pointer);
+        for left in [pointer, wl_seat::Capability::empty()] {
+            p.state.set_devices(&seat, keys | pointer, &qh);
+            p.state.table.handle_keyboard_enter(id);
+            p.state.table.drain_events();
+            let none = Modifiers::default();
+            p.state.table.handle_key(0x61, Some("a".into()), none, true);
+            p.state.set_devices(&seat, left, &qh);
+            let mut events = std::mem::take(&mut p.state.before_detach);
+            events.append(&mut p.state.table.drain_events());
+            assert!(
+                matches!(
+                    &events[..],
+                    [WindowEvent::Key { text: Some(text), .. }, WindowEvent::FocusLost { .. }]
+                        if text == "a"
+                ),
+                "{events:?}"
+            );
+        }
         Ok(())
     }
 

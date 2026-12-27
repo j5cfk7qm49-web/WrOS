@@ -19,6 +19,15 @@ struct ReviewedSite {
 /// and strings), except the definition line in `crates/grimoire-core/src/paths.rs`
 /// and this guard file itself.
 const REVIEWED: &[ReviewedSite] = &[
+    // `convert::tests::own_data`: test builds only. Set once in a process, to a
+    // folder named for it, before a project is moved. Nothing else in that
+    // crate's tests sets one.
+    ReviewedSite {
+        path: "crates/grimoire-book/src/convert_tests.rs",
+        line: "paths::set_data_dir(std::env::temp_dir().join(name));",
+        count: 1,
+        fn_hash: Some(0x167d_00e7_4253_a2ac),
+    },
     // `grimoire_core::paths::data_dir` doc comment; documentation only, not a call.
     ReviewedSite {
         path: "crates/grimoire-core/src/paths.rs",
@@ -26,14 +35,14 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: None,
     },
-    // `sessions::tests::temp_dir`: compiled only under `#[cfg(test)]` in
+    // `sessions::tests::own_data`: compiled only under `#[cfg(test)]` in
     // `grimoire-core`, always sets the same per-PID temp folder
     // (`grimoire-sessions-data-<pid>`), and never deletes it.
     ReviewedSite {
         path: "crates/grimoire-core/src/sessions.rs",
         line: "crate::paths::set_data_dir(",
         count: 1,
-        fn_hash: Some(0xb4c7_3378_3975_2dc5),
+        fn_hash: Some(0x86cd_fc4d_f11c_72e1),
     },
     // `timeline::tests::with_book`: explanatory comment inside the child-process helper.
     ReviewedSite {
@@ -49,6 +58,16 @@ const REVIEWED: &[ReviewedSite] = &[
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
         fn_hash: Some(0xd4e8_030f_00bb_75a6),
+    },
+    // `ui_tests::own_data`: test builds only. Set once in a process, to a folder
+    // created before any desk opens or book fixture runs. Child-process tests keep
+    // the folder they chose. Without it, words kept while a project is away
+    // would go to the data folder of whoever runs the tests.
+    ReviewedSite {
+        path: "src/ui_tests.rs",
+        line: "grimoire_core::paths::set_data_dir(dir.path().to_owned());",
+        count: 1,
+        fn_hash: Some(0x9673_b463_294f_bf82),
     },
     // `ui_tests::a_synced_book_with_history_inside_offers_to_move_it_out`:
     // explanatory comment inside the child-process test.

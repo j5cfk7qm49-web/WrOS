@@ -9,13 +9,32 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'assets/help/24-every-key.md'
 
 def inline(text):
-    text = html.escape(text)
-    return re.sub(r'`([^`]+)`', r'<kbd>\1</kbd>', text)
+    said = []
+    for n, part in enumerate(html.escape(text).split('`')):
+        if n % 2:
+            said.append('<kbd>' + part + '</kbd>')
+            continue
+        part = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', part)
+        said.append(re.sub(r'\*([^*]+)\*', r'<em>\1</em>', part))
+    return ''.join(said)
+
+def unwrapped(lines):
+    # A paragraph can be written over a few lines.
+    joined, open_before = [], False
+    for line in lines:
+        plain = bool(line) and not line.startswith(('|', '#', '- '))
+        if plain and open_before:
+            joined[-1] += ' ' + line.strip()
+        else:
+            joined.append(line)
+        # A list item can go on in the next line, too.
+        open_before = plain or line.startswith('- ')
+    return joined
 
 def main():
     blocks = []
     table = False
-    for line in SOURCE.read_text(encoding='utf-8').splitlines()[1:]:
+    for line in unwrapped(SOURCE.read_text(encoding='utf-8').splitlines()[1:]):
         if line.startswith('|'):
             cells = [c.strip() for c in line.strip('|').split('|')]
             if all(re.fullmatch(r'[-: ]+', c) for c in cells):
