@@ -603,11 +603,15 @@ pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t
     let mut out = String::new();
     let mut done = 0;
     let mut from = 0;
+    let mut line = 0;
     while let Some(start) = text[from..].find("[[").map(|n| from + n) {
         from = start + 2;
         // Not past the end of the line, and the innermost pair of brackets.
-        let line = text[from..].find('\n').map_or(text.len(), |n| from + n);
+        if from > line {
+            line = text[from..].find('\n').map_or(text.len(), |n| from + n);
+        }
         let Some(end) = text[from..line].find("]]").map(|n| from + n) else {
+            from = line;
             continue;
         };
         if let Some(n) = text[from..end].rfind("[[") {
@@ -641,6 +645,18 @@ pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t
     }
     out.push_str(&text[done..]);
     Cow::Owned(out)
+}
+
+#[test]
+fn r2_text_unmatched_links_leave_the_next_line_alone() {
+    crate::dice::ends_within(15, || {
+        let brackets = "[".repeat(300_000);
+        let s = format!("{brackets}\n[[lamp|dawn]]");
+        assert_eq!(
+            without_links(&s, str::to_owned),
+            format!("{brackets}\ndawn")
+        );
+    });
 }
 
 #[cfg(test)]
@@ -1003,16 +1019,4 @@ mod tests {
             "Look!Anna *Look*!Anna “Look”!Her"
         );
     }
-}
-
-#[test]
-fn r2_text_unmatched_links_leave_the_next_line_alone() {
-    crate::dice::ends_within(15, || {
-        let brackets = "[".repeat(300_000);
-        let s = format!("{brackets}\n[[lamp|dawn]]");
-        assert_eq!(
-            without_links(&s, str::to_owned),
-            format!("{brackets}\ndawn")
-        );
-    });
 }

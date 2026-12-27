@@ -249,6 +249,7 @@ fn parse<'a>(
     let mut italic = 0usize;
     let mut bold = 0usize;
     let mut quote = 0usize;
+    let mut code = false;
     let mut links = Vec::new();
     let mut lists = Lists::default();
     // What stands before the words of this paragraph.
@@ -310,6 +311,7 @@ fn parse<'a>(
             }
             Event::Start(Tag::Paragraph) => (),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock) => {
+                code = false;
                 flush(&mut items, &mut out, style, &mut sign);
                 style = if in_note {
                     "FootnoteText"
@@ -325,6 +327,7 @@ fn parse<'a>(
                 }
             }
             Event::Start(Tag::CodeBlock(_)) => {
+                code = true;
                 if !in_note {
                     style = "Unindented";
                 }
@@ -363,7 +366,8 @@ fn parse<'a>(
             }
             Event::Text(text) => {
                 let mut text = format!("{}{text}", std::mem::take(&mut typed));
-                if items.is_empty()
+                if !code
+                    && items.is_empty()
                     && sign.is_none()
                     && matches!(style, "Normal" | "Quote" | "FootnoteText")
                     && let Some((found, words)) = Sign::take(&text)
@@ -810,7 +814,10 @@ mod tests {
         )
         .unwrap();
         let zip = ::zip::ZipArchive::new(fs::File::open(&out.files[0]).unwrap()).unwrap();
-        assert!(zip.file_names().any(|n| n.unwrap().starts_with("word/media/")));
+        assert!(
+            zip.file_names()
+                .any(|n| n.unwrap().starts_with("word/media/"))
+        );
     }
     #[test]
     fn mla_export_uses_real_page_notes_and_leaves_source_intact() {

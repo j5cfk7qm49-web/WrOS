@@ -156,7 +156,7 @@ fn fenced_source(text: &str, alone: bool) -> Option<&str> {
         // Between paragraphs, boundary spaces can merge with a paragraph
         // break. A whole source block has only the outer newlines to preserve.
         && (inside.trim() == inside || alone && inside.trim_matches('\n') == inside)
-        && !inside.contains("#scene(")
+        && !inside.lines().any(|line|line.starts_with("#scene("))
         && !wrong(&typst_syntax::parse(inside));
     fits.then_some(inside)
 }
@@ -436,8 +436,8 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
         })
     };
     if let Some(inside) = rest.strip_prefix("[[") {
-        let inside = &inside[..inside.find("]]")?];
-        if inside.is_empty() || inside.contains(['[', ']']) || picture {
+        let (inside, tail) = inside.split_at(inside.find(['[', ']'])?);
+        if inside.is_empty() || !tail.starts_with("]]") || picture {
             return None;
         }
         let typst = match inside.split_once('|') {
@@ -447,7 +447,8 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
         return atom(start, inside.len() + 4, typst, What::Name);
     }
     if let Some(label) = rest.strip_prefix("[^") {
-        let label = &label[..label.find(']')?];
+        let (label, tail) = label.split_at(label.find(['[', ']'])?);
+        tail.strip_prefix(']')?;
         return plain_label(label).then(|| {
             atom(
                 start,
@@ -457,9 +458,10 @@ fn bracketed(line: &str, start: usize) -> Option<Atom> {
             )
         })?;
     }
-    let words = &rest[1..1 + rest[1..].find("](")?];
-    let to = &rest[words.len() + 3..];
-    let to = &to[..to.find(')')?];
+    let (words, tail) = rest[1..].split_at(rest[1..].find(['[', ']'])?);
+    let to = tail.strip_prefix("](")?;
+    let (to, tail) = to.split_at(to.find(['(', ')'])?);
+    tail.strip_prefix(')')?;
     if words.contains(['[', ']', '*', '_', '\\', '%'])
         || to.is_empty()
         || to.contains(|c: char| c.is_whitespace() || "()<>\\".contains(c))
@@ -1005,10 +1007,6 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
     Some(called(rest))
 }
 
-#[cfg(test)]
-#[path = "typst_text_tests.rs"]
-mod tests;
-
 #[test]
 fn r2_text_comments_can_mention_a_scene() {
     let s = "// #scene(";
@@ -1018,3 +1016,7 @@ fn r2_text_comments_can_mention_a_scene() {
 fn r2_text_unmatched_brackets_take_one_pass() {
     crate::dice::ends_within(15, || assert!(atoms(&"[".repeat(300_000)).is_empty()));
 }
+
+#[cfg(test)]
+#[path = "typst_text_tests.rs"]
+mod tests;

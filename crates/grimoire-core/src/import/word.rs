@@ -156,6 +156,7 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
         in_a_comment: false,
         in_a_note: false,
         nested: false,
+        chunk: false,
         counted: HashMap::new(),
         listed: 0,
         noted: HashSet::new(),
@@ -168,11 +169,6 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
     reader.quotes = reader.styles.quote_some_of(&doc);
     reader.blocks(doc.root_element());
     reader.finish_paragraph(None, false, Found::default());
-    if reader.out.is_empty() && doc.descendants().any(|n| word(n) == "altChunk") {
-        bail!(
-            "its words are in a form that only Word can read. Open it in Word, save it there, and bring it in again"
-        );
-    }
     let draft = std::mem::take(&mut reader.out);
     reader.in_a_note = true;
     let mut notes = Notes::new();
@@ -185,6 +181,11 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
             words.push("(This note has no words in the Word file.)".into());
         }
         notes.insert(label, words.join("\n\n"));
+    }
+    if reader.chunk {
+        bail!(
+            "its words are in a form that only Word can read. Open it in Word, save it there, and bring it in again"
+        );
     }
     ensure!(
         !reader.nested,
@@ -507,6 +508,7 @@ fn usual_heading(id: &str) -> Option<u8> {
 /// What a list writes before its paragraphs at one level: "Chapter %1", and
 /// the kind of number that takes the place of `%1`.
 struct ListLevel {
+    restart: Option<u8>,
     start: usize,
     text: String,
     kind: String,
@@ -550,6 +552,7 @@ impl Lists {
                         };
                         let text = val(level, "lvlText").unwrap_or("");
                         let level = ListLevel {
+                            restart: number(level, "lvlRestart"),
                             start: number(level, "start").unwrap_or(1),
                             text: text.chars().take(MAX_LIST_TEXT).collect(),
                             kind: val(level, "numFmt").unwrap_or("decimal").to_string(),
@@ -632,6 +635,7 @@ struct Reader<'a, 'i> {
     /// a note of its own. No export can print that.
     in_a_note: bool,
     nested: bool,
+    chunk: bool,
     /// How far each list has counted, level by level.
     counted: HashMap<String, [usize; 9]>,
     /// How much the lists have written, all together.
@@ -657,6 +661,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let mut rest = n.children().filter(|c| c.is_element()).peekable();
         while let Some(c) = rest.next() {
             match word(c) {
+                "altChunk" => self.chunk = true,
                 "p" => {
                     let next = rest
                         .peek()
@@ -763,7 +768,17 @@ impl<'a, 'i> Reader<'a, 'i> {
         let counts = self.counted.entry(counter).or_default();
         // Store occurrences so a start of zero survives a restart too.
         counts[at as usize] += 1;
-        counts[at as usize + 1..].fill(0);
+        for (k, count) in counts.iter_mut().enumerate().skip(at as usize + 1) {
+            // Word numbers restart levels from one. Zero means never.
+            let restart = self
+                .lists
+                .level(&id, k as u8)
+                .and_then(|l| l.restart)
+                .unwrap_or(k as u8);
+            if at < restart {
+                *count = 0;
+            }
+        }
         let value = |k| {
             self.lists
                 .start(&id, k)
@@ -828,8 +843,8 @@ impl<'a, 'i> Reader<'a, 'i> {
                     let sign = text.ends_with(|c: char| !c.is_alphanumeric());
                     text.push_str(if sign { " " } else { ": " });
                 }
-                Piece::Line | Piece::Ornament => {}
-                Piece::Rule => ruled = true,
+                Piece::Line => {}
+                Piece::Rule | Piece::Ornament => ruled = true,
                 Piece::Comment(note) => comments.push(note),
                 Piece::Note(at) => notes.push(at),
             }
@@ -1174,7 +1189,9 @@ fn line_under(p: Xml) -> bool {
     let Some(borders) = child(p, "pPr").and_then(|p| child(p, "pBdr")) else {
         return false;
     };
-    let drawn = |side: &str| switch(Some(borders), side).unwrap_or(false);
+    let drawn = |side: &str| {
+        switch(Some(borders), side).unwrap_or(false) && val(borders, side) != Some("nil")
+    };
     let empty = !p.descendants().any(|n| word(n) == "t");
     (drawn("bottom") || (empty && drawn("top"))) && !drawn("left") && !drawn("right")
 }

@@ -70,6 +70,10 @@
     WrOS keeps that change and tells you to try again.
   - An export you or an editor has written in is no longer replaced. The next export puts it aside
     under a new name, and says where it is.
+  - Export checks all your chapters before it numbers them, even when you choose just one part.
+  - If only Word can read part of a draft, WrOS tells you instead of leaving those words out.
+  - When you bring in a Word file, chapter numbers can carry on across parts. An ornament
+    alone in a heading still separates scenes.
   - A sample export no longer replaces the whole book's EPUB and Markdown files.
   - If WrOS can't keep a safe copy of unsaved words, it says so and stays open. Before, it could say
     they were safe.

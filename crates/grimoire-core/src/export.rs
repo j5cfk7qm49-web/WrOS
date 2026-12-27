@@ -363,7 +363,26 @@ pub fn preflight(p: &Project, opts: &ExportOptions) -> Result<ExportPreflight> {
 /// Every picture this export shows, read before anything is written.
 fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> {
     let mut others = Vec::new();
-    if !p.meta.uses_mla() {
+    if p.meta.uses_mla() {
+        // The MLA reader also recognises a picture inside a quotation.
+        for &i in &b.source_indices {
+            let body = &p.nodes[i].body;
+            if !body.contains("![") {
+                continue;
+            }
+            let text = notes::strip_notes(body);
+            let events: Vec<_> = pulldown_cmark::Parser::new_ext(
+                &text,
+                pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_FOOTNOTES,
+            )
+            .collect();
+            for at in 0..events.len() {
+                if let Some((line, _)) = footnote_source::picture_at(&events, at) {
+                    others.push(Cow::Owned(line));
+                }
+            }
+        }
+    } else {
         for edition in editions(opts) {
             others.extend(front_pages(p, edition));
             if edition != Edition::Manuscript {
@@ -685,7 +704,7 @@ fn editions(opts: &ExportOptions) -> Vec<Edition> {
 
 pub(crate) fn ensure_available(
     p: &Project,
-    parts: Option<&[usize]>,
+    _parts: Option<&[usize]>,
     editions: &[Edition],
 ) -> Result<()> {
     use crate::project::Area;
@@ -694,12 +713,8 @@ pub(crate) fn ensure_available(
             continue;
         }
         let included = match n.area {
-            Area::Manuscript => parts.is_none_or(|indices| {
-                indices
-                    .iter()
-                    .filter_map(|&i| p.nodes.get(i))
-                    .any(|part| n.path.starts_with(&part.path) || part.path.starts_with(&n.path))
-            }),
+            // Even a selection uses the whole manuscript for counts and chapter numbers.
+            Area::Manuscript => true,
             Area::FrontMatter | Area::BackMatter => editions.iter().any(|edition| {
                 (n.area != Area::BackMatter || *edition != Edition::Manuscript)
                     && edition_of(p, n).is_none_or(|e| e == *edition)
@@ -1760,6 +1775,10 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 if !s[range.clone()].lines().any(|l| l.starts_with([' ', '\t'])) =>
             {
                 None
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if in_quote > 0 => {
+                let start = s[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                Some(start..range.end)
             }
             Event::Start(
                 Tag::CodeBlock(CodeBlockKind::Fenced(_))

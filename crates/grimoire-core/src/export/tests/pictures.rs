@@ -280,13 +280,23 @@ fn typst_prints_the_picture() {
     let mut opts = all_options();
     opts.pdf = true;
     opts.paperback = true;
+    opts.paperback_pdf = true;
     let out = export(&p, &opts).unwrap();
     assert!(out.pdf_error.is_none(), "{:?}", out.notes);
     let pdfs: Vec<Vec<u8>> = (out.files.iter())
         .filter(|f| f.extension().is_some_and(|e| e == "pdf"))
         .map(|f| fs::read(f).unwrap())
         .collect();
-    assert!(!pdfs.is_empty(), "{:?} {:?}", out.files, out.notes);
+    for suffix in ["_Manuscript.pdf", "_Paperback.pdf"] {
+        assert!(
+            out.files
+                .iter()
+                .any(|path| path.is_file() && path.to_string_lossy().ends_with(suffix)),
+            "{:?} {:?}",
+            out.files,
+            out.notes
+        );
+    }
     for pdf in pdfs {
         let shown = pdf.windows(14).filter(|w| w == b"/Subtype/Image");
         let spaced = pdf.windows(15).filter(|w| w == b"/Subtype /Image");

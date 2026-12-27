@@ -16,6 +16,8 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 - **Typography**: curly quotes and apostrophes, real dashes and ellipses. Your own files stay exactly as you typed them.
 - **Nothing half-finished goes out quietly**: empty scenes and chapters are left out, `%% notes %%` are removed, and every TK is listed before anything is written.
 
+- WrOS needs to read all the chapters to count words and number chapters, even if you export just one part.
+- In an MLA paper, a picture can stand on its own line in a quotation. Code in a footnote keeps its signs. Markdown keeps code in quotations as you wrote it.
 - A picture written as an example inside a closed Markdown code fence stays text. You can use the same picture more than once outside the fence, including in Word.
 - In a scene with footnotes, code keeps its backslashes and signs such as `{.right}`. In Word and MLA papers, a list item keeps its hyphen before the first word, code, link or note number.
 - A picture from another app written as `(![[map.png]])` keeps its brackets.

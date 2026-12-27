@@ -29,7 +29,7 @@ If a newer WrOS saved the book file, an older one leaves it alone and asks you t
 
 If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
-Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
+A Typst comment can mention `#scene(` without starting a scene. Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
 
 A scene you copy into another chapter's copy becomes a new scene there, with a number after its name if that name is taken. One scene can't be in the same copy twice: WrOS says so and leaves everything as it is, until you take one of the two out. If another program saves in a copy at the very moment WrOS writes it, your version stays and WrOS asks about it. Its own is beside yours, with your laptop's name and the date.
 
@@ -91,6 +91,8 @@ Choose *File › Open another project…*, then *Import a project…* and *A dra
 
 Here's how it's split up:
 
+- If part of a Word file needs Word to read it, WrOS stops. Save the file again in Word and try the new copy. If WrOS cannot move imported files back after a problem, it tells you where to find them.
+- Word chapter numbers can carry on across parts. An ornament alone in a heading separates scenes. A border you removed does not.
 - **Chapters** start at headings. In Word that's the *Heading 1* (or *Heading 2*) style; in Markdown it's `#` or `##`. With no headings at all, a line on its own like *Chapter Three* or *Prologue* counts, and so do plain numbers: *1*, *2*, *3*. A name on the line right under the number joins it, so *Chapter Three* with *The Door* under it becomes *Chapter Three: The Door*.
 - **Parts** are headings that start with *Part*, *Book*, *Act* or *Volume* and a number, like *Part Two* or *Book the Third*. Headings one step above the chapters are parts too, whatever you called them. The new project keeps your word for them.
 - **Scenes** start at a scene break: `***`, `* * *`, `#`, `~` or an ornament on a line of its own, or a line drawn across the page. A heading one level below the chapters starts a titled scene.

@@ -274,16 +274,19 @@ pub fn make_book(root: &Path, draft: &Draft) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     };
+    let mut preserve = false;
     let result = (|| {
         build_import(&staging, draft)?;
         if existed {
-            move_in(&staging, root)
+            move_in(&staging, root, &mut preserve)
         } else {
             crate::atomic::publish_new(&staging, root).context("publishing the imported project")
         }
     })();
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&staging);
+        if !preserve {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
     } else {
         crate::atomic::sync_parent(root);
     }
@@ -294,7 +297,7 @@ pub fn make_book(root: &Path, draft: &Draft) -> Result<()> {
 thread_local! {static BLOCK_ROLLBACK: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 /// Everything in `staging` goes into `root`, or nothing does. The manuscript
 /// is the last to go: a folder that has one is a book.
-fn move_in(staging: &Path, root: &Path) -> Result<()> {
+fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
     let mut names: Vec<_> = std::fs::read_dir(staging)?
         .map(|e| Ok(e?.file_name()))
         .collect::<std::io::Result<_>>()?;
@@ -306,8 +309,20 @@ fn move_in(staging: &Path, root: &Path) -> Result<()> {
             std::fs::write(staging.join(&names[0]), "Later.").unwrap();
         }
         if let Err(e) = crate::atomic::publish_new(&staging.join(name), &root.join(name)) {
+            let mut left = Vec::new();
             for done in &names[..i] {
-                let _ = crate::atomic::publish_new(&root.join(done), &staging.join(done));
+                let from = root.join(done);
+                if let Err(why) = crate::atomic::publish_new(&from, &staging.join(done)) {
+                    left.push(format!("{} ({why})", from.display()));
+                }
+            }
+            if !left.is_empty() {
+                *preserve = true;
+                return Err(e).context(format!(
+                    "The import stopped. Some files stayed in place. {}. The rest are in {}.",
+                    left.join(", "),
+                    staging.display()
+                ));
             }
             return Err(e).context("publishing the imported project");
         }
@@ -1816,7 +1831,7 @@ mod tests {
         }
         std::fs::write(staging.join("project.toml"), "title = \"New\"").unwrap();
         std::fs::write(root.join("manuscript/01-Mine.md"), "Mine.").unwrap();
-        assert!(move_in(&staging, &root).is_err());
+        assert!(move_in(&staging, &root, &mut false).is_err());
         assert!(!root.join("project.toml").exists());
         assert!(staging.join("project.toml").exists());
         let mine = std::fs::read_to_string(root.join("manuscript/01-Mine.md"));
