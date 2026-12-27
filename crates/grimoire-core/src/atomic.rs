@@ -237,6 +237,10 @@ fn write_as(
 ) -> Result<()> {
     let path = &real(path);
     let (tmp, alike) = stage_as(path, bytes, rights)?;
+    #[cfg(test)]
+    if let Some(change) = crate::sync::BEFORE_PUBLISH.take() {
+        change(path);
+    }
     if !alike {
         return write_inside(path, bytes, &tmp, &|_| true).map(drop);
     }
@@ -850,6 +854,8 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     if to.symlink_metadata().is_ok_and(|m| m.len() != 0) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
+    #[cfg(test)]
+    drive::after_check(to);
     fs::rename(from, to).inspect_err(|_| {
         // Only the empty one that was made to hold the name.
         if to.metadata().is_ok_and(|m| m.len() == 0) {
@@ -1165,6 +1171,14 @@ pub(crate) mod drive {
 
     /// Be another program, once, in the instant when a new name is held by an
     /// empty file.
+    pub(crate) fn after_check(to: &Path) {
+        if LATE.take() {
+            std::fs::write(to, b"theirs").unwrap();
+        }
+    }
+
+    thread_local! { pub(crate) static LATE: Cell<bool> = const { Cell::new(false) }; }
+
     pub(crate) fn when_claimed(other: fn(&Path)) {
         CLAIMED.set(Some(other));
     }
@@ -1353,6 +1367,25 @@ mod tests {
 
     /// A drive that can't check and rename in one step has the name held by an
     /// empty file first. What another program saves there meanwhile stays.
+    #[test]
+    fn r2_an_ordinary_move_cannot_replace_a_late_save() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("old.md");
+        let new = d.path().join("new.md");
+        fs::write(&old, b"mine").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        drive::LATE.set(true);
+        let result = publish_new(&old, &new);
+        drive::LATE.set(false);
+        assert!(result.is_err());
+        assert_eq!(fs::read(old).unwrap(), b"mine");
+        assert_eq!(fs::read(new).unwrap(), b"theirs");
+    }
+
     #[test]
     fn a_save_that_lands_on_a_name_being_taken_is_kept() {
         fn in_place(to: &Path) {
@@ -1627,5 +1660,43 @@ mod tests {
         assert_eq!(staged_scene(&tmp), Some((scene.clone(), pid)));
         fs::write(&scene, "words").unwrap();
         assert_eq!(staged_scene(&tmp), Some((scene, pid)));
+    }
+}
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_before_an_in_place_change_the_spare_must_be_durable() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Tide.md");
+        fs::write(&path, b"old").unwrap();
+        let tmp = stage(&path, b"new").unwrap();
+        crate::recovery::FAIL_DIRECTORY_SYNC.set(true);
+        let result = write_inside(&path, b"new", &tmp, &|_| true);
+        crate::recovery::FAIL_DIRECTORY_SYNC.set(false);
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn r2_fallback_keeps_the_actual_other_save() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Tide.md");
+        fs::write(&path, b"old").unwrap();
+        let tmp = stage(&path, b"mine").unwrap();
+        let _ = swap_by_hand(&tmp, &path, &|seen| {
+            let other = d.path().join("other");
+            fs::write(&other, b"theirs").unwrap();
+            fs::rename(other, &path).unwrap();
+            seen == b"old"
+        });
+        assert!(
+            fs::read_dir(d.path())
+                .unwrap()
+                .flatten()
+                .any(|e| fs::read(e.path()).unwrap() == b"theirs")
+        );
     }
 }

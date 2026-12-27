@@ -1346,3 +1346,16 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_long_replacement_takes_one_pass() {
+        crate::dice::ends_within(15, || {
+            let word = "a".repeat(150_000);
+            assert_eq!(replace_all("x", "x", &word, Opts::LOOSE), (word, 1));
+        });
+    }
+}

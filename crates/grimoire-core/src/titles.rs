@@ -216,3 +216,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_double_digit_trash_counter_is_unambiguous() {
+        assert_eq!(
+            of_file(Path::new("1727380000-#10-12-Chapter-Twelve.md")),
+            "Chapter Twelve"
+        );
+        assert_eq!(
+            without_stamp("1727380000-12-Chapter-Twelve"),
+            "12-Chapter-Twelve"
+        );
+    }
+}

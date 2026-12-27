@@ -1146,3 +1146,21 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_link_and_note_look() {
+        for s in ["*[[lamp]]*", "*%%lamp%%*"] {
+            let line = Line::read(s);
+            assert!(all_look(&line, 0..line.cells.len(), 0), "{s}");
+        }
+    }
+
+    #[test]
+    fn r2_stand_on_a_letter() {
+        assert_eq!(Line::read("e\u{301}").stand(1), 0);
+    }
+}

@@ -330,7 +330,12 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
         return Ok(inside);
     }
     let folder = root.join(FOLDER);
-    match std::fs::symlink_metadata(&folder) {
+    let existing = std::fs::symlink_metadata(&folder);
+    #[cfg(test)]
+    if RACING_FOLDER.take() {
+        std::fs::create_dir(&folder)?;
+    }
+    match existing {
         Ok(there) if !there.is_dir() => {
             bail!("the project's {FOLDER} folder is a link or a file, so WrOS can't use it")
         }
@@ -568,6 +573,22 @@ mod tests {
     }
 
     #[test]
+    fn r2_an_empty_image_stream_is_not_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut png = samples::png(2, 2);
+        let start = png.windows(4).position(|w| w == b"IDAT").unwrap();
+        let end = png.windows(4).position(|w| w == b"IEND").unwrap();
+        png.splice(start - 4..end - 4, *b"\0\0\0\0IDAT5\xaf\x06\x1e");
+        let mut jpeg = samples::jpeg(2, 2, 1);
+        jpeg.remove(jpeg.len() - 3);
+        for bytes in [png, jpeg] {
+            let photo = dir.path().join("dawn");
+            fs::write(&photo, bytes).unwrap();
+            assert!(read(&photo).is_err());
+        }
+    }
+
+    #[test]
     fn a_picture_that_was_cut_short_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
@@ -589,6 +610,38 @@ mod tests {
                 assert_eq!(read(&photo).unwrap().bytes, good);
             }
         }
+    }
+
+    #[test]
+    fn r2_a_concurrent_folder_creation_is_fine() {
+        let d = tempfile::tempdir().unwrap();
+        let photo = d.path().join("Dawn.png");
+        fs::write(&photo, samples::png(2, 2)).unwrap();
+        RACING_FOLDER.set(true);
+        bring(d.path(), &photo).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r2_a_larger_picture_is_not_read_for_comparison() {
+        let d = tempfile::tempdir().unwrap();
+        let photo = d.path().join("Dawn.png");
+        fs::write(&photo, samples::png(2, 2)).unwrap();
+        let dest = bring(d.path(), &photo).unwrap();
+        let big = fs::File::create(d.path().join(&dest)).unwrap();
+        big.set_len(8 * 1024 * 1024).unwrap();
+        let read = || {
+            fs::read_to_string("/proc/thread-self/io")
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let before = read();
+        assert_ne!(bring(d.path(), &photo).unwrap(), dest);
+        assert!(read() - before < 1024 * 1024);
     }
 
     #[test]
@@ -653,3 +706,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+thread_local! { static RACING_FOLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }

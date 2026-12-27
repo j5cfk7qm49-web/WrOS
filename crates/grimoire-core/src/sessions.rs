@@ -1841,6 +1841,37 @@ pub(crate) mod tests {
 
     /// A timeline records what is in the Trash as well.
     #[test]
+    fn r2_an_ignored_move_in_the_timeline() {
+        let Some(d) = book("r2-hidden") else { return };
+        write(&d, A1, &scene(60));
+        write(&d, ".gitignore", "*\n");
+        crate::timeline::enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let new = native_path("manuscript/New.md");
+        fs::rename(d.join(native_path(A1)), d.join(&new)).unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!(found, Some(new));
+    }
+
+    #[test]
+    fn r2_a_deleted_scene_is_not_its_replacement() {
+        let Some(d) = book("r2-deleted") else { return };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::remove_file(d.join(native_path(A1))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        write(&d, A1, "Light on the sea.\n");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!(found, None);
+    }
+
+    #[test]
     fn a_scene_in_the_trash_of_a_timeline_is_gone() {
         let Some(d) = book("where-trash") else { return };
         write(&d, A1, &scene(60));

@@ -521,3 +521,23 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_filename_link_shows_the_title() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir(root.join("manuscript")).unwrap();
+        std::fs::create_dir(root.join("places")).unwrap();
+        std::fs::write(
+            root.join("places/01-Lamp.md"),
+            "---\ntitle: The tower\n---\nLight.",
+        )
+        .unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(link_name(&p, "places/01-Lamp.md"), "The tower");
+    }
+}

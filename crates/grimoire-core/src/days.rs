@@ -407,3 +407,16 @@ mod tests {
         assert_eq!(a_day(100, 100, d("2027-03-01"), today), None, "reached");
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_the_leap_day_after_2096() {
+        assert_eq!(
+            read_date("feb 29", NaiveDate::from_ymd_opt(2096, 3, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2104, 2, 29)
+        );
+    }
+}

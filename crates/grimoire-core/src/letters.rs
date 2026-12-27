@@ -350,3 +350,13 @@ mod tests {
         assert_eq!(words("a\u{200b}b"), [true, false, true]);
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_rub_out_a_latin_letter() {
+        assert_eq!(rubbed_out(&['\u{1ea1}', '\u{301}'], 2), 0);
+    }
+}

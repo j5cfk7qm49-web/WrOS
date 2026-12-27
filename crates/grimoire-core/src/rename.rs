@@ -499,6 +499,49 @@ mod tests {
     }
 
     #[test]
+    fn r2_rollback_names_the_file_that_stayed() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        fs::write(r.join("project.toml"), "title = 'Tide'\n").unwrap();
+        let note = r.join("manuscript/Lamp.md");
+        fs::write(&note, "---\ntitle: Lamp\n---\n\nLight.").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            swap: true,
+            ..Default::default()
+        });
+        sync::BEFORE_PUBLISH.with(|cb| {
+            cb.set(Some(|p| {
+                fs::write(p, "New words.").unwrap();
+                fs::write(p.with_file_name("Lamp.md"), "Other words.").unwrap();
+            }))
+        });
+        let err = rename_with_dictionary(&note, "Tower", &|_| false).unwrap_err();
+        assert!(format!("{err:#}").contains("Tower.md"), "{err:#}");
+        assert_eq!(fs::read_to_string(note).unwrap(), "Other words.");
+    }
+
+    #[test]
+    fn r2_a_renamed_note_gets_a_unique_link() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        fs::create_dir(r.join("characters")).unwrap();
+        fs::write(r.join("project.toml"), "title = 'Tide'\n").unwrap();
+        let note = r.join("characters/Lamp.md");
+        let scene = r.join("manuscript/Tower.md");
+        fs::write(&note, "---\ntitle: Lamp\n---\n\nLight.").unwrap();
+        fs::write(&scene, "[[Lamp]] in the rain.").unwrap();
+        let done = rename_with_dictionary(&note, "Tower", &|_| false).unwrap();
+        assert!(
+            done.pending.contains(&scene)
+                || fs::read_to_string(&scene)
+                    .unwrap()
+                    .contains("[[characters/Tower")
+        );
+    }
+
+    #[test]
     fn a_move_never_lands_on_a_file_that_just_turned_up() {
         let dir = tempfile::tempdir().unwrap();
         let scenes = dir.path().join("manuscript");

@@ -533,6 +533,53 @@ mod tests {
     }
 
     #[test]
+    fn r2_a_shared_scene_does_not_overrule_different_ids() {
+        let d = tempfile::tempdir().unwrap();
+        crate::sessions::tests::own_data();
+        let root = d.path().join("Tide");
+        for p in [&root, &d.path().join("new")] {
+            fs::create_dir_all(scene_in(p).parent().unwrap()).unwrap();
+            fs::write(scene_in(p), "Ink and fire and salt. ".repeat(40)).unwrap();
+            with_id(p);
+        }
+        let (p, i) = open_with(&root, "First.\n");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        fs::rename(&root, d.path().join("old")).unwrap();
+        fs::rename(d.path().join("new"), &root).unwrap();
+        let q = Project::load(&root).unwrap();
+        bring_home(&q).unwrap();
+        let wrong = pending(&q);
+        fs::rename(&root, d.path().join("new")).unwrap();
+        fs::rename(d.path().join("old"), &root).unwrap();
+        bring_home(&p).unwrap();
+        assert!(wrong.is_empty());
+    }
+
+    #[test]
+    fn r2_two_projects_without_ids_keep_their_own_copies() {
+        crate::sessions::tests::own_data();
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir_all(scene_in(r).parent().unwrap()).unwrap();
+        fs::write(scene_in(r), "One.").unwrap();
+        let (p, i) = open_with(r, "First.\n");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let a = folder(r);
+        fs::write(scene_in(r), "Two.").unwrap();
+        let (q, j) = open_with(r, "Second.\n");
+        bring_home(&q).unwrap();
+        keep(&q, j).unwrap();
+        let b = folder(r);
+        clear(r, &scene_in(r));
+        fs::write(scene_in(r), "One.").unwrap();
+        bring_home(&p).unwrap();
+        assert_ne!(a, b);
+        assert!(pending(&p).iter().any(|item| item.text.contains("First.")));
+    }
+
+    #[test]
     fn two_projects_at_one_place_keep_their_words_apart() {
         let root = project_at("apart");
         let other = project_at("apart-other");
@@ -626,6 +673,38 @@ mod tests {
         bring_home(&p).unwrap();
         assert_eq!(pending(&p).len(), 1);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn r2_keeping_the_same_words_retries_directory_sync() {
+        crate::sessions::tests::own_data();
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::create_dir_all(scene_in(r).parent().unwrap()).unwrap();
+        fs::write(scene_in(r), "Rain.").unwrap();
+        let (p, i) = open_with(r, "Wet ink.");
+        bring_home(&p).unwrap();
+        FAIL_DIRECTORY_SYNC.set(true);
+        let first = keep(&p, i);
+        let retry = keep(&p, i);
+        FAIL_DIRECTORY_SYNC.set(false);
+        clear(r, &scene_in(r));
+        assert!(first.is_err() && retry.is_err());
+    }
+
+    #[test]
+    fn r2_bringing_home_retries_directory_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        let from = r.join("kept");
+        fs::write(&from, "Wet ink.").unwrap();
+        let rel = Path::new("manuscript/Dawn.md");
+        FAIL_DIRECTORY_SYNC.set(true);
+        let first = take_in(r, rel, &from);
+        let retry = take_in(r, rel, &from);
+        FAIL_DIRECTORY_SYNC.set(false);
+        assert!(first.is_err() && retry.is_err() && from.exists());
     }
 
     #[test]

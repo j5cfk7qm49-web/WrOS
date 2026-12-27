@@ -1128,6 +1128,23 @@ mod tests {
     }
 
     #[test]
+    fn r2_a_copy_follows_a_move() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Tide");
+        let copies = d.path().join("copies");
+        fs::create_dir(&copies).unwrap();
+        let zip = save_copy(
+            &root,
+            "Tide",
+            &copies,
+            chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let moved = move_to(&root, &d.path().join("shelf")).unwrap();
+        assert_eq!(newest_copy(&copies, "Tide", &moved).map(|c| c.0), Some(zip));
+    }
+
+    #[test]
     fn the_newest_copy_can_end_in_capitals() {
         let d = tempfile::tempdir().unwrap();
         let root = book(d.path(), "Novel");

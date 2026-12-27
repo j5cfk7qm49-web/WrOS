@@ -520,3 +520,20 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_racing_save_of_the_settings_survives() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let path = crate::submission::settings_text(root).unwrap().0;
+        std::fs::write(&path, "title = 'First'\n").unwrap();
+        crate::sync::BEFORE_PUBLISH
+            .with(|cb| cb.set(Some(|p| std::fs::write(p, "title = 'Second'\n").unwrap())));
+        let _ = change(root, &[("", "author", Some(Value::String("Ink".into())))]);
+        assert!(std::fs::read_to_string(path).unwrap().contains("Second"));
+    }
+}

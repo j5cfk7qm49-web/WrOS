@@ -168,3 +168,24 @@ mod tests {
         assert_eq!(as_left(&root, &export), Some(print));
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_an_edit_during_export_survives() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let path = root.join("Draft.docx");
+        put(root, &path, b"first").unwrap();
+        crate::sync::BEFORE_PUBLISH.with(|cb| cb.set(Some(|p| fs::write(p, "annotated").unwrap())));
+        let _ = put(root, &path, b"second");
+        assert!(
+            fs::read_dir(root)
+                .unwrap()
+                .flatten()
+                .any(|e| fs::read(e.path()).is_ok_and(|b| b == b"annotated"))
+        );
+    }
+}

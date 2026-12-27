@@ -1029,6 +1029,10 @@ fn last_changed(file: &Path) -> io::Result<SystemTime> {
 /// Put the names in `folder` on disk, and those of the folders it is in, up to the project. Syncing a
 /// file saves its words but not its name. A folder that isn't there has none to save.
 pub fn make_sure(root: &Path, folder: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.get() {
+        return Err(io::Error::other("directory sync failed"));
+    }
     #[cfg(unix)]
     for folder in folder.ancestors().take_while(|f| f.starts_with(root)) {
         match fs::File::open(folder).and_then(|f| f.sync_all()) {
@@ -2458,4 +2462,9 @@ Saved.
         assert!(!file_for(&d, &scene).unwrap().exists());
         fs::remove_dir_all(&d).unwrap();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
 }

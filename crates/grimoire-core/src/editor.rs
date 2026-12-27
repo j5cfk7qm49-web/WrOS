@@ -2410,3 +2410,17 @@ fn desk_fix_many_hits_in_one_scene() {
         assert_eq!(e.text(), original);
     });
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_pasted_space_stays_outside_emphasis() {
+        let mut e = Editor::from_text("*word*");
+        e.clean = true;
+        e.cx = 5;
+        e.insert_str(" ");
+        assert_eq!(e.text().trim_end_matches('\n'), "*word* ");
+    }
+}

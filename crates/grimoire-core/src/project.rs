@@ -7214,3 +7214,21 @@ fn a_date_to_be_done_by_is_read_quoted_or_bare_and_a_strange_one_is_no_date() {
         assert_eq!(by(strange), None, "{strange}");
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_the_same_guide_is_not_the_same_project() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir(root.join("manuscript")).unwrap();
+        fs::write(root.join("Project-Format.md"), "How to write.").unwrap();
+        let scene = root.join("manuscript/01-Tide.md");
+        fs::write(&scene, "The sea at night.").unwrap();
+        let p = Project::load(root).unwrap();
+        fs::write(&scene, "A different page.").unwrap();
+        assert!(!p.is_still_there());
+    }
+}

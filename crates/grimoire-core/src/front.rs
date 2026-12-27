@@ -972,3 +972,15 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_remark_on_an_empty_title_stays() {
+        assert!(
+            set(Some("title: # working title\n"), "title", "Tide").contains(" # working title")
+        );
+    }
+}

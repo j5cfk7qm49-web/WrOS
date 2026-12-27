@@ -1029,3 +1029,20 @@ mod view_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_a_pin_is_not_saved_under_a_missing_mount() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let m = root.join("manuscript");
+        std::fs::create_dir(&m).unwrap();
+        let mut pins = Store::load(root).unwrap();
+        std::fs::remove_dir(m).unwrap();
+        assert!(pins.update(|_| Ok(())).is_err());
+        assert!(!root.join(".grimoire").exists());
+    }
+}

@@ -1052,6 +1052,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r2_the_race_check_also_works_without_exchange() {
+        let _guard = drive::that_cant(Cant {
+            swap: true,
+            ..Default::default()
+        });
+        review_a_save_between_check_and_publish_survives();
+    }
+
+    #[test]
     fn review_a_save_between_check_and_publish_survives() {
         let root = scratch("race-saves");
         let path = root.join("scene.md");
@@ -1134,6 +1143,23 @@ mod tests {
         );
         assert!(JUST_SWAPPED.with(|cb| cb.take()).is_none(), "it looked");
         assert_eq!(all(&d), 1);
+    }
+
+    #[test]
+    fn r2_a_hidden_version_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let hidden = d.path().join(".kept");
+        fs::write(&hidden, "newer").unwrap();
+        let scene = d.path().join("absent").join("scene.md");
+        let result = settle_replaced(
+            atomic::Replaced::Kept(hidden.clone()),
+            &hidden,
+            &scene,
+            &scene,
+            &|_| false,
+        );
+        assert!(format!("{:#}", result.unwrap_err()).contains(".kept"));
+        assert_eq!(fs::read_to_string(hidden).unwrap(), "newer");
     }
 
     #[test]
