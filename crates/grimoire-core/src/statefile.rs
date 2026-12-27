@@ -137,7 +137,10 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
         // A personal profile can start empty. Only project settings
         // need to guard against an empty mount point.
         if self.relative == Path::new(crate::diagnostics::preferences::GLOBAL_FILE) {
-            fs::create_dir_all(path.parent().expect("checked metadata path"))?;
+            let Some(parent) = path.parent() else {
+                bail!("missing metadata folder");
+            };
+            fs::create_dir_all(parent)?;
         } else {
             crate::project::room_for(&self.root, &path)?;
         }
