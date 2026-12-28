@@ -106,6 +106,16 @@ pkgs.testers.runNixOSTest {
         print(f"Grimoire CPU over 20 s idle: {idle_cpu:.2f} s")
         assert idle_cpu < 1, f"Grimoire used {idle_cpu:.2f} CPU seconds while idle"
 
+    with subtest("The helpers' own lines are in the journal, and the writing app's aren't"):
+        wayland.wait_until_succeeds("journalctl -b -t wros-night-light -o cat | grep -q .", timeout=30)
+        for name, tag in (("swayidle", "wros-swayidle"), ("sunsetr", "wros-night-light")):
+            helper = wayland.succeed(f"pgrep -u writer -o -x {name}").strip()
+            output = wayland.succeed(f"readlink /proc/{helper}/fd/1").strip()
+            assert output.startswith("socket:"), f"{name} writes to {output}, not to {tag} in the journal"
+        # What the app prints can quote the writing, and the journal outlives a deleted page.
+        output = wayland.succeed(f"readlink /proc/{pid}/fd/1 /proc/{pid}/fd/2").split()
+        assert not any(name.startswith("socket:") for name in output), output
+
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)
         kms_gamma("with Night light running")
@@ -125,16 +135,20 @@ pkgs.testers.runNixOSTest {
             ipc = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + shlex.quote(command)
             wayland.succeed("su -s /bin/sh writer -c " + shlex.quote(ipc))
 
+        # The first start's welcome page lies over every workspace. Enter is "Start writing".
+        wayland.send_key("ret")
+        time.sleep(1)
         writer_sway("workspace 2; output * bg #000000 solid_color")
         time.sleep(2)
         backlight = "/run/test-backlight/vm/brightness"
         status = night_light(wayland, "automatic", True, False)
         assert status["automatic"] and status["brightness_available"] and not status["webcam"], status
-        # The black sample sets the baseline. A white frame adds 30%, and
-        # returning to black restores it. grim sends its PPM sample over stdout.
+        # The black sample sets the baseline. A screen all white would add 30%, which is 65. The
+        # bars keep 48 of the 800 rows on every workspace, so it is 64. Returning to black
+        # restores it. grim sends its PPM sample over stdout.
         wayland.succeed(f"grep -Fxq 50 {backlight}")
         writer_sway("output * bg #ffffff solid_color")
-        wayland.wait_until_succeeds(f"grep -Fxq 65 {backlight}", timeout=20)
+        wayland.wait_until_succeeds(f"grep -Fxq 64 {backlight}", timeout=20)
         writer_sway("output * bg #000000 solid_color")
         wayland.wait_until_succeeds(f"grep -Fxq 50 {backlight}", timeout=20)
         wayland.fail(WLUMA_PROCESS)

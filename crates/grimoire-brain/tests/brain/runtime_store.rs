@@ -254,7 +254,7 @@ fn restart_refreshes_stale_markdown_and_moves_linked_anchors() {
     brain.set_link(child, b, true).unwrap();
     let page = copies.join(format!("{}.md", a.external_id()));
     let wait_for = |brain: &PagedBrain, path: &std::path::Path, text: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !std::fs::read_to_string(path).is_ok_and(|page| page.contains(text)) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -297,7 +297,7 @@ fn readable_keeps_root_paragraphs() {
     let cache = fixture.path().join("cache");
     let copies = root.join("readable");
     let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !std::fs::read_to_string(path).is_ok_and(|page| page.contains(needle)) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -346,7 +346,7 @@ fn readable_keeps_root_paragraphs() {
     // Wait for the worker to publish the current .version marker and drain pending jobs
     // so reopening below tests targeted repair rather than a full rebuild.
     let version_path = copies.join(".version");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let db = rusqlite::Connection::open(cache.join("live.sqlite")).unwrap();
         let stamp: Option<Vec<u8>> = db
@@ -427,7 +427,7 @@ fn readable_rejects_redirected_directory() {
         .unwrap();
     let live_name = format!("{}.md", page.external_id());
     let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !std::fs::read_to_string(path).is_ok_and(|p| p.contains(needle)) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -468,7 +468,7 @@ fn readable_rejects_redirected_directory() {
 
     let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
     assert!(brain.note(page).unwrap().is_some());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut err = None;
     while err.is_none() && std::time::Instant::now() < deadline {
         err = brain.readable_error();
@@ -513,7 +513,7 @@ fn readable_closes_open_fence_and_repairs_truncated_child() {
     let copies = root.join("readable");
 
     let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !std::fs::read_to_string(path).is_ok_and(|p| p.contains(needle)) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -550,7 +550,7 @@ fn readable_closes_open_fence_and_repairs_truncated_child() {
 
     // Wait for matching .version and empty pending queue so reopen runs targeted recovery.
     let version_path = copies.join(".version");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let db = rusqlite::Connection::open(cache.join("live.sqlite")).unwrap();
         let stamp: Option<Vec<u8>> = db

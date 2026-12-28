@@ -12,7 +12,7 @@ use crate::geometry::to_u16;
 use anyhow::{Context, bail, ensure};
 use grimoire_core::{
     diagnostics::{self as diag, Diagnostic, Profile, RuleKey, Snapshot, SourceRole, SourceUnit},
-    prose, prose_tools as tools, review_queue as review,
+    prose_metrics, prose_tools as tools, review_queue as review,
     statefile::Store,
     voice_profile as voice,
 };
@@ -93,7 +93,7 @@ pub struct Binding {
 }
 pub struct Analysis {
     pub binding: Binding,
-    pub native: prose::Report,
+    pub native: prose_metrics::Report,
     pub services: Vec<tools::Report>,
     pub queue: review::Queue,
     pub harper_cached: bool,
@@ -108,7 +108,7 @@ enum Work {
     Analyze {
         snapshot: Snapshot,
         binding: Binding,
-        options: prose::Options,
+        options: prose_metrics::Options,
         words: Vec<String>,
         language: spell::Language,
         runtime: tools::Runtime,
@@ -118,7 +118,7 @@ enum Work {
     },
     Voice {
         sources: Vec<ReferenceSource>,
-        options: prose::Options,
+        options: prose_metrics::Options,
         label: String,
         stamp: String,
     },
@@ -141,7 +141,7 @@ pub struct Dashboard {
     pub scroll: Option<usize>,
     pub fit: Cell<(usize, usize)>,
     pub result: Option<Analysis>,
-    pub settings: Option<Store<prose::Settings>>,
+    pub settings: Option<Store<prose_metrics::Settings>>,
     pub reviews: Option<Store<review::Review>>,
     pub voices: Option<Store<voice::Library>>,
     pub warning: String,
@@ -163,7 +163,7 @@ pub struct Dashboard {
 impl Dashboard {
     pub fn load(root: &Path) -> Self {
         let mut warnings = vec![];
-        let settings = match prose::Settings::load(root) {
+        let settings = match prose_metrics::Settings::load(root) {
             Ok(v) => Some(v),
             Err(e) => {
                 warnings.push(format!("Prose settings: {e:#}; original preserved."));
@@ -186,10 +186,10 @@ impl Dashboard {
         };
         Self{page:Page::Summary,filter:Filter::Open,selected:0,alternative:0,scroll:None,fit:Cell::new((0,0)),result:None,settings,reviews,voices,warning:warnings.join(" "),notice:"No analysis started. r explicitly runs native patterns, independent spelling and pinned proselint. d offers separate one-run model permission.".into(),runtime:tools::Runtime{python:grimoire_core::env_setting("TOOLS_PYTHON").map(std::path::PathBuf::from).unwrap_or_else(||std::path::PathBuf::from(wros_sys::paths::TOOLS_PYTHON)),wall_ms:tools::MAX_WALL_MS},launched:0,discarded:0,sources:vec![],chosen:BTreeSet::new(),name:String::new(),prepared:None,active:None,queued:None,generation:0,once:BTreeSet::new(),pending_rule:None,pending_profile:None}
     }
-    pub fn preset(&self) -> prose::FictionPreset {
+    pub fn preset(&self) -> prose_metrics::FictionPreset {
         self.settings
             .as_ref()
-            .map_or(prose::FictionPreset::General, |s| s.value.preset)
+            .map_or(prose_metrics::FictionPreset::General, |s| s.value.preset)
     }
     pub fn pending(&self) -> bool {
         self.active.is_some() || self.queued.is_some()
@@ -271,11 +271,11 @@ fn run_work(work: Work, cancel: Arc<AtomicBool>) -> Result<Outcome> {
             harper,
             harper_cached,
         } => {
-            let native = prose::analyze(snapshot.clone(), options.clone())?;
+            let native = prose_metrics::analyze(snapshot.clone(), options.clone())?;
             let projection = snapshot.project(&options.analysis);
             let mut findings = native.findings.clone();
             let mut spelling_count = 0;
-            if native.status == prose::Status::Complete && !cancel.load(Ordering::Acquire) {
+            if native.status == prose_metrics::Status::Complete && !cancel.load(Ordering::Acquire) {
                 let mut dictionary = spell::Speller::for_language(language);
                 let vocab = diag::hex_digest(words.join("\n").as_bytes());
                 dictionary.add_words(words);
@@ -399,8 +399,8 @@ impl App {
         self.prose_dashboard.page = Page::Summary;
         self.prose_dashboard.scroll = None;
     }
-    fn prose_options(&self) -> prose::Options {
-        prose::Options {
+    fn prose_options(&self) -> prose_metrics::Options {
+        prose_metrics::Options {
             analysis: self.checks.options(),
             preset: self.prose_dashboard.preset(),
         }
@@ -869,11 +869,15 @@ impl App {
                     .and_then(|s| {
                         s.update(|v| {
                             v.preset = match v.preset {
-                                prose::FictionPreset::General => prose::FictionPreset::Accessible,
-                                prose::FictionPreset::Accessible => {
-                                    prose::FictionPreset::Experimental
+                                prose_metrics::FictionPreset::General => {
+                                    prose_metrics::FictionPreset::Accessible
                                 }
-                                prose::FictionPreset::Experimental => prose::FictionPreset::General,
+                                prose_metrics::FictionPreset::Accessible => {
+                                    prose_metrics::FictionPreset::Experimental
+                                }
+                                prose_metrics::FictionPreset::Experimental => {
+                                    prose_metrics::FictionPreset::General
+                                }
                             };
                             Ok(())
                         })
@@ -1002,7 +1006,7 @@ impl App {
             }
             Key::Enter if page == Page::Summary => {
                 if self.current_prose_analysis().is_some_and(|r| {
-                    r.native.status == prose::Status::Complete
+                    r.native.status == prose_metrics::Status::Complete
                         && r.native.metrics.analysis_words > 0
                 }) {
                     self.observe_deck(grimoire_core::tutorial::Event::ProseStatsReviewed);
@@ -1510,7 +1514,7 @@ mod tests {
             }
             text.push_str("\n\n");
         }
-        let opts = prose::Options::default();
+        let opts = prose_metrics::Options::default();
         let s1 = Snapshot::new(
             std::path::Path::new("a.md"),
             SourceUnit::EditorBody,

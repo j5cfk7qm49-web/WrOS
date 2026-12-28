@@ -236,7 +236,12 @@ fn connection_line(row: &OutlineConnection) -> String {
         Direction::Incoming => "←",
         Direction::Outgoing => "→",
     };
-    let mut line = format!("{arrow} {} {}", row.kind, row.other_title);
+    format!("{arrow} {} {}", row.kind, connection_words(row))
+}
+
+/// The other end of a connection, with what there is to say about it.
+pub(super) fn connection_words(row: &OutlineConnection) -> String {
+    let mut line = row.other_title.clone();
     match row.unavailable {
         Some(UnavailableEndpoint::Deleted) => line.push_str(" · deleted"),
         Some(UnavailableEndpoint::Pending) => line.push_str(" · waiting to arrive"),
@@ -331,8 +336,8 @@ impl Outline {
         Ok(())
     }
 
-    /// Open the note `item` in the Outline, from a panel.
-    fn open_item(
+    /// Open the note `item` in the Outline, from a panel or the details.
+    pub(super) fn open_item(
         &mut self,
         store: &mut PagedBrain,
         item: NodeId,

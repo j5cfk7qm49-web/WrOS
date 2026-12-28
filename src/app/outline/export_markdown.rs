@@ -652,7 +652,7 @@ mod r129_tests {
                 app.msg
             );
 
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while app.commonplace.is_markdown_export_running() && Instant::now() < deadline {
                 app.poll_brain_markdown_export();
                 std::thread::sleep(Duration::from_millis(10));

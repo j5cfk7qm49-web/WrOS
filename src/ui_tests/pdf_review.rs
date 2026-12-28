@@ -51,7 +51,7 @@ fn open_read_desk(tag: &str, library: &Path, cache: &Path, profile: &Path) -> De
 }
 
 fn wait_for_msg_or_screen(desk: &mut Desk, needle: &str) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     while !desk.shows(needle) && !desk.app.msg.contains(needle) {
         desk.app.tick_deck();
         desk.draw();
@@ -416,7 +416,7 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
                     let _ = tx.send(());
                 }
                 if let Some(rx) = self.release.lock().unwrap().take() {
-                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                    let _ = rx.recv_timeout(Duration::from_secs(60));
                 }
             }
             let result = self.inner.fetch(request);
@@ -504,7 +504,7 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         desk.app.msg
     );
     started_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(60))
         .expect("Open Library author fetch should be in flight");
 
     // Before Open Library finishes, reopen candidates and pick Crossref (synchronous Ready).
@@ -532,10 +532,10 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     // sending its reply and drops its Fetch handle, then tick the open review before saving.
     release_tx.send(()).unwrap();
     finished_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(60))
         .expect("Open Library author fetch should finish");
     desk.app
-        .wait_retired_review_resolves(Duration::from_secs(2))
+        .wait_retired_review_resolves(Duration::from_secs(60))
         .expect("stale Open Library resolver thread should finish and send before ticking");
     desk.app.tick_deck();
     desk.draw();

@@ -1,4 +1,6 @@
-//! PDF, by way of LibreOffice: the manuscript DOCX converted headless, so the
+//! PDF. WrOS brings Typst along, and every PDF is made with it.
+//!
+//! Where there's no Typst, by way of LibreOffice: the manuscript DOCX converted headless, so the
 //! PDF is page for page what an agent would see opening the Word file.
 //!
 //! A PDF writer of our own would be a second typesetter to keep in step with
@@ -8,6 +10,8 @@
 //! (`org.libreoffice.LibreOffice`). When none is there, [`find`] says so and
 //! the caller says how to get it — never a silent nothing.
 
+use crate::export::Pictures;
+use crate::export_print::Face;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,9 +39,13 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 fn typst_paths() -> Option<(PathBuf, PathBuf)> {
-    let command = option_env!("WROS_TYPST")
-        .map(PathBuf::from)
-        .or_else(|| on_path(if cfg!(windows) { "typst.exe" } else { "typst" }))?;
+    // Named when it is run, or when it was built, or found.
+    let command = match std::env::var_os("WROS_TYPST").map(PathBuf::from) {
+        Some(named) => named.is_file().then_some(named),
+        None => option_env!("WROS_TYPST")
+            .map(PathBuf::from)
+            .or_else(|| on_path(if cfg!(windows) { "typst.exe" } else { "typst" })),
+    }?;
     let font_dir = option_env!("WROS_MLA_FONT_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("WROS_MLA_FONT_DIR").map(PathBuf::from))?;
@@ -52,28 +60,94 @@ pub fn has_typst() -> bool {
 }
 
 /// Compile a generated MLA layout with the pinned fonts and publish it atomically.
-pub fn typst(layout: &str, output: &Path) -> Result<()> {
+pub fn typst(layout: &str, pictures: &Pictures, output: &Path) -> Result<()> {
+    compile(layout, pictures, output, true).map(drop)
+}
+
+/// Print a manuscript or a paperback. Any font on this computer will do, and
+/// Typst brings one for books. What was at `output` steps aside if somebody
+/// worked in it: the answer is its new place.
+pub fn print(document: &str, pictures: &Pictures, output: &Path) -> Result<Option<PathBuf>> {
+    compile(document, pictures, output, false)
+}
+
+/// The font a book asks for, or the nearest there is.
+pub fn face(wanted: &str) -> Face {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let here = FAMILIES.get_or_init(|| {
+        let Some((command, fonts)) = typst_paths() else {
+            return Vec::new();
+        };
+        let listed = Command::new(command)
+            .arg("fonts")
+            .arg("--font-path")
+            .arg(fonts)
+            .output();
+        listed.map_or_else(
+            |_| Vec::new(),
+            |o| {
+                let names = String::from_utf8_lossy(&o.stdout);
+                names.lines().map(|l| l.trim().to_string()).collect()
+            },
+        )
+    });
+    nearest(wanted, here)
+}
+
+fn nearest(wanted: &str, here: &[String]) -> Face {
+    let like = match wanted.trim().to_lowercase().as_str() {
+        "garamond" => "EB Garamond",
+        "times" | "times new roman" => "Liberation Serif",
+        "courier" | "courier new" => "Liberation Mono",
+        "arial" | "helvetica" => "Liberation Sans",
+        _ => BOOK_FACE,
+    };
+    let family = [wanted.trim(), like]
+        .iter()
+        .find_map(|name| here.iter().find(|h| h.eq_ignore_ascii_case(name)))
+        .map_or(BOOK_FACE, String::as_str)
+        .to_string();
+    Face {
+        small_caps: matches!(family.as_str(), BOOK_FACE | "EB Garamond"),
+        family,
+    }
+}
+
+/// The book font inside Typst.
+const BOOK_FACE: &str = "Libertinus Serif";
+
+fn compile(
+    layout: &str,
+    pictures: &Pictures,
+    output: &Path,
+    paper: bool,
+) -> Result<Option<PathBuf>> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
-    let (command, fonts) = typst_paths().context("MLA PDF needs Typst and Liberation Serif")?;
+    let (command, fonts) = typst_paths().context("a PDF needs Typst and Liberation Serif")?;
     let stage = tempfile::tempdir().context("Creating a private PDF staging directory")?;
     let input = stage.path().join("paper.typ");
     let result = stage.path().join("paper.pdf");
+    let trouble = stage.path().join("trouble.txt");
     std::fs::write(&input, layout)?;
+    pictures.put_beside(layout, stage.path())?;
+    // A long book takes a small laptop a while.
+    let patience = Duration::from_secs(if paper { 45 } else { 300 });
     let mut child = Command::new(command)
         .current_dir(stage.path())
-        .args([
-            "compile",
-            "--ignore-system-fonts",
-            "--ignore-embedded-fonts",
-            "--font-path",
-        ])
+        .arg("compile")
+        .args(
+            ["--ignore-system-fonts", "--ignore-embedded-fonts"]
+                .iter()
+                .filter(|_| paper),
+        )
+        .arg("--font-path")
         .arg(fonts)
         .arg(&input)
         .arg(&result)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&trouble)?)
         .spawn()
         .context("Starting Typst")?;
     let started = Instant::now();
@@ -81,21 +155,36 @@ pub fn typst(layout: &str, output: &Path) -> Result<()> {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if started.elapsed() > Duration::from_secs(45) {
+        if started.elapsed() > patience {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("Typst took longer than 45 seconds");
+            bail!("Typst took longer than {} seconds", patience.as_secs());
         }
         std::thread::sleep(Duration::from_millis(30));
     };
+    let said = std::fs::read(&trouble).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
     if !status.success() {
-        bail!("Typst couldn't lay out the paper");
+        match said.lines().find(|l| l.starts_with("error")) {
+            Some(why) => bail!("Typst couldn't lay it out ({why})"),
+            None => bail!("Typst couldn't lay it out"),
+        }
+    }
+    if let Some(why) = left_out(&said) {
+        bail!("some of your words would be missing from it, so it wasn't made ({why})");
     }
     let bytes = std::fs::read(&result).context("Reading the rendered PDF")?;
     if !bytes.starts_with(b"%PDF-") {
         bail!("Typst didn't write a PDF");
     }
-    crate::atomic::write(output, &bytes)
+    crate::made::put(crate::made::book_of(output), output, &bytes)
+}
+
+/// Typst prints a page without what it can't put there, and only warns. In the
+/// tests no warning will do.
+fn left_out(said: &str) -> Option<&str> {
+    said.lines()
+        .find(|l| l.contains("was ignored") || cfg!(test) && l.starts_with("warning"))
 }
 
 /// LibreOffice, if this machine has it.
@@ -145,13 +234,17 @@ pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
             .and_then(|made| {
                 let out = docx.with_extension("pdf");
                 let bytes = std::fs::read(&made).context("reading the PDF")?;
-                crate::atomic::write(&out, &bytes)?;
+                crate::made::put(crate::made::book_of(&out), &out, &bytes)?;
                 Ok(out)
             });
         let _ = std::fs::remove_dir_all(&stage);
         return result;
     }
-    convert_here(office, docx)
+    let root = crate::made::book_of(docx);
+    crate::made::step_aside(root, &docx.with_extension("pdf"))?;
+    let pdf = convert_here(office, docx)?;
+    crate::made::left(root, &pdf);
+    Ok(pdf)
 }
 
 /// `path` as a file URL on every system: file:///tmp/… and file:///C:/Users/….
@@ -222,6 +315,37 @@ fn convert_here(office: &Office, docx: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_that_would_miss_some_words_is_not_made() {
+        if !has_typst() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let exports = dir.path().join("exports");
+        std::fs::create_dir(&exports).unwrap();
+        let pdf = exports.join("book.pdf");
+        let lost = "#par[Kept. #block[Lost.]]";
+        let why = print(lost, &Pictures::default(), &pdf).unwrap_err();
+        assert!(why.to_string().contains("words would be missing"), "{why}");
+        assert!(!pdf.exists());
+        print("Kept. #block[Kept too.]", &Pictures::default(), &pdf).unwrap();
+        assert!(pdf.is_file());
+    }
+
+    #[test]
+    fn a_font_that_is_not_here_is_replaced_by_the_nearest() {
+        let here: Vec<String> = ["Libertinus Serif", "Liberation Serif", "Caslon"]
+            .map(String::from)
+            .into();
+        let of = |wanted: &str| nearest(wanted, &here).family;
+        assert_eq!(of("caslon"), "Caslon");
+        assert_eq!(of("Times New Roman"), "Liberation Serif");
+        assert_eq!(of("Garamond"), "Libertinus Serif");
+        assert_eq!(of(""), "Libertinus Serif");
+        assert!(nearest("Garamond", &here).small_caps);
+        assert!(!nearest("Caslon", &here).small_caps);
+    }
 
     #[test]
     fn the_profile_url_is_a_file_url_on_every_system() {

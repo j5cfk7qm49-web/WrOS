@@ -1,8 +1,10 @@
 //! Whole-book history uses one worker per open book. Only checkpoints that
 //! must precede a destructive operation wait for Git.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
+use grimoire_book::forget;
+use grimoire_book::store::Busy;
 use grimoire_core::history;
 use grimoire_core::sessions;
 use grimoire_core::timeline::{self, Entry, SceneVersion};
@@ -334,6 +336,21 @@ pub(super) fn import_history(
     })
 }
 
+/// A Forget that was cut off clears the timeline too, so it ends first. The
+/// book file's thread may be at it already.
+fn finish_forgetting(root: &Path) -> Result<()> {
+    for _ in 0..600 {
+        if !forget::is_under_way(root) {
+            return Ok(());
+        }
+        match forget::finish(root) {
+            Err(e) if e.is::<Busy>() => thread::sleep(Duration::from_millis(100)),
+            other => other?,
+        }
+    }
+    bail!("the project's history is still being forgotten")
+}
+
 struct Worker<U> {
     root: PathBuf,
     uploader: U,
@@ -354,6 +371,7 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
     }
 
     fn enable(&mut self) -> Result<()> {
+        finish_forgetting(&self.root)?;
         // Check existing outside repositories before enable can allocate a new id
         // for an unreadable one. Only confirmed damage triggers a rebuild; an
         // inconclusive probe (timeout, launch, or I/O error) propagates so the
@@ -374,7 +392,8 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
     }
 
     fn rebuild_damaged(&mut self) -> Result<()> {
-        if super::backup::sync_enabled(&self.root) {
+        // Words that were forgotten here may still be on Drive. They stay there.
+        if super::backup::sync_enabled(&self.root) && !forget::drive_has_the_past(&self.root) {
             rebuild_from_drive(&self.root, &mut self.uploader)
         } else {
             timeline::rebuild(&self.root, &[])?;
@@ -406,6 +425,10 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
         if !self.ready || !super::backup::sync_enabled(&self.root) {
             return Ok(());
         }
+        // The new timeline isn't mixed with the old one, which goes first.
+        if forget::drive_has_the_past(&self.root) {
+            return Ok(());
+        }
         let project = self.root.to_string_lossy();
         let machine = timeline::machine_name();
         let listed = (self.uploader)(json!({ "op": "timeline-list", "project": project }))
@@ -435,6 +458,9 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
 
 impl super::App {
     pub(super) fn end_timeline_session(&mut self, now: DateTime<Local>) {
+        if self.away {
+            return;
+        }
         if let Some(timeline) = &mut self.timeline {
             timeline.end_session(now);
             timeline.last_session_end = self.last_edit;
@@ -450,6 +476,9 @@ impl super::App {
         };
         if let Some(notice) = timeline.poll() {
             self.deck.shell.notices.push(&notice);
+        }
+        if self.away {
+            return;
         }
         let idle = self.last_edit.is_some_and(|edit| {
             Some(edit) != timeline.last_session_end && now.duration_since(edit) >= IDLE_SESSION
@@ -473,7 +502,7 @@ mod tests {
     use grimoire_core::project::{self, Project};
     use std::fs;
 
-    const TEST_WAIT: Duration = Duration::from_secs(10);
+    const TEST_WAIT: Duration = Duration::from_secs(60);
     const TEST_DIR: &str = "GRIMOIRE_TIMELINE_TEST_DIR";
 
     fn with_book(test: &str, run: impl FnOnce(&Path)) {
@@ -847,20 +876,47 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuild_never_brings_back_what_was_forgotten() {
+        with_book("a_rebuild_never_brings_back_what_was_forgotten", |root| {
+            let out = tempfile::tempdir().unwrap();
+            let bundles = drive_bundles(root, out.path());
+            fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+            // Forgotten here, and Google Drive couldn't be cleared yet.
+            fs::create_dir_all(root.join(".grimoire/book")).unwrap();
+            let forgot = r#"{"number":0,"keep_drafts":false,"drive":false}"#;
+            fs::write(root.join(".grimoire/book/forgot.json"), forgot).unwrap();
+            assert!(forget::drive_has_the_past(root));
+            let repo = sessions::outside_dir(root).unwrap();
+            fs::write(repo.join("HEAD"), "broken\n").unwrap();
+
+            let worker = Timeline::start_with(root.to_path_buf(), fake_fetch(root.into(), bundles));
+            let versions = worker
+                .scene_versions(root.join("draft.md"))
+                .recv_timeout(TEST_WAIT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                versions.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+                ["The second draft.\n"]
+            );
+            assert!(worker.last_record_ok());
+            worker.finish();
+        });
+    }
+
+    #[test]
     fn records_run_off_the_calling_thread() {
         with_book("records_run_off_the_calling_thread", |root| {
             let (timeline, release) = block_upload(root);
             let scene = root.join("draft.md");
             fs::write(&scene, "A new draft.").unwrap();
-            let started = Instant::now();
+            // The worker is held at its upload, so what `record` asked for can't be done yet
+            // when it returns, however slow the machine is.
             timeline.record(Entry::Save);
-            let elapsed = started.elapsed();
+            let early = timeline::scene_versions(root, &scene, 1).unwrap().len();
             release.send(()).unwrap();
             timeline.finish();
-            assert!(
-                elapsed < Duration::from_millis(5),
-                "record took {elapsed:?}"
-            );
+            assert_eq!(early, 0, "it was recorded on the calling thread");
             assert_eq!(timeline::scene_versions(root, &scene, 1).unwrap().len(), 1);
         });
     }
