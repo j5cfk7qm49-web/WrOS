@@ -957,3 +957,19 @@ fn power_cuts_and_shortened_histories_lose_nothing() {
 fn a_forgotten_history_loses_no_words() {
     many(Shape { forgets: 50, ..TWO }, 120);
 }
+
+fn check_replay(p: Play, seed: u64) {
+    assert!(p.faults.is_empty(), "{seed}: {:?}", p.log);
+}
+
+#[test]
+fn shared_words_survive_three_devices() {
+    let k = Shape {
+        devices: 3,
+        steps: 90,
+        ..TWO
+    };
+    for seed in [10975735, 16867471, 27328470, 27803610] {
+        check_replay(play(k, &script(k, seed), seed), seed);
+    }
+}

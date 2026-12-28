@@ -673,3 +673,8 @@ fn a_carried_paragraph_is_known_in_every_script() {
         assert_eq!(trial.ask.len(), 2, "{now}");
     }
 }
+
+#[test]
+fn shared_words_survive_a_join_and_deletion() {
+    check_replay(play_on(None, &script(6469824)), 6469824);
+}

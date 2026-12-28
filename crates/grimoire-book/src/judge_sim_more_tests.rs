@@ -295,6 +295,10 @@ fn long_scenes_lose_nothing() {
 
 #[test]
 fn scenes_cut_in_two_and_put_together_lose_nothing() {
+    many(cuts(), 100);
+}
+
+fn cuts() -> Shape {
     let more = More {
         often: 50,
         kinds: &[
@@ -306,7 +310,15 @@ fn scenes_cut_in_two_and_put_together_lose_nothing() {
         ],
         ..More::NONE
     };
-    many(Shape { more, ..MORE }, 100);
+    Shape { more, ..MORE }
+}
+
+#[test]
+fn shared_words_survive_cuts() {
+    for seed in [10714408, 38343799] {
+        let k = cuts();
+        check_replay(play(k, &script(k, seed), seed), seed);
+    }
 }
 
 #[test]
@@ -327,6 +339,10 @@ fn chapters_that_go_while_somebody_writes_in_them_lose_nothing() {
 
 #[test]
 fn words_in_every_script_lose_nothing() {
+    many(scripts(), 100);
+}
+
+fn scripts() -> Shape {
     let more = More {
         often: 40,
         kinds: &[
@@ -342,5 +358,13 @@ fn words_in_every_script_lose_nothing() {
         scripts: true,
         ..More::NONE
     };
-    many(Shape { more, ..MORE }, 100);
+    Shape { more, ..MORE }
+}
+
+#[test]
+fn shared_words_survive_scripts() {
+    for seed in [28278750, 16178518, 22790883] {
+        let k = scripts();
+        check_replay(play(k, &script(k, seed), seed), seed);
+    }
 }
