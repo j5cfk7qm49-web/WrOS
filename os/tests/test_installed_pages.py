@@ -35,6 +35,16 @@ class InstalledPages(unittest.TestCase):
         for page in shipped:
             self.assertTrue((ROOT / 'docs' / page).is_file(), page)
 
+    def test_recovery_and_drive_guidance_is_available_offline(self):
+        shipped = named_pages() | WITH_THE_NOTICES
+        for page, heading in [('INSTALLATION.md', 'Update an installed system'),
+                              ('NATIVE_BACKUP.md', 'Readable copies in Google Drive')]:
+            with self.subTest(page=page):
+                text = (ROOT / 'docs' / page).read_text(encoding='utf-8')
+                section = text.split('## ' + heading, 1)[1].split('\n## ', 1)[0]
+                for link in re.findall(r'\]\(([A-Z_]+[.]md)(?:#[^)]*)?\)', section):
+                    self.assertIn(link, shipped)
+
     def test_the_folder_the_help_names_is_linked(self):
         base = (ROOT / 'nixos/modules/base.nix').read_text(encoding='utf-8')
         self.assertRegex(base, r'pathsToLink = \[[^\]]*"/share/doc/wros"')
