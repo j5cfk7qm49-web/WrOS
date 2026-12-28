@@ -19000,3 +19000,23 @@ fn r3_app_restart_notice() {
         Some(&d.app.deck.note)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r3_app_old_sway() {
+    if !shelf_home("r3_app_old_sway") {
+        return;
+    }
+    if std::env::var_os("WROS_TEST_OLD_SWAY").is_some() {
+        assert!(crate::session::wayland());
+        return;
+    }
+    assert!(std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ui_tests::r3_app_old_sway"])
+        .env("WROS_TEST_OLD_SWAY", "1")
+        .env("WROS_SESSION", "wgpu")
+        .env("WROS_SWAY_SESSION", "1")
+        .status()
+        .unwrap()
+        .success());
+}
