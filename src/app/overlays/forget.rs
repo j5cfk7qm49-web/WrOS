@@ -257,7 +257,7 @@ impl App {
                 Ok(true) => {
                     on_drive.next = None;
                     self.deck.shell.notices.push(
-                        "Google Drive has none of this project's old words any more, except in its bin.",
+                        "Drive history and linked copies have none of this project's old words. Check separate copies and Drive's bin.",
                     );
                 }
                 // It was forgotten again meanwhile, so Drive is asked again.
@@ -292,12 +292,20 @@ impl App {
             return;
         };
         let request = serde_json::json!({ "op": "forget", "project": root.to_string_lossy() });
-        let work = move |stop: &_, _| {
-            crate::sync_service::run_blocking(&request, Some(script), &env, stop)
+        let state = backup.copies.state();
+        let work = move |stop: std::sync::Arc<std::sync::atomic::AtomicBool>, _| {
+            let reply: serde_json::Value =
+                crate::sync_service::run_blocking(&request, Some(script.clone()), &env, &stop)?;
+            if reply["cleared"] == true {
+                let shelf = crate::drive_shelf::DriveShelf::new(script, env, stop);
+                crate::copies::forget_before(&state, &root, times, &shelf)
+                    .map_err(|e| format!("{e:#}"))?;
+            }
+            Ok(reply)
         };
         let on_drive = &mut self.deck.shell.backup.forget;
         on_drive.times = times;
-        on_drive.job = spawn_work("wros-forget", work).ok();
+        on_drive.job = crate::backup_service::spawn_with_stop("wros-forget", work).ok();
     }
 }
 
@@ -375,7 +383,7 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 ));
             }
             if synced {
-                goes.push("the earlier versions in WrOS-History on Google Drive".into());
+                goes.push("WrOS-History and earlier linked copies on Google Drive".into());
             }
             let drafts = drafts(past);
             if !*keep_drafts && !drafts.is_empty() {

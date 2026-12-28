@@ -9,6 +9,7 @@
 use crate::doc::{Kind, Scene, State, Taken, Text, chapter};
 use crate::{Book, fresh_id};
 use anyhow::{Context, Result, bail};
+use grimoire_core::book_copy::project_folder;
 use grimoire_core::typst_text::{to_working, turn};
 use grimoire_core::{project, sources, sync};
 use sha2::{Digest, Sha256};
@@ -188,6 +189,9 @@ impl Reader {
                 .push((at.into(), "another version of a scene, not settled".into()));
             return Ok(None);
         }
+        let at_path = Path::new(at);
+        let (_held, parent) = project_folder(root, at_path.parent().context("missing folder")?)?;
+        let path = parent.join(name);
         let stat = sync::settled(sync::Stat::of(&path));
         if let Some(stat) = stat
             && let Some((_, page)) = self.known.get(at).filter(|k| k.0 == stat)
@@ -232,11 +236,12 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
             }
         });
     }
-    let list = match fs::read_dir(root.join(place)) {
-        Ok(list) => list,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("reading {place}")),
-    };
+    let list =
+        match project_folder(root, Path::new(place)).and_then(|(_held, dir)| fs::read_dir(dir)) {
+            Ok(list) => list,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {place}")),
+        };
     let mut all = Vec::new();
     for entry in list {
         let entry = entry?;
@@ -305,7 +310,8 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("reading {at}")),
         };
         if meta.is_dir() {
-            for entry in fs::read_dir(&path)? {
+            let (_held, dir) = project_folder(root, Path::new(at))?;
+            for entry in fs::read_dir(dir)? {
                 if let Ok(name) = entry?.file_name().into_string() {
                     walk(root, &format!("{at}/{name}"), out)?;
                 }
@@ -332,6 +338,9 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
                 run(&path);
             }
         });
+        let relative = Path::new(at);
+        let (_held, dir) = project_folder(root, relative.parent().context("missing folder")?)?;
+        let path = dir.join(relative.file_name().context("missing name")?);
         let file = grimoire_core::book_copy::open_regular(&path)?;
         let mut bytes = Vec::with_capacity(meta.len().min(most) as usize);
         file.take(most + 1).read_to_end(&mut bytes)?;

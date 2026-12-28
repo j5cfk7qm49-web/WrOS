@@ -251,12 +251,15 @@ fn r4_drive_confirmation_includes_complete_copies() {
         documents: dir.path().join("empty"),
         known: vec![root.clone()],
     };
-    backup.copies.start(script.clone(), env.clone(), Vec::new(), Some(others));
+    backup
+        .copies
+        .start(script.clone(), env.clone(), Vec::new(), Some(others));
     while backup.copies.is_running() {
         backup.copies.tick();
         std::thread::yield_now();
     }
-    let shelf = crate::drive_shelf::DriveShelf::new(script.clone(), env.clone(), Default::default());
+    let shelf =
+        crate::drive_shelf::DriveShelf::new(script.clone(), env.clone(), Default::default());
     assert_eq!(grimoire_copy::look(&shelf).unwrap().found.len(), 1);
     backup.copies.agree(false).unwrap();
     fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();

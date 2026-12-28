@@ -11,6 +11,11 @@ use std::path::Path;
 use toml::de::{DeTable, DeValue};
 use toml::{Spanned, Table, Value};
 
+/// Can the project's settings still be read after a line merge?
+pub fn parses(text: &str) -> bool {
+    toml::from_str::<Table>(text).is_ok()
+}
+
 /// One setting: its table (`""` for the lines above the first one), its key,
 /// and its value, or `None` to take it out.
 pub(crate) type Setting = (&'static str, &'static str, Option<Value>);

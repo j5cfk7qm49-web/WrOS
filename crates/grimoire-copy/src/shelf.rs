@@ -15,6 +15,10 @@ pub trait Shelf {
     /// folder that isn't there has none. Two files may have the same name.
     /// What an upload left unfinished isn't in it.
     fn list(&self, folder: &str) -> Result<Vec<Entry>>;
+    /// Also clear unfinished uploads while the caller holds the copy lock.
+    fn list_for_forget(&self, folder: &str, _device: &str) -> Result<Vec<Entry>> {
+        self.list(folder)
+    }
     /// Put a file there, whole or not at all, in place of one with this name.
     /// What arrived is checked against the mark.
     fn put(&self, from: &Path, name: &str, mark: &Mark) -> Result<()> {
@@ -25,7 +29,11 @@ pub trait Shelf {
     /// one.
     fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()>;
     /// Get a file that should have this size. Whoever asks for it checks it.
-    fn get(&self, name: &str, size: u64, to: &Path) -> Result<()>;
+    fn get(&self, name: &str, size: u64, to: &Path) -> Result<()> {
+        self.get_matching(name, size, to, None)
+    }
+    /// Prefer the matching duplicate when the expected checksum is known.
+    fn get_matching(&self, name: &str, size: u64, to: &Path, sum: Option<&str>) -> Result<()>;
     /// Delete one file with this name for good, and not into a bin.
     fn delete(&self, name: &str) -> Result<()>;
 }

@@ -145,12 +145,50 @@ fn read(state: &Path) -> Kept {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
+/// Serialize with the entire run, including its last manifest and local map.
+/// Only the recorded destination belongs to this folder. A duplicate project
+/// can have the same internal ID and a different destination.
+pub(crate) fn forget_before(
+    state: &Path,
+    root: &Path,
+    number: u64,
+    shelf: &dyn Shelf,
+) -> anyhow::Result<()> {
+    if state.as_os_str().is_empty() || !state.try_exists()? {
+        return Ok(());
+    }
+    let _alone = Alone::new(File::create(state.join("copies.lock"))?)?;
+    if !state.join(KEPT).try_exists()? {
+        return Ok(());
+    }
+    let kept: Kept = serde_json::from_slice(&fs::read(state.join(KEPT))?)?;
+    let canonical = fs::canonicalize(root)?;
+    let root = canonical.as_path();
+    let Some(thing) = kept.things.get(root).filter(|t| !t.id.is_empty()) else {
+        return Ok(());
+    };
+    let project =
+        grimoire_book::store::project_of(root).ok_or_else(|| anyhow::anyhow!("missing project"))?;
+    if own_id(&kept, root, &project, &[]) != thing.id
+        || grimoire_book::forget::count(root) != number
+    {
+        anyhow::bail!("the project changed");
+    }
+    let device = Device::existing(state)?;
+    grimoire_copy::forget_before(shelf, &thing.id, &device.id, number)?;
+    Ok(())
+}
+
 impl Copier {
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
         new.state = state.to_path_buf();
         new.kept = read(state);
         new
+    }
+
+    pub(crate) fn state(&self) -> PathBuf {
+        self.state.clone()
     }
 
     pub(crate) fn agreed(&self) -> bool {
@@ -623,6 +661,13 @@ impl Run {
                 offer: None,
             });
         }
+        // An open project can prepare a pack before this run takes copies.lock.
+        if ready.kind == Kind::Project
+            && (grimoire_book::forget::is_under_way(root)
+                || grimoire_book::forget::count(root) > ready.book)
+        {
+            return Err(Trouble::Stopped);
+        }
         if !kept.explained {
             explain(&self.shelf)?;
             kept.explained = true;
@@ -636,6 +681,11 @@ impl Run {
                 id = own_id(kept, root, &ready.id, &remote);
             }
             (thing.id, thing.number) = (id, 0);
+            // A stopped first upload can already have put history on Drive.
+            if ready.kind == Kind::Project {
+                kept.things.insert(root.to_path_buf(), thing.clone());
+                self.keep(kept).map_err(Trouble::Here)?;
+            }
         }
         let out = Outgoing {
             kind: ready.kind,

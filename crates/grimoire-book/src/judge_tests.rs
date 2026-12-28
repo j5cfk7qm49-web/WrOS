@@ -362,10 +362,12 @@ fn r4_two_subtitles_need_a_decision() {
     a.take_in(&w, true).unwrap();
     let mut b = Book::read(&a.bytes().unwrap()).unwrap();
     edit(&mut a, |w| {
-        w.files.insert("project.toml".into(), format!("subtitle = 'Rain'\n{base}"));
+        w.files
+            .insert("project.toml".into(), format!("subtitle = 'Rain'\n{base}"));
     });
     edit(&mut b, |w| {
-        w.files.insert("project.toml".into(), format!("{base}subtitle = 'Sun'\n"));
+        w.files
+            .insert("project.toml".into(), format!("{base}subtitle = 'Sun'\n"));
     });
     asks(&a, &b);
 }

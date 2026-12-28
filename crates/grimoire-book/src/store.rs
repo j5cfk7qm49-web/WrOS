@@ -195,7 +195,7 @@ fn read_book(path: &Path) -> Result<Book> {
 }
 
 /// Which project this folder's book file is of. `None` if it can't be read.
-pub(crate) fn project_of(root: &Path) -> Option<String> {
+pub fn project_of(root: &Path) -> Option<String> {
     let dir = root.join(DIR);
     let mut books = [BOOK, BEFORE].into_iter();
     books.find_map(|name| Some(read_book(&dir.join(name)).ok()?.project()))
@@ -426,8 +426,12 @@ impl Store {
             self.settle()?;
             self.book.merged = false;
         }
-        let now = self.look()?;
+        let mut now = self.look()?;
         let taken = self.book.take_in(&now, files)?;
+        if !files {
+            // A prose save can't vouch for settings it didn't take in.
+            now.files = self.book.state().files;
+        }
         self.save()?;
         self.remember(&now)?;
         Ok(taken)
@@ -796,6 +800,9 @@ impl Store {
     /// The changed copy stays out of the book. It's kept beside the new one.
     pub fn leave_copy(&mut self, edited: &Edited) -> Result<()> {
         no_copy_link(&self.root, &edited.file)?;
+        for (at, _) in copies(&self.book.state()).into_values() {
+            no_copy_link(&self.root, &at)?;
+        }
         set_aside(&self.root.join(&edited.file))?;
         self.seen.copies.remove(&edited.file);
         self.seen.copies = self.write_copies()?;
@@ -850,11 +857,11 @@ fn may_write(root: &Path, at: &str) -> Result<()> {
 }
 
 fn no_copy_link(root: &Path, at: &str) -> Result<()> {
+    if at.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        bail!("The file must be inside the project.");
+    }
     let mut path = root.to_path_buf();
     for part in at.split('/') {
-        if matches!(part, "" | "." | "..") {
-            bail!("The file must be inside the project.");
-        }
         path.push(part);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_symlink() => {

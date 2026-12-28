@@ -40,6 +40,6 @@ pub use brain::{Brain, brain, shelve, stamp_of, unfold_brain};
 pub use device::Device;
 pub use manifest::{FORMAT, Held, Kind, Manifest, Waiting};
 pub use project::{Project, project, stamp, unfold};
-pub use send::{Outgoing, Sent, explain, send};
+pub use send::{Outgoing, Sent, explain, forget_before, send};
 pub use shelf::{Entry, Mark, Result, Shelf, Trouble};
 pub use source::{Marks, Source, What};

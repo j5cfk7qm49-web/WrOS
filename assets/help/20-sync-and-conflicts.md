@@ -137,6 +137,7 @@ project… › Import a project… › A complete copy on Google Drive*. Each on
 two of each project. If files are still waiting, WrOS keeps the last complete copy alongside
 the newest one. Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
+If several files have the same name, WrOS looks for one that matches the copy. Leave room to unpack your notes. WrOS stops if that would leave less than 256 MiB free.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.

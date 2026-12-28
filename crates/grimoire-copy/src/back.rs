@@ -135,7 +135,12 @@ pub fn fetch(
             fs::create_dir_all(dir).map_err(here)?;
         }
         let got = shelf
-            .get(&format!("{folder}/{}", file.at), file.size, &to)
+            .get_matching(
+                &format!("{folder}/{}", file.at),
+                file.size,
+                &to,
+                Some(&file.sha256),
+            )
             .and_then(|()| Mark::of(&to));
         let why = match got {
             Ok(mark) if (mark.size, &mark.sha256) == (file.size, &file.sha256) => continue,

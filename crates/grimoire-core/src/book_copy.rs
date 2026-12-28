@@ -25,6 +25,37 @@ pub struct MergeReport {
     pub kept_local: Vec<PathBuf>,
 }
 
+/// Keep a folder under the project open while reading it. Descend from
+/// each checked descriptor so swapping a parent cannot redirect the read.
+pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let open = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)
+        };
+        let mut dir = open(root)?;
+        let pinned = |f: &fs::File| PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()));
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            dir = open(&pinned(&dir).join(name))?;
+        }
+        let path = pinned(&dir);
+        Ok((dir, path))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = root.join(relative);
+        Ok((fs::File::open(&path)?, path))
+    }
+}
+
 /// Copy into a hidden sibling, check every file, then publish the finished book.
 pub fn copy_book(
     source: &Path,
@@ -33,6 +64,32 @@ pub fn copy_book(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     copy_book_inner(source, dest, false, cancel, progress)
+}
+
+/// Remember the conversion source, including attachments outside the book file.
+pub struct ConversionFiles(Vec<Entry>);
+
+impl ConversionFiles {
+    pub fn read(root: &Path, stop: &AtomicBool) -> Result<Self> {
+        let mut files = collect(root, false, true, stop)?;
+        files.retain(|entry| !entry.directory);
+        Ok(Self(files))
+    }
+
+    /// Building the new project can take time after the initial copy was checked.
+    pub fn check(&self, old: &Path, new: &Path, stop: &AtomicBool) -> Result<()> {
+        ensure!(
+            self.0 == Self::read(old, stop)?.0,
+            "project files changed while copying"
+        );
+        for entry in &self.0 {
+            let path = &entry.path;
+            if path != Path::new(".grimoire/project-id") && path != Path::new(".grimoire/book-id") {
+                verify_file(&old.join(path), &new.join(path), stop)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Copy a book without inheriting the source's `.grimoire/sync.json` identity.

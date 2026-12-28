@@ -324,6 +324,44 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
     {
         keep = good.take(1).chain([complete]).collect();
     }
+    remove_unused(there, device, mine, &keep)
+}
+
+/// Remove earlier generations even when no new upload is requested.
+/// Keep every newer list. An unreadable one stops confirmation.
+pub fn forget_before(shelf: &dyn Shelf, id: &str, device: &str, number: u64) -> Result<()> {
+    let folder = Kind::Project.folder(id)?;
+    plain(device)?;
+    let mut files: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for entry in shelf.list_for_forget(&folder, device)? {
+        files.entry(entry.name.clone()).or_default().push(entry);
+    }
+    let mut there = There {
+        shelf,
+        folder,
+        files,
+    };
+    let mut mine = Vec::new();
+    for (_, name) in there.manifests().into_iter().filter(|m| m.0 == device) {
+        let one = there.manifest(device, &name)?;
+        mine.push((name, Some(one)));
+    }
+    let keep = mine
+        .iter()
+        .filter_map(|(name, one)| {
+            let one = one.as_ref()?;
+            (one.book >= number).then_some((name.as_str(), one))
+        })
+        .collect();
+    remove_unused(&mut there, device, &mine, &keep)
+}
+
+fn remove_unused(
+    there: &mut There,
+    device: &str,
+    mine: &[(String, Option<Manifest>)],
+    keep: &BTreeMap<&str, &Manifest>,
+) -> Result<()> {
     // A copy goes before its files, so none is left that has lost some.
     for (name, _) in mine.iter().filter(|m| !keep.contains_key(m.0.as_str())) {
         there.delete(&format!("{device}/{name}"))?;

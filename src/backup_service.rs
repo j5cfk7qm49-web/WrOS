@@ -490,6 +490,13 @@ pub(crate) fn spawn_work<T: Send + 'static>(
     name: &str,
     work: impl FnOnce(&AtomicBool, Shared) -> Result<T, String> + Send + 'static,
 ) -> Result<Job<T>, String> {
+    spawn_with_stop(name, move |stop, progress| work(&stop, progress))
+}
+
+pub(crate) fn spawn_with_stop<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce(Arc<AtomicBool>, Shared) -> Result<T, String> + Send + 'static,
+) -> Result<Job<T>, String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
     let (sender, result) = mpsc::sync_channel(1);
@@ -498,7 +505,7 @@ pub(crate) fn spawn_work<T: Send + 'static>(
     let thread = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _ = sender.send(work(&worker_cancelled, worker_progress));
+            let _ = sender.send(work(worker_cancelled, worker_progress));
         })
         .map_err(|_| format!("{name} worker unavailable"))?;
     Ok(Job {

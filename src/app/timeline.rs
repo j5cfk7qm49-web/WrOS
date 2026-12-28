@@ -352,7 +352,10 @@ fn finish_forgetting(root: &Path) -> Result<()> {
             other => other?,
         }
     }
-    bail!("the project's history is still being forgotten")
+    if forget::is_under_way(root) {
+        bail!("the project's history is still being forgotten");
+    }
+    Ok(())
 }
 
 struct Worker<U> {
@@ -562,7 +565,8 @@ mod tests {
             fs::write(
                 root.join(".grimoire/book/forgetting.json"),
                 r#"{"number":0,"keep_drafts":false}"#,
-            ).unwrap();
+            )
+            .unwrap();
             ATTEMPTS.with(|n| n.set(1));
             let result = finish_forgetting(root);
             assert!(!forget::is_under_way(root));

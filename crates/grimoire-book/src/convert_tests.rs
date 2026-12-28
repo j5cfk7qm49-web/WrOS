@@ -411,14 +411,19 @@ fn r4_a_scene_save_waits_while_the_project_moves() {
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     let mut p = Project::load(&old).unwrap();
-    let i = p.nodes.iter().position(|n| n.path.ends_with("01-Wren.md")).unwrap();
+    let i = p
+        .nodes
+        .iter()
+        .position(|n| n.path.ends_with("01-Wren.md"))
+        .unwrap();
     p.nodes[i].body = "Still writing.".into();
     p.nodes[i].dirty = true;
     convert(&old, &AtomicBool::new(false), &mut |step| {
         if step == Step::Checking {
             assert_eq!(p.save_dirty().waiting, [i]);
         }
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(p.save_dirty().saved, [i]);
 }
 
@@ -427,10 +432,13 @@ fn r4_retry_clears_a_copy_interrupted_before_building() {
     let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
-    assert!(std::panic::catch_unwind(|| {
-        AFTER_COPY.with(|flag| flag.set(true));
-        go(&old).unwrap();
-    }).is_err());
+    assert!(
+        std::panic::catch_unwind(|| {
+            AFTER_COPY.with(|flag| flag.set(true));
+            go(&old).unwrap();
+        })
+        .is_err()
+    );
     go(&old).unwrap();
     assert_eq!(beside(&old), ["The Lamp", "The Lamp (new)"]);
 }

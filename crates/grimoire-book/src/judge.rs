@@ -304,6 +304,7 @@ fn small_file(name: &str, b: Option<&String>, m: &str, t: &str) -> Option<String
     let pieces = merge::three_way(b?, m, t);
     (merge::clashes(&pieces) == 0)
         .then(|| merge::assemble(&pieces, &[]))
+        .filter(|s| !name.ends_with(".toml") || grimoire_core::novel_toml::parses(s))
         // A list in JSON can merge by lines and still be no list.
         .filter(|s| {
             !(name.ends_with(".json") || m.starts_with('{'))

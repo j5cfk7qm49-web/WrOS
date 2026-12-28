@@ -28,7 +28,7 @@ Maybe a deleted sentence is nobody's business, not even in the past of your proj
 The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
 
 - **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
-- **On Google Drive**, WrOS asks Drive to remove the project's folder in `WrOS-History` and complete copies from before. Keep project sync on until Drive confirms. WrOS retries while the project is open.
+- **On Google Drive**, WrOS asks Drive to remove the project's folder in `WrOS-History` and complete copies from before. Keep project sync on until Drive confirms. WrOS clears the complete copies it can still match to this folder, even if you stopped making them. Check Drive for separate copies if you moved the folder or lost the settings on this laptop. WrOS retries while the project is open.
 - **If project sync is off**, WrOS skips that request. Turning sync on later won't send it. Check Drive for old copies and history.
 - **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
 

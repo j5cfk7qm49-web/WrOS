@@ -41,7 +41,7 @@ A scene you copy into another chapter's copy becomes a new scene there, with a n
 
 A project from RC36 or earlier has no book file. You can go on writing in it as before. To move it, open *Project › This project › Where this project is kept…* and press `n`.
 
-WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS compares every word with the old project. If anything differs, it stops and changes nothing. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project.
+WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project.
 
 A few things to know first:
 

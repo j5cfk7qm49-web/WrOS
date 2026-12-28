@@ -18,6 +18,12 @@ pub struct Device {
 }
 
 impl Device {
+    /// Forget must not create a different identity and report its empty list.
+    pub fn existing(data: &Path) -> Result<Device> {
+        let bytes = fs::read(data.join(FILE)).map_err(|e| Trouble::Here(e.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|e| Trouble::Here(e.to_string()))
+    }
+
     /// This computer. Its ID is made once and kept in WrOS's own data, not in
     /// a project: a project that's copied or restored elsewhere never passes
     /// for the computer it came from.

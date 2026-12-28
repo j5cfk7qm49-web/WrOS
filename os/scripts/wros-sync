@@ -406,11 +406,11 @@ class Service:
 
     # ------------------------------------------------------------- rclone
 
-    def rclone(self, *arguments, data=None, check=True, timeout=900):
+    def rclone(self, *arguments, data=None, check=True, timeout=900, stdout=subprocess.PIPE):
         # rclone's own backoff rides out Google's brief rate limits (its default low-level retries).
         result = subprocess.run(['/usr/bin/rclone', '--retries', '3', '--low-level-retries', '10', *arguments],
                                 env=self.env, input=data, stdin=None if data is not None else subprocess.DEVNULL,
-                                capture_output=True, timeout=timeout)
+                                stdout=stdout, stderr=subprocess.PIPE, timeout=timeout)
         if check and result.returncode != 0:
             text = result.stderr.decode('utf-8', 'replace').lower()
             self.require_authorized(text)
@@ -705,12 +705,12 @@ class Service:
 
     # ----------------------------------------------------- complete copies
 
-    def copy_rclone(self, *arguments, size=0):
+    def copy_rclone(self, *arguments, size=0, **options):
         """Its answer, or None if what it was asked about isn't there."""
         if not self.config.is_file() or self.config.is_symlink():
             raise CopyTrouble('signed-out', 'Connect Google Drive first.')
         try:
-            result = self.rclone(*arguments, check=False, timeout=time_for(size))
+            result = self.rclone(*arguments, check=False, timeout=time_for(size), **options)
         except subprocess.TimeoutExpired:
             raise CopyTrouble('offline', 'Google Drive took too long to answer.') from None
         except OSError as error:
@@ -731,7 +731,7 @@ class Service:
             return None
         raise CopyTrouble('offline', 'Google Drive could not be reached.')
 
-    def copy_list(self, name):
+    def copy_list(self, name, forget=None):
         at = copy_name(name)
         result = self.copy_rclone('lsjson', '-R', '--files-only', '--no-mimetype', '--no-modtime',
                                   '--hash', '--hash-type=sha256', at)
@@ -742,7 +742,12 @@ class Service:
                 continue  # WrOS never made it: a Google Doc has no size
             last = path.rsplit('/', 1)[-1]
             if last.startswith(PART):
-                self.copy_leftover(f'{at}/{path}', last)
+                if (forget and re.fullmatch(r'projects/[\w.-]+', name)
+                        and path.rpartition('/')[0] in (forget, 'files')
+                        and re.fullmatch(r'\.part-[0-9]+-[0-9a-f]{16}', last)):
+                    self.copy_erase(f'{at}/{path}')
+                else:
+                    self.copy_leftover(f'{at}/{path}', last)
                 continue
             files.append({'name': path, 'size': size,
                           'sha256': (row.get('Hashes') or {}).get('sha256')})
@@ -797,7 +802,41 @@ class Service:
             raise CopyTrouble('offline', 'The upload disappeared before it could be saved.')
         return {}
 
-    def copy_get(self, name, path, size=0):
+    def copy_duplicates(self, at, staged, size, sha256, room):
+        # A lookup by name can always pick the same broken object. List the
+        # folder instead. cat writes matching files consecutively in any order.
+        folder, _, leaf = at.rpartition('/')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', leaf):
+            return
+        with staged.open('w+b') as stream:
+            self.copy_rclone('cat', folder, '--max-depth', '1', '--include', '/' + leaf,
+                             '--min-size', f'{size}b', '--max-size', f'{size}b',
+                             '--max-transfer', f'{room}b', '--cutoff-mode', 'hard',
+                             size=size, stdout=stream)
+            stream.seek(0)
+            while True:
+                digest = hashlib.sha256()
+                left = size
+                while left:
+                    block = stream.read(min(left, 1024 * 1024))
+                    if not block:
+                        return
+                    digest.update(block)
+                    left -= len(block)
+                if digest.hexdigest() == sha256:
+                    start = stream.tell() - size
+                    if start:
+                        with staged.open('r+b') as out:
+                            stream.seek(start)
+                            while out.tell() < size:
+                                block = stream.read(min(size - out.tell(), 1024 * 1024))
+                                if not block:
+                                    return
+                                out.write(block)
+                    stream.truncate(size)
+                    return
+
+    def copy_get(self, name, path, size=0, sha256=None):
         at = copy_name(name)
         require(isinstance(path, str) and os.path.isabs(path) and not os.path.lexists(path),
                 'Choose a new file for what comes from Google Drive.')
@@ -806,9 +845,20 @@ class Service:
         room = shutil.disk_usage(os.path.dirname(path)).free - FREE_AFTER
         if room < (size or 0) or room <= 0:
             raise CopyTrouble('here', 'There is not enough free space on this laptop.')
-        found = self.copy_rclone('copyto', at, path, '--max-transfer', f'{room}b', '--cutoff-mode', 'hard', size=size)
-        if found is None or not os.path.isfile(path):
-            raise CopyTrouble('missing', 'It is not on Google Drive any more.')
+        try:
+            with copy_parent(path) as pinned, tempfile.TemporaryDirectory(dir=os.path.dirname(pinned)) as temp:
+                staged = Path(temp) / 'download'
+                found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
+                                         '--cutoff-mode', 'hard', size=size)
+                if found is None or not stat.S_ISREG(staged.lstat().st_mode):
+                    raise CopyTrouble('missing', 'It is not on Google Drive any more.')
+                if sha256 and size and size > 0 and digests(staged)[1] != sha256:
+                    self.copy_duplicates(at, staged, size, sha256, room)
+                    if staged.stat().st_size != size or digests(staged)[1] != sha256:
+                        raise CopyTrouble('missing', 'No file with that name matches the copy.')
+                os.link(staged, pinned, follow_symlinks=False)
+        except OSError as error:
+            raise CopyTrouble('here', f'The download could not be saved: {error}') from None
         return {}
 
     def copy_delete(self, name):
@@ -819,6 +869,17 @@ class Service:
 
     def sync(self, project, allow_deletes=False, timeline=False):
         root = self.book(project)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError('WrOS is moving this project. Try again later.') from None
+            return self.sync_folder(root, allow_deletes, timeline)
+        finally:
+            os.close(fd)
+
+    def sync_folder(self, root, allow_deletes, timeline):
         self.listings, self.busy, self.landed, self.no_room = {}, [], [], []
         identity = self.identity(root)
         require(identity is not None, 'Sync is not switched on for this book.')
@@ -1548,12 +1609,12 @@ def copies(service, request):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if op == 'copy-list':
-            return service.copy_list(name)
+            return service.copy_list(name, request.get('forget'))
         if op == 'copy-put':
             return service.copy_put(request.get('path'), name, request.get('size'), request.get('sha256'),
                                     request.get('others', 0))
         if op == 'copy-get':
-            return service.copy_get(name, request.get('path'), request.get('size'))
+            return service.copy_get(name, request.get('path'), request.get('size'), request.get('sha256'))
         if op == 'copy-delete':
             return service.copy_delete(name)
         raise ValueError('Unknown sync operation.')

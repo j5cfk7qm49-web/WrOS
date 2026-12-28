@@ -127,17 +127,29 @@ fn text(path: &Path) -> Result<&str> {
     })
 }
 
-impl Shelf for DriveShelf {
-    fn list(&self, folder: &str) -> Result<Vec<Entry>> {
-        let files = self
-            .ask(&json!({"op": "copy-list", "name": folder}), 0)?
-            .files;
+impl DriveShelf {
+    fn listing(&self, folder: &str, forget: Option<&str>) -> Result<Vec<Entry>> {
+        let mut request = json!({"op": "copy-list", "name": folder});
+        if let Some(device) = forget {
+            request["forget"] = json!(device);
+        }
+        let files = self.ask(&request, 0)?.files;
         let entry = |f: File| Entry {
             name: f.name,
             size: f.size,
             sha256: f.sha256,
         };
         Ok(files.into_iter().map(entry).collect())
+    }
+}
+
+impl Shelf for DriveShelf {
+    fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        self.listing(folder, None)
+    }
+
+    fn list_for_forget(&self, folder: &str, device: &str) -> Result<Vec<Entry>> {
+        self.listing(folder, Some(device))
     }
 
     fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()> {
@@ -151,8 +163,11 @@ impl Shelf for DriveShelf {
         self.ask(&request, mark.size).map(drop)
     }
 
-    fn get(&self, name: &str, size: u64, to: &Path) -> Result<()> {
-        let request = json!({"op": "copy-get", "name": name, "path": text(to)?, "size": size});
+    fn get_matching(&self, name: &str, size: u64, to: &Path, sum: Option<&str>) -> Result<()> {
+        let mut request = json!({"op": "copy-get", "name": name, "path": text(to)?, "size": size});
+        if let Some(sum) = sum {
+            request["sha256"] = json!(sum);
+        }
         self.ask(&request, size).map(drop)
     }
 

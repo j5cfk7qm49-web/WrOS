@@ -1310,6 +1310,23 @@ impl Project {
     /// elsewhere is ever overwritten, and nothing typed here is ever dropped.
     pub fn save_dirty(&mut self) -> SaveReport {
         let mut report = SaveReport::default();
+        #[cfg(target_os = "linux")]
+        let _saving = match fs::File::open(&self.root) {
+            Ok(file) => {
+                if matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
+                    report.waiting = self
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.dirty && n.kind == Kind::Scene && !n.read_only)
+                        .map(|(i, _)| i)
+                        .collect();
+                    return report;
+                }
+                Some(file)
+            }
+            Err(_) => None,
+        };
         if !is_here(&self.root) {
             let waits = |n: &Node| n.dirty && n.kind == Kind::Scene && !n.read_only;
             report.waiting = (0..self.nodes.len())

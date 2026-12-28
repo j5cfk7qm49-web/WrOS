@@ -313,8 +313,24 @@ pub(crate) fn unpack(
         let dir = path.parent().ok_or_else(|| bad(at.clone()))?;
         fs::create_dir_all(dir).map_err(io)?;
         let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
-        let mut input = one.by_ref().take(most.saturating_add(1));
+        // Keep the same reserve as the Drive helper. Check each destination
+        // again so preceding entries and filesystem overhead count too.
+        use grimoire_brain::graph::projection::rebuild::{OsSpaceChecker, SpaceChecker};
+        let room = OsSpaceChecker
+            .available_bytes(dir)
+            .map_err(io)?
+            .saturating_sub(256 * 1024 * 1024);
+        #[cfg(all(test, target_os = "linux"))]
+        let room = tests::ROOM.with(|limit| limit.get().unwrap_or(room));
+        let full = || Trouble::Here("There is not enough space to unpack the copy.".into());
+        if one.size() > room && one.size() <= most {
+            return Err(full());
+        }
+        let mut input = one.by_ref().take(most.min(room).saturating_add(1));
         let size = std::io::copy(&mut input, &mut staged).map_err(|e| bad(e.to_string()))?;
+        if size > room {
+            return Err(full());
+        }
         if size > most {
             left.push(at);
             continue;

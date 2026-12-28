@@ -46,6 +46,7 @@ impl Moved {
     fn same_source(&self, old: &Path, id: Option<&str>) -> bool {
         match (self.id.as_deref(), id) {
             (Some(a), Some(b)) => a == b,
+            (Some(_), None) => false,
             _ => self.old == old,
         }
     }
@@ -247,17 +248,19 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
 
 fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Result<()> {
     let hidden = moved.hidden.clone().context("it has no place yet")?;
-    let at = hidden.as_path();
+    fs::create_dir(&hidden)?;
+    let token = moved.token.as_deref().context("missing conversion ID")?;
+    let marker = hidden.join(format!("{MARKER}-{token}"));
+    File::create_new(&marker)?;
+    let project = hidden.join("project");
+    let at = project.as_path();
     let old = &moved.old.clone();
+    let files = book_copy::ConversionFiles::read(old, stop)?;
     book_copy::copy_book_without_sync_identity(old, at, stop, &mut |p| {
         step(Step::Copying { files: p.files });
     })?;
     #[cfg(test)]
     tests::AFTER_COPY.with(|flag| assert!(!flag.replace(false), "interrupted after copying"));
-    // From here on the folder is ours: the copy goes nowhere where one is.
-    let token = moved.token.as_deref().context("missing conversion ID")?;
-    let marker = at.join(format!("{MARKER}-{token}"));
-    File::create_new(&marker)?;
     // It's a project of its own from here on.
     for own in [".grimoire/project-id", ".grimoire/book-id"] {
         match fs::remove_file(at.join(own)) {
@@ -276,13 +279,14 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     moved.project = Some(Store::create(at)?.book.project());
     stopped()?;
     step(Step::Checking);
+    files.check(old, at, stop)?;
     same_words(old, at)?;
     stopped()?;
     // In the list first, so that a power loss right after the new folder
     // appears can't lead to a second one.
     remember(moved)?;
-    fs::remove_file(marker)?;
     book_copy::rename_new(at, &moved.new)?;
+    moved.clear_staging();
     atomic::sync_parent(&moved.new);
     Ok(())
 }
