@@ -41,7 +41,12 @@ From rc16, open **Settings › Updates and recovery › Updates**. Review the ve
 then stage the signed update for the next restart: WrOS restarts once to install it as a new system
 generation and again into it. **Go back** returns to the previous generation, which NixOS
 keeps. The recovery page checks store integrity and repairs the boot generation.
-[Rescue guide](RC_RESCUE.md)
+
+If you can't get to the sign-in screen, press Esc in the first two seconds after you turn
+the laptop on. Choose **WrOS recovery**. Enter the disk passphrase and then your password.
+You can go back to the previous version or repair the system there.
+If the laptop won't start from its disk, start it from the WrOS USB stick and choose
+**WrOS rescue**.
 
 ## Run the editor in a development terminal
 

@@ -149,6 +149,10 @@ nothing looks broken) lead to **Repair now from retained verified packages**.
 On NixOS, this re-activates the current generation. **Preview cached package plan** is left
 from WrOS on Debian and has nothing to show on NixOS.
 
+If you can't get to sign-in, press Esc in the first two seconds after you turn the laptop
+on and choose **WrOS recovery**. If it won't start from its disk, start it from the WrOS
+USB stick and choose **WrOS rescue**.
+
 If a new device needs firmware, plug it in. Open **Settings › Updates and recovery
 › Updates** and choose **Firmware for a new device**. WrOS checks what your laptop
 needs and tries the update site if the matching firmware isn't already on this
