@@ -483,7 +483,7 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
 
 /// Write a new file. False when something took its name in the meantime (a sync,
 /// or another window): that stays as it is.
-fn put_new(to: &Path, bytes: &[u8]) -> Result<bool> {
+pub(crate) fn put_new(to: &Path, bytes: &[u8]) -> Result<bool> {
     let staged = crate::atomic::stage(to, bytes)?;
     match crate::atomic::publish_new(&staged, to) {
         Ok(()) => {
@@ -504,6 +504,12 @@ fn put_new(to: &Path, bytes: &[u8]) -> Result<bool> {
 /// What a scene calls the file at `from`, if the project has it and its name can
 /// stand in the text. If it can't, a copy gets a simpler name.
 fn already_in(root: &Path, from: &Path) -> Option<String> {
+    let said = relative_file(root, from)?;
+    (!said.starts_with('.') && alone(&line("", &said)).is_some()).then_some(said)
+}
+
+/// The resolved file's name in the project, suitable for saving with the project.
+pub(crate) fn relative_file(root: &Path, from: &Path) -> Option<String> {
     let (root, from) = (root.canonicalize().ok()?, from.canonicalize().ok()?);
     let inside = from.strip_prefix(&root).ok()?;
     let parts: Option<Vec<&str>> = inside
@@ -511,7 +517,7 @@ fn already_in(root: &Path, from: &Path) -> Option<String> {
         .map(|c| c.as_os_str().to_str())
         .collect();
     let said = parts?.join("/");
-    (!said.starts_with('.') && alone(&line("", &said)).is_some()).then_some(said)
+    (!said.is_empty()).then_some(said)
 }
 
 #[cfg(test)]

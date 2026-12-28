@@ -6,6 +6,7 @@
   where to find them.
 - Project settings can start with a Unicode byte order mark. You can still save your byline,
   paper details and outline tag.
+- Importing a Word draft keeps its symbols and the numbers from its heading lists.
 
 - **Formatting shows while you type.** Italics are italic, bold is bold and a heading looks like one.
   The stars and signs are out of sight, and a citation reads *(Rao 42)*. To see the signs as before,

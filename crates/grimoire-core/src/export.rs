@@ -868,24 +868,12 @@ pub fn is_cover(path: &Path) -> bool {
 /// cover when it's moved, synced or backed up. Nothing is ever overwritten:
 /// with another cover there already, the new one gets a name of its own.
 pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
-    use std::path::Component;
-    let within = |from: &Path, root: &Path| -> Option<PathBuf> {
-        let inside = from.strip_prefix(root).ok()?;
-        let plain = inside
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-        plain.then(|| inside.to_path_buf())
-    };
-    let inside = within(from, root)
-        .or_else(|| within(&from.canonicalize().ok()?, &root.canonicalize().ok()?));
-    if let Some(inside) = inside {
-        let parts: Vec<_> = inside
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect();
-        return Ok(parts.join("/"));
+    use std::io::Read;
+    if let Some(inside) = crate::pictures::relative_file(root, from) {
+        return Ok(inside);
     }
-    let bytes = std::fs::read(from).with_context(|| format!("couldn't read {}", from.display()))?;
+    let bytes = crate::atomic::read_ordinary(from)
+        .with_context(|| format!("couldn't read {}", from.display()))?;
     let ext = match picture_kind(&bytes) {
         Some("jpeg") => "jpg",
         Some(kind) => kind,
@@ -900,11 +888,19 @@ pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
             n => format!("cover-{n}.{ext}"),
         };
         let to = root.join(&name);
-        match std::fs::read(&to) {
-            Ok(there) if there == bytes => return Ok(name),
+        match std::fs::symlink_metadata(&to) {
+            Ok(m) if m.is_file() && m.len() == bytes.len() as u64 => {
+                if crate::atomic::open_ordinary(&to, false).is_ok_and(|file| {
+                    let mut there = Vec::new();
+                    file.take(m.len() + 1).read_to_end(&mut there).is_ok() && there == bytes
+                }) {
+                    return Ok(name);
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::atomic::write(&to, &bytes)?;
-                return Ok(name);
+                if crate::pictures::put_new(&to, &bytes)? {
+                    return Ok(name);
+                }
             }
             // Taken, by another picture or by something that can't be read.
             _ => {}

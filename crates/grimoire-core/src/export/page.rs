@@ -110,32 +110,38 @@ pub fn chapter(
     };
     w.paper(p, mla, folder);
     if mla {
-        w.mla_front(p);
-        // MLA numbers its figures through the whole paper.
-        let before = (crate::revision::scenes_in_order(p).into_iter())
+        let mut before = crate::revision::scenes_in_order(p)
+            .into_iter()
             .take_while(|s| !scenes.contains(s))
             .map(|s| &p.nodes[s])
-            .filter(|n| n.in_manuscript && n.compile)
-            .filter(|n| n.body.contains("!["))
-            .map(|n| {
-                let lines: Vec<_> = n.body.lines().map(str::to_string).collect();
-                let notes = Notes::of(&lines);
-                let mut y = 0;
-                let mut count = 0usize;
-                while y < lines.len() {
-                    if !notes.lines.contains(&y) {
-                        if let Some(end) = clean::fence_end(&lines, y) {
-                            y = end;
-                        } else if w.picture(&lines[y]).is_some() {
-                            count += 1;
+            .filter(|n| n.in_manuscript && n.compile && !n.body.trim().is_empty())
+            .peekable();
+        if before.peek().is_none() {
+            w.mla_front(p);
+        }
+        // MLA numbers its figures through the whole paper.
+        w.figure = Some(
+            before
+                .filter(|n| n.body.contains("!["))
+                .map(|n| {
+                    let lines: Vec<_> = n.body.lines().map(str::to_string).collect();
+                    let notes = Notes::of(&lines);
+                    let mut y = 0;
+                    let mut count = 0usize;
+                    while y < lines.len() {
+                        if !notes.lines.contains(&y) {
+                            if let Some(end) = clean::fence_end(&lines, y) {
+                                y = end;
+                            } else if w.picture(&lines[y]).is_some() {
+                                count += 1;
+                            }
                         }
+                        y += 1;
                     }
-                    y += 1;
-                }
-                count
-            })
-            .sum();
-        w.figure = Some(before);
+                    count
+                })
+                .sum(),
+        );
     } else if let Some(f) = folder {
         w.heading(p, f);
     }

@@ -975,12 +975,15 @@ impl<'a> LayoutBuilder<'a> {
                     BlockKind::ListItem { runs, .. } => runs,
                     _ => runs,
                 };
-                let first_width = first_runs
-                    .iter()
-                    .find_map(|run| run.text.graphemes(true).next())
-                    .map_or(1, grapheme_cell_width);
+                let opening_width = |runs: &[Run]| {
+                    runs.iter()
+                        .find_map(|run| run.text.graphemes(true).next())
+                        .map_or(1, grapheme_cell_width)
+                };
+                let first_width = opening_width(first_runs);
                 if *continued {
-                    let indent = if base_indent + marker_w + first_width > self.measure {
+                    let width = first_width.max(opening_width(runs));
+                    let indent = if base_indent + marker_w + width > self.measure {
                         base_indent
                     } else {
                         base_indent + marker_w

@@ -26,6 +26,8 @@ struct Marks {
     /// How many spaces come before: marks with the same number are in the
     /// same word.
     spaces: usize,
+    /// A difference between two marks means there's a syllable between them.
+    syllables: usize,
     /// The italics that ended earlier in this word go on here:
     /// `*She was un*real*ly good*`.
     again: bool,
@@ -65,11 +67,13 @@ fn side(c: Option<char>) -> Side {
 /// Is there a syllable in here? `real` is one, and the `st` of `b*st*rd`
 /// isn't: there the stars stand for what the writer won't spell out.
 fn syllable(chars: &[char]) -> bool {
-    chars.iter().any(|&c| {
-        c.is_alphanumeric()
-            && !"bcdfghjklmnpqrstvwxzбвгджзйклмнпрстфхцчшщъь"
-                .contains(c.to_lowercase().next().unwrap_or(c))
-    })
+    chars.iter().copied().any(syllabic)
+}
+
+fn syllabic(c: char) -> bool {
+    c.is_alphanumeric()
+        && !"bcdfghjklmnpqrstvwxzбвгджзйклмнпрстфхцчшщъь"
+            .contains(c.to_lowercase().next().unwrap_or(c))
 }
 
 /// How far back a closing mark looks for the one that opens. Nobody leaves
@@ -165,10 +169,14 @@ pub(crate) fn escapable(c: char) -> bool {
 fn pair_up(chars: &[char]) -> Vec<Marks> {
     let mut all: Vec<Marks> = Vec::new();
     let (mut i, mut spaces) = (0, 0);
+    let mut syllables = 0;
     while i < chars.len() {
         let c = chars[i];
         if c != '*' && c != '_' {
             spaces += usize::from(c.is_whitespace());
+            syllables += usize::from(syllabic(c));
+            #[cfg(test)]
+            PART_STEPS.set(PART_STEPS.get() + 1);
             i += if is_escape(chars, i) { 2 } else { 1 };
             continue;
         }
@@ -194,6 +202,7 @@ fn pair_up(chars: &[char]) -> Vec<Marks> {
             closes: !none && !starts && !word(comes),
             inside: was == Side::Letter && comes == Side::Letter,
             spaces,
+            syllables,
             again: false,
             closed: [0; 2],
             opened: [0; 2],
@@ -221,7 +230,7 @@ fn pair_up(chars: &[char]) -> Vec<Marks> {
                 break;
             };
             let o = open[at];
-            if all[k].inside && !all[o].inside && part_follows(chars, &all, k) {
+            if all[k].inside && !all[o].inside && part_follows(&all, k) {
                 all[k + 1].again = true;
             }
             let two = usize::from(all[o].left >= 2 && all[k].left >= 2);
@@ -296,14 +305,10 @@ pub(crate) fn pairs(chars: &[char]) -> Vec<Pair> {
 
 /// Do two marks have a part of one word between them, the `real` of
 /// `un*real*ly`?
-fn is_part(chars: &[char], a: &Marks, b: &Marks) -> bool {
-    if a.c != b.c || a.spaces != b.spaces || a.left != b.left {
-        return false;
-    }
-    let between = &chars[a.at + a.len..b.at];
+fn is_part(a: &Marks, b: &Marks) -> bool {
     #[cfg(test)]
-    PART_STEPS.set(PART_STEPS.get() + between.len());
-    syllable(between)
+    PART_STEPS.set(PART_STEPS.get() + 1);
+    a.c == b.c && a.spaces == b.spaces && a.left == b.left && a.syllables != b.syllables
 }
 
 #[cfg(test)]
@@ -318,9 +323,9 @@ fn r4_text_limits_work_while_keeping_unmatched_marks() {
 }
 
 /// Is there such a part right after the marks at `k`?
-fn part_follows(chars: &[char], all: &[Marks], k: usize) -> bool {
+fn part_follows(all: &[Marks], k: usize) -> bool {
     all.get(k + 1)
-        .is_some_and(|m| m.inside && is_part(chars, &all[k], m))
+        .is_some_and(|m| m.inside && is_part(&all[k], m))
 }
 
 /// Which of the `open` marks the ones at `k` close: the nearest that fits,
@@ -343,7 +348,7 @@ fn opener(chars: &[char], all: &[Marks], open: &[usize], k: usize, ahead: usize)
     };
 
     if shut.inside
-        && let Some((at, _)) = near(true).find(|(_, o)| is_part(chars, o, shut))
+        && let Some((at, _)) = near(true).find(|(_, o)| is_part(o, shut))
     {
         return Some(at);
     }
@@ -352,7 +357,7 @@ fn opener(chars: &[char], all: &[Marks], open: &[usize], k: usize, ahead: usize)
         // In "*What the f**k*" and "*Mr. D** said*" the stars in the middle
         // are the word's own: the end that fits is still to come.
         let its_own = if shut.inside {
-            !part_follows(chars, all, k)
+            !part_follows(all, k)
         } else {
             shut.left != total
         };
@@ -381,7 +386,7 @@ fn opener(chars: &[char], all: &[Marks], open: &[usize], k: usize, ahead: usize)
                 // Some have no spaces, and no capitals either.
                 let was = chars[o.at - 1];
                 let glued = was.is_alphabetic() && !was.is_lowercase() && !was.is_uppercase();
-                pair(o) && (glued || o.again || is_part(chars, o, shut))
+                pair(o) && (glued || o.again || is_part(o, shut))
             })
         })
         .map(|(at, _)| at)

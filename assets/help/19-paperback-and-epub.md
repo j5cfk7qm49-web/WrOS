@@ -21,7 +21,7 @@ For phones, tablets and e-readers. It gets a contents page, as Kindle and others
 
 *Ebook details…* (in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`) holds what a shop asks about the ebook. Any row can stay empty, and `Esc` saves.
 
-- **Cover**: type where the picture is. A copy goes in the project's folder. You can also put a `cover.jpg` or a `cover.png` there yourself.
+- **Cover**: type where the picture is. If the picture is outside the project, WrOS copies it in. An existing file keeps its name and its contents. You can also put a `cover.jpg` or a `cover.png` there yourself.
 - **Description**: the words for the back of the book. Paste them from anywhere.
 - **Subjects**, with commas between them, the **series** and the book's number in it. Enter a number or clear the field. If the number is invalid, the form stays open.
 - **Publisher**, **ISBN** (if there's a slip in the digits, the box says so), and the day it's **published**. A year alone is fine.

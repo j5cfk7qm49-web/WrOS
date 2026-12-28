@@ -31,6 +31,8 @@ use crate::prose;
 use std::fmt::Write as _;
 use typst_syntax::{SyntaxKind, SyntaxNode};
 
+const MAX_MARK_DEPTH: usize = 32;
+
 /// A text turned into Typst, and what couldn't be said in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Turned {
@@ -657,7 +659,7 @@ fn say_line(line: &str) -> Option<String> {
                 out.put(start);
                 // The reverse reader and Typst both recurse through
                 // nested marks. Keep deeper input verbatim as #md.
-                if open.len() >= 32 {
+                if open.len() >= MAX_MARK_DEPTH {
                     return None;
                 }
                 open.push(close);
@@ -670,9 +672,9 @@ fn say_line(line: &str) -> Option<String> {
             out.put("\\\n");
             i += 2;
             #[cfg(test)]
-            STEPS.set(STEPS.get() + whole.len() - i);
-            let more: String = whole[i..].iter().collect();
-            if marker(&more) {
+            STEPS.set(STEPS.get() + 1);
+            let more = &line[starts.get(i).copied().unwrap_or(line.len())..];
+            if marker(more) {
                 out.put("\\");
                 out.put(&whole[i].to_string());
                 i += 1;
@@ -863,7 +865,7 @@ fn hear_block(typst: &str) -> Option<String> {
 
 fn hear_line(typst: &str) -> Option<String> {
     let mut out = String::new();
-    let rest = hear_until(typst, Until::End, &mut out)?;
+    let rest = hear_until(typst, Until::End, &mut out, 0)?;
     rest.is_empty().then_some(out)
 }
 
@@ -915,7 +917,10 @@ enum Until {
 }
 
 /// Working text up to where this stretch ends, and what follows it.
-fn hear_until<'t>(typst: &'t str, until: Until, out: &mut String) -> Option<&'t str> {
+fn hear_until<'t>(typst: &'t str, until: Until, out: &mut String, depth: usize) -> Option<&'t str> {
+    if depth > MAX_MARK_DEPTH {
+        return None;
+    }
     let words = until == Until::Words;
     let mut rest = typst;
     loop {
@@ -945,12 +950,12 @@ fn hear_until<'t>(typst: &'t str, until: Until, out: &mut String) -> Option<&'t 
                     _ => return None,
                 }
             }
-            '#' if !words => rest = hear_call(rest, out)?,
+            '#' if !words => rest = hear_call(rest, out, depth)?,
             '@' if !words => rest = hear_cite(rest, out)?,
             '_' | '*' if !words => {
                 let mark = if c == '_' { "*" } else { "**" };
                 out.push_str(mark);
-                rest = hear_until(rest, Until::Mark(c), out)?;
+                rest = hear_until(rest, Until::Mark(c), out, depth + 1)?;
                 out.push_str(mark);
             }
             '-' if !words && rest.starts_with("--") => {
@@ -976,7 +981,7 @@ fn hear_cite<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
     let _ = write!(out, "[@{key}");
     if let Some(page) = rest.strip_prefix('[') {
         out.push_str(", p. ");
-        rest = hear_until(page, Until::Words, out)?;
+        rest = hear_until(page, Until::Words, out, 0)?;
     }
     out.push(']');
     Some(rest)
@@ -991,7 +996,7 @@ fn called(rest: &str) -> &str {
 }
 
 /// One of our own calls, after its `#`.
-fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
+fn hear_call<'t>(typst: &'t str, out: &mut String, depth: usize) -> Option<&'t str> {
     let marked = [
         ("emph[", "_"),
         ("strong[", "__"),
@@ -1001,19 +1006,19 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
     for (name, mark) in marked {
         if let Some(rest) = typst.strip_prefix(name) {
             out.push_str(mark);
-            let rest = hear_until(rest, Until::Mark(']'), out)?;
+            let rest = hear_until(rest, Until::Mark(']'), out, depth + 1)?;
             out.push_str(mark);
             return Some(called(rest));
         }
     }
     let rest = if let Some(rest) = typst.strip_prefix("note[") {
         out.push_str("%%");
-        let rest = hear_until(rest, Until::Words, out)?;
+        let rest = hear_until(rest, Until::Words, out, 0)?;
         out.push_str("%%");
         rest
     } else if let Some(rest) = typst.strip_prefix("open-note[") {
         out.push_str("%%");
-        hear_until(rest, Until::Words, out)?
+        hear_until(rest, Until::Words, out, 0)?
     } else if let Some(rest) = typst.strip_prefix("dash(") {
         let end = rest.find(')')?;
         let n: usize = rest[..end].parse().ok()?;
@@ -1045,7 +1050,7 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
     } else {
         let (to, rest) = hear_string(typst.strip_prefix("link(")?)?;
         out.push('[');
-        let rest = hear_until(rest.strip_prefix(")[")?, Until::Words, out)?;
+        let rest = hear_until(rest.strip_prefix(")[")?, Until::Words, out, 0)?;
         let _ = write!(out, "]({to})");
         rest
     };

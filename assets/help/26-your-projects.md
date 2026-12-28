@@ -97,14 +97,14 @@ Here's how it's split up:
 
 - If part of a Word file needs Word to read it, WrOS stops. Save the file again in Word and try the new copy. If WrOS cannot move imported files back after a problem, it tells you where to find them.
 - WrOS reads Word heading levels 1 to 9. When checking for a contents list, it tells Chapter One apart from Chapter One Hundred.
-- Word chapter numbers can carry on across parts. An ornament alone in a heading separates scenes. A border you removed does not.
+- Word chapter numbers can carry on across parts. WrOS keeps Unicode symbols. A known ornament alone in a heading separates scenes. A border you removed does not.
 - **Chapters** start at headings. In Word that's the *Heading 1* (or *Heading 2*) style; in Markdown it's `#` or `##`. With no headings at all, a line on its own like *Chapter Three* or *Prologue* counts, and so do plain numbers: *1*, *2*, *3*. A name on the line right under the number joins it, so *Chapter Three* with *The Door* under it becomes *Chapter Three: The Door*.
 - **Parts** are headings that start with *Part*, *Book*, *Act* or *Volume* and a number, like *Part Two* or *Book the Third*. Headings one step above the chapters are parts too, whatever you called them. The new project keeps your word for them.
 - **Scenes** start at a scene break: `***`, `* * *`, `#`, `~` or an ornament on a line of its own, or a line drawn across the page. A heading one level below the chapters starts a titled scene.
 - *Italics* and **bold** come across. Underlined words come in as italics, which is what an underline means to an editor.
 - A letter or a poem in one of Word's quote styles comes in with `>` in front of each line, so it's still set in from both sides when you export.
 - **Comments** in a Word file turn into notes in the text, `%% like this %%`, right after the words they're about. You see them, your readers don't.
-- An empty numbered heading in Word takes its number from the list, even if it starts at seven. A comment in a verse stays with its line. A backslash before a line break stays in the text. An unfinished footnote mark stays text.
+- An empty numbered heading in Word takes its number from its list, including its starting number, letters and Roman numerals. A comment in a verse stays with its line. A backslash before a line break stays in the text. An unfinished footnote mark stays text.
 - **Suggested edits** in Word come in as if you'd said yes to all of them. Footnotes and endnotes come in as footnotes. Pictures stay behind in the draft.
 - Anything before the first chapter, like a title page or a list of the chapters, is kept in **Notes**, so it doesn't turn into a chapter.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.

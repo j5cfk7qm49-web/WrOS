@@ -514,6 +514,28 @@ struct ListLevel {
     start: usize,
     text: String,
     kind: String,
+    style: Option<String>,
+}
+
+impl ListLevel {
+    fn read(level: Xml) -> Self {
+        Self {
+            restart: number(level, "lvlRestart"),
+            start: number(level, "start").unwrap_or(1),
+            text: val(level, "lvlText")
+                .unwrap_or("")
+                .chars()
+                .take(MAX_LIST_TEXT)
+                .collect(),
+            kind: val(level, "numFmt").unwrap_or("decimal").to_string(),
+            style: val(level, "pStyle").map(String::from),
+        }
+    }
+}
+
+struct LevelOverride {
+    start: Option<usize>,
+    level: Option<ListLevel>,
 }
 
 /// The lists by number, each with the plan it follows, and the levels of each plan. Lists with one
@@ -522,7 +544,7 @@ struct ListLevel {
 struct Lists {
     plans: HashMap<String, String>,
     levels: HashMap<(String, u8), ListLevel>,
-    starts: HashMap<String, [Option<usize>; 9]>,
+    overrides: HashMap<String, [Option<LevelOverride>; 9]>,
 }
 
 impl Lists {
@@ -533,13 +555,16 @@ impl Lists {
                 "num" => {
                     if let (Some(id), Some(plan)) = (attr(n, "numId"), val(n, "abstractNumId")) {
                         out.plans.insert(id.to_string(), plan.to_string());
-                        for level in n.children().filter(|c| word(*c) == "lvlOverride") {
+                        for change in n.children().filter(|c| word(*c) == "lvlOverride") {
                             if let Some(at @ 0..=8) =
-                                attr(level, "ilvl").and_then(|s| s.parse::<usize>().ok())
-                                && let Some(start) = number(level, "startOverride")
-                                    .or_else(|| number(child(level, "lvl")?, "start"))
+                                attr(change, "ilvl").and_then(|s| s.parse::<usize>().ok())
                             {
-                                out.starts.entry(id.to_string()).or_default()[at] = Some(start);
+                                let start = number(change, "startOverride");
+                                let level = child(change, "lvl").map(ListLevel::read);
+                                if start.is_some() || level.is_some() {
+                                    out.overrides.entry(id.to_string()).or_default()[at] =
+                                        Some(LevelOverride { start, level });
+                                }
                             }
                         }
                     }
@@ -552,14 +577,8 @@ impl Lists {
                         let Some(at) = attr(level, "ilvl").and_then(|n| n.parse().ok()) else {
                             continue;
                         };
-                        let text = val(level, "lvlText").unwrap_or("");
-                        let level = ListLevel {
-                            restart: number(level, "lvlRestart"),
-                            start: number(level, "start").unwrap_or(1),
-                            text: text.chars().take(MAX_LIST_TEXT).collect(),
-                            kind: val(level, "numFmt").unwrap_or("decimal").to_string(),
-                        };
-                        out.levels.insert((plan.to_string(), at), level);
+                        out.levels
+                            .insert((plan.to_string(), at), ListLevel::read(level));
                     }
                 }
                 _ => {}
@@ -569,15 +588,28 @@ impl Lists {
     }
 
     fn start(&self, list: &str, at: u8) -> usize {
-        self.starts
-            .get(list)
-            .and_then(|levels| levels[at as usize])
+        self.overridden(list, at)
+            .and_then(|change| change.start)
             .unwrap_or_else(|| self.level(list, at).map_or(1, |level| level.start))
     }
 
+    fn overridden(&self, list: &str, at: u8) -> Option<&LevelOverride> {
+        self.overrides.get(list)?[at as usize].as_ref()
+    }
+
     fn level(&self, list: &str, at: u8) -> Option<&ListLevel> {
+        if let Some(level) = self
+            .overridden(list, at)
+            .and_then(|change| change.level.as_ref())
+        {
+            return Some(level);
+        }
         let plan = self.plans.get(list)?;
         self.levels.get(&(plan.clone(), at))
+    }
+
+    fn style_level(&self, list: &str, style: &str) -> Option<u8> {
+        (0..=8).find(|&at| self.level(list, at).and_then(|l| l.style.as_deref()) == Some(style))
     }
 }
 
@@ -585,7 +617,19 @@ impl Lists {
 fn counted_as(kind: &str, n: usize) -> String {
     match kind {
         // A start supplied by a file must not expand into millions of Cs.
-        "upperRoman" if (1..=3999).contains(&n) => crate::export::to_roman(n),
+        "upperRoman" | "lowerRoman" if (1..=3999).contains(&n) => {
+            let roman = crate::export::to_roman(n);
+            if kind == "lowerRoman" {
+                roman.to_ascii_lowercase()
+            } else {
+                roman
+            }
+        }
+        "upperLetter" | "lowerLetter" if n > 0 && (n - 1) / 26 < MAX_LIST_TEXT => {
+            let alphabet = if kind == "lowerLetter" { b'a' } else { b'A' };
+            let letter = char::from(alphabet + ((n - 1) % 26) as u8);
+            letter.to_string().repeat(1 + (n - 1) / 26)
+        }
         "cardinalText" => crate::manuscript::numbered("", n).trim().to_string(),
         _ => n.to_string(),
     }
@@ -730,11 +774,24 @@ impl<'a, 'i> Reader<'a, 'i> {
             let own = ListRef::read(props);
             let styled = self.styles.list(style);
             let list = own.id.or(styled.id).filter(|id| id != "0");
-            let at = own
-                .level
-                .or(styled.level)
-                .unwrap_or(level.saturating_sub(1));
-            (level, list.map(|id| self.count(id, at)))
+            let number = list.map(|id| {
+                let linked = |style| self.lists.style_level(&id, style);
+                let at = own
+                    .level
+                    .or_else(|| {
+                        let style = style.unwrap_or(&self.styles.usual);
+                        linked(style).or_else(|| {
+                            self.styles
+                                .chain(style)
+                                .skip(1)
+                                .find_map(|(id, _)| linked(id))
+                        })
+                    })
+                    .or(styled.level)
+                    .unwrap_or(level.saturating_sub(1));
+                self.count(id, at)
+            });
+            (level, number)
         });
         let before = self.out.len();
         let noted = found.pieces.iter().any(|p| matches!(p, Piece::Note(_)));
@@ -764,7 +821,9 @@ impl<'a, 'i> Reader<'a, 'i> {
         let this = self.lists.level(&id, at).map(|l| l.text.clone());
         // A level that the plan leaves out counts for its list alone.
         let counter = match (&this, self.lists.plans.get(&id)) {
-            (Some(_), Some(plan)) if !self.lists.starts.contains_key(&id) => format!("plan {plan}"),
+            (Some(_), Some(plan)) if !self.lists.overrides.contains_key(&id) => {
+                format!("plan {plan}")
+            }
             _ => format!("list {id}"),
         };
         let counts = self.counted.entry(counter).or_default();
@@ -972,6 +1031,10 @@ impl<'a, 'i> Reader<'a, 'i> {
                 bold: place.here[1],
             }));
         };
+        let glyph = |found: &mut Found, glyph: Glyph| match glyph {
+            Glyph::Text(text) => say(found, text),
+            Glyph::Ornament => found.pieces.push(Piece::Ornament),
+        };
         for c in n.children().filter(|c| c.is_element()) {
             match word(c) {
                 // Words that tracked changes deleted, or moved elsewhere.
@@ -987,20 +1050,35 @@ impl<'a, 'i> Reader<'a, 'i> {
                 }
                 "t" => {
                     let text = c.text().unwrap_or("").replace(['\n', '\r', '\t'], " ");
-                    // Letters of a font of pictures.
-                    let picture = |c: char| ('\u{f000}'..='\u{f0ff}').contains(&c);
-                    if text.contains(picture) {
-                        found.pieces.push(Piece::Ornament);
+                    let fonts = child(n, "rPr").and_then(|props| child(props, "rFonts"));
+                    let font = fonts.and_then(|f| attr(f, "ascii").or_else(|| attr(f, "hAnsi")));
+                    let mut start = 0;
+                    if let Some(font) = font.filter(|f| f.eq_ignore_ascii_case("Wingdings")) {
+                        for (at, ch) in text.char_indices() {
+                            if let Some(sign) = sign(font, ch) {
+                                say(found, &text[start..at]);
+                                glyph(found, sign);
+                                start = at + ch.len_utf8();
+                            }
+                        }
                     }
-                    say(found, &text.replace(picture, ""));
+                    say(found, &text[start..]);
                 }
                 "tab" | "ptab" => say(found, " "),
                 "br" | "cr" => found.pieces.push(Piece::Line),
                 "noBreakHyphen" => say(found, "-"),
-                "sym" => match attr(c, "char").and_then(sign) {
-                    Some(sign) => say(found, sign),
-                    None => found.pieces.push(Piece::Ornament),
-                },
+                "sym" => {
+                    let code = attr(c, "char").unwrap_or_default();
+                    if let Some(ch) = u32::from_str_radix(code, 16).ok().and_then(char::from_u32) {
+                        if let Some(sign) = sign(attr(c, "font").unwrap_or_default(), ch) {
+                            glyph(found, sign);
+                        } else {
+                            say(found, ch.encode_utf8(&mut [0; 4]));
+                        }
+                    } else {
+                        say(found, code);
+                    }
+                }
                 // How a word is said, in small letters above it.
                 "ruby" => {
                     let part = |name: &str| child(c, name);
@@ -1210,17 +1288,32 @@ fn is_math(n: Xml) -> bool {
         .is_some_and(|s| s.ends_with("/math"))
 }
 
-/// The signs that Word makes of what is typed: `:)` and `-->`.
-fn sign(code: &str) -> Option<&'static str> {
-    Some(match code.to_uppercase().trim_start_matches("F0") {
-        "4A" => "☺",
-        "4B" => "😐",
-        "4C" => "☹",
-        "DF" => "←",
-        "E0" => "→",
-        "E7" => "⇐",
-        "E8" => "⇒",
-        "F3" => "⇔",
+enum Glyph {
+    Text(&'static str),
+    Ornament,
+}
+
+/// Word gives Wingdings glyphs either as one byte or in the U+F000 range.
+fn sign(font: &str, ch: char) -> Option<Glyph> {
+    if !font.eq_ignore_ascii_case("Wingdings") {
+        return None;
+    }
+    let code = u32::from(ch);
+    let byte = if (0xf000..=0xf0ff).contains(&code) {
+        code - 0xf000
+    } else {
+        code
+    };
+    Some(Glyph::Text(match byte {
+        0x4a => "☺",
+        0x4b => "😐",
+        0x4c => "☹",
+        0x9f => return Some(Glyph::Ornament),
+        0xdf => "←",
+        0xe0 => "→",
+        0xe7 => "⇐",
+        0xe8 => "⇒",
+        0xf3 => "⇔",
         _ => return None,
-    })
+    }))
 }
