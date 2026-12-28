@@ -10,7 +10,7 @@ The Music view shows what's playing and three rows, chosen with `↑` `↓` and 
 - **Source · …** picks where music comes from.
 - **Sign in to …** or **Sign out of …**, for Jellyfin and Plex.
 
-The same choices are in *Settings › Music*, with **Search YouTube Music…** or **Open the music player** under them, and *Music source* in the menu picks a source from a list.
+Choose a source in *Settings › Music* or use *Music source* in the menu. For Jellyfin or Plex, Settings shows the server setup and status. Press `F7` to open the player. For YouTube Music, choose **Search YouTube Music…**.
 
 | Source | How it works |
 |---|---|

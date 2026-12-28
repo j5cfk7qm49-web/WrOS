@@ -14,7 +14,6 @@ Hold an editing key to repeat it.
 | `F1` | this help, on the topic for where you are |
 | `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
-| `Super` tap | open Find anything beneath the menu bar |
 | `Super+1` | switch to Write |
 | `Super+2` | switch to read |
 | `Super+3` | switch to Outline |
@@ -26,7 +25,7 @@ Hold an editing key to repeat it.
 | `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |
-| `Ctrl-P` | the page as it will print, to write on; again to go back |
+| `Ctrl-P` | on the graphical desk, write on the page as it will print. Press again to go back |
 | `Ctrl-V` | paste, from the computer's clipboard |
 | `Ctrl-A` | select the whole scene |
 | `Ctrl-B` | bold on the selection or the word at the cursor, or off again |

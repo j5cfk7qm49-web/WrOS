@@ -6,8 +6,9 @@ the app, described here, is new.
 
 ## What a writer gets
 
-- The whole project lives in one checked file: chapters, scenes, characters, places, notes, research, front and
-  back matter. Saving is one safe step, and a damaged file falls back to the one before it.
+- A checked snapshot holds chapters, scenes, characters, places, notes, research and front and back matter.
+  Newer edits can still be in the change log. Pictures, exports and dated copies live separately.
+  Copy the whole project folder for a backup. A snapshot alone can miss recent writing.
 - Each chapter is ordinary Typst text, and a plain copy of it lies beside the book for any other program.
 - When two devices changed the same chapter in a risky way, WrOS keeps both and asks.
 - An old project is converted once, into a new folder. Nothing the writer made in the old folder is touched. WrOS adds one small
@@ -26,7 +27,8 @@ the page  →  working files (as today, guarded saves)  →  book file (Typst, p
                                                           →  typst/ copies, Drive
 ```
 
-- After each save, the book file takes in what changed and is saved in one step. Unchanged chapters cost nothing.
+- Normal saves append the changes to `changes.wros`. From time to time WrOS folds the log into a new
+  `book.wros` snapshot. Opening the project reads the snapshot and any later changes.
 - When the book file changes from outside (another device, a restored backup, an earlier version), it writes the
   working files that differ, with today's guarded saves and history.
 - Words are therefore on the disk twice, each able to restore the other. A crash between the two steps loses nothing:
@@ -54,7 +56,8 @@ My Novel/
   typst/manuscript/01-Part/02-Storm.typ      plain copy of each chapter and note
   .grimoire/book/
     id                 which project this is, and its number (Forget history adds one)
-    book.wros          the book file
+    book.wros          checked snapshot
+    changes.wros       changes since the snapshot
     book.before.wros   the one before it
     seen.json          fingerprints of the working files and copies at the last save
     waiting/<device>   the newest file from each other device, while a question is open

@@ -100,11 +100,12 @@ source fingerprint matches the focused and guest records; tested merge is
 `25c2b9fd1b7b132f5f966c94c47fe9e6a0b30f95`. CI binaries are recorded independently.
 Previous keyboard/login evidence retains its original source.
 
-## Super (rc13)
+## Super
 
-In the graphical session a tap of Super on its own (press and release with no
-other key between) arrives as one `KeyCode::Modifier(LeftSuper)`
-press, sent on the release. The app opens Find anything with the menu bar
-for it. Super held with another key sends nothing at all: on WrOS Super is
-not a second Ctrl, and a chord never types its letter into the page. The
-console cannot see Super; there, Ctrl+K is the way into Find anything.
+Use Ctrl+K for Find anything on the desk and the console. Wayland reports
+Super as a modifier on another key. A tap alone sends no command.
+
+Super+1 to Super+4 choose the main views. Super+Ctrl+1 to Super+Ctrl+4
+choose desks. Add Shift to take the view there. Super+Ctrl+Tab takes the
+view to the next screen. Other Super combinations send no writing command
+and type no letter into the page. The console cannot see Super.

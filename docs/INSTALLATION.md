@@ -46,7 +46,8 @@ If you can't get to the sign-in screen, press Esc in the first two seconds after
 the laptop on. Choose **WrOS recovery**. Enter the disk passphrase and then your password.
 You can go back to the previous version or repair the system there.
 If the laptop won't start from its disk, start it from the WrOS USB stick and choose
-**WrOS rescue**.
+**WrOS rescue**. Disconnect other encrypted disks first. If the stick finds
+several encrypted partitions, see the [rescue guide](RC_RESCUE.md).
 
 ## Run the editor in a development terminal
 

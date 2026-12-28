@@ -12,8 +12,8 @@
   have them. In an MLA paper each line is a paragraph now, as on the page.
 - **PDFs need nothing installed.** The manuscript's PDF and the paperback's are made by Typst, which
   is part of WrOS, instead of LibreOffice. They can look slightly different from before: lines and
-  pages may break elsewhere. Where the paperback's font isn't on the laptop, its PDF is set in
-  Libertinus Serif.
+  pages may break elsewhere. If the paperback's font is missing, WrOS tells you which font
+  it used instead.
 - **Write on the page.** *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print,
   and you type, click, select and undo right on it. *Page beside* (`Ctrl-Alt-P`) puts it next to the
   text, where it follows you. A table or a formula can't be changed there: `Enter` opens it in the
@@ -134,7 +134,8 @@
   If a newer WrOS saved the book file, an older one from RC37 on leaves it alone and asks you to
   update. What you write meanwhile is saved in the project's folder.
 - **You can make a project forget its past.** *Project › This project › Forget history…* clears old
-  versions here and on Google Drive, and keeps every word the project says now. It lists what goes
+  versions here and keeps every word the project says now. Keep project sync on until Drive
+  confirms the cleanup. If sync is off, old versions can stay on Drive. WrOS lists what goes
   and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
 - **WrOS can keep a copy of your projects and Commonplace on Google Drive.** It includes each
   project in the new format with its history, and all of Commonplace with its books, PDFs and

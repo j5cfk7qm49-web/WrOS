@@ -78,8 +78,8 @@ has its own views.
 Once you use more than one, their numbers show beside the W r O S tiles, with
 yours filled. Click a number to go there. An empty desk isn't shown.
 
-A view is open on one desk at a time. If you ask for one that's on another desk,
-with its tile, Super+1 to Super+4 or **Open a view**, WrOS goes there. Your
+A view is open on one desk at a time. To reach a view on another desk,
+choose its tile or press Super+1 to Super+4. WrOS takes you there. Your
 desks come back when you open the project again.
 
 Each view has one desk. Go to that desk to use it. Help can also be behind a tab.

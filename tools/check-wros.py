@@ -84,7 +84,7 @@ def check_reader_guidance():
     check('the same pages' not in topic('05-notes-and-tks'), 'footnotes promise identical pages')
     history = topic('11-history-and-recovery').split('WrOS-History')[-1]
     check('sync' in history[:400].lower() and 'off' in history[:400], 'missing Drive cleanup exception')
-    music = topic('17-music').split('Settings › Music')[-1]
+    music = topic('17-music').partition('Settings › Music')[2]
     check('F7' in music[:250] and 'Plex' in music[:250], 'missing server player shortcut')
     check('LibreOffice' in topic('18-compile').split('## PDF')[-1], 'PDF fallback missing')
     check('PDF is set in Libertinus Serif' not in topic('19-paperback-and-epub'), 'fixed fallback font')

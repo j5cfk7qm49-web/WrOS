@@ -26,8 +26,8 @@ kept copies, names, taught words, scene history). Those stay WrOS's own.
   click is nearly always a key. Boxes that aren't new keep their own drawing.
 - All of them open over the whole desk (`Overlay::over_the_desk`), in the shared layer the menus use. On the console and in a
   plain terminal they open over the window, as before.
-- Settings are changed one value at a time (`novel_toml::save`). A comment, a key WrOS doesn't know and the order of the file
-  stay. A file with a mistake in it is left alone, and the box says which line it is.
+- Settings are changed one value at a time (`novel_toml::save`). Unrelated comments and keys keep their order.
+  Removing a setting also removes its inline comment. Replacing a multiline value can remove comments inside it. A file with a mistake in it is left alone, and the box says which line it is.
 - Hints in the new boxes say "Enter" and "Esc". Older boxes say "↵" and "esc".
 
 ## New shapes

@@ -133,7 +133,7 @@ WrOS leaves them alone and reports the problem.
 copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
 two of each project. If files are still waiting, WrOS keeps the last complete copy alongside
-the newest one. Forget history removes copies from before you forgot. If the newest copy is
+the newest one. Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
