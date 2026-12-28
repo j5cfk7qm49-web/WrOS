@@ -14,6 +14,7 @@ Hold an editing key to repeat it.
 | `F1` | this help, on the topic for where you are |
 | `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
+| `Super` | On the desk, use it with a number below. A tap alone does nothing. |
 | `Super+1` | switch to Write |
 | `Super+2` | switch to read |
 | `Super+3` | switch to Outline |

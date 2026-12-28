@@ -47,7 +47,8 @@ the laptop on. Choose **WrOS recovery**. Enter the disk passphrase and then your
 You can go back to the previous version or repair the system there.
 If the laptop won't start from its disk, start it from the WrOS USB stick and choose
 **WrOS rescue**. Disconnect other encrypted disks first. If the stick finds
-several encrypted partitions, stop. Leave only the WrOS disk connected before trying again.
+several encrypted partitions, stop. Disconnect the other encrypted disks before trying again.
+The full rescue guide is in `docs/RC_RESCUE.md` in the source tree.
 
 ## Run the editor in a development terminal
 
