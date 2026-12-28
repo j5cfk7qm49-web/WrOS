@@ -136,10 +136,12 @@
 - **You can make a project forget its past.** *Project › This project › Forget history…* clears old
   versions here and on Google Drive, and keeps every word the project says now. It lists what goes
   and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
-- **WrOS can keep a complete copy of everything on Google Drive.** That is every project with its
-  history, and all of Commonplace with its books, PDFs and recordings. Turn it on in Settings ›
-  Backups and accounts › Backups. WrOS then sends what is new every ten minutes, and your last
-  words before it closes. On another laptop, *Bring back from Google Drive* on the same page gets a
+- **WrOS can keep a copy of your projects and Commonplace on Google Drive.** It includes each
+  project in the new format with its history, and all of Commonplace with its books, PDFs and
+  recordings. Projects in the old format stay out until you move them to the new one.
+  Turn it on in Settings › Backups and accounts › Backups. WrOS checks for changes every ten
+  minutes. When you quit or shut down, it tries for up to three minutes to send your last changes.
+  Anything left waits for the next run. On another laptop, *Bring back from Google Drive* gets a
   project or Commonplace back, and never writes over anything that is there.
 
   This copy is **not encrypted**: whoever can open your Google account can read it. The encrypted
@@ -181,9 +183,8 @@
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
   cause.
-- **The last words reach Google Drive when you close the terminal window.** With a box such as
-  Settings open, WrOS could stop before its last sync. Your words were saved on the computer, and
-  went to Drive the next time you opened the project.
+- **WrOS tries to sync even with a box open when you close the terminal.** A box such as
+  Settings could make WrOS skip that last try.
 - **Letters typed just before a keyboard is unplugged stay.** On a slow moment, the last few could go
   missing when no other keyboard was connected.
 - **Menus keep up with the pointer** (#297). WrOS redrew the screen after every small movement,
@@ -195,9 +196,9 @@
   battery is nearly empty, it asks for sleep again every half minute. Before, a refused sleep
   closed the writing session, and one that failed later wasn't tried again.
 
-- **Closing a terminal finishes the last Drive sync** (#296). If you run WrOS in a terminal window
-  and close it, your words are saved and the last sync carries on in the background, for ten
-  minutes at most. Before, that sync was skipped until the next time you opened the project.
+- **Closing a terminal gives Drive sync time to finish** (#296). WrOS saves your words here
+  and tries to sync in the background for up to ten minutes. If you're offline or time runs out,
+  WrOS tries again when you next open the project.
 
 - **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
   Small screens keep the small row beside the clock.

@@ -66,10 +66,11 @@ Readable Google
 Drive sync runs on opening, 90 seconds after the last save or edit, and every five
 minutes while the project is open. When you switch projects, the one you left gets a
 final sync in the background. If it was already syncing when you left, the final
-pass runs next so Drive gets the words you just saved. In a project with a book file,
+pass runs next to try to send your latest changes. In a project with a book file,
 the book file takes those words in first. Quit asks you to try again
 when sync finishes. If you close the window, or the terminal WrOS runs in, the
-final sync can finish in the background, for ten minutes at most. Restart and
+final sync runs in the background for up to ten minutes. If it cannot finish,
+WrOS tries again when you next open the project. Restart and
 Shut down carry on by themselves after sync.
 Sleep locks straight away while sync runs. Offline attempts do not prevent leaving.
 A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
@@ -98,8 +99,8 @@ a shorter name here and sync again.
 
 ## A complete copy on Google Drive
 
-Sync puts your scenes on Drive as files you can read. The complete copy is for getting everything
-back: every project with its history, and all of Commonplace with its books, PDFs and recordings.
+Sync puts your scenes on Drive as files you can read. The complete copy includes each project
+in the new format with its history, and all of Commonplace with its books, PDFs and recordings.
 Turn it on in *Settings › Backups and accounts › Backups*: choose *Keep a complete copy of
 everything on Google Drive*. It starts only after you say yes there.
 
@@ -109,8 +110,8 @@ as your files take here. The page says how much that is before you say yes.
 
 - WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
   goes first, then Commonplace, then your other projects.
-- When you quit or shut down, WrOS sends your last words first, for three minutes at most.
-  Big files go on the next time you start WrOS.
+- When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
+  Anything left waits for the next run.
 - It waits while the battery is at 20% or less.
 - The Backups page says when the last copy was made, and names files that can't be copied. If a copy
   has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
