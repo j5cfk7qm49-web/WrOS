@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[path = "judge_sim_disk.rs"]
 mod disk;
-#[path = "judge_sim_more.rs"]
+#[path = "judge_sim_more_tests.rs"]
 mod more;
 use more::{More, by_name};
 
