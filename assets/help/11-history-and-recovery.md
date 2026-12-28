@@ -58,6 +58,8 @@ A USB stick pulled out, a network drive that drops, a folder moved while its pro
 
 You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. If the project has no ID, a short opening shared by two projects isn't enough to tell them apart. If WrOS knows the project but can't tell which scene the words came from, it offers them separately. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
 
+If another project opens at the same place while words are still being kept, those words stay with the project they came from.
+
 ## The Trash
 
 Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first. If the item changes while it's asking, say because a backup is being restored, WrOS keeps it and says so. Look at it again, then delete it if you still want to.

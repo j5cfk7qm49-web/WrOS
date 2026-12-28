@@ -13,8 +13,8 @@
 //! A scene's save goes one step further: the two files trade places, so the
 //! version that was there gets one more look before it's let go (see
 //! [`crate::sync::save_guarded`]). Many USB sticks and network drives can't
-//! trade. There the last look comes right before the rename, and a second
-//! name for the old file keeps it within reach.
+//! trade. There the old file moves aside and is checked before the new file
+//! takes its place.
 //!
 //! On Windows, replacing a file fails while another program has it open — a
 //! sync client uploading it, the indexer, antivirus. That clears in moments,
@@ -630,11 +630,28 @@ pub(crate) fn write_inside(
     let done = put(bytes);
     // When it stopped half-way, the old words go back. If they won't, the
     // hidden copy stays: it has every new word.
-    if done.is_ok() || put(&old).is_ok() {
+    let restored = done.is_err() && put(&old).is_ok();
+    #[cfg(unix)]
+    if !same_entry(&file, path) {
+        anyhow::bail!(
+            "The file changed during the save. The new words are in {}.",
+            tmp.display()
+        );
+    }
+    if done.is_ok() || restored {
         let _ = fs::remove_file(tmp);
     }
     done.map(|()| true)
         .with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(unix)]
+fn same_entry(file: &fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!(
+        (file.metadata(), path.symlink_metadata()),
+        (Ok(open), Ok(named)) if (open.dev(), open.ino()) == (named.dev(), named.ino())
+    )
 }
 
 /// Get the bytes onto the disk itself, not only into the system's memory. A
@@ -831,30 +848,81 @@ fn claim(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// [`publish_new`] on a drive that can't check and rename in one step (sshfs,
-/// many network drives): take the name first, with a second name for the same
-/// file or with something empty, and then move in. Over that empty file a
-/// rename could still replace what another program saved there meanwhile, so
-/// the words are written into it instead ([`pour`]).
+/// [`publish_new`] on a drive that can't check and rename in one step.
+/// Give up the public source name first, so cleanup can't remove a save
+/// that takes that name later.
 fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     if from.symlink_metadata()?.is_dir() {
-        fs::create_dir(to)?;
-        return fs::rename(from, to).or_else(|_| {
-            // Not every drive moves a folder onto an empty one.
-            let _ = fs::remove_dir(to);
-            fs::rename(from, to)
-        });
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "This drive cannot move a folder safely.",
+        ));
     }
+    let waiting = displace(from)?;
+    let done = publish_waiting(&waiting, to);
+    if done.is_err() {
+        publish_waiting(&waiting, from)
+            .map_err(|e| io::Error::other(MoveStopped { waiting, error: e }))?;
+    }
+    done
+}
+
+#[derive(Debug)]
+struct MoveStopped {
+    waiting: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for MoveStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Check {} for the original. {}",
+            self.waiting.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for MoveStopped {}
+
+pub(crate) fn move_stopped(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|error| error.is::<MoveStopped>())
+}
+
+/// Move the exact file at this name into a reserved sibling.
+fn displace(path: &Path) -> io::Result<PathBuf> {
+    let keep = temp_path(path);
+    drop(fs::File::create_new(&keep)?);
+    fs::rename(path, &keep).inspect_err(|_| {
+        let _ = fs::remove_file(&keep);
+    })?;
+    sync_parent(&keep);
+    Ok(keep)
+}
+
+/// Publish from a private name. On error the source stays there.
+fn publish_waiting(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(unix)]
     if from.symlink_metadata()?.is_symlink() {
-        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        let target = fs::read_link(from)?;
+        std::os::unix::fs::symlink(&target, to)?;
+        #[cfg(test)]
+        drive::claimed(to);
+        if fs::read_link(to).ok().as_ref() != Some(&target) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         return fs::remove_file(from);
     }
     match link(from, to) {
         Ok(()) => {
             #[cfg(test)]
             drive::claimed(to);
-            // Another writer may already have replaced the new name.
+            if !to.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                || !crate::names::same_file(from, to)
+            {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
             return fs::remove_file(from);
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
@@ -878,8 +946,9 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(unix)]
 fn pour(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let source = open_ordinary(from, false)?;
-    let bytes = read_ordinary(from)?;
+    let mut source = open_ordinary(from, false)?;
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
     // Closed to everyone else until it has the rights of the staged file. If
     // it can't be given those, it stays closed.
     let mut file = fs::OpenOptions::new()
@@ -895,20 +964,20 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let put = (|| -> io::Result<()> {
-        let _ = preserve_access(&source, &file);
+        preserve_access(&source, &file)?;
         file.write_all(&bytes)?;
         if let Ok(when) = source.metadata()?.modified() {
             let _ = file.set_modified(when);
         }
         flush(&file)
     })();
-    drop(file);
     match (read_ordinary(to), put) {
-        (Ok(now), Ok(())) if now == bytes => {
-            if !is_temp(from) && read_ordinary(from)? != bytes {
-                return Err(io::Error::other(
-                    "The original changed while it was being moved.",
-                ));
+        (Ok(now), Ok(())) if now == bytes && same_entry(&file, to) => {
+            source.seek(SeekFrom::Start(0))?;
+            let mut still = Vec::new();
+            source.read_to_end(&mut still)?;
+            if still != bytes {
+                return Err(io::Error::other("The original changed during the move."));
             }
             fs::remove_file(from)
         }
@@ -1063,15 +1132,10 @@ pub(crate) fn swap_by_hand(
 ) -> io::Result<Replaced> {
     // Keep exactly what vacated the name. A link made before the
     // last check can refer to an older file by the time we replace it.
-    let keep = temp_path(path);
     if !same(&read_ordinary(path)?) {
         return Ok(Replaced::Changed);
     }
-    let reserved = fs::File::create_new(&keep)?;
-    drop(reserved);
-    fs::rename(path, &keep).inspect_err(|_| {
-        let _ = fs::remove_file(&keep);
-    })?;
+    let keep = displace(path)?;
     let result = read_ordinary(&keep).and_then(|old| {
         if !same(&old) {
             return Ok(Replaced::Changed);
@@ -1246,7 +1310,6 @@ mod tests {
         let to = d.path().join("after");
         fs::write(&from, "first").unwrap();
         drive::when_claimed(|to| {
-            fs::remove_file(to.with_file_name("before")).unwrap();
             fs::remove_file(to).unwrap();
             fs::write(to, "second").unwrap();
         });
@@ -1255,6 +1318,7 @@ mod tests {
             ..Default::default()
         });
         assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"first");
         assert_eq!(fs::read(&to).unwrap(), b"second");
     }
 
@@ -1320,7 +1384,10 @@ mod tests {
             claim: true,
             ..Default::default()
         });
-        assert_eq!(publish_new(&from, &to).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            publish_new(&from, &to).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
         assert_eq!(fs::read(from.join("words")).unwrap(), b"original");
         assert!(!to.exists());
     }
@@ -1571,12 +1638,19 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_takes_a_new_name_on_every_kind_of_drive() {
+    fn a_folder_takes_a_new_name_only_on_a_drive_with_exclusive_rename() {
         for (what, cant) in drives() {
             let d = scratch("claim-folder");
             let _back = drive::that_cant(cant);
             fs::create_dir_all(d.join("mine/01-One")).unwrap();
             fs::write(d.join("mine/01-One/01-A.md"), "words").unwrap();
+            if cant.claim {
+                let e = publish_new(&d.join("mine"), &d.join("Book")).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{what}: {e}");
+                assert_eq!(names(&d), ["mine"], "{what}");
+                assert_eq!(fs::read(d.join("mine/01-One/01-A.md")).unwrap(), b"words");
+                continue;
+            }
             publish_new(&d.join("mine"), &d.join("Book")).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(names(&d), ["Book"], "{what}");
             assert!(d.join("Book/01-One/01-A.md").exists(), "{what}");

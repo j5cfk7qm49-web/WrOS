@@ -312,8 +312,9 @@ fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
             let mut left = Vec::new();
             // A fallback can publish the file but fail to remove its old
             // name. Never move back a destination of uncertain ownership.
-            if e.kind() != std::io::ErrorKind::AlreadyExists
-                && root.join(name).symlink_metadata().is_ok()
+            if crate::atomic::move_stopped(&e)
+                || (e.kind() != std::io::ErrorKind::AlreadyExists
+                    && root.join(name).symlink_metadata().is_ok())
             {
                 left.push(root.join(name).display().to_string());
             }
@@ -3058,7 +3059,14 @@ mod tests {
             ..Default::default()
         });
         drive::when_claimed(|to| {
-            std::fs::remove_file(to.parent().unwrap().join("../stage/novel.toml")).unwrap();
+            let stage = to.parent().unwrap().join("../stage");
+            let waiting = std::fs::read_dir(stage)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|name| crate::atomic::is_temp(name))
+                .expect("the source is waiting under a reserved name");
+            std::fs::remove_file(waiting).unwrap();
         });
         let mut preserve = false;
         let err = move_in(&stage, &dest, &mut preserve).unwrap_err();

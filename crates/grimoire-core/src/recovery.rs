@@ -353,6 +353,9 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
 /// Keep the text of scene `i` safe until it can be saved for real: in the project, or on this
 /// computer when the project can't take it.
 pub fn keep_somewhere(p: &Project, i: usize) -> Result<()> {
+    if p.recovery_identity.is_at(&p.root) == Some(false) {
+        return away::keep(p, i);
+    }
     let n = &p.nodes[i];
     keep(&p.root, &n.path, &n.file_text()).or_else(|refused| {
         // Why the project couldn't is what the writer can do something about.

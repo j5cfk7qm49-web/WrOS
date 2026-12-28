@@ -78,13 +78,44 @@ fn opened() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
     OPENED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn same_project(root: &Path) -> Option<bool> {
-    if let Some(id) = ids().get(root) {
-        return Some(crate::sessions::id_of(root).as_ref() == Some(id));
+/// Identity captured by the open project, independent of a later open at
+/// the same path.
+#[derive(Default)]
+pub(crate) struct Identity {
+    id: Option<String>,
+    directory: Option<String>,
+}
+
+impl Identity {
+    pub(crate) fn read(root: &Path) -> Self {
+        Self {
+            id: crate::sessions::id_of(root),
+            directory: directory(root),
+        }
     }
-    opened()
-        .get(root)
-        .map(|was| directory(root).as_ref() == Some(was))
+
+    fn id(&self) -> Option<String> {
+        self.id.clone().or_else(|| {
+            let dir = self.directory.as_ref()?;
+            assigned().get(dir).cloned()
+        })
+    }
+
+    pub(crate) fn is_at(&self, root: &Path) -> Option<bool> {
+        if let Some(id) = self.id() {
+            return Some(crate::sessions::id_of(root).as_ref() == Some(&id));
+        }
+        self.directory
+            .as_ref()
+            .map(|was| directory(root).as_ref() == Some(was))
+    }
+}
+
+/// An ID can be assigned after opening. Remember it by the directory that
+/// acquired it so an older window can still recover its words if moved away.
+fn assigned() -> MutexGuard<'static, BTreeMap<String, String>> {
+    static ASSIGNED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    ASSIGNED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // Serialize reservation with removing the last empty run. The project
@@ -157,7 +188,9 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
         ));
         suffix += 1;
     }
-    selected().insert(p.root.clone(), base.clone());
+    if p.recovery_identity.is_at(&p.root) != Some(false) {
+        selected().insert(p.root.clone(), base.clone());
+    }
     let file = base.join(this_run()).join(rel);
     let text = n.file_text();
     if let Some(d) = file.parent() {
@@ -197,6 +230,10 @@ pub(crate) fn note_id(root: &Path) {
     let Some(id) = crate::sessions::id_of(root) else {
         return;
     };
+    let dir = directory(root);
+    if let Some(dir) = &dir {
+        assigned().insert(dir.clone(), id.clone());
+    }
     if ids().get(root) == Some(&id) {
         return;
     }
@@ -204,7 +241,7 @@ pub(crate) fn note_id(root: &Path) {
     // the first project is still open. Its ID belongs to that new folder.
     if opened()
         .get(root)
-        .is_some_and(|was| directory(root).as_ref() != Some(was))
+        .is_some_and(|was| dir.as_ref() != Some(was))
     {
         return;
     }
@@ -215,7 +252,7 @@ pub(crate) fn note_id(root: &Path) {
         let Some(mut r) = Record::read(&base) else {
             return;
         };
-        if r.id.is_some() || r.directory.is_none() || r.directory != directory(root) {
+        if r.id.is_some() || r.directory.is_none() || r.directory != dir {
             return;
         }
         r.id = Some(id.clone());
@@ -267,6 +304,13 @@ fn tidy(file: &Path) {
 /// What scenes of a project look like, by their place in it.
 type Looks = BTreeMap<String, String>;
 
+fn key(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The scenes of the manuscript, as they are on disk.
 fn looks(p: &Project) -> Looks {
     p.nodes
@@ -274,11 +318,8 @@ fn looks(p: &Project) -> Looks {
         .filter_map(|n| {
             let seen = n.seen?;
             let rel = n.path.strip_prefix(&p.root).ok()?;
-            rel.starts_with("manuscript").then(|| {
-                let parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
-                let place = parts.collect::<Vec<_>>().join("/");
-                (place, format!("{}-{:016x}", seen.len, seen.hash))
-            })
+            rel.starts_with("manuscript")
+                .then(|| (key(rel), format!("{}-{:016x}", seen.len, seen.hash)))
         })
         .collect()
 }
@@ -312,14 +353,14 @@ impl Record {
     fn note(folder: &Path, p: &Project) -> Result<bool> {
         let record = Record {
             project: p.root.to_string_lossy().to_string(),
-            id: ids().get(&p.root).cloned(),
+            id: p.recovery_identity.id(),
             scenes: looks(p),
-            directory: opened().get(&p.root).cloned(),
+            directory: p.recovery_identity.directory.clone(),
         };
         let same = |r: Record| {
             record.id == r.id
-                && (r.id.is_some()
-                    || (r.directory == record.directory && r.scenes == record.scenes))
+                && r.scenes == record.scenes
+                && (r.id.is_some() || r.directory == record.directory)
         };
         if let Some(r) = Record::read(folder) {
             return Ok(same(r));
@@ -465,7 +506,7 @@ pub fn bring_home(p: &Project) -> Result<()> {
             let mut came = listed.map_err(anyhow::Error::from);
             for file in files {
                 let rel = file.strip_prefix(&run)?;
-                let original = record.scenes.get(rel.to_string_lossy().as_ref());
+                let original = record.scenes.get(&key(rel));
                 let mut matches = now.iter().filter(|(_, seen)| Some(*seen) == original);
                 let dest = match (matches.next(), matches.next()) {
                     (Some((place, _)), None) => PathBuf::from(place),
@@ -515,8 +556,7 @@ fn bring_one(root: &Path, run: &Path, file: &Path, dest: &Path) -> Result<()> {
 fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let text = words(&fs::read(file)?).context("it isn't text")?;
     let saved = root.join(rel);
-    let here = fs::read(&saved)
-        .is_ok_and(|b| b == text.as_bytes())
+    let here = (!rel.starts_with(NO_SCENE) && fs::read(&saved).is_ok_and(|b| b == text.as_bytes()))
         .then_some(saved);
     if let Some(at) = here.or_else(|| set_aside_with(root, rel, &text)) {
         make_sure(root, at.parent().context("the copy has no folder")?)?;
@@ -628,15 +668,20 @@ mod tests {
         fs::write(&third, "First opening.").unwrap();
         let (q, i) = open_with(&root, "Tentative words.");
         keep(&q, i).unwrap();
+        let q = Project::load(&root).unwrap();
         bring_home(&q).unwrap();
         let found = pending(&q);
         assert_eq!(found.len(), 2);
-        assert!(found.iter().any(|item| {
-            item.scene == first && item.text.contains("Tentative words.")
-        }));
-        assert!(found.iter().any(|item| {
-            item.scene == second && item.text.contains("Other unsaved words.")
-        }));
+        assert!(
+            found
+                .iter()
+                .any(|item| item.scene == first && item.text.contains("Tentative words."))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|item| item.scene == second && item.text.contains("Other unsaved words."))
+        );
     }
 
     #[test]

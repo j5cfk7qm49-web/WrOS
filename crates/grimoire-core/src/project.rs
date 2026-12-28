@@ -802,10 +802,12 @@ pub struct Project {
     /// `novel.toml` couldn't be read or understood, so the book opened with
     /// the defaults (it is never rewritten from them): why, for the status bar.
     pub meta_unreadable: Option<String>,
+    pub(crate) recovery_identity: crate::recovery::away::Identity,
 }
 
 impl Project {
     pub fn load(root: &Path) -> Result<Project> {
+        let recovery_identity = crate::recovery::away::Identity::read(root);
         // A project.toml (or novel.toml) that can't be read (not downloaded yet) or parsed (a
         // sync caught halfway) opens the book on the defaults rather than not
         // at all. Nothing rewrites it from them: everything that
@@ -848,6 +850,7 @@ impl Project {
             nodes: Vec::new(),
             roots: Vec::new(),
             meta_unreadable,
+            recovery_identity,
         };
 
         // Every section, in order, as a row that folds. The front matter sits
@@ -1623,7 +1626,7 @@ impl Project {
     /// After its folder was away: is it this project that's there, and not
     /// another one at the same place? One scene as it was last seen settles it.
     pub fn is_still_there(&self) -> bool {
-        let same = crate::recovery::away::same_project(&self.root);
+        let same = self.recovery_identity.is_at(&self.root);
         if same == Some(false) {
             return false;
         }
@@ -6856,6 +6859,7 @@ mod tests {
             nodes: Vec::new(),
             roots: Vec::new(),
             meta_unreadable: None,
+            recovery_identity: Default::default(),
         };
         let mut out = Vec::with_capacity(2000);
         // Push 1000 originals and 1000 parked copies interleaved in reverse order.
