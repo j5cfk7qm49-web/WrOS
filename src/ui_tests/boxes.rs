@@ -471,8 +471,10 @@ fn r3_box_chapters() {
     if !shelf_home("boxes::r3_box_chapters") {
         return;
     }
-    let d = box_desk();
-    let part = first_scene(&d.root).parent().unwrap().parent().unwrap().to_owned();
+    let root = grimoire_core::paths::home().join("Hills");
+    fs::create_dir_all(&root).unwrap();
+    project::scaffold(&root).unwrap();
+    let part = first_scene(&root).parent().unwrap().parent().unwrap().to_owned();
     for i in 10..100 {
         let chapter = part.join(format!("{i}-Hill"));
         fs::create_dir_all(&chapter).unwrap();
@@ -480,8 +482,6 @@ fn r3_box_chapters() {
     }
     let path = part.join("99-Hill/01-Walk.md");
     fs::write(&path, "Up. ".repeat(500)).unwrap();
-    let root = d.root.clone();
-    drop(d);
     let mut d = Desk::open(root, 120, 40);
     d.app.open = d.app.project.nodes.iter().position(|n| n.path == path);
     assert!(d.app.open.is_some());
