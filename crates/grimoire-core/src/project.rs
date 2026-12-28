@@ -5401,32 +5401,6 @@ mod tests {
         assert!(next.nodes[i].body.contains("Words still here."));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn r4_a_move_rollback_keeps_a_new_file_in_the_old_place() {
-        fn compete(to: &Path) {
-            if to.file_name().unwrap() != "04-Done.md" {
-                atomic::drive::when_claimed(compete);
-                return;
-            }
-            fs::write(to.with_file_name("01-Mine.md"), "New words.").unwrap();
-            let other = to.with_extension("incoming");
-            fs::write(&other, "Other words.").unwrap();
-            fs::rename(other, to).unwrap();
-        }
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path();
-        let ms = root.join("manuscript");
-        fs::create_dir(&ms).unwrap();
-        let one = ms.join("01-Mine.md");
-        let two = ms.join("02-Two.md");
-        let three = ms.join("03-Done.md");
-        let four = ms.join("04-Done.md");
-        fs::write(&one, "Original words.").unwrap();
-        fs::write(&two, "Second scene.").unwrap();
-        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
-            claim: true,
-            ..Default::default()
     #[cfg(target_os = "linux")]
     #[test]
     fn r4_a_full_disk_names_the_partial_move_and_keeps_the_original() {
@@ -5454,6 +5428,32 @@ mod tests {
         assert_eq!(fs::read(&to).unwrap(), b"Origina");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn r4_a_move_rollback_keeps_a_new_file_in_the_old_place() {
+        fn compete(to: &Path) {
+            if to.file_name().unwrap() != "04-Done.md" {
+                atomic::drive::when_claimed(compete);
+                return;
+            }
+            fs::write(to.with_file_name("01-Mine.md"), "New words.").unwrap();
+            let other = to.with_extension("incoming");
+            fs::write(&other, "Other words.").unwrap();
+            fs::rename(other, to).unwrap();
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir(&ms).unwrap();
+        let one = ms.join("01-Mine.md");
+        let two = ms.join("02-Two.md");
+        let three = ms.join("03-Done.md");
+        let four = ms.join("04-Done.md");
+        fs::write(&one, "Original words.").unwrap();
+        fs::write(&two, "Second scene.").unwrap();
+        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
+            claim: true,
+            ..Default::default()
         });
         atomic::drive::when_claimed(compete);
         let result = apply_moves(root, &[(one.clone(), three), (two.clone(), four.clone())], false);
