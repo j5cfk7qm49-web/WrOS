@@ -1260,6 +1260,73 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn r4_fallback_keeps_a_new_source_name() {
+        for (link, symlink) in [(false, false), (true, false), (true, true)] {
+            let d = scratch("source-name");
+            let from = d.join("before.md");
+            let to = d.join("after.md");
+            let original = d.join("words");
+            fs::write(&original, "original").unwrap();
+            if symlink {
+                std::os::unix::fs::symlink(&original, &from).unwrap();
+            } else {
+                fs::write(&from, "original").unwrap();
+            }
+            let _back = drive::that_cant(drive::Cant {
+                claim: true,
+                link,
+                ..Default::default()
+            });
+            drive::when_claimed(|to| {
+                let later = to.with_extension("incoming");
+                fs::write(&later, "new words").unwrap();
+                fs::rename(later, to.with_file_name("before.md")).unwrap();
+            });
+            publish_new(&from, &to).unwrap();
+            assert_eq!(fs::read(&to).unwrap(), b"original");
+            assert_eq!(fs::read(&from).unwrap(), b"new words");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_in_place_save_checks_the_written_file_is_still_there() {
+        let d = scratch("displaced");
+        let path = d.join("before.md");
+        fs::write(&path, "original").unwrap();
+        let stage = stage(&path, b"new words").unwrap();
+        let later = d.join("incoming");
+        fs::write(&later, "other words").unwrap();
+        let result = write_inside(&path, b"new words", &stage, &|old| {
+            assert_eq!(old, b"original");
+            fs::rename(&later, &path).unwrap();
+            true
+        });
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains(&stage.display().to_string()));
+        assert_eq!(fs::read(&path).unwrap(), b"other words");
+        assert_eq!(fs::read(&stage).unwrap(), b"new words");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_folder_movement_requires_exclusive_rename() {
+        let d = scratch("folder-claim");
+        let from = d.join("original");
+        let to = d.join("destination");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("words"), "original").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
+        assert_eq!(publish_new(&from, &to).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read(from.join("words")).unwrap(), b"original");
+        assert!(!to.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn r3_move_link() {
         let d = tempfile::tempdir().unwrap();
         let from = d.path().join("before.md");

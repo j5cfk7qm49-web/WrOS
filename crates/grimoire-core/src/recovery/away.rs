@@ -588,6 +588,77 @@ mod tests {
     }
 
     #[test]
+    fn r4_a_late_keep_still_belongs_to_the_open_project() {
+        let d = tempfile::tempdir().unwrap();
+        let root = project_at("late-keep");
+        let other = project_at("late-other");
+        with_id(&root);
+        with_id(&other);
+        let (p, i) = open_with(&root, "Only the first writer's words.");
+        bring_home(&p).unwrap();
+        let gone = d.path().join("gone");
+        fs::rename(&root, &gone).unwrap();
+        fs::rename(&other, &root).unwrap();
+        let replacement = Project::load(&root).unwrap();
+        bring_home(&replacement).unwrap();
+        keep(&p, i).unwrap();
+        bring_home(&replacement).unwrap();
+        assert!(pending(&replacement).is_empty());
+        let returned = Project::load(&gone).unwrap();
+        bring_home(&returned).unwrap();
+        assert_eq!(pending(&returned).len(), 1);
+    }
+
+    #[test]
+    fn r4_later_copies_have_their_own_scene_fingerprints() {
+        let root = project_at("later-scene");
+        with_id(&root);
+        let first = scene_in(&root);
+        let second = first.with_file_name("02-Stone.md");
+        let third = first.with_file_name("03-Reed.md");
+        fs::write(&first, "First opening.").unwrap();
+        fs::write(&second, "Other opening.").unwrap();
+        let (mut p, _) = open_with(&root, "Tentative words.");
+        let i = p.nodes.iter().position(|n| n.path == second).unwrap();
+        p.nodes[i].body = "Other unsaved words.".into();
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+
+        fs::write(&first, "New opening.").unwrap();
+        fs::write(&third, "First opening.").unwrap();
+        let (q, i) = open_with(&root, "Tentative words.");
+        keep(&q, i).unwrap();
+        bring_home(&q).unwrap();
+        let found = pending(&q);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|item| {
+            item.scene == first && item.text.contains("Tentative words.")
+        }));
+        assert!(found.iter().any(|item| {
+            item.scene == second && item.text.contains("Other unsaved words.")
+        }));
+    }
+
+    #[test]
+    fn r4_a_matching_internal_file_is_not_a_saved_scene() {
+        let root = project_at("reserved-recovery");
+        with_id(&root);
+        let (p, i) = open_with(&root, "Words with no scene.");
+        let rel = scene_in(Path::new(""));
+        let reserved = root.join(NO_SCENE).join(rel);
+        fs::create_dir_all(reserved.parent().unwrap()).unwrap();
+        fs::write(&reserved, p.nodes[i].file_text()).unwrap();
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        fs::remove_file(scene_in(&root)).unwrap();
+        let q = Project::load(&root).unwrap();
+        bring_home(&q).unwrap();
+        let found = pending(&q);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("Words with no scene."));
+    }
+
+    #[test]
     fn r3_id_after_keep() {
         let root = project_at("id_after_keep");
         fs::write(scene_in(&root), "Start.").unwrap();
