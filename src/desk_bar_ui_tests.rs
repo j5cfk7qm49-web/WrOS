@@ -167,7 +167,7 @@ fn the_bar_marks_every_view_on_the_screen() {
     d.app.linux_console = true;
     d.app.tile_glyphs = false;
     let mut top = ratatui::Terminal::new(TestBackend::new(WIDE, TOP_ROWS)).unwrap();
-    top.draw(|f| ui::draw_top_bar(f, &mut d.app)).unwrap();
+    top.draw(|f| ui::draw_top_bar(f, &d.app)).unwrap();
     let hits = d.app.bar_hits.borrow();
     let tile = |v| {
         let (at, _) = hits
