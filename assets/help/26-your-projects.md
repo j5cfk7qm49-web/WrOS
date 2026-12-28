@@ -29,6 +29,8 @@ If a newer WrOS saved the book file, an older one leaves it alone and asks you t
 
 If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
+If emphasis is nested too deeply, WrOS keeps the paragraph as written in `#md`. The plain copy prints the signs too.
+
 A Typst comment can mention `#scene(` without starting a scene. Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
 
 The last scene keeps its final line breaks. If you save a scene while WrOS is taking in a plain copy, the new save stays. Check both versions before you try again.
@@ -94,6 +96,7 @@ Choose *File › Open another project…*, then *Import a project…* and *A dra
 Here's how it's split up:
 
 - If part of a Word file needs Word to read it, WrOS stops. Save the file again in Word and try the new copy. If WrOS cannot move imported files back after a problem, it tells you where to find them.
+- WrOS reads Word heading levels 1 to 9. When checking for a contents list, it tells Chapter One apart from Chapter One Hundred.
 - Word chapter numbers can carry on across parts. An ornament alone in a heading separates scenes. A border you removed does not.
 - **Chapters** start at headings. In Word that's the *Heading 1* (or *Heading 2*) style; in Markdown it's `#` or `##`. With no headings at all, a line on its own like *Chapter Three* or *Prologue* counts, and so do plain numbers: *1*, *2*, *3*. A name on the line right under the number joins it, so *Chapter Three* with *The Door* under it becomes *Chapter Three: The Door*.
 - **Parts** are headings that start with *Part*, *Book*, *Act* or *Volume* and a number, like *Part Two* or *Book the Third*. Headings one step above the chapters are parts too, whatever you called them. The new project keeps your word for them.
@@ -107,7 +110,7 @@ Here's how it's split up:
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
 - A draft with more than 64 MB of text, or more than 10,000 parts, chapters or scenes, is left alone. So is a text file larger than 64 MB, or a Word file with a part that large inside. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.
 
-The draft itself is never changed. When you import from the shelf, the new project goes in *~/Documents*, named after the draft file, and opens straight away. If that folder name is taken, WrOS adds a number. It tells you how many chapters, scenes and words came across, and every word lands somewhere.
+If an import stops partway and a file may already be in place, WrOS tells you where to find it and the rest of the draft. The draft itself is never changed. When you import from the shelf, the new project goes in *~/Documents*, named after the draft file, and opens straight away. If that folder name is taken, WrOS adds a number. It tells you how many chapters, scenes and words came across, and every word lands somewhere.
 
 ## Switching projects
 

@@ -1758,10 +1758,14 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
     // A newline inside one of these is part of its source. A quotation isn't one of them: each of its
     // lines is a line of the writer's. A line that only starts with spaces is no code either.
     let mut in_quote = 0;
+    let mut quote = 0..0;
     let kept = Parser::new_ext(s, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
         .into_offset_iter()
         .filter_map(move |(event, range)| match event {
             Event::Start(Tag::BlockQuote(_)) => {
+                if in_quote == 0 {
+                    quote = range;
+                }
                 in_quote += 1;
                 None
             }
@@ -1769,6 +1773,9 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 in_quote -= 1;
                 None
             }
+            Event::Start(
+                Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_),
+            ) if in_quote > 0 => Some(quote.clone()),
             // Its lines are paragraphs, like all others. Where one is set in
             // from the margin, the writer means Markdown.
             Event::Start(Tag::List(_))

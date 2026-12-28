@@ -52,7 +52,7 @@ fn typst_paths() -> Option<(PathBuf, PathBuf)> {
     font_dir
         .join("LiberationSerif-Regular.ttf")
         .is_file()
-        .then_some((command, font_dir))
+        .then_some((std::path::absolute(command).ok()?, font_dir))
 }
 
 pub fn has_typst() -> bool {
@@ -365,9 +365,13 @@ fi
             std::fs::write(d.path().join(name), "").unwrap();
         }
         let run = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("r3_text_override").current_dir(d.path())
-            .env("R3_OVERRIDE", "1").env("WROS_TYPST", "./tool")
-            .env("WROS_MLA_FONT_DIR", d.path()).status().unwrap();
+            .arg("r3_text_override")
+            .current_dir(d.path())
+            .env("R3_OVERRIDE", "1")
+            .env("WROS_TYPST", "./tool")
+            .env("WROS_MLA_FONT_DIR", d.path())
+            .status()
+            .unwrap();
         assert!(run.success());
     }
 

@@ -511,12 +511,24 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
 
 /// The Markdown file is in a folder of its own, so its pictures are one up.
 fn beside_the_pictures(text: &str) -> String {
-    let lines = footnote_source::code_lines(text, false).map(|(line, code)| match alone(line) {
-        Some(found) if !code => {
-            let up = format!("../{}", found.file);
-            Cow::Owned(crate::pictures::line(found.words, &up))
+    let lines = footnote_source::code_lines(text, false).map(|(line, code)| {
+        let mut rest = line.trim_start();
+        while let Some(inside) = rest.strip_prefix('>') {
+            rest = inside.trim_start();
         }
-        _ => Cow::Borrowed(line),
+        if let Some((_, words)) = Sign::take(rest) {
+            rest = words;
+        }
+        if !code && let Some(found) = alone(rest) {
+            let up = format!("../{}", found.file);
+            let prefix = &line[..line.len() - rest.len()];
+            Cow::Owned(format!(
+                "{prefix}{}",
+                crate::pictures::line(found.words, &up)
+            ))
+        } else {
+            Cow::Borrowed(line)
+        }
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -782,7 +794,10 @@ mod tests {
     }
     #[test]
     fn r3_text_quoted_path() {
-        assert_eq!(beside_the_pictures("> ![Mill](pictures/mill.png)"), "> ![Mill](../pictures/mill.png)");
+        assert_eq!(
+            beside_the_pictures("> ![Mill](pictures/mill.png)"),
+            "> ![Mill](../pictures/mill.png)"
+        );
     }
 
     #[test]

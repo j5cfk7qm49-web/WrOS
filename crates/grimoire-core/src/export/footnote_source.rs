@@ -199,9 +199,16 @@ pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usi
     let Some(Event::Start(Tag::Image { dest_url, .. })) = events.get(at) else {
         return None;
     };
-    let starts = at == 0
+    let mut first = at;
+    if at > 0
+        && let Event::Text(prefix) = &events[at - 1]
+        && Sign::take(prefix).is_some_and(|(sign, rest)| sign.mark.is_none() && rest.is_empty())
+    {
+        first -= 1;
+    }
+    let starts = first == 0
         || matches!(
-            events[at - 1],
+            events[first - 1],
             Event::Start(Tag::Paragraph) | Event::SoftBreak
         );
     let mut words = String::new();

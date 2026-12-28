@@ -439,7 +439,7 @@ impl Writer<'_> {
         let words = if self.typeset {
             typeset::line(words, self.look.hyphen)
         } else {
-            Cow::Borrowed(words)
+            self.look.text(words)
         };
         let words = if words.is_empty() {
             Cow::Owned(NOTHING.to_string())
@@ -593,6 +593,12 @@ impl Writer<'_> {
             };
             match said {
                 Some(said) => said.chars().for_each(&mut push),
+                None if self.look.classic => {
+                    self.look
+                        .text(&cell.c.to_string())
+                        .chars()
+                        .for_each(&mut push);
+                }
                 None => {
                     if let Some(c) = c {
                         push(c);
@@ -617,6 +623,7 @@ impl Writer<'_> {
         }
         let letters: Vec<char> = cells.iter().map(|c| c.c).collect();
         let mut before = String::new();
+        let last = letters.iter().rposition(|c| !c.is_whitespace());
         let mut i = 0;
         while i < letters.len() {
             let c = letters[i];
@@ -627,6 +634,31 @@ impl Writer<'_> {
             };
             match c {
                 '"' | '\'' => out[i] = Some(typeset::curly(c, &before, &letters[i + 1..])),
+                '-' if i > 0
+                    && letters[i - 1] == ' '
+                    && letters.get(i + 1) == Some(&' ')
+                    && !before.trim_end().is_empty()
+                    && last.is_some_and(|n| n > i) =>
+                {
+                    match self.look.hyphen {
+                        typeset::SpacedHyphen::En => out[i] = Some('–'),
+                        typeset::SpacedHyphen::Em => {
+                            let mut first = i;
+                            while before.ends_with(' ') {
+                                first -= 1;
+                                before.pop();
+                            }
+                            i += 1;
+                            while letters.get(i) == Some(&' ') {
+                                i += 1;
+                            }
+                            out[first] = Some('—');
+                            out[first + 1..i].fill(None);
+                            before.push('—');
+                            continue;
+                        }
+                    }
+                }
                 '-' if more > 1 => {
                     out[i] = Some('—');
                     out[i + 1..i + more].fill(None);

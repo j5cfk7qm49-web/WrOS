@@ -310,6 +310,13 @@ fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
         }
         if let Err(e) = crate::atomic::publish_new(&staging.join(name), &root.join(name)) {
             let mut left = Vec::new();
+            // A fallback can publish the file but fail to remove its old
+            // name. Never move back a destination of uncertain ownership.
+            if e.kind() != std::io::ErrorKind::AlreadyExists
+                && root.join(name).symlink_metadata().is_ok()
+            {
+                left.push(root.join(name).display().to_string());
+            }
             for done in &names[..i] {
                 let from = root.join(done);
                 if let Err(why) = crate::atomic::publish_new(&from, &staging.join(done)) {
@@ -900,6 +907,9 @@ thread_local! { static ROMANS: std::cell::Cell<usize> = const { std::cell::Cell:
 
 /// The number that `word` is in Roman numerals: "IV".
 fn roman(word: &str) -> Option<usize> {
+    if word.is_empty() || !word.bytes().all(|b| b"IVXLC".contains(&b)) {
+        return None;
+    }
     (1..400).find(|n| {
         #[cfg(test)]
         ROMANS.set(ROMANS.get() + 1);
@@ -1012,7 +1022,17 @@ fn contents_as_words(blocks: &mut [Block]) {
         }
     }
     // One of them has the page or the name that the other leaves out.
-    let same = |a: &Entry, b: &Entry| a.says.iter().zip(&b.says).all(|(a, b)| a == b);
+    let same = |a: &Entry, b: &Entry| {
+        let (short, long) = if a.says.len() < b.says.len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        long.says.starts_with(&short.says)
+            && !long.says.get(short.says.len()).is_some_and(|next| {
+                NUMBER_WORDS.contains(&next.as_str()) || PLACE_WORDS.contains(&next.as_str())
+            })
+    };
     let words = |heads: &[Entry]| heads.iter().map(|h| h.words).sum::<usize>();
     // One time for all of it, or for the chapters of each part.
     for _ in 0..50 {
@@ -1079,11 +1099,18 @@ fn build(
                 && (is_typed_chapter(&t) || is_typed_part(&t))
                 && (!only_sure || is_heading_line(&t))
             {
-                *b = Block::Heading(if is_part(&t) { top } else { top + 1 }, t);
+                *b = Block::Heading(
+                    if is_part(&t) {
+                        top
+                    } else {
+                        top.saturating_add(1)
+                    },
+                    t,
+                );
             }
         }
         for (i, title) in numbers {
-            blocks[i] = Block::Heading(top + 1, title);
+            blocks[i] = Block::Heading(top.saturating_add(1), title);
         }
     }
     contents_as_words(&mut blocks);
@@ -2989,7 +3016,9 @@ mod tests {
     #[test]
     fn r3_text_numbers() {
         let story = "Salt and stone. ".repeat(45);
-        let draft = txt(&format!("Chapter One\n\nFirst.\n\nChapter Two\n\nNext.\n\nChapter One Hundred\n\n{story}\n\nChapter Two Hundred\n\n{story}"));
+        let draft = txt(&format!(
+            "Chapter One\n\nFirst.\n\nChapter Two\n\nNext.\n\nChapter One Hundred\n\n{story}\n\nChapter Two Hundred\n\n{story}"
+        ));
         assert_eq!(draft.chapters(), 4);
         assert!(!draft.before.contains("First."));
     }
@@ -3001,7 +3030,11 @@ mod tests {
             <w:p><w:r><w:t>Stone.</w:t></w:r></w:p>"#;
         let style = r#"<w:style w:type="paragraph" w:styleId="Deep"><w:name w:val="heading 255"/></w:style>"#;
         let draft = word_with("deep-heading", body, &[("word/styles.xml", style)]);
-        assert!(chapters_of(&draft).iter().any(|(_, scenes)| scenes.iter().any(|s| s.contains("Stone."))));
+        assert!(
+            chapters_of(&draft)
+                .iter()
+                .any(|(_, scenes)| scenes.iter().any(|s| s.contains("Stone.")))
+        );
     }
 
     #[test]
@@ -3020,14 +3053,20 @@ mod tests {
         std::fs::create_dir(&stage).unwrap();
         std::fs::create_dir(&dest).unwrap();
         std::fs::write(stage.join("novel.toml"), "title='Lake'").unwrap();
-        let _back = drive::that_cant(drive::Cant { claim: true, ..Default::default() });
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
         drive::when_claimed(|to| {
             std::fs::remove_file(to.parent().unwrap().join("../stage/novel.toml")).unwrap();
         });
         let mut preserve = false;
         let err = move_in(&stage, &dest, &mut preserve).unwrap_err();
         assert!(preserve && err.to_string().contains("novel.toml"));
-        assert_eq!(std::fs::read_to_string(dest.join("novel.toml")).unwrap(), "title='Lake'");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("novel.toml")).unwrap(),
+            "title='Lake'"
+        );
     }
 
     #[test]

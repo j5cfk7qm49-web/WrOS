@@ -59,9 +59,21 @@ fn turn_in(text: &str, whole_scene: bool) -> Turned {
     }
     let lead = text.len() - text.trim_start_matches('\n').len();
     out.typst.push_str(&text[..lead]);
+    // The last possible closer of each length. An unmatched opener
+    // never needs to scan all the other unmatched lines.
+    let mut last = std::collections::HashMap::new();
+    if inner.contains("```") {
+        let mut left = inner.len();
+        for line in inner.split('\n') {
+            if line.len() >= 3 && line.bytes().all(|b| b == b'`') {
+                last.insert(line.len(), left);
+            }
+            left = left.saturating_sub(line.len() + 1);
+        }
+    }
     let mut rest = inner;
     while !rest.is_empty() {
-        let len = unit(rest);
+        let len = unit(rest, Some(&last));
         let one = &rest[..len];
         match fenced_source(one, whole_scene && one.len() == inner.len())
             .map(str::to_string)
@@ -87,11 +99,14 @@ fn turn_in(text: &str, whole_scene: bool) -> Turned {
 
 /// How much of `text` is one paragraph: a line, or the lines that belong
 /// together.
-fn unit(text: &str) -> usize {
+fn unit(text: &str, last: Option<&std::collections::HashMap<usize, usize>>) -> usize {
     let line_at = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
     let first = line_at(0);
     let ticks = fence(&text[..first]);
     if ticks > 0 {
+        if last.is_some_and(|ends| ends.get(&ticks).is_none_or(|&left| left >= text.len())) {
+            return first;
+        }
         let mut at = first;
         while at < text.len() {
             #[cfg(test)]
@@ -357,11 +372,12 @@ pub(crate) enum What {
 
 /// Is all of `start..end` still outside the atoms found so far?
 fn free(found: &[Atom], start: usize, end: usize) -> bool {
-    found.iter().all(|a| {
+    let i = found.partition_point(|a| {
         #[cfg(test)]
         STEPS.set(STEPS.get() + 1);
-        end <= a.start || a.end <= start
-    })
+        a.end <= start
+    });
+    found.get(i).is_none_or(|a| end <= a.start)
 }
 
 /// Notes, links, footnotes, citations and pictures, by their place in `line`.
@@ -381,11 +397,14 @@ pub(crate) fn atoms(line: &str) -> Vec<Atom> {
             what: if closed { What::Note } else { What::OpenNote },
         });
     }
+    // Each pass visits its own candidates in order, without overlap.
+    // Only earlier passes can block them.
+    let notes = out.len();
     if line.contains("[@") || line.contains("[-@") {
         for m in citations::markers(line) {
             let (start, end) = (m.range.start, m.range.end);
             let Ok(items) = m.items else { continue };
-            if !free(&out, start, end) {
+            if !free(&out[..notes], start, end) {
                 continue;
             }
             let inside = &line[start + 1..end - 1];
@@ -399,14 +418,16 @@ pub(crate) fn atoms(line: &str) -> Vec<Atom> {
             });
         }
     }
+    out.sort_by_key(|a| a.start);
+    let reserved = out.len();
     let mut from = 0;
     while let Some(start) = line[from..].find('[').map(|n| from + n) {
         from = start + 1;
-        if escaped(line, start) || !free(&out, start, start + 1) {
+        if escaped(line, start) || !free(&out[..reserved], start, start + 1) {
             continue;
         }
         if let Some(a) = bracketed(line, start)
-            && free(&out, a.start, a.end)
+            && free(&out[..reserved], a.start, a.end)
         {
             from = a.end;
             out.push(a);
@@ -623,6 +644,11 @@ fn say_line(line: &str) -> Option<String> {
                     (_, true, _) => ("#strong[", "]"),
                 };
                 out.put(start);
+                // The reverse reader and Typst both recurse through
+                // nested marks. Keep deeper input verbatim as #md.
+                if open.len() >= 32 {
+                    return None;
+                }
                 open.push(close);
             }
             i += m.len;
@@ -728,7 +754,7 @@ fn shown(piece: &str, whole_scene: bool) -> String {
     hear(piece)
         .filter(|text| {
             !text.is_empty()
-                && unit(text) == text.len()
+                && unit(text, None) == text.len()
                 && turn_in(text, whole_scene).typst == piece
         })
         .unwrap_or_else(|| source(piece))
@@ -1041,8 +1067,11 @@ fn r3_text_deep() {
     }
     let d = tempfile::tempdir().unwrap();
     let run = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("r3_text_deep").current_dir(d.path())
-        .env("R3_DEEP", "1").status().unwrap();
+        .arg("r3_text_deep")
+        .current_dir(d.path())
+        .env("R3_DEEP", "1")
+        .status()
+        .unwrap();
     assert!(run.success());
 }
 

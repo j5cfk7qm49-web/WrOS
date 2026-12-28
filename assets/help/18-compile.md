@@ -24,6 +24,8 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 
 ## Essay papers and sources
 
+In an MLA paper, a picture can stand alone in a quotation or after an alignment sign. The Markdown copy points back to the picture in the project. A list inside a quotation keeps its indentation in Markdown.
+
 On the page, figure numbers skip examples in blocks of source and pictures in footnotes.
 
 Essay projects start with the **MLA 9 paper** layout. In Export, open
@@ -101,7 +103,7 @@ A sample, or a choice of parts, gets a file name of its own in every format, so 
 
 ## Manuscript look…
 
-Also in *Settings › Writing › Manuscript* and `Ctrl-K`. **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter headings (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, what a spaced hyphen turns into, and the word at the top of each page. `↑` `↓` go from row to row, `←` `→` change one, and each row says what it's for. `Esc` saves.
+Also in *Settings › Writing › Manuscript* and `Ctrl-K`. **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter headings (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, what a spaced hyphen turns into, and the word at the top of each page. The editable page follows the spaced hyphen setting in Modern and shows straight quotes and typewriter dashes in Classic. `↑` `↓` go from row to row, `←` `→` change one, and each row says what it's for. `Esc` saves.
 
 The header keyword is typed or pasted. Leave it empty and it's the title's first real word.
 

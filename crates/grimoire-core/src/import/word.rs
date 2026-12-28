@@ -428,7 +428,9 @@ impl Styles {
                 return (at == 0).then_some(0);
             }
             let level = s.name.strip_prefix("heading ");
-            if let Some(level) = level.and_then(|n| n.trim().parse().ok()) {
+            if let Some(level) = level.and_then(|n| n.trim().parse().ok())
+                && (1..=9).contains(&level)
+            {
                 return Some(level);
             }
             if let Some(outline) = s.outline {
