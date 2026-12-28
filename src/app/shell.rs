@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use wros_shell::{Navigation, Notices, Preferences};
 
 mod accounts;
+mod copies;
 mod display;
 mod draw;
 mod input;
@@ -36,7 +37,7 @@ pub(crate) use navigation::{menu, page_label, parent};
 #[cfg(feature = "test-driver")]
 pub(crate) use pages::driver_page;
 #[cfg(test)]
-pub(crate) use pages::{page_actions, page_labels};
+pub(crate) use pages::{page_actions, page_choices, page_labels};
 use system::ClockForm;
 use update_flow::UpdateFlow;
 use update_form::UpdateBundleForm;
@@ -109,6 +110,7 @@ pub enum Route {
     GoogleAccount,
     GoogleDisconnectConfirm,
     GoogleDrive,
+    BringBack,
     LinkPhone,
     SyncPanel,
     Backups,
@@ -312,6 +314,13 @@ enum Choice {
     SyncSwitch(bool),
     SyncNow,
     SyncConfirmDeletes,
+    CopiesAgree(bool),
+    CopiesNow,
+    /// Look which copies are on Google Drive.
+    BringBackLook,
+    /// Get the copy with this place in the list.
+    BringBack(usize),
+    BringBackStop,
     BackupCancel,
     LinkPhone,
     GoogleDisconnectResolve(bool),

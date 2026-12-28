@@ -1,8 +1,134 @@
 //! Bounded, public-source footnote parsing shared by native publishing adapters.
+use super::{Side, side_alone, signs};
 use crate::notes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
+
+/// What the signs before a paragraph's words say about it.
+#[derive(Default)]
+pub(super) struct Sign {
+    pub side: Side,
+    /// The dot or number of an item.
+    pub mark: Option<String>,
+}
+
+impl Sign {
+    /// The sign at the start of a paragraph's text, and the rest of the text.
+    pub fn take(text: &str) -> Option<(Sign, &str)> {
+        // The words may only come after it, in italics.
+        let padded = format!("{text}a");
+        let (side, mark, words) = signs(&padded);
+        let front = padded.len() - words.len();
+        let mark = mark.map(str::to_string);
+        (front > 0).then(|| (Sign { side, mark }, &text[front..]))
+    }
+}
+
+/// The lists an event stands in. A list with hyphens is dialogue as often as
+/// not, so a hyphen stays a hyphen.
+#[derive(Default)]
+pub(super) struct Lists(Vec<Option<u64>>);
+
+impl Lists {
+    pub fn open(&mut self, start: Option<u64>) {
+        self.0.push(start);
+    }
+
+    pub fn close(&mut self) {
+        self.0.pop();
+    }
+
+    /// What stands before the next item: its sign, or signs to print as typed.
+    pub fn next(&mut self) -> (Option<Sign>, String) {
+        let Some(Some(n)) = self.0.last_mut() else {
+            return (None, "- ".into());
+        };
+        let mark = format!("{n}.");
+        *n += 1;
+        match Sign::take(&format!("{mark} ")) {
+            Some((sign, _)) => (Some(sign), String::new()),
+            None => (None, format!("{mark} ")),
+        }
+    }
+}
+
+/// Ask about successive byte positions in source order. For rich footnotes
+/// the Markdown parser owns all code. For standalone picture lines only a
+/// closed fence hides a picture, since an unfinished fence is ordinary text.
+pub(super) fn in_code(text: &str, all: bool) -> impl FnMut(usize) -> bool + '_ {
+    use pulldown_cmark::CodeBlockKind;
+    let mut ranges = Parser::new_ext(text, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .filter_map(move |(event, range)| {
+            let Event::Start(Tag::CodeBlock(kind)) = event else {
+                return None;
+            };
+            if !all {
+                let CodeBlockKind::Fenced(_) = kind else {
+                    return None;
+                };
+                let source = text[range.clone()].trim_end();
+                let (before, end) = source.rsplit_once('\n')?;
+                let mark = before.trim_start().chars().next()?;
+                let width = before
+                    .trim_start()
+                    .chars()
+                    .take_while(|&c| c == mark)
+                    .count();
+                let end = end.trim_start();
+                if end.len() < width || !end.chars().all(|c| c == mark) {
+                    return None;
+                }
+            }
+            Some(range)
+        })
+        .peekable();
+    move |at| {
+        while ranges.peek().is_some_and(|r| r.end <= at) {
+            ranges.next();
+        }
+        ranges.peek().is_some_and(|r| r.contains(&at))
+    }
+}
+
+/// Each line and whether its first non-space character belongs to code.
+pub(super) fn code_lines(text: &str, all: bool) -> impl Iterator<Item = (&str, bool)> {
+    let mut code = in_code(text, all);
+    let mut offset = 0;
+    text.split('\n').map(move |line| {
+        let inside = code(offset + line.len() - line.trim_start().len());
+        offset += line.len() + 1;
+        (line, inside)
+    })
+}
+
+/// `text` without the signs that say nothing: a backslash with no line after
+/// it, a side with no words, and the side of a picture, which stands in the
+/// middle. A scene without footnotes leaves them out too.
+fn tidy(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    for (i, (line, fence)) in code_lines(text, true).enumerate() {
+        let said = line.trim_end();
+        let slashes = said.bytes().rev().take_while(|&b| b == b'\\').count();
+        let last = lines.get(i + 1).is_none_or(|next| next.trim().is_empty());
+        out.push(if fence {
+            line
+        } else if side_alone(said) {
+            ""
+        } else if let (Side::Centre | Side::Right, words) = Side::of(said)
+            && crate::pictures::alone(words).is_some()
+        {
+            words
+        } else if last && slashes % 2 == 1 && slashes < said.len() {
+            &said[..said.len() - 1]
+        } else {
+            line
+        });
+    }
+    out.join("\n")
+}
 
 pub(super) fn with_scene<T>(
     source: &str,
@@ -15,7 +141,7 @@ pub(super) fn with_scene<T>(
         source.len() <= 2 * 1024 * 1024 && source.matches("[^").count() <= 8192,
         "footnoted scene exceeds 2 MiB or 8192 markers; choose Markdown only"
     );
-    let public = notes::strip_notes(source);
+    let public = tidy(&notes::strip_notes(source));
     let analysis = crate::footnotes::analyze_footnotes(&public);
     if analysis.references.is_empty() && analysis.definitions.is_empty() {
         return Ok(None);
@@ -65,4 +191,90 @@ pub(super) fn with_scene<T>(
         }
     }
     Ok(Some(render(&body, &definitions)?))
+}
+
+/// The picture whose event is `at`, as its line, if it's all there is on that
+/// line; and how many events come after this one before it ends.
+pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usize)> {
+    let Some(Event::Start(Tag::Image { dest_url, .. })) = events.get(at) else {
+        return None;
+    };
+    let mut first = at;
+    if at > 0
+        && let Event::Text(prefix) = &events[at - 1]
+        && Sign::take(prefix).is_some_and(|(sign, rest)| sign.mark.is_none() && rest.is_empty())
+    {
+        first -= 1;
+    }
+    let starts = first == 0
+        || matches!(
+            events[first - 1],
+            Event::Start(Tag::Paragraph) | Event::SoftBreak
+        );
+    let mut words = String::new();
+    let mut more = 0;
+    for event in &events[at + 1..] {
+        more += 1;
+        match event {
+            Event::Text(text) => words.push_str(text),
+            Event::End(TagEnd::Image) => break,
+            _ => return None,
+        }
+    }
+    let ends = matches!(
+        events.get(at + more + 1),
+        None | Some(Event::End(TagEnd::Paragraph) | Event::SoftBreak)
+    );
+    let line = crate::pictures::line(&words, dest_url);
+    (starts && ends && crate::pictures::alone(&line).is_some()).then_some((line, more))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the boxes of code in a scene hold, and then those in its notes.
+    fn code(source: &str) -> Vec<String> {
+        let found = with_scene(source, |body, notes| {
+            let mut out: Vec<String> = Vec::new();
+            for events in std::iter::once(body).chain(notes.values().map(Vec::as_slice)) {
+                let mut inside = false;
+                for event in events {
+                    match event {
+                        Event::Start(Tag::CodeBlock(_)) => {
+                            inside = true;
+                            out.push(String::new());
+                        }
+                        Event::End(TagEnd::CodeBlock) => inside = false,
+                        Event::Text(text) if inside => {
+                            out.last_mut().unwrap().push_str(text);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(out)
+        });
+        found.unwrap().unwrap()
+    }
+
+    #[test]
+    fn code_keeps_its_signs_in_every_kind_of_box() {
+        let held = "C:\\mill\\\n\n{.right}\n";
+        let note = "\nNoted[^a].\n\n[^a]: A note.\n";
+        for fence in ["```", "~~~", "~~~~~"] {
+            let source = format!("{fence}\n{held}{fence}\n{note}");
+            assert_eq!(code(&source), [held], "{fence}");
+        }
+        // Three of them inside four are words of the code.
+        let source = format!("````\n```\n{held}````\n{note}");
+        assert_eq!(code(&source), [format!("```\n{held}")]);
+        // Four spaces and no fence.
+        let source = format!("Before.\n\n    C:\\mill\\\n\n    {{.right}}\n{note}");
+        assert_eq!(code(&source), [held]);
+        // In a note.
+        let source =
+            "Noted[^a].\n\n[^a]: A note.\n\n    ~~~\n    C:\\mill\\\n\n    {.right}\n    ~~~\n";
+        assert_eq!(code(source), [held]);
+    }
 }

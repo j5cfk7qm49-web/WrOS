@@ -214,7 +214,7 @@ impl App {
             .state()
             .pins
             .iter()
-            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref(), false))
+            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref()))
             .filter(|p| {
                 self.deck
                     .state
@@ -683,7 +683,7 @@ impl App {
             Scope::Novel => Scope::Chapter,
             Scope::Chapter => Scope::Scene,
             Scope::Scene => Scope::Hidden,
-            Scope::Dashboard | Scope::Hidden => Scope::Always,
+            Scope::Hidden => Scope::Always,
         };
         let context = match next {
             Scope::Scene => scene,
@@ -1159,7 +1159,10 @@ pub fn sidebar(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) -> Rect {
     app.pins.rect = Rect::default();
     app.pins.hits.clear();
     let width = app.pins.state().sidebar_width;
-    let minimum = if app.views.secondary_visible && app.view_open(Pane::Secondary).is_some() {
+    let minimum = if app.views.secondary_visible
+        && !app.second_apart()
+        && app.view_open(Pane::Secondary).is_some()
+    {
         72
     } else {
         34
