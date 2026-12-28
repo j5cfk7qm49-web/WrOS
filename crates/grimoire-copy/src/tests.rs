@@ -762,6 +762,22 @@ fn r2_a_changed_requirement_checks_the_cached_file() {
 }
 
 #[test]
+fn r4_restore_uses_the_sound_duplicate() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let one = look(&shelf).unwrap().found.remove(0).manifest;
+    let book = one.files.iter().find(|f| f.name == BOOK).unwrap();
+    let at = format!("projects/the-lamp/{}", book.at);
+    shelf
+        .files
+        .borrow_mut()
+        .get_mut(&at)
+        .unwrap()
+        .insert(0, vec![0; book.size as usize]);
+    assert_eq!(bring(&shelf, &one).0, lamp());
+}
+
+#[test]
 fn r2_a_duplicate_does_not_hide_a_good_file() {
     let shelf = StandIn::default();
     copy(&shelf, &lamp(), "red", 1);

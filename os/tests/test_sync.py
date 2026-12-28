@@ -2291,6 +2291,13 @@ class Copies(unittest.TestCase):
                 self.service.copy_get('projects/a/red/x', str(into / 'x'))
         self.assertFalse((away / 'x').exists())
 
+    def test_r4_forget_removes_interrupted_uploads(self):
+        self.put()
+        part = self.there / 'projects/a/red/.part-9999999999-0123456789abcdef'
+        part.write_bytes(b'old words')
+        module.copies(self.service, dict(op='copy-list', name='projects/a', forget='red'))
+        self.assertFalse(part.exists())
+
     def test_r4_a_download_keeps_a_new_file(self):
         to = self.base / 'new'
 
