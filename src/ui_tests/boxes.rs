@@ -488,7 +488,9 @@ fn r3_box_chapters() {
     d.app.overlay = Overlay::Progress;
     d.draw();
     assert!(d.shows("Each chapter"));
-    assert!(d.shows("█"), "{}", d.screen());
+    let rows = d.rows();
+    let heading = rows.iter().position(|r| r.contains("Each chapter")).unwrap();
+    assert!(rows[heading + 2].contains('█'), "{}", d.screen());
 }
 
 #[cfg(target_os = "linux")]
