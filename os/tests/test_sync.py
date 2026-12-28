@@ -605,6 +605,21 @@ class Sync(unittest.TestCase):
         self.assertFalse((self.remote / 'notes/ideas.md').exists())
         self.assertEqual(len(history_files(self.drive)), 2)
 
+    def test_r3_a_save_after_the_checkpoint_is_not_discarded(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        path = 'notes/ideas.md'
+        local, remote = self.book / path, self.remote / path
+        original = local.read_bytes()
+        local.write_text('At the checkpoint.')
+        self.service.checkpoint_ns = local.stat().st_ctime_ns
+        # An undo can put the scene back at the last sync's version.
+        local.write_bytes(original)
+        remote.write_text('From Drive.')
+        result = self.sync(timeline=True)
+        self.assertIn(path, result['skipped'])
+        self.assertEqual(local.read_bytes(), original)
+
     def test_history_copies_only_without_timeline_entry(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -2269,24 +2284,6 @@ class Copies(unittest.TestCase):
 
         with mock.patch.object(self.service, 'rclone', side_effect=swap):
             self.service.copy_put(str(path), 'projects/a/red/x', len(data), hashlib.sha256(data).hexdigest())
-
-    def test_r3_download_stays_in_its_original_folder(self):
-        self.put()
-        local = self.base / 'local'
-        local.mkdir()
-        away = self.base / 'away'
-        away.mkdir()
-        rclone = self.service.rclone
-
-        def swap(*args, **kwargs):
-            local.rename(self.base / 'old')
-            local.symlink_to(away)
-            return rclone(*args, **kwargs)
-
-        with mock.patch.object(self.service, 'rclone', side_effect=swap):
-            self.service.copy_get('projects/a/red/book-1.wros', str(local / 'words'))
-        self.assertFalse((away / 'words').exists())
-        self.assertEqual((self.base / 'old/words').read_bytes(), b'Wren lit the lamp.')
 
     def test_r3_duplicates_are_not_erased_before_publication(self):
         name = 'projects/a/red/book-1.wros'

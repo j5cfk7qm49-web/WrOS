@@ -628,4 +628,23 @@ mod tests {
         assert!(finish(&root).is_err());
         assert!(away.join("history").is_dir());
     }
+
+    #[test]
+    fn r3_resume_forget_with_only_the_previous_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = talkative(&root);
+        store.put_together().unwrap();
+        let note = Note {
+            number: store.book.number().0,
+            keep_drafts: false,
+            drive: false,
+        };
+        drop(store);
+        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
+        fs::rename(root.join(DIR).join(BOOK), root.join(DIR).join("book.damaged.wros")).unwrap();
+        finish(&root).unwrap();
+        assert!(!is_under_way(&root));
+        assert!(rare(&root).is_empty());
+    }
 }

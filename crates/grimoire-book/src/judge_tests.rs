@@ -342,8 +342,12 @@ fn r2_take_a_setting_deleted_here() {
 
 #[test]
 fn r3_unrelated_json_edits_must_still_make_json() {
-    let base = " [\n\n\n\n]".to_string();
-    let mine = " {\n\n\n\n}";
-    let theirs = " [\n\n1\n\n]";
+    let base = " {\"x\":\n\n\"key\"\n\n}".to_string();
+    let mine = " {\n\n\"key\"\n\n: 1}";
+    let theirs = " {\"x\":\n\nnull\n\n}";
+    let pieces = merge::three_way(&base, mine, theirs);
+    assert_eq!(merge::clashes(&pieces), 0);
+    let merged = merge::assemble(&pieces, &[]);
+    assert!(serde_json::from_str::<serde_json::Value>(&merged).is_err());
     assert!(small_file(".grimoire/writingdeck/cards.json", Some(&base), mine, theirs).is_none());
 }

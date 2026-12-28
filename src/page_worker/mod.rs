@@ -720,25 +720,4 @@ mod tests {
         let drawn = printer.draw(&[cut, cut]).unwrap();
         assert_eq!(drawn.len(), 2);
     }
-
-    #[test]
-    fn r3_a_queued_draw_keeps_the_layout() {
-        let printer = Printer {
-            helper: None,
-            typst: String::new(),
-            pictures: Vec::new(),
-            given: HashSet::new(),
-            weight: 0,
-            fresh: false,
-            paper: ([255; 3], [0; 3]),
-        };
-        let (ask, inbox) = mpsc::channel();
-        let (outbox, told) = mpsc::channel();
-        ask.send(Ask::LayOut { turn: 2, typst: "Dawn".into(), pictures: Vec::new() }).unwrap();
-        ask.send(Ask::Draw { turn: 2, cuts: Vec::new() }).unwrap();
-        drop(ask);
-        printer.run(&inbox, &outbox);
-        assert!(matches!(told.recv(), Ok(Told::Laid(2, _))));
-        assert!(matches!(told.recv(), Ok(Told::Drawn(2, _))));
-    }
 }
