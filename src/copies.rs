@@ -956,14 +956,24 @@ mod tests {
         let lamp = red.project("Lamp");
         red.run();
         let twin = red.documents().join("Twin");
-        assert!(std::process::Command::new("cp").arg("-r").args([&lamp, &twin]).status().unwrap().success());
+        assert!(
+            std::process::Command::new("cp")
+                .arg("-r")
+                .args([&lamp, &twin])
+                .status()
+                .unwrap()
+                .success()
+        );
         red.run();
         let first = red.thing(&lamp).id.clone();
         let second = red.thing(&twin).id.clone();
         assert_ne!(first, second);
         fs::remove_file(red.dir.path().join("state").join(KEPT)).unwrap();
         let book = BookFile::start(&twin).unwrap();
-        red.begin(vec![Ask::Open(twin.clone(), book.pack(String::new()))], Some(red.others()));
+        red.begin(
+            vec![Ask::Open(twin.clone(), book.pack(String::new()))],
+            Some(red.others()),
+        );
         red.wait();
         assert_ne!(red.thing(&twin).id, first);
         assert_ne!(red.thing(&lamp).id, second);
@@ -980,7 +990,11 @@ mod tests {
         red.wait();
         assert!(red.copier.line().contains("behind"));
         red.run();
-        assert!(red.copier.line().starts_with("Complete"), "{}", red.copier.line());
+        assert!(
+            red.copier.line().starts_with("Complete"),
+            "{}",
+            red.copier.line()
+        );
     }
 
     #[test]

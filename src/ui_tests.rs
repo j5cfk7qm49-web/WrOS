@@ -18929,7 +18929,9 @@ fn r2_app_terminal_ignores_saved_second() {
 
 #[test]
 fn r3_app_console() {
-    if !shelf_home("r3_app_console") { return; }
+    if !shelf_home("r3_app_console") {
+        return;
+    }
     let mut d = review_desk();
     d.app.linux_console = true;
     d.app.headings = grimoire_core::settings::Headings::Big;
@@ -18941,17 +18943,27 @@ fn r3_app_console() {
 #[cfg(target_os = "linux")]
 #[test]
 fn r3_app_tree_page() {
-    if !shelf_home("r3_app_tree_page") { return; }
+    if !shelf_home("r3_app_tree_page") {
+        return;
+    }
     let mut d = review_desk();
     d.app.focus = Focus::Tree;
-    d.press(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL | KeyModifiers::ALT));
+    d.press(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
     assert!(!d.app.page_view.wanted());
 }
 
 #[test]
 fn r3_app_failed_switch() {
-    if !shelf_home("r3_app_failed_switch") { return; }
-    use crate::app::{outline::DeskView::{Read, Second, Write}, pair::Command};
+    if !shelf_home("r3_app_failed_switch") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Read, Second, Write},
+        pair::Command,
+    };
     let mut d = review_desk();
     d.app.pair.available = true;
     let note = d.root.join("research/side.md");
@@ -18959,7 +18971,8 @@ fn r3_app_failed_switch() {
     d.app.pair_command(Command::TakeToDesk(1));
     d.app.pair_command(Command::OpenBeside(Read));
     d.app.pair_command(Command::Desk(0));
-    d.app.pair_command(Command::OpenBeside(crate::app::outline::DeskView::Help));
+    d.app
+        .pair_command(Command::OpenBeside(crate::app::outline::DeskView::Help));
     assert_eq!(d.app.desk_view, Write);
     assert_eq!(d.app.pair.desk_with(Second), Some(1));
     d.app.commonplace.close_store_for_test();
@@ -18972,10 +18985,18 @@ fn r3_app_failed_switch() {
 
 #[test]
 fn r3_app_restart_notice() {
-    if !shelf_home("r3_app_restart_notice") { return; }
+    if !shelf_home("r3_app_restart_notice") {
+        return;
+    }
     let mut d = review_desk();
     d.app.productivity.unrecorded.added = 1;
-    d.app.on_update_applied(wros_sys::UpdateApplied { transaction_id: "trial".into(), packages: vec![] });
+    d.app.on_update_applied(wros_sys::UpdateApplied {
+        transaction_id: "trial".into(),
+        packages: vec![],
+    });
     assert!(!d.app.deck.app_restart_requested);
-    assert_eq!(d.app.deck.shell.update_flow.last_result.as_ref(), Some(&d.app.deck.note));
+    assert_eq!(
+        d.app.deck.shell.update_flow.last_result.as_ref(),
+        Some(&d.app.deck.note)
+    );
 }

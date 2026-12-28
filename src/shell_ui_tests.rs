@@ -5670,7 +5670,9 @@ fn a_project_comes_back_from_the_page() {
 
 #[test]
 fn r3_app_checkpoint_notice() {
-    if !shelf_home("shell_ui_tests::r3_app_checkpoint_notice") { return; }
+    if !shelf_home("shell_ui_tests::r3_app_checkpoint_notice") {
+        return;
+    }
     let mut desk = Desk::open(book("checkpoint", true), 100, 30);
     let world = UpdateWorld::install(&mut desk);
     world.sim.lock().unwrap().staged_live = true;
@@ -5683,5 +5685,9 @@ fn r3_app_checkpoint_notice() {
     desk.app.productivity.unrecorded.added = 1;
     desk.choose("Install now");
     assert_eq!(world.count(|r| *r == Request::ApplyStagedUpdate), 0);
-    assert!(!desk.app.deck.note.contains("unsaved buffers"), "{}", desk.app.deck.note);
+    assert!(
+        !desk.app.deck.note.contains("unsaved buffers"),
+        "{}",
+        desk.app.deck.note
+    );
 }
