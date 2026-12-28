@@ -895,9 +895,16 @@ fn capitalised(word: &str) -> String {
     out
 }
 
+#[cfg(test)]
+thread_local! { static ROMANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// The number that `word` is in Roman numerals: "IV".
 fn roman(word: &str) -> Option<usize> {
-    (1..400).find(|n| to_roman(*n) == word)
+    (1..400).find(|n| {
+        #[cfg(test)]
+        ROMANS.set(ROMANS.get() + 1);
+        to_roman(*n) == word
+    })
 }
 
 /// The number that a line is, when it's nothing else: "3", "IV.", "Twelve".
@@ -2979,6 +2986,50 @@ mod tests {
 
     /// The list of chapters at the front of a draft that was saved as text.
     /// Each line of it reads as a chapter with nothing in it.
+    #[test]
+    fn r3_text_numbers() {
+        let story = "Salt and stone. ".repeat(45);
+        let draft = txt(&format!("Chapter One\n\nFirst.\n\nChapter Two\n\nNext.\n\nChapter One Hundred\n\n{story}\n\nChapter Two Hundred\n\n{story}"));
+        assert_eq!(draft.chapters(), 4);
+        assert!(!draft.before.contains("First."));
+    }
+
+    #[test]
+    fn r3_text_extreme_heading() {
+        let body = r#"<w:p><w:pPr><w:pStyle w:val="Deep"/></w:pPr><w:r><w:t>Roads</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Chapter One</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Stone.</w:t></w:r></w:p>"#;
+        let style = r#"<w:style w:type="paragraph" w:styleId="Deep"><w:name w:val="heading 255"/></w:style>"#;
+        let draft = word_with("deep-heading", body, &[("word/styles.xml", style)]);
+        assert!(chapters_of(&draft).iter().any(|(_, scenes)| scenes.iter().any(|s| s.contains("Stone."))));
+    }
+
+    #[test]
+    fn r3_text_roman_work() {
+        ROMANS.set(0);
+        let _ = txt("She waited.\n\nShe waited.\n\nShe waited.");
+        assert_eq!(ROMANS.get(), 0);
+    }
+
+    #[test]
+    fn r3_text_partial_import() {
+        use crate::atomic::drive;
+        let d = tempfile::tempdir().unwrap();
+        let stage = d.path().join("stage");
+        let dest = d.path().join("dest");
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(stage.join("novel.toml"), "title='Lake'").unwrap();
+        let _back = drive::that_cant(drive::Cant { claim: true, ..Default::default() });
+        drive::when_claimed(|to| {
+            std::fs::remove_file(to.parent().unwrap().join("../stage/novel.toml")).unwrap();
+        });
+        let mut preserve = false;
+        let err = move_in(&stage, &dest, &mut preserve).unwrap_err();
+        assert!(preserve && err.to_string().contains("novel.toml"));
+        assert_eq!(std::fs::read_to_string(dest.join("novel.toml")).unwrap(), "title='Lake'");
+    }
+
     #[test]
     fn a_typed_table_of_contents_makes_no_chapters() {
         let story = "It was dark, and she had the lamp with her. ".repeat(20);

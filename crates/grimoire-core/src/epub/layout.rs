@@ -2013,6 +2013,21 @@ mod tests {
     }
 
     #[test]
+    fn r3_text_list_width() {
+        let item = |continued, text| Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                ordered: true, number: Some(1), depth: 0, continued,
+                runs: vec![plain_run(&[1, 2, 1], text)],
+            },
+        };
+        let chapter = stream_of(vec![item(false, "漢"), item(true, "B")]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(4)).unwrap();
+        let col = |s: &str| view.lines.iter().flat_map(|l| &l.spans).find(|p| p.text == s).unwrap().start_cell;
+        assert_eq!(col("漢"), col("B"));
+    }
+
+    #[test]
     fn an_overlong_list_marker_wraps_without_clipping_item_text() {
         let chapter = stream_of(vec![Block {
             anchor: anchor(&[1, 2, 1]),

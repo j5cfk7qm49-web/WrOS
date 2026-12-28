@@ -5003,6 +5003,12 @@ mod tests {
         assert!(out.is_err());
     }
     #[test]
+    fn r3_text_quoted_list() {
+        let s = "> - Outer\n>   - Inner";
+        assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+    }
+
+    #[test]
     fn r2_text_quoted_code_stays_literal() {
         let s = "> ```text\n> # literal\n> ```";
         assert_eq!(md_paragraphs(s, &Pictures::default()), s);

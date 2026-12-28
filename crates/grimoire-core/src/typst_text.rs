@@ -94,6 +94,8 @@ fn unit(text: &str) -> usize {
     if ticks > 0 {
         let mut at = first;
         while at < text.len() {
+            #[cfg(test)]
+            STEPS.set(STEPS.get() + 1);
             let end = line_at(at + 1);
             if text[at + 1..end] == text[..ticks] {
                 return end;
@@ -355,7 +357,11 @@ pub(crate) enum What {
 
 /// Is all of `start..end` still outside the atoms found so far?
 fn free(found: &[Atom], start: usize, end: usize) -> bool {
-    found.iter().all(|a| end <= a.start || a.end <= start)
+    found.iter().all(|a| {
+        #[cfg(test)]
+        STEPS.set(STEPS.get() + 1);
+        end <= a.start || a.end <= start
+    })
 }
 
 /// Notes, links, footnotes, citations and pictures, by their place in `line`.
@@ -1005,6 +1011,39 @@ fn hear_call<'t>(typst: &'t str, out: &mut String) -> Option<&'t str> {
         rest
     };
     Some(called(rest))
+}
+
+#[cfg(test)]
+thread_local! { static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[test]
+fn r3_text_links() {
+    STEPS.set(0);
+    assert_eq!(atoms(&"[[x]]".repeat(2000)).len(), 2000);
+    assert!(STEPS.get() < 2000 * 32);
+}
+
+#[test]
+fn r3_text_fences() {
+    let scene = "\x60\x60\x60x\n".repeat(2000);
+    STEPS.set(0);
+    let converted = turn(&scene);
+    assert!(STEPS.get() < 2000 * 4);
+    assert_eq!(to_working(&converted.typst), scene);
+}
+
+#[test]
+fn r3_text_deep() {
+    if std::env::var_os("R3_DEEP").is_some() {
+        let scene = format!("{}x{}", "_a ".repeat(20_000), " a_".repeat(20_000));
+        assert_eq!(to_working(&turn(&scene).typst), scene);
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("r3_text_deep").current_dir(d.path())
+        .env("R3_DEEP", "1").status().unwrap();
+    assert!(run.success());
 }
 
 #[test]

@@ -793,6 +793,31 @@ mod tests {
     }
 
     #[test]
+    fn r3_text_spaced_dash() {
+        let (root, mut p) = book("spaced-dash", &["x"]);
+        p.meta.manuscript.spaced_hyphen = typeset::SpacedHyphen::Em;
+        let c = laid(&p, 0, "Wait - here", 0);
+        std::fs::remove_dir_all(root).unwrap();
+        holds(&c);
+        assert_eq!(words(&c.pieces[0]), "Wait—here");
+        let dash = &c.pieces[0].letters[4];
+        assert_eq!((dash.from, dash.to), (4, 7));
+    }
+
+    #[test]
+    fn r3_text_plain_dash() {
+        let (root, mut p) = book("plain-dash", &["x"]);
+        p.meta.manuscript.format = Format::Classic;
+        let c = laid(&p, 0, "“Go—”", 0);
+        std::fs::remove_dir_all(root).unwrap();
+        holds(&c);
+        assert_eq!(words(&c.pieces[0]), "\"Go--\"");
+        for dash in &c.pieces[0].letters[3..5] {
+            assert_eq!((dash.from, dash.to), (3, 4));
+        }
+    }
+
+    #[test]
     fn each_letter_knows_the_letter_of_the_scene_it_is() {
         let (root, p) = book("letters", &["x", "The second scene."]);
         let text = "# Dawn\n\n\"She *was* early--very,\" he said...\n\n• salt\n";

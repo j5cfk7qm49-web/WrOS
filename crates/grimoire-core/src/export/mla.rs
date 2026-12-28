@@ -781,6 +781,18 @@ mod tests {
         );
     }
     #[test]
+    fn r3_text_quoted_path() {
+        assert_eq!(beside_the_pictures("> ![Mill](pictures/mill.png)"), "> ![Mill](../pictures/mill.png)");
+    }
+
+    #[test]
+    fn r3_text_aligned_picture() {
+        let events: Vec<_> = Parser::new("{.right} ![Mill](pictures/mill.png)").collect();
+        let paper = parse(&events, &HashMap::new(), MARK, &[], &mut Vec::new(), false).unwrap();
+        assert!(paper.iter().any(|p| p.style == "Picture"));
+    }
+
+    #[test]
     fn r2_text_quoted_picture_in_an_essay() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

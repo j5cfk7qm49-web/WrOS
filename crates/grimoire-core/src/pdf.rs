@@ -355,6 +355,23 @@ fi
     }
 
     #[test]
+    fn r3_text_override() {
+        if std::env::var_os("R3_OVERRIDE").is_some() {
+            assert!(typst_paths().unwrap().0.is_absolute());
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        for name in ["tool", "LiberationSerif-Regular.ttf"] {
+            std::fs::write(d.path().join(name), "").unwrap();
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("r3_text_override").current_dir(d.path())
+            .env("R3_OVERRIDE", "1").env("WROS_TYPST", "./tool")
+            .env("WROS_MLA_FONT_DIR", d.path()).status().unwrap();
+        assert!(run.success());
+    }
+
+    #[test]
     fn a_pdf_that_would_miss_some_words_is_not_made() {
         if !has_typst() {
             return;
