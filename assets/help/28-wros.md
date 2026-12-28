@@ -103,7 +103,7 @@ or create a verified backup. Local manuscript history is not a separate backup.
 
 Open Settings › System › Storage › Mounted filesystems. It shows mount paths
 and capacity. Open Settings › Updates and recovery › Updates.
-WrOS waits for your editing activity to be saved before it installs an update.
+WrOS waits for your editing activity to be saved before it installs an update. If saving fails, you see why. If the update is already installed, the writing app stays open until you can restart it.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
 update bundle by path** for an offline NixOS update bundle. **Find update media** looks for a
 disc or drive named WROS-UPDATE by itself. Settings shows how

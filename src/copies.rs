@@ -13,7 +13,7 @@ use grimoire_book::alone::Alone;
 use grimoire_book::convert::has_moved;
 use grimoire_book::store::{had_one, is_there};
 use grimoire_copy::{
-    Device, Kind, Marks, Outgoing, Source, Trouble, Waiting, brain, explain, send, stamp_of,
+    Device, Kind, Marks, Outgoing, Shelf, Source, Trouble, Waiting, brain, explain, send, stamp_of,
 };
 use grimoire_core::{atomic, projects_shelf, resume};
 use serde::{Deserialize, Serialize};
@@ -513,8 +513,13 @@ impl Run {
         };
         thing.old = false;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let done = self.ready(root, ask, &kept.stamp(root), dir.path());
+        let last = kept.stamp(root);
+        let done = self.ready(root, ask, &last, dir.path());
         let done = match done {
+            Ok(None) if !last.is_empty() && thing.behind.is_some() => {
+                (thing.behind, thing.why) = (None, None);
+                Ok(())
+            }
             Ok(None) => return Ok(()),
             // Nothing can go now. It's only noted that there's something new.
             Ok(Some(_)) if down.is_some() => Err(down.clone().unwrap_or(Trouble::Offline)),
@@ -622,8 +627,14 @@ impl Run {
             explain(&self.shelf)?;
             kept.explained = true;
         }
-        let id = own_id(kept, root, &ready.id);
+        let mut id = own_id(kept, root, &ready.id, &[]);
         if thing.id != id {
+            // After losing the local map even a matching device and project
+            // ID cannot distinguish two folders copied by hand.
+            if ready.kind == Kind::Project {
+                let remote = self.shelf.list("projects")?;
+                id = own_id(kept, root, &ready.id, &remote);
+            }
             (thing.id, thing.number) = (id, 0);
         }
         let out = Outgoing {
@@ -684,11 +695,16 @@ impl From<Trouble> for Refused {
 /// A project's folder that was copied by hand has the same ID as the one it
 /// came from. Each of the two would delete the other's copies on Drive, so the
 /// one that came later gets an ID of its own there.
-fn own_id(kept: &Kept, root: &Path, id: &str) -> String {
+fn own_id(kept: &Kept, root: &Path, id: &str, remote: &[grimoire_copy::Entry]) -> String {
     let taken = |id: &str| {
         let mut others = kept.things.iter().filter(|(at, _)| *at != root);
         // A missing folder may only be on a drive that is unplugged.
         others.any(|(_, t)| t.id == id)
+            || remote.iter().any(|e| {
+                e.name
+                    .split_once('/')
+                    .is_some_and(|(folder, _)| folder == id)
+            })
     };
     let known = kept.things.get(root).map(|t| t.id.as_str());
     let known = known.filter(|k| k.strip_prefix(id).is_some_and(|n| n.starts_with('-')));

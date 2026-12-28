@@ -57,7 +57,7 @@ The page shows how your words look and hides the signs that make them so. To see
 
 ## Headings while you type
 
-A heading is bold while you type. *Settings › Writing › Editor › Headings while typing* can make large headings twice the size, in *big letters* or in *the book's font*. Press it again for the next one. Small headings stay as they are. **Change how headings look while typing** in `Ctrl-K` does the same. The text console always has bold ones.
+A heading is bold while you type. *Settings › Writing › Editor › Headings while typing* can make large headings twice the size, in *big letters* or in *the book's font*. Press it again for the next one. Small headings stay as they are. **Change how headings look while typing** in `Ctrl-K` does the same. The text console keeps headings bold and on one row, even when you switch projects.
 
 ## The outline, or the chapter alone
 
@@ -69,13 +69,13 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 
 *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print, and you write on it. Typing, selecting, clicking, `Ctrl-Z` and *Edit › Format* all work as they do in the text, because it's the same text. `Ctrl-P` again goes back. The page looks like your manuscript's PDF, or like an MLA paper if your project is an essay. *Settings › Writing › Manuscript* has the choices.
 
-- *View › Writing view › Page beside* (`Ctrl-Alt-P`) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on. In `Ctrl-K` it's **Page beside the text**.
+- *View › Writing view › Page beside* (`Ctrl-Alt-P` in the editor) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on. In `Ctrl-K` it's **Page beside the text**.
 - Notes to yourself show in grey on the page. They don't print.
 - A table or a formula has a dashed edge. The page can't change it: press `Enter` there to open it in the source.
 - The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
 - The page needs the desk. The text console has text only.
 
-While the page catches up, some letters or the cursor may wait for the next drawing. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
+While the page catches up, some letters or the cursor may wait for the next drawing. Tables and formulas still open in Source. If drawing stops, WrOS tries the layout again. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
 
 ## The source
 

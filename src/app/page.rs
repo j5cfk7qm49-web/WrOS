@@ -138,7 +138,7 @@ impl App {
     }
 
     /// Both editors, after something about how the page shows them changed.
-    pub(super) fn dress_editors(&mut self) {
+    pub(crate) fn dress_editors(&mut self) {
         let (clean, names) = (self.formatting, Arc::clone(&self.cite_names.names));
         let big = self.big_headings();
         for editor in std::iter::once(&mut self.editor)

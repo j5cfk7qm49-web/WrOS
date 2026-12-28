@@ -1362,20 +1362,24 @@ fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> 
         (b"<rdf:RDF", b"</rdf:RDF>"),
     ];
     let mut scanned = [0; 2];
+    let mut invalid_until = [0; 2];
     for (start, &byte) in haystack.iter().enumerate() {
         if byte != b'<' {
             continue;
         }
         for (i, (open, close)) in tags.iter().enumerate() {
-            if !haystack[start..].starts_with(open) {
+            if start < invalid_until[i] || !haystack[start..].starts_with(open) {
                 continue;
             }
             let stop = haystack.len().min(start + max_len);
             let from = start.max(scanned[i]);
             if let Some(n) = find_bytes(&haystack[from..stop], close) {
+                scanned[i] = from + n;
                 let end = from + n + close.len();
-                if let Ok(packet) = std::str::from_utf8(&haystack[start..end]) {
-                    return Some((start, packet));
+                match std::str::from_utf8(&haystack[start..end]) {
+                    Ok(packet) => return Some((start, packet)),
+                    // Every opening before this bad byte has the same bad prefix.
+                    Err(error) => invalid_until[i] = start + error.valid_up_to() + 1,
                 }
             } else {
                 // A later packet may end just beyond this one's limit.

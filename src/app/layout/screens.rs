@@ -158,6 +158,9 @@ impl Layout {
             }
         };
         tried.screens.here = next;
+        if tried.leaf_count() > MAX_LEAVES {
+            return Err(super::LIMIT_VIEWS);
+        }
         if !tried.valid() {
             return Err(super::LIMIT_NESTING);
         }

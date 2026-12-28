@@ -101,6 +101,8 @@ a shorter name here and sync again.
 
 ## A complete copy on Google Drive
 
+If WrOS loses track of which copy belongs to a project, it starts a separate one. The earlier copies stay on Drive. A successful check clears the warning for an unchanged project.
+
 Sync puts your scenes on Drive as files you can read. The complete copy includes each project
 in the new format with its history, and all of Commonplace with its books, PDFs and recordings.
 Turn it on in *Settings › Backups and accounts › Backups*: choose *Keep a complete copy of

@@ -317,7 +317,10 @@ impl App {
     pub fn hide_secondary(&mut self) {
         if self.second_apart() {
             self.switch_desk_view(DeskView::Second);
-            if self.desk_view == DeskView::Second && self.pair.close_lone_second() {
+            if self.desk_view != DeskView::Second {
+                return;
+            }
+            if self.pair.close_lone_second() {
                 self.views.secondary_visible = false;
                 self.activate_paired_view(DeskView::Write);
                 self.activate_editor(Pane::Primary);

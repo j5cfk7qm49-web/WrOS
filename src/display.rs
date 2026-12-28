@@ -34,7 +34,7 @@ pub fn frame_pictures(
 
 pub fn init() -> std::io::Result<Terminal> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wayland") {
+    if crate::session::wayland() {
         return ratatui::Terminal::new(backend::Backend::wayland()?);
     }
     use ratatui::crossterm::{

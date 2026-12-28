@@ -224,6 +224,7 @@ impl PageView {
     fn close(&mut self) {
         *self = PageView {
             in_cell: self.in_cell,
+            turn: self.turn,
             ..PageView::default()
         };
     }
@@ -252,6 +253,9 @@ impl PageView {
             return true;
         }
         self.press = None;
+        self.coming = None;
+        self.drawing = false;
+        self.letters_for = None;
         self.says = Some("The page helper stopped. Your words are safe.".into());
         false
     }
@@ -337,7 +341,7 @@ impl PageView {
     /// Pictures of what is in view and isn't drawn yet.
     fn draws(&mut self, area: Rect) {
         let high = f32::from(area.height) * CELL.1;
-        if self.drawing {
+        if self.drawing || self.press.is_none() {
             return;
         }
         if self.coming.is_none()
@@ -459,7 +463,7 @@ impl App {
                 && (s.pages.is_empty() || s.scale == scale)
         });
         // One at a time: the next is for what the scene says then.
-        if same
+        if (same && view.press.is_some())
             || view.asked.is_some()
             || view.coming.is_some()
             || view
@@ -772,13 +776,18 @@ impl App {
             key,
             Key::Char(_) | Key::Enter | Key::Backspace | Key::Delete
         );
-        if !changes || !self.on_page() || !self.page_is_new() || self.editor.has_selection() {
+        if !changes || !self.on_page() || self.editor.has_selection() {
             return false;
         }
         let line = self.editor.cy;
         let sheets = self.page_view.shown.as_ref();
-        let locked = (self.on_sheet().zip(sheets))
-            .is_some_and(|(scene, sheets)| sheets.places.locked(scene, line));
+        let locked = if self.page_is_new() {
+            (self.on_sheet().zip(sheets))
+                .is_some_and(|(scene, sheets)| sheets.places.locked(scene, line))
+        } else {
+            // Layout coordinates may have shifted. Check the current source.
+            grimoire_core::clean::fence_end(&self.editor.lines, line).is_some()
+        };
         if locked && key == Key::Enter {
             self.open_source();
         } else if locked {

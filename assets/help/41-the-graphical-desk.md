@@ -27,6 +27,8 @@ A box keeps the keyboard even if you click another view. Close the box
 with Esc and carry on in the same view. If a new view cannot open, your
 current arrangement stays where it is.
 
+When you bring back Commonplace into an empty library, the old side pane closes.
+
 ## Help, the tutorial, Music, pins and the second editor
 
 These can have a place on the desk too. **View › Open a view** has **Open Help
@@ -43,7 +45,7 @@ beside the page, F1 goes to it and shows the topic for where you were.
 F11 gives the second editor a view of its own. From Write, F11 goes there. In
 it, F11 closes it and keeps the document, the selection and undo. Tab goes back
 to Write. If the second editor is alone on a desk, F11 takes you back to Write too.
-If four views are open already, it opens inside Write as before.
+If four views are open already, it opens inside Write as before. If the other desk cannot open, F11 leaves this desk alone.
 
 **Outline beside Write** opens the project notes as a view too. While one of
 these views shows, it has a tile on the bar beside the four.
@@ -92,7 +94,7 @@ With a second screen connected, **Super+Ctrl+Tab** (**Take this view to the next
 screen**, also under **View › Desks**) moves the view you're in to it. Press it
 again to bring the view back. A view you open lands on the screen with the
 keyboard, and Ctrl-Alt with an arrow goes from one screen to the other. A desk
-can cover both, with four views in all.
+can cover both, with four views in all. Moving a tab to its own tile counts toward that limit. After a swap, the arrow shortcuts follow the new positions.
 
 Unplug the screen and WrOS brings back the arrangement it had without it. A view
 that was only on the other screen is closed then, and nothing you wrote is lost:

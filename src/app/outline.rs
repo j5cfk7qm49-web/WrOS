@@ -544,6 +544,9 @@ impl CommonplaceDesk {
         self.store = None;
         self.outline = None;
         self.other_outline = None;
+        self.active_side = false;
+        self.side_visible = false;
+        self.side_area = Rect::default();
         first_saved().remove(&self.commonplace_path());
     }
 

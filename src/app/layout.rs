@@ -1404,6 +1404,7 @@ impl State {
                 let b = views[next];
                 if a != b {
                     layout.swap(a, b);
+                    self.confirmed_rects = None;
                 } else {
                     changed = false;
                 }
@@ -1411,6 +1412,7 @@ impl State {
             Command::SwapDirection(dir) => {
                 if let Some(other) = layout.neighbor(dir, rects) {
                     layout.swap(layout.focus, other);
+                    self.confirmed_rects = None;
                 } else {
                     changed = false;
                 }

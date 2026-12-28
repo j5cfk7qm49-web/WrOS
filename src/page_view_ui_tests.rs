@@ -622,10 +622,13 @@ fn r3_app_draw_retry() {
     l.d.app.page_view.press_is(Press::with(asks, told));
     l.d.app.run_action(palette::Action::Page);
     l.draw();
-    let turn = asked.try_iter().find_map(|ask| match ask {
-        Ask::LayOut { turn, .. } => Some(turn),
-        _ => None,
-    }).unwrap();
+    let turn = asked
+        .try_iter()
+        .find_map(|ask| match ask {
+            Ask::LayOut { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .unwrap();
     drop(asked);
     tell.send(Told::Laid(
         turn,
@@ -644,5 +647,9 @@ fn r3_app_draw_retry() {
     let (_tell, told) = std::sync::mpsc::channel();
     l.d.app.page_view.press_is(Press::with(asks, told));
     l.draw();
-    assert!(asked.try_iter().any(|ask| matches!(ask, Ask::LayOut { .. })));
+    assert!(
+        asked
+            .try_iter()
+            .any(|ask| matches!(ask, Ask::LayOut { .. }))
+    );
 }

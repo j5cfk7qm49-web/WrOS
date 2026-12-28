@@ -455,6 +455,7 @@ fn main() -> Result<()> {
     // once so login/splash text cannot survive in cells absent from frame one.
     terminal.clear().context("clearing the writing console")?;
     app.linux_console &= !display::graphical(&terminal);
+    app.dress_editors();
     app.console_bar_cue = app.linux_console && display::console_has_bar_cue();
     app.tile_glyphs = display::graphical(&terminal);
 
@@ -1958,7 +1959,10 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             KeyCode::Char('o') if matches!(app.overlay, Overlay::None) => app.open_codex(),
             KeyCode::Char('t') if matches!(app.overlay, Overlay::None) => app.open_marks(),
             KeyCode::Char('d') if matches!(app.overlay, Overlay::None) => app.toggle_focus_mode(),
-            KeyCode::Char('p') if matches!(app.overlay, Overlay::None) => {
+            KeyCode::Char('p')
+                if !k.modifiers.contains(KeyModifiers::ALT)
+                    && matches!(app.overlay, Overlay::None) =>
+            {
                 app.run_action(palette::Action::Page);
             }
             // On the corkboard, what was done to the cards.

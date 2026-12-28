@@ -533,6 +533,8 @@ impl App {
         next.wros_music = self.wros_music;
         next.super_keys = self.super_keys;
         next.tile_glyphs = self.tile_glyphs;
+        next.linux_console = self.linux_console;
+        next.dress_editors();
         next.console_bar_cue = self.console_bar_cue;
         next.screen = self.screen;
         next.frame = self.frame;

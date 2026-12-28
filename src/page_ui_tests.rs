@@ -46,7 +46,11 @@ fn the_page_shows_formatting_and_the_file_keeps_its_signs() {
     }
     assert!(d.shows("She was very tired."));
     assert!(has(&d, "was", Modifier::ITALIC) && has(&d, "very", Modifier::BOLD));
-    assert!(!has(&d, "tired", Modifier::ITALIC | Modifier::BOLD));
+    assert!(
+        !style_of(&d, "tired")
+            .add_modifier
+            .intersects(Modifier::ITALIC | Modifier::BOLD)
+    );
     assert!(has(&d, "The Harbour", Modifier::BOLD));
     assert_eq!(style_of(&d, "The Harbour").fg, Some(d.app.theme.accent));
     assert_eq!(d.app.editor.text(), body);
