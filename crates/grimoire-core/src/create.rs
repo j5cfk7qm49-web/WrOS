@@ -281,6 +281,15 @@ mod tests {
     }
 
     #[test]
+    fn r3_essay_note() {
+        let d = book("section");
+        fs::write(d.join("novel.toml"), "template = 'essay'").unwrap();
+        let message = press(&d, "Example", New::Chapter).unwrap_err();
+        fs::remove_dir_all(d).unwrap();
+        assert!(message.to_lowercase().contains("manuscript"));
+    }
+
+    #[test]
     fn c_on_a_scene_adds_the_next_chapter_to_its_part() {
         let d = book("c-scene");
         let plan = press(&d, "Opening", New::Chapter).unwrap();

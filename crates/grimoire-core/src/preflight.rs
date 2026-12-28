@@ -592,6 +592,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r3_one_picture_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("pictures")).unwrap();
+        let at = d.path().join("pictures/lake.png");
+        std::fs::write(at, pictures::samples::png(2, 2)).unwrap();
+        let scenes = vec![(1, "Lake".into(), "![lake](pictures/lake.png)\n\n".repeat(10))];
+        let ctx = PreflightContext {
+            project_root: Some(d.path()),
+            ..Default::default()
+        };
+        pictures::READS.set(0);
+        run_unified_preflight(&scenes, &ctx).unwrap();
+        assert_eq!(pictures::READS.get(), 1);
+    }
+
+    #[test]
     fn editorial_markers_follow_existing_private_note_and_token_rules() {
         let scenes = vec![(
             1,

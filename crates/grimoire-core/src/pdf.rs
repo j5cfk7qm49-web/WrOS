@@ -316,6 +316,31 @@ fn convert_here(office: &Office, docx: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn r3_late_edit() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("convert");
+        let dir = d.path().join("exports");
+        std::fs::create_dir(&dir).unwrap();
+        let doc = dir.join("tide.docx");
+        std::fs::write(&doc, "draft").unwrap();
+        std::fs::write(&bin, r#"#!/bin/sh
+for last do :; done
+echo generated > "${last%.docx}.pdf"
+if test ! -f "$0.done"; then
+  echo annotated > "$(dirname "$0")/exports/tide.pdf"
+  touch "$0.done"
+fi
+"#).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for _ in 0..2 {
+            convert(&Office::Binary(bin.clone()), &doc).unwrap();
+        }
+        assert!(std::fs::read_dir(dir).unwrap().flatten().any(|f| std::fs::read(f.path()).is_ok_and(|b| b == b"annotated\n")));
+    }
+
     #[test]
     fn a_pdf_that_would_miss_some_words_is_not_made() {
         if !has_typst() {

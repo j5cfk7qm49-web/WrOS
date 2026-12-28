@@ -318,7 +318,14 @@ pub fn read(at: &Path) -> Result<Picture> {
 }
 
 /// The picture a scene names.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn open(root: &Path, file: &str) -> Result<Picture> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     match place(root, file) {
         Some(at) => read(&at),
         None => bail!("the picture {file} isn't in the project"),
@@ -505,6 +512,18 @@ pub(crate) mod samples {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn r3_bad_stream() {
+        let d = tempfile::tempdir().unwrap();
+        let mut png = samples::png(2, 2);
+        let start = png.windows(4).position(|w| w == b"IDAT").unwrap();
+        let end = png.windows(4).position(|w| w == b"IEND").unwrap();
+        png.splice(start - 4..end - 4, *b"\0\0\0\x01IDAT\0\x28\x38\x7d\xe8");
+        let f = d.path().join("lake.png");
+        fs::write(&f, png).unwrap();
+        assert!(bring(d.path(), &f).is_err());
+    }
 
     #[test]
     fn only_a_line_of_its_own_is_a_picture() {

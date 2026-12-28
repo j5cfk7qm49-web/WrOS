@@ -280,6 +280,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r3_composed() {
+        assert_eq!(stem("e\u{200d}\u{301}"), "é");
+    }
+
+    #[test]
     fn titles_lose_what_any_client_forbids() {
         assert_eq!(stem(r#"what? a:b* <c> |d| "e". "#), "what-a-b-c-d-e");
         assert_eq!(stem("back\\slash/and.dots..."), "back-slash-and-dots");

@@ -4372,6 +4372,21 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn r3_number_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("manuscript");
+        std::fs::create_dir(&dir).unwrap();
+        let name = format!("{}.md", "a".repeat(252));
+        std::fs::write(dir.join(&name), "first").unwrap();
+        let rel = std::path::Path::new("manuscript").join(name);
+        for word in ["second", "third"] {
+            let at = super::bring_back(d.path(), &rel, word).unwrap();
+            assert_eq!(std::fs::read_to_string(at).unwrap(), word);
+        }
+        assert_eq!(std::fs::read_to_string(dir.join(rel.file_name().unwrap())).unwrap(), "first");
+    }
+
+    #[test]
     fn a_restore_leaves_the_record_of_what_took_its_name_in_the_trash() {
         let ours = "1-Dust.md\tmanuscript/Dust.md";
         let text = format!("0-Old.md\tnotes/Old.md\n{ours}\n1-Dust.md\tnotes/Dust.md\n{ours}\n");

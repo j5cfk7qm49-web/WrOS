@@ -850,6 +850,17 @@ mod tests {
     }
 
     #[test]
+    fn r3_origin_newline() {
+        let d = tempfile::tempdir().unwrap();
+        let root = book(d.path(), "Waves");
+        let moved = move_to(&root, &d.path().join("first")).unwrap();
+        let at = moved.join(SOURCES);
+        fs::write(&at, sources(&moved).unwrap().trim_end()).unwrap();
+        let again = move_to(&moved, &d.path().join("second")).unwrap();
+        assert_eq!(sources(&again).unwrap().lines().count(), 2);
+    }
+
+    #[test]
     fn folders_a_copy_only_implies_count_too() {
         let paths = [
             "Book/project.toml",

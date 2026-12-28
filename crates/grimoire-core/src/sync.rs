@@ -1066,6 +1066,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r3_long_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let start = "a".repeat(250);
+        let a = d.path().join(format!("{start}a.md"));
+        let b = d.path().join(format!("{start}b.md"));
+        fs::write(&a, "red").unwrap();
+        fs::write(&b, "blue").unwrap();
+        let copy = write_conflict_copy(&a, "green").unwrap();
+        assert_eq!(copies_of(&a)[0].0, copy);
+        fs::remove_file(a).unwrap();
+        assert!(copies_of(&b).is_empty());
+    }
+
+    #[test]
     fn r2_the_race_check_also_works_without_exchange() {
         let _guard = drive::that_cant(Cant {
             swap: true,

@@ -250,6 +250,32 @@ mod tests {
     }
 
     #[test]
+    fn r3_bom() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("novel.toml");
+        std::fs::write(&file, "\u{feff}[ebook]\nlanguage = 'fr'\n").unwrap();
+        change(d.path(), &[("", "author", Some(Value::String("Ink".into())))]).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(meta(&text).author, "Ink");
+        assert!(text.starts_with('\u{feff}'));
+    }
+
+    #[test]
+    fn r3_nan() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("novel.toml");
+        std::fs::write(&file, "author = 'Old'\ncustom = nan\n").unwrap();
+        change(d.path(), &[("", "author", Some(Value::String("Ink".into())))]).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(meta(&text).author, "Ink");
+    }
+
+    #[test]
+    fn r3_bad_day() {
+        assert!(meta("finish_by = '2027-03-01junk'").finish_by.is_none());
+    }
+
+    #[test]
     fn one_value_of_the_wrong_kind_never_loses_the_others() {
         let m: ProjectMeta = toml::from_str(
             "title = 1984\ntarget_words = \"80,000\"\ndaily_target = [1]\nauthor = \"Ada\"\n\

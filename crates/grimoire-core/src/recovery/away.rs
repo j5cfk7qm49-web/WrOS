@@ -76,6 +76,11 @@ fn mine() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     MINE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(test)]
+thread_local! {
+    static RACE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Keep scene `i`'s text on this computer until its project can take it.
 pub fn keep(p: &Project, i: usize) -> Result<()> {
     let n = &p.nodes[i];
@@ -91,6 +96,12 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
     if let Some(d) = file.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
+    #[cfg(test)]
+    RACE.with(|f| {
+        if let Some(run) = f.take() {
+            run(&base);
+        }
+    });
     Record::note(&base, p)?;
     if !fs::read_to_string(&file).is_ok_and(|kept| kept == text) {
         crate::atomic::write_private(&file, text.as_bytes())?;
@@ -430,6 +441,102 @@ mod tests {
             .unwrap();
         p.nodes[i].body = body.into();
         (p, i)
+    }
+
+    #[test]
+    fn r3_reuse_scene() {
+        let root = project_at("reuse_scene");
+        fs::write(scene_in(&root), "Start.").unwrap();
+        with_id(&root);
+        let (p, i) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let moved = scene_in(&root).with_file_name("02-Stone.md");
+        fs::rename(scene_in(&root), &moved).unwrap();
+        fs::write(scene_in(&root), "Different.").unwrap();
+        let q = Project::load(&root).unwrap();
+        bring_home(&q).unwrap();
+        let found = pending(&q);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].scene == moved || found[0].scene.starts_with(root.join(NO_SCENE)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r3_id_after_keep() {
+        let root = project_at("id_after_keep");
+        fs::write(scene_in(&root), "Start.").unwrap();
+
+        let (p, i) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        with_id(&root);
+        let gone = beside(&root);
+        fs::rename(&root, &gone).unwrap();
+        let q = Project::load(&gone).unwrap();
+        bring_home(&q).unwrap();
+        assert_eq!(pending(&q).len(), 1);
+        fs::rename(gone, &root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r3_empty_match() {
+        let root = project_at("empty_match");
+        fs::write(scene_in(&root), "").unwrap();
+        with_id(&root);
+        let (p, _) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        let gone = beside(&root);
+        fs::rename(&root, &gone).unwrap();
+        fs::create_dir_all(scene_in(&root).parent().unwrap()).unwrap();
+        fs::write(scene_in(&root), "").unwrap();
+        with_id(&root);
+        assert!(!p.is_still_there());
+        fs::remove_dir_all(gone).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r3_starter() {
+        let root = project_at("starter");
+        fs::write(scene_in(&root), "Start.").unwrap();
+
+        let (p, i) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let old = folder(&root);
+        let gone = beside(&root);
+        fs::rename(&root, &gone).unwrap();
+        fs::create_dir_all(scene_in(&root).parent().unwrap()).unwrap();
+        fs::write(scene_in(&root), "Start.").unwrap();
+        let q = Project::load(&root).unwrap();
+        bring_home(&q).unwrap();
+        assert!(pending(&q).is_empty());
+        fs::remove_dir_all(old).unwrap();
+        fs::remove_dir_all(gone).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r3_reserve_recovery() {
+        let root = project_at("reserve_recovery");
+        fs::write(scene_in(&root), "Start.").unwrap();
+        with_id(&root);
+        let (p, i) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        let first = folder(&root);
+        RACE.with(|f| f.set(Some(|base| {
+            fs::create_dir_all(base).unwrap();
+            fs::write(base.join(Record::FILE), "project='other'\nid='other'").unwrap();
+        })));
+        keep(&p, i).unwrap();
+        assert!(!first.join(this_run()).join(scene_in(Path::new(""))).exists());
+        assert_eq!(Record::read(&first).unwrap().id.as_deref(), Some("other"));
+        assert_eq!(Record::read(&folder(&root)).unwrap().id, crate::sessions::id_of(&root));
+        fs::remove_dir_all(first).unwrap();
+        bring_home(&p).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

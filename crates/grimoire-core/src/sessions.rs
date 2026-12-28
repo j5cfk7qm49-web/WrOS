@@ -1804,6 +1804,25 @@ pub(crate) mod tests {
     /// A folder shaped like `grimoire new` leaves it, or `None` (with a note)
     /// when there's no git to test against.
     #[test]
+    fn r3_path_swap() {
+        let Some(d) = book("swap-paths") else {
+            return;
+        };
+        write(&d, A1, "Red.");
+        write(&d, A2, "Blue.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, A2, "Red.");
+        write(&d, A1, "Blue.");
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        assert_eq!(now(), Some(native_path(A2)));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        assert_eq!(now(), Some(native_path(A2)));
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
     fn moving_the_cursor_alone_is_not_a_session() {
         let Some(d) = book("cursor-only") else { return };
         enable(&d).unwrap();

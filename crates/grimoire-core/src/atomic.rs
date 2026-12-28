@@ -320,6 +320,10 @@ fn stage_as(path: &Path, bytes: &[u8], rights: Rights) -> Result<(PathBuf, bool)
     }
     loop {
         let tmp = temp_path(path);
+        #[cfg(all(test, unix))]
+        if let Some(other) = drive::TRAP.take() {
+            std::os::unix::fs::symlink(other, &tmp).unwrap();
+        }
         let mut file = match options.open(&tmp) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -839,6 +843,8 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     }
     match link(from, to) {
         Ok(()) => {
+            #[cfg(test)]
+            drive::claimed(to);
             return fs::remove_file(from).inspect_err(|_| {
                 let _ = fs::remove_file(to);
             });
@@ -1150,6 +1156,8 @@ pub(crate) mod drive {
     }
 
     thread_local! {
+        #[cfg(unix)]
+        pub(super) static TRAP: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) };
         static CANT: Cell<Cant> = const {
             Cell::new(Cant { swap: false, claim: false, link: false, own: false, lists: false, flush: false, lock: false, room: false })
         };
@@ -1211,6 +1219,61 @@ mod tests {
     use super::drive::scratch;
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn r3_no_guarded_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Wave.md");
+        fs::write(&path, "old").unwrap();
+        let seen = crate::sync::Fingerprint::read(&path);
+        let _back = drive::that_cant(drive::Cant {
+            own: true,
+            ..Default::default()
+        });
+        assert!(crate::sync::save_guarded(&path, "new", seen).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn r3_keep_competitor() {
+        let d = tempfile::tempdir().unwrap();
+        let from = d.path().join("before");
+        let to = d.path().join("after");
+        fs::write(&from, "first").unwrap();
+        drive::when_claimed(|to| {
+            fs::remove_file(to.with_file_name("before")).unwrap();
+            fs::remove_file(to).unwrap();
+            fs::write(to, "second").unwrap();
+        });
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
+        assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r3_move_link() {
+        let d = tempfile::tempdir().unwrap();
+        let from = d.path().join("before.md");
+        let to = d.path().join("after.md");
+        fs::write(d.path().join("text"), "first").unwrap();
+        std::os::unix::fs::symlink("text", &from).unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        fs::write(&to, "second").unwrap();
+        assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"second");
+        fs::remove_file(&to).unwrap();
+        publish_new(&from, &to).unwrap();
+        assert_eq!(fs::read_link(&to).unwrap(), Path::new("text"));
+        assert!(!from.is_symlink());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1614,11 +1677,10 @@ mod tests {
         let path = d.join("scene.md");
         let other = d.join("other.md");
         fs::write(&other, "other writing").unwrap();
-        let tmp = temp_path(&path);
-        std::os::unix::fs::symlink(&other, &tmp).unwrap();
+        drive::TRAP.set(Some(other.clone()));
         write_text(&path, "saved writing").unwrap();
         assert_eq!(fs::read_to_string(&other).unwrap(), "other writing");
-        assert!(tmp.is_symlink());
+        assert!(fs::read_dir(&d).unwrap().flatten().any(|e| e.path().is_symlink()));
         assert!(!path.is_symlink());
         assert_eq!(fs::read_to_string(path).unwrap(), "saved writing");
     }

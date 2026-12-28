@@ -809,6 +809,34 @@ mod tests {
     }
 
     #[test]
+    fn r3_format_receipt() {
+        for paragraph in [false, true] {
+            let mut e = page("word");
+            e.measure_operations(true);
+            e.select((0, 0), (0, 4));
+            if paragraph {
+                assert!(e.set_paragraph(None, Some(Block::Heading(1))));
+            } else {
+                assert!(e.toggle_wrap("*"));
+            }
+            let changes = e.take_mutations();
+            assert!(changes.iter().all(|m| m.origin == crate::measure::Origin::Formatting));
+            assert_eq!(changes.iter().map(|m| m.counts.inserted_chars).sum::<u64>(), 2);
+            assert!(changes.iter().all(|m| m.counts.deleted_chars == 0));
+            assert!(e.undo());
+            assert_eq!(e.take_mutations()[0].counts.deleted_chars, 2);
+        }
+    }
+
+    #[test]
+    fn r3_visible_start() {
+        let mut e = page("one\n# two");
+        e.select((0, 0), (1, 2));
+        assert!(e.set_paragraph(None, Some(Block::Quote)));
+        assert_eq!(e.lines[1], "# two");
+    }
+
+    #[test]
     fn a_page_wraps_by_what_is_seen() {
         let e = page("She *was* **very** tired");
         // The space at the end of a row has its column, for the cursor.
