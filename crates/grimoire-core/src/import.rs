@@ -2696,6 +2696,71 @@ mod tests {
         );
     }
     #[test]
+    fn r4_text_style_numbering_has_its_own_level() {
+        let styles = "<w:style w:type='paragraph' w:styleId='H'><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='2'/></w:pPr></w:style>\
+            <w:style w:type='paragraph' w:styleId='H2'><w:basedOn w:val='H'/></w:style>";
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:pStyle w:val='H'/><w:start w:val='7'/><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        let d = word_with(
+            "style-level",
+            &(wps("<w:pStyle w:val='H2'/>", "") + &wp("Tide.")),
+            &[("word/styles.xml", styles), ("word/numbering.xml", lists)],
+        );
+        assert_eq!(chapters_of(&d), [("Chapter 7", vec!["Tide."])]);
+    }
+
+    #[test]
+    fn r4_text_word_headings_keep_lettered_and_roman_numbers() {
+        for (kind, start, want) in [
+            ("upperLetter", 28, "BB"),
+            ("lowerLetter", 2, "b"),
+            ("lowerRoman", 6, "vi"),
+        ] {
+            let lists = format!(
+                "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='{start}'/><w:numFmt w:val='{kind}'/><w:lvlText w:val='Index %1'/></w:lvl></w:abstractNum>\
+                <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>"
+            );
+            let d = word_with(
+                kind,
+                &(wps(
+                    "<w:outlineLvl w:val='0'/><w:numPr><w:numId w:val='3'/></w:numPr>",
+                    "",
+                ) + &wp("Stone.")),
+                &[("word/numbering.xml", &lists)],
+            );
+            assert_eq!(chapters_of(&d)[0].0, format!("Index {want}"));
+        }
+    }
+
+    #[test]
+    fn r4_text_word_lists_use_their_override_text() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Part %1'/></w:lvl></w:lvlOverride></w:num>";
+        let d = word_with(
+            "override-level",
+            &(wps(
+                "<w:outlineLvl w:val='0'/><w:numPr><w:numId w:val='3'/></w:numPr>",
+                "",
+            ) + &wp("Tide.")),
+            &[("word/numbering.xml", lists)],
+        );
+        assert_eq!(d.shape.parts[0].title.as_deref(), Some("Part 1"));
+    }
+
+    #[test]
+    fn r4_text_word_keeps_unicode_symbols_between_paragraphs() {
+        let d = word(
+            "unicode-symbols",
+            &(wp("Lake.")
+                + "<w:p><w:r><w:sym w:font='Cambria Math' w:char='03B1'/></w:r></w:p>"
+                + &wp("North.")),
+        );
+        let chapters = chapters_of(&d);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].1, ["Lake.\n\nα\n\nNorth."]);
+    }
+
+    #[test]
     fn a_numbered_heading_starts_where_its_list_says() {
         let styles = "<w:style w:type='paragraph' w:styleId='H1'><w:name w:val='heading 1'/><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='0'/></w:pPr></w:style>";
         // The second list has the plan of the first, and starts at twelve.

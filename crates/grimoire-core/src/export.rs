@@ -3329,6 +3329,40 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn r4_text_cover_copies_a_target_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let image = other.path().join("lake.png");
+        let bytes = crate::pictures::samples::png(2, 2);
+        fs::write(&image, &bytes).unwrap();
+        let link = project.path().join("lake.png");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        let cover = bring_cover(project.path(), &link).unwrap();
+        fs::remove_file(&image).unwrap();
+        assert_eq!(fs::read(project.path().join(cover)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn r4_text_cover_keeps_a_file_that_arrives_before_publication() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let image = other.path().join("lake.png");
+        let bytes = crate::pictures::samples::png(2, 2);
+        fs::write(&image, &bytes).unwrap();
+        crate::atomic::drive::STAGING.set(Some(|path| {
+            assert_eq!(path.file_name().unwrap(), "cover.png");
+            fs::write(path, b"New words here.").unwrap();
+        }));
+        let cover = bring_cover(project.path(), &image).unwrap();
+        assert_eq!(
+            fs::read(project.path().join("cover.png")).unwrap(),
+            b"New words here."
+        );
+        assert_eq!(fs::read(project.path().join(cover)).unwrap(), bytes);
+    }
+
     /// Two acts. Act One: Chapter One (two scenes, prose with italics, smart
     /// quotes, an ampersand), Chapter Two (one scene kept, one cut). Act Two:
     /// a chapter with a title of its own.

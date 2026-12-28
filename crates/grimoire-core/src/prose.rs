@@ -297,7 +297,24 @@ pub(crate) fn pairs(chars: &[char]) -> Vec<Pair> {
 /// Do two marks have a part of one word between them, the `real` of
 /// `un*real*ly`?
 fn is_part(chars: &[char], a: &Marks, b: &Marks) -> bool {
-    a.c == b.c && a.spaces == b.spaces && a.left == b.left && syllable(&chars[a.at + a.len..b.at])
+    if a.c != b.c || a.spaces != b.spaces || a.left != b.left {
+        return false;
+    }
+    let between = &chars[a.at + a.len..b.at];
+    #[cfg(test)]
+    PART_STEPS.set(PART_STEPS.get() + between.len());
+    syllable(between)
+}
+
+#[cfg(test)]
+thread_local! { static PART_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[test]
+fn r4_text_limits_work_while_keeping_unmatched_marks() {
+    let input = format!("b*b{}", "*,".repeat(1000));
+    PART_STEPS.set(0);
+    assert_eq!(plain(&input), input);
+    assert!(PART_STEPS.get() < input.len() * 5, "{}", PART_STEPS.get());
 }
 
 /// Is there such a part right after the marks at `k`?

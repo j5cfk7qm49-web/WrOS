@@ -669,6 +669,8 @@ fn say_line(line: &str) -> Option<String> {
         if c == '\\' && next == Some('\n') {
             out.put("\\\n");
             i += 2;
+            #[cfg(test)]
+            STEPS.set(STEPS.get() + whole.len() - i);
             let more: String = whole[i..].iter().collect();
             if marker(&more) {
                 out.put("\\");

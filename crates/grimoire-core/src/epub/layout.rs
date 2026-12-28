@@ -2065,6 +2065,29 @@ mod tests {
     }
 
     #[test]
+    fn r4_text_list_continuation_fits_a_wide_character() {
+        let item = |continued, text| Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                ordered: true,
+                number: Some(1),
+                depth: 0,
+                continued,
+                runs: vec![plain_run(&[1, 2, 1], text)],
+            },
+        };
+        let chapter = stream_of(vec![item(false, "A"), item(true, "漢")]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(4)).unwrap();
+        let wide = view
+            .lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.text == "漢")
+            .unwrap();
+        assert!(wide.start_cell + 2 <= 4);
+    }
+
+    #[test]
     fn an_overlong_list_marker_wraps_without_clipping_item_text() {
         let chapter = stream_of(vec![Block {
             anchor: anchor(&[1, 2, 1]),

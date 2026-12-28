@@ -211,11 +211,65 @@ fn any_text_comes_back_letter_for_letter() {
         let again = to_working(&typst);
         // Only a fence around something with a form of its own may differ,
         // and what it says is still the same.
-        if !text.contains("```typst\n") {
+        let inner = text.trim_matches('\n');
+        let mut rest = inner;
+        let mut source = false;
+        while !rest.is_empty() {
+            let (one, after) = rest.split_at(unit(rest, None));
+            source |= fenced_source(one, one.len() == inner.len()).is_some();
+            rest = after.trim_start_matches('\n');
+        }
+        if !source {
             assert_eq!(again, text, "{typst:?}");
         }
         assert_eq!(to_typst(&again), typst, "{text:?}");
     });
+}
+
+#[test]
+fn r4_text_unaccepted_source_fences_are_literal() {
+    for text in [
+        "```typst\nrain",
+        "Clouds ```typst\nrain",
+        "```typst\n[\n```",
+        "```typst\nrain\n````",
+    ] {
+        assert_eq!(to_working(&to_typst(text)), text);
+    }
+}
+
+#[test]
+fn r4_text_limits_work_while_keeping_hard_breaks() {
+    let text = format!("{}x", "x\\\n".repeat(1500));
+    STEPS.set(0);
+    let typst = to_typst(&text);
+    assert!(STEPS.get() < text.len() * 8, "{}", STEPS.get());
+    assert_eq!(to_working(&typst), text);
+}
+
+#[test]
+fn r4_text_reverse_keeps_a_comment_with_many_apparent_calls() {
+    const CHILD: &str = "WROS_R4_TYPST_COMMENT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let typst = format!("// {}", "#emph[".repeat(20_000));
+        let text = to_working(&typst);
+        assert_eq!(to_typst(&text), typst);
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "typst_text::tests::r4_text_reverse_keeps_a_comment_with_many_apparent_calls",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
 }
 
 #[test]

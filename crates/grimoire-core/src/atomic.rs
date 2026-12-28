@@ -309,6 +309,11 @@ fn stage_as(path: &Path, bytes: &[u8], rights: Rights) -> Result<(PathBuf, bool)
         Rights::Copy(like) => like.exists(),
         Rights::Private => false,
     };
+    #[cfg(test)]
+    drive::STAGING
+        .take()
+        .into_iter()
+        .for_each(|other| other(path));
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -1264,6 +1269,7 @@ pub(crate) mod drive {
 
     thread_local! {
         static CLAIMED: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        pub(crate) static STAGING: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
     }
 
     /// Be another program, once, in the instant when a new name is held by an

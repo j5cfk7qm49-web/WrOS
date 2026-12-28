@@ -825,6 +825,33 @@ mod tests {
     }
 
     #[test]
+    fn r4_text_front_matter_starts_the_paper_once() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(
+            root.join("project.toml"),
+            "title = 'Sun on Stone'\ntemplate = 'essay'",
+        )
+        .unwrap();
+        for (chapter, text) in [("01-Bank", "First."), ("02-Island", "Second.")] {
+            let dir = root.join("manuscript").join(chapter);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("01-Scene.md"), text).unwrap();
+        }
+        let p = Project::load(root).unwrap();
+        assert!(
+            laid(&p, 0, "First.", 0)
+                .typst
+                .contains("#centred[#\"Sun on Stone\"]")
+        );
+        assert!(
+            !laid(&p, 1, "Second.", 0)
+                .typst
+                .contains("#centred[#\"Sun on Stone\"]")
+        );
+    }
+
+    #[test]
     fn r3_text_spaced_dash() {
         let (root, mut p) = book("spaced-dash", &["x"]);
         p.meta.manuscript.spaced_hyphen = typeset::SpacedHyphen::Em;
