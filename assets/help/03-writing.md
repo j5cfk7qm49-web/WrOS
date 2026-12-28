@@ -8,16 +8,18 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - `Home` and `End` go to the start and end of the line; `PgUp` and `PgDn` move a screenful.
 - `Ctrl-←` and `Ctrl-→` move a **word** at a time (`Alt` works too, and `Option` on a Mac). `Ctrl-↑` and `Ctrl-↓` move a paragraph.
 - `Ctrl-Home` and `Ctrl-End` go to the top and the end of the scene.
+- `Backspace` takes an accented Latin letter out in one go.
 - `Ctrl-Backspace` deletes the word before the cursor, and `Ctrl-Delete` the word after it.
 - Click anywhere in the prose to put the cursor there.
 
 ## Selecting, cutting and pasting
 
 - **Drag** with the mouse to select. **Double-click** picks a word, and a third click picks the paragraph.
+- In page view, if a word wraps, End stops before the last letter on the row so you stay on that row.
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
 - `Esc` lets go of a selection. With nothing selected, `Esc` opens the menu.
-- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo.
+- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics.
 - `Ctrl-A` selects the whole scene (*Select the whole scene* in `Ctrl-K`).
 
 ## Italics and bold
@@ -26,11 +28,69 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - `Ctrl-B` does the same with **bold**.
 - Both are on the *Edit* menu too, and in `Ctrl-K` (*Italic*, *Bold*). Some terminals send `Ctrl-I` as `Tab`; the menu always works.
 
-In the file, italics are `*stars*` and bold is `**double stars**`, the way Markdown writes them, and every export turns them into real italics and bold.
+With nothing selected and no word at the cursor, they're for what you type next. At the end of words in italics, what you type goes on in italics until you press `Ctrl-I`.
+
+You can type the signs instead: `*stars*` turn into italics at the second star, and `**double stars**` into bold. That's how the file keeps them, the way Markdown writes them, and every export turns them into real italics and bold. Stars inside a word (`d**n`) stay as you typed them.
+
+## Headings, lists and lines
+
+*Edit › Format ›* changes the paragraph the cursor is in, or all the selected ones. Choosing the same again makes it ordinary text.
+
+- **Large heading**, **Heading** and **Small heading** (`Ctrl-Alt-1`, `2` and `3`), and **Ordinary text** (`Ctrl-Alt-0`).
+- **Quotation or poem** sets the lines in from the edge and keeps each line a line. It's for letters and songs too.
+- **List** puts a dot before each line and **Numbered list** a number. `Enter` starts the next one, and `Enter` on an empty one ends the list.
+- **In the middle** and **On the right** set where the lines stand.
+- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
+
+## Pictures
+
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
+
+If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first. WrOS also checks that the file has picture data.
+
+A citation, a footnote number and a picture each count as one thing. `Backspace` after one selects it, and a second `Backspace` removes it.
+
+## Seeing the signs
+
+The page shows how your words look and hides the signs that make them so. To see the signs, set *Settings › Writing › Editor › Formatting while typing* to *signs*. In `Ctrl-K` that's **Show the signs for formatting**, and **Show formatting while typing** goes back. Your text is the same either way.
+
+## Headings while you type
+
+A heading is bold while you type. *Settings › Writing › Editor › Headings while typing* can make large headings twice the size, in *big letters* or in *the book's font*. Press it again for the next one. Small headings stay as they are. **Change how headings look while typing** in `Ctrl-K` does the same. The text console always has bold ones.
+
+## The outline, or the chapter alone
+
+The outline stands beside the page. If you'd rather have the chapter alone, set *Settings › Writing › Editor › Outline while writing* to *only when you go to it*. A line above the page then says where you are, and `Tab` brings the outline. Open a scene and it leaves again. Click the line for the outline, or the name at its right end for the next chapter.
+
+In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outline beside the page**. Focus mode (`Ctrl-D`) is quieter still, and puts the bars away too.
+
+## The page
+
+*View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print, and you write on it. Typing, selecting, clicking, `Ctrl-Z` and *Edit › Format* all work as they do in the text, because it's the same text. `Ctrl-P` again goes back. The page looks like your manuscript's PDF, or like an MLA paper if your project is an essay. *Settings › Writing › Manuscript* has the choices.
+
+- *View › Writing view › Page beside* (`Ctrl-Alt-P`) puts the page next to the text instead. It follows you, with a mark in the margin at the line you're on. In `Ctrl-K` it's **Page beside the text**.
+- Notes to yourself show in grey on the page. They don't print.
+- A table or a formula has a dashed edge. The page can't change it: press `Enter` there to open it in the source.
+- The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
+- The page needs the desk. The text console has text only.
+
+While the page catches up, some letters or the cursor may wait for the next drawing. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
+
+## The source
+
+*View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own.
+
+Spaces and tabs at the start or end of the scene stay in the source. You may see a block of Typst on the page to keep them there.
+
+You can't edit a read-only scene in Source. If the scene changes while your edits are waiting, WrOS leaves the page alone. Copy your edits with `Ctrl-A`, then `Ctrl-C`, before closing Source.
+
+If Typst can't read something, its line number is marked and the last row says what's wrong. That part stays on the page as it's written until you put it right, and the rest of the scene isn't touched. You can also use the source for what the page has no button for, such as a table. `Esc` goes back to the page.
 
 ## Undo
 
 `Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back.
+
+If a change to scene details cannot be saved, try undo or redo again when the file is back. Citation names also return when the sources can be read again.
 
 ## Saving
 
