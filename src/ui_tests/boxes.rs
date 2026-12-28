@@ -480,7 +480,9 @@ fn r3_box_chapters() {
     }
     let path = part.join("99-Hill/01-Walk.md");
     fs::write(&path, "Up. ".repeat(500)).unwrap();
-    d.app.project = Project::load(&d.root).unwrap();
+    let root = d.root.clone();
+    drop(d);
+    let mut d = Desk::open(root, 120, 40);
     d.app.open = d.app.project.nodes.iter().position(|n| n.path == path);
     assert!(d.app.open.is_some());
     d.app.overlay = Overlay::Progress;
