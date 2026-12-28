@@ -559,3 +559,23 @@ fn r4_replaced_small_file_parent_cannot_supply_words() {
     });
     assert!(Reader::default().read(&root).is_err());
 }
+
+thread_local! {
+    pub(super) static BEFORE_NOTES: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+#[test]
+fn r4_replaced_notes_folder_cannot_supply_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    fs::create_dir(dir.path().join("outside")).unwrap();
+    fs::write(dir.path().join("outside/words.md"), "Other words").unwrap();
+    BEFORE_NOTES.with(|hook| {
+        hook.set(Some(|root| {
+            fs::rename(root.join("notes"), root.join("saved")).unwrap();
+            std::os::unix::fs::symlink("../outside", root.join("notes")).unwrap();
+        }));
+    });
+    assert!(Reader::default().read(&root).is_err());
+}

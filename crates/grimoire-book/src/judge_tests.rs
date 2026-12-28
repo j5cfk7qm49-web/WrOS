@@ -357,7 +357,7 @@ fn r3_unrelated_json_edits_must_still_make_json() {
 fn r4_two_subtitles_need_a_decision() {
     let mut a = Book::new();
     let mut w = first_book();
-    let base = "title = 'Lamp'\nauthor = 'Cloud'\n";
+    let base = "title = 'Lamp'\n\nauthor = 'Cloud'\n\nyear = 1\n";
     w.files.insert("project.toml".into(), base.into());
     a.take_in(&w, true).unwrap();
     let mut b = Book::read(&a.bytes().unwrap()).unwrap();

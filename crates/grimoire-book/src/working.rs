@@ -224,6 +224,14 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
         out.left.push((place.into(), LINK.into()));
         return Ok(Vec::new());
     }
+    #[cfg(test)]
+    if place == "notes" {
+        tests::BEFORE_NOTES.with(|hook| {
+            if let Some(run) = hook.take() {
+                run(root);
+            }
+        });
+    }
     let list = match fs::read_dir(root.join(place)) {
         Ok(list) => list,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
