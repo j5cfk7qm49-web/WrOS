@@ -35,7 +35,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Headings, lists and lines
 
-*Edit › Format ›* changes the paragraph the cursor is in, or all the selected ones. Choosing the same again makes it ordinary text.
+*Edit › Format ›* changes the paragraph the cursor is in, or all the selected ones. If you stop just before the first letter of the next heading, that heading stays as it was. Choosing the same again makes it ordinary text.
 
 - **Large heading**, **Heading** and **Small heading** (`Ctrl-Alt-1`, `2` and `3`), and **Ordinary text** (`Ctrl-Alt-0`).
 - **Quotation or poem** sets the lines in from the edge and keeps each line a line. It's for letters and songs too.
@@ -45,7 +45,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Pictures
 
-*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`.
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`. If WrOS finds damaged picture data in a PNG, it asks for another copy.
 
 If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first. WrOS also checks that the file has picture data.
 

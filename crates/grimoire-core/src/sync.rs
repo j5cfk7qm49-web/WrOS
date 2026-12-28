@@ -246,12 +246,12 @@ fn publish_guarded(
     let _turn = swap_turn(path);
     staged();
     if !alike {
-        return Ok(
-            match atomic::write_inside(file, text.as_ref(), &tmp, &same)? {
-                true => SaveOutcome::Written,
-                false => conflict(path),
-            },
-        );
+        // An in-place write cannot keep a change made after the last check.
+        let _ = fs::remove_file(tmp);
+        if !same(&atomic::read_ordinary(file)?) {
+            return Ok(conflict(path));
+        }
+        anyhow::bail!("Can't save safely here. The file permissions couldn't be copied.");
     }
     let ours = held(&tmp);
     match atomic::exchange(&tmp, file) {
@@ -637,6 +637,17 @@ fn park_with(
 /// encrypted home on Linux.
 const ROOMS: [usize; 2] = [255, 143];
 
+// Leave a trace of the full name when even the last letter won't fit.
+// The text may have changed completely, even in two neighbouring scenes.
+fn parked_stem(stem: &str, room: usize) -> String {
+    if stem.len() <= room {
+        return stem.into();
+    }
+    let hash = Fingerprint::of_bytes(stem.as_bytes()).hash;
+    let start = names::cut(stem, room.saturating_sub(17));
+    format!("{start}~{hash:016x}")
+}
+
 /// Find the conflict-copy name for `scene` that `publish` can have. It's told whether this is the
 /// first one tried.
 fn publish_parked(
@@ -662,7 +673,7 @@ fn publish_parked(
             1 => format!("{from}.{ext}"),
             n => format!("{from} {n}.{ext}"),
         };
-        let stem = names::cut(&stem, room.max(tail.len()) - tail.len());
+        let stem = parked_stem(&stem, room.saturating_sub(tail.len()));
         let copy = dir.join(format!("{stem}{tail}"));
         match publish(&copy, std::mem::take(&mut first)) {
             Ok(()) => return Ok(copy),
@@ -757,7 +768,7 @@ impl CopyOf {
         let len = now.file_name().map_or(0, |n| n.len());
         let cut = len < self.original.len() + tail.len();
         let room = ROOMS[usize::from(cut && len <= ROOMS[1])];
-        let stem = names::cut(stem, room.saturating_sub(tail.len()));
+        let stem = parked_stem(stem, room.saturating_sub(tail.len()));
         format!("{stem}{tail}")
     }
 }
@@ -844,11 +855,18 @@ pub fn copy_of(
                 .iter()
                 .any(|&tail| ROOMS.iter().any(|&room| fits(room, tail) == base))
         };
+        let tagged = |long: &str| {
+            tails.iter().any(|tail| {
+                ROOMS.iter().any(|room| {
+                    long.len() + tail > *room
+                        && parked_stem(long, room.saturating_sub(*tail)) == base
+                })
+            })
+        };
         let words = text(stem);
         let mut scenes = stems.iter().filter(|long| {
-            cut_to_this(long)
+            (tagged(long) || cut_to_this(long) && crate::alike::same_scene(&words, &text(long)))
                 && strip_once(long, &|_| false, hint).is_none()
-                && crate::alike::same_scene(&words, &text(long))
         });
         if let (Some(only), None) = (scenes.next(), scenes.next()) {
             original = only;

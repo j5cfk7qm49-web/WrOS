@@ -35,7 +35,7 @@ If words wait for a decision, like recovered ones or a sync conflict, settle tho
 
 ## Recovery
 
-If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
+If WrOS can't copy the permissions on a scene, it stops the save so another writer's changes are safe. If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
 
 - **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history. If the history can't be written, the scene stays as it is and the words wait.
 - **Keep the saved versions**: the recovered words go to the Trash, not away.
@@ -53,9 +53,9 @@ If the power goes in the middle of a save, WrOS looks for what was left behind w
 
 ## When the project's folder goes away
 
-A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. Once the folder is back, everything is saved where it belongs.
+A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. WrOS checks which project has come back before saving. If it can't tell, your words stay on this computer.
 
-You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. Another project in the same place never gets them. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
+You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. If the project has no ID, a short opening shared by two projects isn't enough to tell them apart. If WrOS knows the project but can't tell which scene the words came from, it offers them separately. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
 
 ## The Trash
 

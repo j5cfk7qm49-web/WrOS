@@ -161,6 +161,9 @@ fn whole(bytes: &[u8], kind: Kind) -> bool {
 /// A PNG is a row of parts too, and the last one is called IEND.
 fn whole_png(bytes: &[u8]) -> Option<bool> {
     let mut at = 8;
+    use flate2::{Decompress, FlushDecompress, Status};
+    let mut stream = Decompress::new(true);
+    let mut block = [0; 8192];
     let mut picture = false;
     loop {
         let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
@@ -173,7 +176,31 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
         if name == b"IEND" {
             return Some(picture);
         }
-        picture |= name == b"IDAT" && len > 0;
+        if name == b"IDAT" {
+            let mut input = &bytes[at + 8..next - 4];
+            let mut full = false;
+            while (!input.is_empty() || full) && !picture {
+                let before = stream.total_in();
+                let out = stream.total_out();
+                let status = stream
+                    .decompress(input, &mut block, FlushDecompress::None)
+                    .ok()?;
+                // Eight bytes per pixel at most, and a filter byte per row.
+                if stream.total_out() > MAX_DOTS * 9 {
+                    return None;
+                }
+                let used = (stream.total_in() - before) as usize;
+                full = stream.total_out() - out == block.len() as u64;
+                if used == 0 && stream.total_out() == out {
+                    if input.is_empty() {
+                        break;
+                    }
+                    return None;
+                }
+                input = &input[used..];
+                picture = status == Status::StreamEnd && stream.total_out() > 0;
+            }
+        }
         at = next;
     }
 }
@@ -317,12 +344,12 @@ pub fn read(at: &Path) -> Result<Picture> {
     Ok(Picture { facts, bytes })
 }
 
-/// The picture a scene names.
 #[cfg(test)]
 thread_local! {
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The picture a scene names.
 pub fn open(root: &Path, file: &str) -> Result<Picture> {
     #[cfg(test)]
     READS.set(READS.get() + 1);

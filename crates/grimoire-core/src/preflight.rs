@@ -144,6 +144,7 @@ pub fn run_unified_preflight(
         total_scenes: scenes.len(),
         ..PreflightReport::default()
     };
+    let mut checked = std::collections::BTreeMap::new();
     for (scene_id, title, content) in scenes {
         let words = crate::notes::count_words(content);
         report.total_words += words;
@@ -233,9 +234,12 @@ pub fn run_unified_preflight(
                 )?;
             }
         }
-        for (severity, category, line, message) in
-            inspect_markdown_links_and_assets(content, ctx.known_targets, ctx.project_root)?
-        {
+        for (severity, category, line, message) in inspect_markdown_links_and_assets(
+            content,
+            ctx.known_targets,
+            ctx.project_root,
+            &mut checked,
+        )? {
             add(severity, category, Some(line), message)?;
         }
         if let Some(store) = ctx.annotations {
@@ -368,6 +372,7 @@ fn inspect_markdown_links_and_assets(
     content: &str,
     known_targets: Option<&BTreeSet<String>>,
     project_root: Option<&Path>,
+    checked: &mut std::collections::BTreeMap<String, Option<String>>,
 ) -> Result<Vec<(PreflightSeverity, &'static str, usize, String)>> {
     let mut masked = content.as_bytes().to_vec();
     for (a, b) in crate::notes::note_ranges(content) {
@@ -469,14 +474,18 @@ fn inspect_markdown_links_and_assets(
                     ));
                 } else if let Some(root) = project_root
                     && let Some(shown) = content.lines().nth(line - 1).and_then(pictures::alone)
-                    && let Err(why) = pictures::open(root, shown.file)
+                    && let Some(why) = checked.entry(shown.file.to_owned()).or_insert_with(|| {
+                        pictures::open(root, shown.file)
+                            .err()
+                            .map(|e| format!("{e:#}"))
+                    })
                 {
                     // An export stops at one, so it's said here first.
                     out.push((
                         PreflightSeverity::Error,
                         "Assets",
                         line,
-                        format!("The picture on line {line} can't be printed: {why:#}."),
+                        format!("The picture on line {line} can't be printed: {why}."),
                     ));
                 }
             }
@@ -597,7 +606,11 @@ mod tests {
         std::fs::create_dir(d.path().join("pictures")).unwrap();
         let at = d.path().join("pictures/lake.png");
         std::fs::write(at, pictures::samples::png(2, 2)).unwrap();
-        let scenes = vec![(1, "Lake".into(), "![lake](pictures/lake.png)\n\n".repeat(10))];
+        let scenes = vec![(
+            1,
+            "Lake".into(),
+            "![lake](pictures/lake.png)\n\n".repeat(10),
+        )];
         let ctx = PreflightContext {
             project_root: Some(d.path()),
             ..Default::default()

@@ -108,7 +108,7 @@ pub fn plan(
                 dir: ms,
                 name: String::new(),
             }),
-            _ => Err("An essay or an article has no chapters · press n to add a section.".into()),
+            _ => Err("An essay or an article has no chapters. Select the manuscript and press n to add a section.".into()),
         };
     }
     let here = sel.and_then(|i| folder_of(p, parents, i));

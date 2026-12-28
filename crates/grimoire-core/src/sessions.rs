@@ -639,12 +639,12 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> Option<String> {
             [
                 "diff-tree",
                 "--stdin",
-                "--no-commit-id",
                 "-r",
                 "-M",
+                "-B",
                 "-z",
-                "--name-status",
-                "--diff-filter=RD",
+                "--raw",
+                "--no-abbrev",
                 "--",
                 "*.md",
             ],
@@ -652,16 +652,61 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> Option<String> {
         .input(since)
         .stdout()
     };
-    let mut at = was.to_string();
-    for e in parse_name_status(&renames().unwrap_or_default()) {
-        if e.old_path() == at {
-            if e.status == Status::Deleted {
-                return None;
-            }
-            at = e.path;
-        }
+    follow_changes(&renames().ok()?, was)
+}
+
+// Each commit changes the names simultaneously. Small files swapped in
+// place can be two modifications even with -B. Follow a unique exchange
+// of the old blobs there too, without mistaking a new copy for a move.
+fn follow_changes(raw: &[u8], was: &str) -> Option<String> {
+    struct Change<'a> {
+        from: &'a str,
+        to: &'a str,
+        old: &'a str,
+        new: &'a str,
+        status: u8,
     }
-    Some(at)
+    let mut at = was;
+    let mut batch: Vec<Change<'_>> = Vec::new();
+    let mut fields = std::str::from_utf8(raw).ok()?.split('\0');
+    while let Some(field) = fields.next() {
+        if field.starts_with(':') {
+            let mut words = field.split_whitespace();
+            let old = words.nth(2)?;
+            let new = words.next()?;
+            let status = *words.next()?.as_bytes().first()?;
+            let from = fields.next()?;
+            let to = if status == b'R' { fields.next()? } else { from };
+            batch.push(Change {
+                from,
+                to,
+                old,
+                new,
+                status,
+            });
+            continue;
+        }
+        // A commit header, or the empty field at the end.
+        if let Some(e) = batch.iter().find(|e| e.from == at) {
+            match e.status {
+                b'D' => return None,
+                b'R' => at = e.to,
+                b'M' if e.old != e.new => {
+                    let mut dest = batch.iter().filter(|x| x.new == e.old);
+                    if let (Some(other), None) = (dest.next(), dest.next())
+                        && other.status == b'M'
+                        && other.old == e.new
+                        && batch.iter().filter(|x| x.old == e.old).count() == 1
+                    {
+                        at = other.to;
+                    }
+                }
+                _ => {}
+            }
+        }
+        batch.clear();
+    }
+    Some(at.to_string())
 }
 
 /// Where the file called `was` in `commit` is in `index`, if it's a scene or
@@ -673,8 +718,10 @@ fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option
             "diff-index",
             "--cached",
             "-M",
+            "-B",
             "-z",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             commit,
             // Never one of the plain copies kept beside the scenes.
             "--",
@@ -683,15 +730,7 @@ fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option
     )
     .index(Some(index))
     .stdout()?;
-    let now = match parse_name_status(&raw)
-        .into_iter()
-        .find(|e| e.old_path() == was)
-    {
-        // Nothing to say about it: it's just where it was.
-        None => Some(native_path(was)),
-        Some(e) if e.status == Status::Deleted => None,
-        Some(e) => Some(native_path(&e.path)),
-    };
+    let now = follow_changes(&raw, was).map(|name| native_path(&name));
     Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
 }
 
@@ -1801,8 +1840,6 @@ pub(crate) mod tests {
     const A3: &str = "manuscript/03-Act-Three/07-Chapter-Seven/01-Scene-One.md";
     const WREN: &str = "notes/01-Characters/wren.md";
 
-    /// A folder shaped like `grimoire new` leaves it, or `None` (with a note)
-    /// when there's no git to test against.
     #[test]
     fn r3_path_swap() {
         let Some(d) = book("swap-paths") else {
@@ -1944,6 +1981,8 @@ pub(crate) mod tests {
         clippy::print_stderr,
         reason = "this test fixture explains a skip when git is unavailable"
     )]
+    /// A folder shaped like `grimoire new` leaves it, or `None` (with a note)
+    /// when there's no git to test against.
     fn book(tag: &str) -> Option<PathBuf> {
         if !git_available() {
             eprintln!("skipping {tag}: git isn't installed");

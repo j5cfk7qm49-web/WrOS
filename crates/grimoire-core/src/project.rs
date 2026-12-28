@@ -70,7 +70,7 @@ impl<'de> Deserialize<'de> for ProjectMeta {
 /// A date in the settings, quoted or not. Anything else is no date.
 fn day(v: &Value, key: &str) -> Option<chrono::NaiveDate> {
     let words = novel_toml::words(v, key)?;
-    chrono::NaiveDate::parse_from_str(words.get(..10)?, "%Y-%m-%d").ok()
+    chrono::NaiveDate::parse_from_str(&words, "%Y-%m-%d").ok()
 }
 
 /// `[ebook]` in novel.toml. Every field is optional; an EPUB is valid
@@ -1606,12 +1606,19 @@ impl Project {
     /// After its folder was away: is it this project that's there, and not
     /// another one at the same place? One scene as it was last seen settles it.
     pub fn is_still_there(&self) -> bool {
-        let mut seen = self
+        let same = crate::recovery::away::same_project(&self.root);
+        if same == Some(false) {
+            return false;
+        }
+        let mut written = self
             .nodes
             .iter()
-            .filter(|n| n.seen.is_some() && n.in_manuscript)
+            .filter(|n| n.in_manuscript && n.seen.is_some_and(|seen| seen.len > 0))
             .peekable();
-        seen.peek().is_none() || seen.any(|n| Fingerprint::read(&n.path) == n.seen)
+        if written.peek().is_none() {
+            return same == Some(true);
+        }
+        written.any(|n| Fingerprint::read(&n.path) == n.seen)
     }
 
     pub fn tree_is_stale(&self) -> bool {
@@ -3357,7 +3364,11 @@ pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
     for n in 1..1000 {
         let file = match n {
             1 => format!("{stem}.md"),
-            n => format!("{stem}-{n}.md"),
+            n => {
+                let tail = format!("-{n}.md");
+                let short = crate::names::cut(&stem, 255 - tail.len());
+                crate::names::fit(&dir, "", &short, &tail)
+            }
         };
         let path = dir.join(&file);
         if path.symlink_metadata().is_ok() || crate::names::clash(&dir, &file, None).is_some() {
@@ -3661,7 +3672,7 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     write_atomic(&path, &out)
 }
 
-fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
+pub(crate) fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
     a.len() == b.len()
         && a.iter()
             .all(|(k, v)| b.get(k).is_some_and(|ov| toml_values_equal_with_nan(v, ov)))
@@ -4383,7 +4394,10 @@ mod tests {
             let at = super::bring_back(d.path(), &rel, word).unwrap();
             assert_eq!(std::fs::read_to_string(at).unwrap(), word);
         }
-        assert_eq!(std::fs::read_to_string(dir.join(rel.file_name().unwrap())).unwrap(), "first");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(rel.file_name().unwrap())).unwrap(),
+            "first"
+        );
     }
 
     #[test]

@@ -25,14 +25,14 @@ pub fn folder(root: &Path) -> PathBuf {
     let place = Fingerprint::of_bytes(root.as_os_str().as_encoded_bytes()).hash;
     let name = format!("{}-{place:016x}", names::cut(&names::stem(&name), 60));
     let id = ids().get(root).cloned();
-    if id.is_none()
-        && let Some(at) = selected().get(root)
-    {
+    if let Some(at) = selected().get(root) {
         return at.clone();
     }
     let mut at = on_this_computer().join(&name);
     let mut n = 2;
-    while Record::read(&at).is_some_and(|r| r.id != id) {
+    while at.join(Record::FILE).try_exists().unwrap_or(false)
+        && Record::read(&at).is_none_or(|r| r.id != id)
+    {
         at = on_this_computer().join(format!("{name}-{n}"));
         n += 1;
     }
@@ -51,6 +51,51 @@ fn selected() -> MutexGuard<'static, BTreeMap<PathBuf, PathBuf>> {
 fn ids() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
     static IDS: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     IDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// A short starter scene cannot distinguish two folders at one path.
+fn directory(root: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(root).ok()?;
+        let born = m
+            .created()
+            .ok()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?;
+        Some(format!("{}:{}:{}", m.dev(), m.ino(), born.as_nanos()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+fn opened() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
+    static OPENED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn same_project(root: &Path) -> Option<bool> {
+    if let Some(id) = ids().get(root) {
+        return Some(crate::sessions::id_of(root).as_ref() == Some(id));
+    }
+    opened()
+        .get(root)
+        .map(|was| directory(root).as_ref() == Some(was))
+}
+
+// Serialize reservation with removing the last empty run. The project
+// may be offline, so only this computer's recovery directory is used.
+#[cfg(target_os = "linux")]
+fn reservation() -> io::Result<fs::File> {
+    let dir = on_this_computer();
+    fs::create_dir_all(&dir)?;
+    let file = fs::File::open(dir)?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// The folder in there for what this run of WrOS keeps. Every run has its own,
@@ -90,25 +135,40 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
         "{} isn't inside this project",
         n.path.display()
     );
-    let base = folder(&p.root);
+    #[cfg(target_os = "linux")]
+    let turn = reservation()?;
+    let first = folder(&p.root);
+    let mut base = first.clone();
+    let mut suffix = 2;
+    loop {
+        fs::create_dir_all(&base)?;
+        #[cfg(test)]
+        RACE.with(|f| {
+            if let Some(run) = f.take() {
+                run(&base);
+            }
+        });
+        if Record::note(&base, p)? {
+            break;
+        }
+        base = first.with_file_name(format!(
+            "{}-{suffix}",
+            first.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        suffix += 1;
+    }
+    selected().insert(p.root.clone(), base.clone());
     let file = base.join(this_run()).join(rel);
     let text = n.file_text();
     if let Some(d) = file.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    #[cfg(test)]
-    RACE.with(|f| {
-        if let Some(run) = f.take() {
-            run(&base);
-        }
-    });
-    Record::note(&base, p)?;
     if !fs::read_to_string(&file).is_ok_and(|kept| kept == text) {
         crate::atomic::write_private(&file, text.as_bytes())?;
     }
+    #[cfg(target_os = "linux")]
+    drop(turn);
     mine().insert(file.clone());
-    // A window that emptied the folder just now can have taken the record with it.
-    Record::note(&base, p)?;
     // The new folders' names have to be on disk too.
     make_sure(&crate::paths::data_dir(), file.parent().unwrap_or(&base))
         .with_context(|| format!("making sure of {}", file.display()))
@@ -134,16 +194,46 @@ pub(super) fn clear(root: &Path, scene: &Path) {
 /// The project is there, and can have been given an id since it opened. While
 /// copies of this run are kept, they stay under the one they were kept with.
 pub(crate) fn note_id(root: &Path) {
-    if mine().is_empty()
-        && let Some(id) = crate::sessions::id_of(root)
-    {
-        ids().insert(root.to_path_buf(), id);
+    let Some(id) = crate::sessions::id_of(root) else {
+        return;
+    };
+    if ids().get(root) == Some(&id) {
+        return;
     }
+    // A new project can have been created at the old address while
+    // the first project is still open. Its ID belongs to that new folder.
+    if opened()
+        .get(root)
+        .is_some_and(|was| directory(root).as_ref() != Some(was))
+    {
+        return;
+    }
+    let base = folder(root);
+    if mine().iter().any(|f| f.starts_with(&base)) {
+        #[cfg(target_os = "linux")]
+        let Ok(_turn) = reservation() else { return };
+        let Some(mut r) = Record::read(&base) else {
+            return;
+        };
+        if r.id.is_some() || r.directory.is_none() || r.directory != directory(root) {
+            return;
+        }
+        r.id = Some(id.clone());
+        let Ok(text) = toml::to_string(&r) else {
+            return;
+        };
+        if crate::atomic::write_private(&base.join(Record::FILE), text.as_bytes()).is_err() {
+            return;
+        }
+    }
+    ids().insert(root.to_path_buf(), id);
 }
 
 /// Take away what a copy leaves behind: empty folders, and the record of a
 /// project that has nothing here any more.
 fn tidy(file: &Path) {
+    #[cfg(target_os = "linux")]
+    let Ok(_turn) = reservation() else { return };
     let away = on_this_computer();
     for d in file.ancestors().skip(1) {
         if d == away || !d.starts_with(&away) {
@@ -208,6 +298,8 @@ struct Record {
     id: Option<String>,
     #[serde(default)]
     scenes: Looks,
+    #[serde(default)]
+    directory: Option<String>,
 }
 
 impl Record {
@@ -217,20 +309,35 @@ impl Record {
         toml::from_str(&fs::read_to_string(folder.join(Record::FILE)).ok()?).ok()
     }
 
-    fn note(folder: &Path, p: &Project) -> Result<()> {
-        if Record::read(folder).is_some() {
-            return Ok(());
-        }
-        let mut scenes: Vec<_> = looks(p).into_iter().collect();
-        scenes.sort_by_key(|(_, look)| std::cmp::Reverse(length(look)));
-        scenes.truncate(5);
+    fn note(folder: &Path, p: &Project) -> Result<bool> {
         let record = Record {
             project: p.root.to_string_lossy().to_string(),
             id: ids().get(&p.root).cloned(),
-            scenes: scenes.into_iter().collect(),
+            scenes: looks(p),
+            directory: opened().get(&p.root).cloned(),
         };
+        let same = |r: Record| {
+            record.id == r.id
+                && (r.id.is_some()
+                    || (r.directory == record.directory && r.scenes == record.scenes))
+        };
+        if let Some(r) = Record::read(folder) {
+            return Ok(same(r));
+        }
         let text = toml::to_string(&record).context("writing down which project this is")?;
-        crate::atomic::write_private(&folder.join(Record::FILE), text.as_bytes())
+        let path = folder.join(Record::FILE);
+        let tmp = crate::atomic::stage_private(&path, text.as_bytes())?;
+        match crate::atomic::publish_new(&tmp, &path) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                let _ = fs::remove_file(tmp);
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    Ok(Record::read(folder).is_some_and(same))
+                } else {
+                    Err(e.into())
+                }
+            }
+        }
     }
 
     /// Is `p` this project? Its id says so, whatever has been written in it
@@ -249,7 +356,10 @@ impl Record {
             }
             return same_id
                 || self.shares_a_scene(p)
-                || (self.id.is_none() && self.looks_the_same(p));
+                || (self.id.is_none()
+                    && self.directory.is_some()
+                    && self.directory == directory(&p.root)
+                    && self.looks_the_same(p));
         }
         // At another place, nothing of it is left at the old one, or `p` could
         // be a copy.
@@ -314,6 +424,10 @@ pub fn bring_home(p: &Project) -> Result<()> {
         Some(id) => ids().insert(p.root.clone(), id),
         None => ids().remove(&p.root),
     };
+    opened().remove(&p.root);
+    if let Some(dir) = directory(&p.root) {
+        opened().insert(p.root.clone(), dir);
+    }
     selected().remove(&p.root);
     if !ids().contains_key(&p.root) {
         let first = folder(&p.root);
@@ -330,14 +444,18 @@ pub fn bring_home(p: &Project) -> Result<()> {
     }
     let kept: Vec<PathBuf> = folders_in(&on_this_computer())
         .into_iter()
-        .filter(|d| Record::read(d).map_or(*d == folder(&p.root), |r| r.is_of(p)))
+        .filter(|d| Record::read(d).is_some_and(|r| r.is_of(p)))
         .collect();
     if kept.is_empty() {
         return Ok(());
     }
     let _turn = take_turn(&p.root)?;
     let mut all = Ok(());
+    let now = looks(p);
     for from in kept {
+        let Some(record) = Record::read(&from).filter(|r| r.is_of(p)) else {
+            continue;
+        };
         for run in folders_in(&from) {
             if still_open(&run) {
                 continue;
@@ -346,7 +464,14 @@ pub fn bring_home(p: &Project) -> Result<()> {
             let listed = collect(&run, &mut files);
             let mut came = listed.map_err(anyhow::Error::from);
             for file in files {
-                let one = bring_one(&p.root, &run, &file);
+                let rel = file.strip_prefix(&run)?;
+                let original = record.scenes.get(rel.to_string_lossy().as_ref());
+                let mut matches = now.iter().filter(|(_, seen)| Some(*seen) == original);
+                let dest = match (matches.next(), matches.next()) {
+                    (Some((place, _)), None) => PathBuf::from(place),
+                    _ => Path::new(NO_SCENE).join(rel),
+                };
+                let one = bring_one(&p.root, &run, &file, &dest);
                 if one.is_ok() {
                     // Newer words can be there by now.
                     if !file.exists() {
@@ -369,7 +494,7 @@ pub fn bring_home(p: &Project) -> Result<()> {
 /// Another window can keep newer words under this name at any moment. So the
 /// file goes to a folder of its own first, like a run's, and only what came
 /// home is removed.
-fn bring_one(root: &Path, run: &Path, file: &Path) -> Result<()> {
+fn bring_one(root: &Path, run: &Path, file: &Path, dest: &Path) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let rel = file.strip_prefix(run)?;
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -378,7 +503,7 @@ fn bring_one(root: &Path, run: &Path, file: &Path) -> Result<()> {
     fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     let came = fs::rename(file, &taken)
         .with_context(|| format!("moving {}", file.display()))
-        .and_then(|()| take_in(root, rel, &taken));
+        .and_then(|()| take_in(root, dest, &taken));
     if came.is_err() {
         // Back, unless newer words have the name. They're found in both places.
         let _ = crate::atomic::publish_new(&taken, file);
@@ -526,14 +651,24 @@ mod tests {
         let (p, i) = open_with(&root, "Words to keep.");
         bring_home(&p).unwrap();
         let first = folder(&root);
-        RACE.with(|f| f.set(Some(|base| {
-            fs::create_dir_all(base).unwrap();
-            fs::write(base.join(Record::FILE), "project='other'\nid='other'").unwrap();
-        })));
+        RACE.with(|f| {
+            f.set(Some(|base| {
+                fs::create_dir_all(base).unwrap();
+                fs::write(base.join(Record::FILE), "project='other'\nid='other'").unwrap();
+            }))
+        });
         keep(&p, i).unwrap();
-        assert!(!first.join(this_run()).join(scene_in(Path::new(""))).exists());
+        assert!(
+            !first
+                .join(this_run())
+                .join(scene_in(Path::new("")))
+                .exists()
+        );
         assert_eq!(Record::read(&first).unwrap().id.as_deref(), Some("other"));
-        assert_eq!(Record::read(&folder(&root)).unwrap().id, crate::sessions::id_of(&root));
+        assert_eq!(
+            Record::read(&folder(&root)).unwrap().id,
+            crate::sessions::id_of(&root)
+        );
         fs::remove_dir_all(first).unwrap();
         bring_home(&p).unwrap();
         fs::remove_dir_all(root).unwrap();

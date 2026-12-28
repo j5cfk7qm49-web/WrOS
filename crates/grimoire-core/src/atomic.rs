@@ -283,6 +283,10 @@ pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     stage_as(path, bytes, Rights::Same).map(|(tmp, _)| tmp)
 }
 
+pub(crate) fn stage_private(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    stage_as(path, bytes, Rights::Private).map(|(tmp, _)| tmp)
+}
+
 /// [`stage`] for a second copy of a scene's words: whoever can't read the
 /// scene `like` can't read its copy.
 pub(crate) fn stage_like(path: &Path, bytes: &[u8], like: &Path) -> Result<PathBuf> {
@@ -322,7 +326,7 @@ fn stage_as(path: &Path, bytes: &[u8], rights: Rights) -> Result<(PathBuf, bool)
         let tmp = temp_path(path);
         #[cfg(all(test, unix))]
         if let Some(other) = drive::TRAP.take() {
-            std::os::unix::fs::symlink(other, &tmp).unwrap();
+            std::os::unix::fs::symlink(other, &tmp)?;
         }
         let mut file = match options.open(&tmp) {
             Ok(file) => file,
@@ -841,13 +845,17 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
             fs::rename(from, to)
         });
     }
+    #[cfg(unix)]
+    if from.symlink_metadata()?.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        return fs::remove_file(from);
+    }
     match link(from, to) {
         Ok(()) => {
             #[cfg(test)]
             drive::claimed(to);
-            return fs::remove_file(from).inspect_err(|_| {
-                let _ = fs::remove_file(to);
-            });
+            // Another writer may already have replaced the new name.
+            return fs::remove_file(from);
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
         // A file has one name here, or this one is on another drive.
@@ -904,17 +912,14 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
             }
             fs::remove_file(from)
         }
-        // Cut short, by a full disk or the like. Nobody else's words are in it.
-        (Ok(now), Err(e)) if bytes.starts_with(&now) => {
-            let _ = fs::remove_file(to);
-            Err(e)
-        }
+        // A prefix is no proof we still own the name.
+        (_, Err(e)) => Err(e),
         (Ok(now), Ok(())) if bytes.starts_with(&now) => {
             Err(io::Error::other("the drive didn't keep what was written"))
         }
         // Another program's words, on their own or before or after these.
         (Ok(_), _) => Err(io::ErrorKind::AlreadyExists.into()),
-        (Err(_), Err(e)) | (Err(e), Ok(())) => Err(e),
+        (Err(e), Ok(())) => Err(e),
     }
 }
 
@@ -1680,7 +1685,12 @@ mod tests {
         drive::TRAP.set(Some(other.clone()));
         write_text(&path, "saved writing").unwrap();
         assert_eq!(fs::read_to_string(&other).unwrap(), "other writing");
-        assert!(fs::read_dir(&d).unwrap().flatten().any(|e| e.path().is_symlink()));
+        assert!(
+            fs::read_dir(&d)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().is_symlink())
+        );
         assert!(!path.is_symlink());
         assert_eq!(fs::read_to_string(path).unwrap(), "saved writing");
     }

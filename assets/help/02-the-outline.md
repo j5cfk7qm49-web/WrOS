@@ -10,6 +10,8 @@ The outline is the project's folders and files, shown as a tree. Every change yo
 
 ## Making things
 
+In an essay or article, select the manuscript and press `n` for a section. In the notebook the same key makes a note.
+
 - `n` a new **scene**: at the end of the chapter you're in, or in a notebook section, a new note there.
 - `c` a new **chapter**, named for you ("Chapter Four"), at the end of the part you're in.
 - `p` a new **part**, at the end of the manuscript. If your project calls its parts something else, like Acts, `part_label` in `project.toml` says so and WrOS uses that word everywhere.

@@ -226,6 +226,8 @@
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
   even in a narrow pane (#234). An edited PDF shows its newest title and author (#246). If WrOS
   can't read the new details, it leaves the old ones out.
+- **Your notes on a PDF stay safe.** If you edit a PDF just as LibreOffice finishes it,
+  the next export keeps your changes in a separate file.
 - **A finished PDF shows up with the right export.** If you tried to export again while it was
   still being made, it could turn up in the second list of results.
 - **The prose dashboard** now counts a sentence that ends in a single letter followed by `?` or `!`.

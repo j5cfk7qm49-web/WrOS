@@ -148,7 +148,10 @@ fn put(text: &str, file: &str, table: &str, key: &str, value: Option<&Value>) ->
     // reads back as exactly what's wanted is it.
     ways(text, table, key, value)
         .into_iter()
-        .find(|way| way.parse::<Table>().is_ok_and(|t| t == want))
+        .find(|way| {
+            way.parse::<Table>()
+                .is_ok_and(|t| crate::project::toml_tables_equal_with_nan(&t, &want))
+        })
         .ok_or_else(refuse)
 }
 
@@ -212,7 +215,10 @@ fn ways(text: &str, table: &str, key: &str, value: Option<&Value>) -> Vec<String
         // Above the first table, or on its own in an empty file.
         let first = file.get_ref().iter().map(|(k, _)| k.span().start).min();
         match first {
-            Some(at) => ways.push(insert(line_start(at), &format!("{line}{nl}"))),
+            Some(at) => {
+                let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
+                ways.push(insert(line_start(at).max(bom), &format!("{line}{nl}")));
+            }
             None => ways.push(insert(text.len(), &line)),
         }
         return ways;
@@ -254,7 +260,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("novel.toml");
         std::fs::write(&file, "\u{feff}[ebook]\nlanguage = 'fr'\n").unwrap();
-        change(d.path(), &[("", "author", Some(Value::String("Ink".into())))]).unwrap();
+        change(
+            d.path(),
+            &[("", "author", Some(Value::String("Ink".into())))],
+        )
+        .unwrap();
         let text = std::fs::read_to_string(file).unwrap();
         assert_eq!(meta(&text).author, "Ink");
         assert!(text.starts_with('\u{feff}'));
@@ -265,7 +275,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("novel.toml");
         std::fs::write(&file, "author = 'Old'\ncustom = nan\n").unwrap();
-        change(d.path(), &[("", "author", Some(Value::String("Ink".into())))]).unwrap();
+        change(
+            d.path(),
+            &[("", "author", Some(Value::String("Ink".into())))],
+        )
+        .unwrap();
         let text = std::fs::read_to_string(file).unwrap();
         assert_eq!(meta(&text).author, "Ink");
     }

@@ -38,10 +38,11 @@ const RESERVED: [&str; 22] = [
 /// word to [`STEM_MAX`].
 pub fn stem(title: &str) -> String {
     let composed: String = title
-        .nfc()
+        .chars()
         // The joiners inside a word of Persian or Hindi: nobody sees them, so
         // they stay out of the name, but they don't end the word.
         .filter(|c| !matches!(c, '\u{200C}' | '\u{200D}'))
+        .nfc()
         .map(|c| match c {
             '\u{2019}' | '\u{02BC}' => '\'',
             c => c,

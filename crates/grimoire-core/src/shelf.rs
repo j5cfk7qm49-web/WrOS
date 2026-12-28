@@ -792,6 +792,9 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
     let mut earlier = sources(&here)?;
     let origin = archive_origin(&here)?;
     if !earlier.lines().any(|line| line == origin) {
+        if !earlier.is_empty() && !earlier.ends_with('\n') {
+            earlier.push('\n');
+        }
         earlier.push_str(&format!("{origin}\n"));
         crate::atomic::write_private(&here.join(SOURCES), earlier.as_bytes())?;
     }

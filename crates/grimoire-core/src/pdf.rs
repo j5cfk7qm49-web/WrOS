@@ -240,11 +240,15 @@ pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
         let _ = std::fs::remove_dir_all(&stage);
         return result;
     }
-    let root = crate::made::book_of(docx);
-    crate::made::step_aside(root, &docx.with_extension("pdf"))?;
-    let pdf = convert_here(office, docx)?;
-    crate::made::left(root, &pdf);
-    Ok(pdf)
+    let dir = tempfile::tempdir()?;
+    let staged = dir
+        .path()
+        .join(docx.file_name().context("the manuscript has no name")?);
+    std::fs::copy(docx, &staged)?;
+    let made = convert_here(office, &staged)?;
+    let out = docx.with_extension("pdf");
+    crate::made::put(crate::made::book_of(&out), &out, &std::fs::read(made)?)?;
+    Ok(out)
 }
 
 /// `path` as a file URL on every system: file:///tmp/… and file:///C:/Users/….
@@ -326,19 +330,28 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let doc = dir.join("tide.docx");
         std::fs::write(&doc, "draft").unwrap();
-        std::fs::write(&bin, r#"#!/bin/sh
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
 for last do :; done
 echo generated > "${last%.docx}.pdf"
 if test ! -f "$0.done"; then
   echo annotated > "$(dirname "$0")/exports/tide.pdf"
   touch "$0.done"
 fi
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
         for _ in 0..2 {
             convert(&Office::Binary(bin.clone()), &doc).unwrap();
         }
-        assert!(std::fs::read_dir(dir).unwrap().flatten().any(|f| std::fs::read(f.path()).is_ok_and(|b| b == b"annotated\n")));
+        assert!(
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .any(|f| std::fs::read(f.path()).is_ok_and(|b| b == b"annotated\n"))
+        );
     }
 
     #[test]

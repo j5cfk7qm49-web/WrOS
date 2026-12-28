@@ -697,6 +697,7 @@ impl Editor {
         let (mut a, mut b) = (None, (0, 0));
         for (y, cells, _) in found {
             let (line, x0, x1) = clean::style(&self.lines[y], cells, which, on);
+            self.measure_signs(y, &line);
             self.lines[y] = line;
             a.get_or_insert((y, x0));
             b = (y, x1);
@@ -706,12 +707,37 @@ impl Editor {
         true
     }
 
+    // Only the signs changed. Count them without treating the words
+    // between them as deleted and typed all over again.
+    fn measure_signs(&mut self, y: usize, next: &str) {
+        if !self.measuring {
+            return;
+        }
+        use similar::{ChangeTag, TextDiff};
+        let diff = TextDiff::from_chars(self.lines[y].as_str(), next);
+        let mut counts = crate::measure::Counts::default();
+        for change in diff.iter_all_changes() {
+            match change.tag() {
+                ChangeTag::Delete => counts.deleted_chars += 1,
+                ChangeTag::Insert => counts.inserted_chars += 1,
+                ChangeTag::Equal => {}
+            }
+        }
+        if counts.input() {
+            counts.operations = 1;
+            if let Some(step) = self.hist.undo.last_mut() {
+                step.counts.plus(counts);
+            }
+            self.enqueue(crate::measure::Origin::Formatting, counts);
+        }
+    }
+
     /// The paragraphs that are selected, or the one the cursor is in.
     fn chosen(&self) -> std::ops::RangeInclusive<usize> {
         match self.selection() {
             // A selection that ends before the first letter of a line doesn't
             // reach into it.
-            Some(((a, _), (b, 0))) if b > a => a..=b - 1,
+            Some(((a, _), (b, x))) if b > a && x <= self.line_start(b) => a..=b - 1,
             Some(((a, _), (b, _))) => a..=b,
             None => self.cy..=self.cy,
         }
@@ -756,6 +782,7 @@ impl Editor {
                 b => b,
             };
             let (text, moved) = clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
+            self.measure_signs(y, &text);
             self.lines[y] = text;
             if y == self.cy {
                 self.cx = self.cx.saturating_add_signed(moved);
@@ -820,8 +847,15 @@ mod tests {
                 assert!(e.toggle_wrap("*"));
             }
             let changes = e.take_mutations();
-            assert!(changes.iter().all(|m| m.origin == crate::measure::Origin::Formatting));
-            assert_eq!(changes.iter().map(|m| m.counts.inserted_chars).sum::<u64>(), 2);
+            assert!(
+                changes
+                    .iter()
+                    .all(|m| m.origin == crate::measure::Origin::Formatting)
+            );
+            assert_eq!(
+                changes.iter().map(|m| m.counts.inserted_chars).sum::<u64>(),
+                2
+            );
             assert!(changes.iter().all(|m| m.counts.deleted_chars == 0));
             assert!(e.undo());
             assert_eq!(e.take_mutations()[0].counts.deleted_chars, 2);
