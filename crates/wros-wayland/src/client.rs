@@ -129,6 +129,7 @@ impl ShmPool {
         window_id: WindowId,
         pool_id: u64,
         size: PixelSize,
+        format: wl_shm::Format,
         qh: &QueueHandle<State>,
     ) -> io::Result<Self>
     where
@@ -172,7 +173,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 0),
         );
@@ -181,7 +182,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 1),
         );
@@ -471,6 +472,13 @@ impl XkbState {
             };
             let code_u32 = evdev_key.checked_add(8)?;
             let code = xkb::Keycode::new(code_u32);
+            // With Super, a number key is its number whatever Shift makes of it.
+            if self.modifiers.logo
+                && let Some(digit) = number_on(state, code)
+            {
+                self.reset_compose();
+                return Some((digit, None, self.modifiers));
+            }
             let sym = state.key_get_one_sym(code);
             let utf8 = if pressed {
                 let s = state.key_get_utf8(code);
@@ -493,6 +501,16 @@ impl XkbState {
         let text = composed_text.or(fallback_utf8);
         Some((sym.raw(), text, self.modifiers))
     }
+}
+
+/// The digit a key can type, on any of its levels.
+fn number_on(state: &xkb::State, code: xkb::Keycode) -> Option<u32> {
+    let map = state.get_keymap();
+    let layout = state.key_get_layout(code);
+    (0..map.num_levels_for_key(code, layout))
+        .flat_map(|level| map.key_get_syms_by_level(code, layout, level))
+        .map(|sym| sym.raw())
+        .find(|sym| (0x30..=0x39).contains(sym))
 }
 
 struct ClientState {
@@ -897,7 +915,18 @@ impl WaylandPresenter {
         if needs_pool {
             self.state.next_pool_id = self.state.next_pool_id.saturating_add(1);
             let pool_id = self.state.next_pool_id;
-            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, &qh)?;
+            // Everything else is solid, which spares the compositor blending it.
+            let see_through = self
+                .state
+                .table
+                .window(id)
+                .is_some_and(|slot| slot.config.app_id == crate::layer::NAMESPACE_OVERLAY);
+            let format = if see_through {
+                wl_shm::Format::Argb8888
+            } else {
+                wl_shm::Format::Xrgb8888
+            };
+            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, format, &qh)?;
             if let Some(live) = self.state.live.get_mut(&id)
                 && let Some(old) = live.pool.replace(new_pool)
             {
@@ -941,6 +970,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM blit failed"));
         }
         crate::image::composite(&slot.images, pixels_size, dst);
+        crate::shm::clear_cells(&slot.holes, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 
@@ -1383,15 +1413,17 @@ impl ClientState {
         let state = self;
         let keys = caps.contains(wl_seat::Capability::Keyboard);
         let pointer = caps.contains(wl_seat::Capability::Pointer);
-        if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
-            // Preserve unrelated input and lifecycle events in delivery order.
+        if !pointer && state.pointer.is_some() {
+            // What the pointer did last goes with it, so that no button stays down. What was
+            // typed stays, also when the keyboard goes: it's the writer's words.
             state.before_detach.extend(state.table.drain_events());
-            state.before_detach.retain(|event| match event {
-                WindowEvent::Key { .. } => keys,
-                WindowEvent::PointerMove { .. }
-                | WindowEvent::PointerButton { .. }
-                | WindowEvent::PointerScroll { .. } => pointer,
-                _ => true,
+            state.before_detach.retain(|event| {
+                !matches!(
+                    event,
+                    WindowEvent::PointerMove { .. }
+                        | WindowEvent::PointerButton { .. }
+                        | WindowEvent::PointerScroll { .. }
+                )
             });
         }
         if keys {
@@ -1572,6 +1604,45 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     }
 }
 
+#[cfg(any(test, feature = "test-presenter"))]
+impl WaylandPresenter {
+    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
+    /// the way the registry would have bound them.
+    pub fn layer_presenter(
+        outputs: &[u32],
+        with_shell: bool,
+    ) -> Result<(WaylandPresenter, std::os::unix::net::UnixStream), Box<dyn std::error::Error>>
+    {
+        let (client, wire) = std::os::unix::net::UnixStream::pair()?;
+        let connection = Connection::from_socket(client)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let mut state = ClientState {
+            compositor: Some(registry.bind(1, 5, &qh, ())),
+            shm: Some(registry.bind(2, 1, &qh, ())),
+            ..ClientState::default()
+        };
+        if with_shell {
+            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
+        }
+        for &name in outputs {
+            state.output_table.add(OutputId(name));
+            state
+                .output_proxies
+                .insert(name, registry.bind(name, 4, &qh, name));
+            state.output_table.mark_done(OutputId(name));
+        }
+        let presenter = WaylandPresenter {
+            connection,
+            queue,
+            state,
+            primary_window: None,
+        };
+        Ok((presenter, wire))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1641,46 +1712,11 @@ mod tests {
         Ok(())
     }
 
-    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
-    /// the way the registry would have bound them.
-    fn layer_presenter(
-        outputs: &[u32],
-        with_shell: bool,
-    ) -> Result<(WaylandPresenter, UnixStream), Box<dyn std::error::Error>> {
-        let (client, wire) = UnixStream::pair()?;
-        let connection = Connection::from_socket(client)?;
-        let queue = connection.new_event_queue();
-        let qh = queue.handle();
-        let registry = connection.display().get_registry(&qh, ());
-        let mut state = ClientState {
-            compositor: Some(registry.bind(1, 5, &qh, ())),
-            shm: Some(registry.bind(2, 1, &qh, ())),
-            ..ClientState::default()
-        };
-        if with_shell {
-            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
-        }
-        for &name in outputs {
-            state.output_table.add(OutputId(name));
-            state
-                .output_proxies
-                .insert(name, registry.bind(name, 4, &qh, name));
-            state.output_table.mark_done(OutputId(name));
-        }
-        let presenter = WaylandPresenter {
-            connection,
-            queue,
-            state,
-            primary_window: None,
-        };
-        Ok((presenter, wire))
-    }
-
     #[test]
     fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>>
     {
         use std::io::Read;
-        let (mut p, mut wire) = layer_presenter(&[10, 11], false)?;
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[10, 11], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         p.state.wm_base = Some(registry.bind(4, 5, &qh, ()));
@@ -1755,7 +1791,7 @@ mod tests {
 
     #[test]
     fn rc36_i244_rebind_only_the_removed_device() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
@@ -1840,9 +1876,41 @@ mod tests {
     }
 
     #[test]
+    fn what_was_typed_before_the_keyboard_went_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let (keys, pointer) = (wl_seat::Capability::Keyboard, wl_seat::Capability::Pointer);
+        for left in [pointer, wl_seat::Capability::empty()] {
+            p.state.set_devices(&seat, keys | pointer, &qh);
+            p.state.table.handle_keyboard_enter(id);
+            p.state.table.drain_events();
+            let none = Modifiers::default();
+            p.state.table.handle_key(0x61, Some("a".into()), none, true);
+            p.state.set_devices(&seat, left, &qh);
+            let mut events = std::mem::take(&mut p.state.before_detach);
+            events.append(&mut p.state.table.drain_events());
+            assert!(
+                matches!(
+                    &events[..],
+                    [WindowEvent::Key { text: Some(text), .. }, WindowEvent::FocusLost { .. }]
+                        if text == "a"
+                ),
+                "{events:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_layer_shell_is_a_value_and_opening_is_unsupported()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10], false)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], false)?;
         assert_eq!(presenter.layer_shell_support(), LayerShellSupport::Absent);
         let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
         assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
@@ -1853,7 +1921,7 @@ mod tests {
     fn a_layer_open_that_cannot_flush_leaves_nothing_behind()
     -> Result<(), Box<dyn std::error::Error>> {
         // Nobody reads the other end, so the socket fills and a flush eventually fails.
-        let (mut presenter, _wire) = layer_presenter(&[10], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], true)?;
         let mut opened = 0;
         let mut failed = false;
         for _ in 0..100_000 {
@@ -1875,7 +1943,7 @@ mod tests {
     #[test]
     fn bars_register_and_unplugging_an_output_drops_only_its_surfaces()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10, 11], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10, 11], true)?;
         assert_eq!(
             presenter.layer_shell_support(),
             LayerShellSupport::Available { version: 4 }
