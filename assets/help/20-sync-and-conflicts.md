@@ -83,9 +83,10 @@ Drive gets your scenes, notes and the project's other files. The book file and t
 copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
 those copies are on Drive already, sync leaves them as they are, and you can delete them
 there. When you import a project from Drive, WrOS makes them again.
-A `typst` folder you made yourself still syncs, as long as WrOS keeps no copies in it. Don't
-delete that one on Drive: sync would take it away here too. One inside another folder, like
-`research/typst`, always syncs.
+Sync skips the top-level `typst` folder if Drive marks the project as having a book file, or
+if `typst/wros.typ` is here, on Drive or in the last sync record. Otherwise your own folder
+syncs. Deleting it on Drive would take it away here too. A folder further down, like
+`research/typst`, still syncs.
 Sync keeps 256 MB free on this laptop. If the files on Drive would leave less than
 that, it stops before copying any. Sending a file over 8 MB takes room for a copy of it.
 If there isn't enough, sync tells you which file has to wait and sends the rest.
@@ -126,7 +127,9 @@ and a changed one can't be used.
 **To bring something back,** open Backups › *Bring back from Google Drive* and choose *See which
 copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
-two of each project, so if the newest is damaged, take the one before.
+two of each project. If files are still waiting, WrOS keeps the last complete copy alongside
+the newest one. Forget history removes copies from before you forgot. If the newest copy is
+damaged, try the other one.
 The latest copy from the same laptop comes first even if its clock went back.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.

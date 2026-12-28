@@ -289,15 +289,25 @@ pub fn send(
     })
 }
 
-/// Delete what no copy needs any more. This device keeps its newest two.
+/// Delete what no copy needs any more. Keep the newest copy and a fallback.
 fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) -> Result<()> {
     let good = mine
         .iter()
         .filter_map(|(name, one)| Some((name.as_str(), one.as_ref()?)));
-    let mut keep: BTreeMap<&str, &Manifest> = good.take(2).collect();
+    let mut keep: BTreeMap<&str, &Manifest> = good.clone().take(2).collect();
     // Words that were forgotten aren't kept for the sake of an older copy.
     let book = keep.values().map(|m| m.book).max();
     keep.retain(|_, m| Some(m.book) == book);
+    // Two unfinished lists must not displace the last complete one.
+    if keep.len() == 2
+        && keep.values().all(|m| !m.waiting.is_empty())
+        && let Some(complete) = good
+            .clone()
+            .skip(2)
+            .find(|(_, m)| Some(m.book) == book && m.waiting.is_empty())
+    {
+        keep = good.take(1).chain([complete]).collect();
+    }
     // A copy goes before its files, so none is left that has lost some.
     for (name, _) in mine.iter().filter(|m| !keep.contains_key(m.0.as_str())) {
         there.delete(&format!("{device}/{name}"))?;

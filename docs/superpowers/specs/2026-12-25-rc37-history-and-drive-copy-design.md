@@ -85,7 +85,9 @@ name in the project, size and SHA-256. Files that weren't sent yet are named in 
 damaged list is noticed, and a new one never replaces the one before.
 
 - **Order of an upload:** new files under a temporary name, each checked on Drive and then renamed; the list last. Until then the copy
-  before it counts. Afterwards everything that the newest two lists of each device don't name is deleted.
+  before it counts. Each device keeps its newest list and the one before it. If the newest has files
+  waiting, prefer the last complete list for the second place. Forget removes earlier lists even
+  if they were complete. Afterwards delete files no retained list needs.
 - **Two laptops within seconds of each other:** one may clear away a picture that the other has just named, because Drive is slow to show the
   new list. The copy then says that the picture is missing, and that laptop's next copy sends it again, even if nothing else is new.
 - **Files named by their checksum** are sent once, and never change.
