@@ -1,7 +1,7 @@
 use super::{Deck, Page};
 use crate::app::{App, Focus, Overlay, productivity, prose_dashboard, shell};
 use crate::palette::Action;
-use grimoire_core::{project, tutorial};
+use grimoire_core::tutorial;
 use std::fs;
 
 impl Deck {
@@ -111,12 +111,7 @@ impl App {
         match id {
             1 => self.open_menu(),
             2 => self.overlay = Overlay::Deck(Page::Keyboard { sel: 0 }),
-            3 => {
-                self.overlay = Overlay::NewBook {
-                    buf: String::new(),
-                    shape: project::Template::Novel,
-                };
-            }
+            3 => self.overlay = Overlay::new_book(),
             4 => {
                 self.overlay = Overlay::None;
                 self.focus = self.editor_focus();

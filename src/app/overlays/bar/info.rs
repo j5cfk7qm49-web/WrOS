@@ -238,7 +238,8 @@ fn info_section(app: &App) -> String {
         DeskView::Read => crate::app::read::info(app),
         DeskView::Outline => crate::app::outline::info(app).unwrap_or_default(),
         DeskView::Study => crate::app::study::info(app),
-        DeskView::Write => {
+        view if !view.writes() => String::new(),
+        _ => {
             if let Some(selection) = app.editor.selected_text() {
                 let words = grimoire_core::notes::count_words(&selection);
                 return format!("{} words selected", thousands(words));

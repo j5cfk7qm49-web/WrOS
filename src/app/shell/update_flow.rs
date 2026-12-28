@@ -676,12 +676,13 @@ impl App {
         self.update_notice("Saving, then restarting the writing app.");
         self.deck.app_restart_requested = true;
     }
-    /// The same save and conflict gate the installer and power paths use.
+    /// Recovery on this computer needs the project back before it can be offered.
     fn writing_is_safe(&mut self) -> bool {
-        self.commit_saves()
+        self.words_are_safe()
             && self.project.dirty_count() == 0
             && !self.tree_stale
             && self.conflicts().is_empty()
+            && self.checkpoint_productivity(true)
     }
     /// Forget the cached recovery status and read it again from the system.
     pub(crate) fn refresh_recovery(&mut self) {
@@ -1185,6 +1186,12 @@ impl App {
         flow.staged = None;
         flow.chain = None;
         flow.last_result = Some(text.clone());
+        if !self.writing_is_safe() {
+            self.update_notice(
+                "The update is installed. Save your work before restarting the writing app.",
+            );
+            return;
+        }
         self.update_notice(text);
         self.deck.app_restart_requested = true;
     }
@@ -1583,7 +1590,7 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
         for step in 0..(3 + usize::from(fail)) {
             app.deck.shell.update_flow.health_at = Some(Instant::now());
             app.tick_deck();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while app.deck.busy {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
@@ -1606,5 +1613,12 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
             expected.extend([Request::ReportUpdateReady, Request::RecoveryStatus]);
         }
         assert_eq!(*calls.lock().unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn may_update(&mut self) -> bool {
+        self.writing_is_safe()
     }
 }

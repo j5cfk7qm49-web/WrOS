@@ -5,6 +5,7 @@
 use crate::annotations::AnnotationStore;
 use crate::continuity::ContinuityStore;
 use crate::footnotes::analyze_footnotes;
+use crate::pictures;
 use crate::review_notes::ReviewNotes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -327,15 +328,11 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
             _ => {}
         }
     }
-    let mut from = 0;
-    while let Some(open) = content[from..].find("%%").map(|i| from + i) {
-        match content[open + 2..].find("%%") {
-            Some(close) => from = open + 2 + close + 2,
-            None if code.iter().any(|r| r.contains(&open)) => from = open + 2,
-            None => return Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1),
-        }
-    }
-    None
+    let notes = crate::notes::note_ranges(content);
+    let (open, _) = notes.into_iter().find(|&(open, end)| {
+        !content[open + 2..end].ends_with("%%") && !code.iter().any(|r| r.contains(&open))
+    })?;
+    Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1)
 }
 
 fn safe_project_asset(root: &Path, relative: &str) -> bool {
@@ -469,6 +466,17 @@ fn inspect_markdown_links_and_assets(
                         "Assets",
                         line,
                         format!("Missing or outside-project image asset '{dest}' on line {line}."),
+                    ));
+                } else if let Some(root) = project_root
+                    && let Some(shown) = content.lines().nth(line - 1).and_then(pictures::alone)
+                    && let Err(why) = pictures::open(root, shown.file)
+                {
+                    // An export stops at one, so it's said here first.
+                    out.push((
+                        PreflightSeverity::Error,
+                        "Assets",
+                        line,
+                        format!("The picture on line {line} can't be printed: {why:#}."),
                     ));
                 }
             }
@@ -730,6 +738,14 @@ fenced %% code
     }
 
     #[test]
+    fn a_marker_in_source_is_no_partner_for_one_that_is_never_closed() {
+        let text = "```\na %% b\n```\n\nProse %% never closed.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), Some(5));
+        let text = "```\na %% b\n```\n\nProse %% closed %% here.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), None);
+    }
+
+    #[test]
     fn unified_preflight_validates_markdown_links_assets_unclosed_delimiters_and_review_notes() {
         let root =
             std::env::temp_dir().join(format!("wros-unified-preflight-{}", std::process::id()));
@@ -796,6 +812,26 @@ fenced %% code
                 .iter()
                 .any(|i| i.category == "Revisions" && i.message.contains("1 unresolved"))
         );
+        // One that is there but is no picture stops an export too.
+        let line = "![The coast](assets/map.png)";
+        let scenes = vec![(1, "manuscript/01-Scene.md".into(), line.into())];
+        let context = PreflightContext {
+            continuity: None,
+            annotations: None,
+            review_notes: None,
+            known_targets: Some(&targets),
+            project_root: Some(&root),
+        };
+        let wrong = |report: &PreflightReport| {
+            let said = report.issues.iter().filter(|i| i.category == "Assets");
+            said.map(|i| i.message.clone()).collect::<Vec<_>>()
+        };
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report)[0].contains("isn't a JPEG or a PNG"));
+        let good = crate::pictures::samples::png(3, 2);
+        std::fs::write(root.join("assets/map.png"), good).unwrap();
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report).is_empty(), "{:?}", wrong(&report));
         let _ = std::fs::remove_dir_all(&root);
     }
 

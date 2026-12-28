@@ -54,6 +54,8 @@ opening it tells you the stored file is missing. The original stays in the drop 
 even offline. If you change an edition's title or author, you can check
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
+If WrOS can't tell which details belong to the latest version of the PDF, it leaves those details out.
+
 ## Choose a view
 
 On the graphical desk you start with **Original page**. Press o to switch

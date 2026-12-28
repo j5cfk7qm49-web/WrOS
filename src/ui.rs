@@ -73,7 +73,7 @@ pub fn draw_desk_tile(
 ) {
     use crate::app::pair::Orientation;
     let mut area = f.area();
-    let modal = app.pair_modal();
+    let modal = app.box_in_view();
     let notice = desk_tile_notice(area.width, area.height, grip, compact && !fullscreen, modal);
     if let Some(grip) = grip {
         let (divider, mark) = match grip {
@@ -125,6 +125,137 @@ pub fn draw_desk_tile(
     draw_surface(f, app, None, pictures, area, compact, fullscreen);
 }
 
+/// Cloned once per frame so sub-renderers can read the theme while `app`
+/// stays mutably borrowed for scroll and rect bookkeeping.
+fn frame_theme(app: &App) -> Theme {
+    if app.linux_console {
+        let mut t = app.theme.for_console();
+        // The console keeps only the top bit of each channel for a background, so
+        // every theme's dark selection shade turns black there: use its own blue.
+        t.sel = ratatui::style::Color::Blue;
+        return t;
+    }
+    app.theme.clone()
+}
+
+/// The last touches on a finished frame: the theme's own ground under
+/// everything, and words that read on every highlight in `content`.
+fn finish(buf: &mut ratatui::buffer::Buffer, t: &Theme, area: Rect, content: Rect) {
+    if let Some(canvas) = t.bg {
+        let fill = area.intersection(buf.area);
+        for y in fill.top()..fill.bottom() {
+            for x in fill.left()..fill.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == ratatui::style::Color::Reset {
+                    cell.set_bg(canvas);
+                }
+                if cell.fg == ratatui::style::Color::Reset {
+                    cell.set_fg(t.text);
+                }
+            }
+        }
+    }
+    keep_highlights_legible(buf, t, content);
+    if t.is_rainbow() {
+        paint_rainbow(buf, t.accent, rainbow_phase());
+    }
+}
+
+/// The top line on a surface of its own, across the whole screen.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_top_bar(f: &mut Frame, app: &App) {
+    let t = frame_theme(app);
+    let area = f.area();
+    app.bar_hits.borrow_mut().clear();
+    f.render_stateful_widget(
+        TopBar::from_app(app, &t, true),
+        Rect { height: 1, ..area },
+        &mut *app.bar_hits.borrow_mut(),
+    );
+    finish(f.buffer_mut(), &t, area, Rect::default());
+}
+
+/// The two lines at the bottom on a surface of their own. `first` is the row of
+/// the screen it starts at: what a click lands on is kept in rows of the screen.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_bottom_bars(f: &mut Frame, app: &mut App, first: u16) {
+    let t = frame_theme(app);
+    let area = f.area();
+    let [info, progress] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    let now = Instant::now();
+    app.widget_hits.clear();
+    app.progress_hit = Rect::default();
+    f.render_stateful_widget(InfoBar::from_app(app, &t, now), info, &mut app.widget_hits);
+    f.render_stateful_widget(
+        ProgressBar::from_app(app, &t, now),
+        progress,
+        &mut ProgressState {
+            hit: &mut app.progress_hit,
+            marquee: &mut app.marquee,
+        },
+    );
+    for (hit, _) in &mut app.widget_hits {
+        hit.y += first;
+    }
+    app.progress_hit.y += first;
+    finish(f.buffer_mut(), &t, area, area);
+}
+
+/// What an overlay's cells hold until something is drawn on them: a sign that
+/// no text has.
+#[cfg(any(target_os = "linux", test))]
+const UNTOUCHED: &str = "\u{fdd0}";
+
+/// The open menu or box, drawn as it is on a whole screen, and the part of the
+/// screen it takes up. Cells of it that hold nothing are `None`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct Over {
+    pub at: Rect,
+    pub cells: Vec<Option<ratatui::buffer::Cell>>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn draw_over(f: &mut Frame, app: &App) -> Option<Over> {
+    let t = frame_theme(app);
+    let area = f.area();
+    for cell in &mut f.buffer_mut().content {
+        cell.set_symbol(UNTOUCHED);
+    }
+    let info = Rect {
+        y: area.bottom().saturating_sub(2),
+        height: 1.min(area.height),
+        ..area
+    };
+    let mut room = area;
+    if matches!(app.overlay, Overlay::Bar { .. }) {
+        room.height = info.y;
+    }
+    crate::app::overlays::draw(f, app, room, info, &t);
+    let buf = f.buffer_mut();
+    let drawn = |buf: &ratatui::buffer::Buffer, x, y| buf[(x, y)].symbol() != UNTOUCHED;
+    let (mut left, mut top, mut right, mut bottom) = (area.right(), area.bottom(), 0, 0);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if drawn(buf, x, y) {
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+            }
+        }
+    }
+    if right <= left {
+        return None;
+    }
+    let at = Rect::new(left, top, right - left, bottom - top);
+    finish(buf, &t, at, at);
+    let buf = &*buf;
+    let cells = (at.top()..at.bottom())
+        .flat_map(|y| (at.left()..at.right()).map(move |x| (x, y)))
+        .map(|(x, y)| drawn(buf, x, y).then(|| buf[(x, y)].clone()))
+        .collect();
+    Some(Over { at, cells })
+}
+
 fn draw_surface(
     f: &mut Frame,
     app: &mut App,
@@ -134,47 +265,45 @@ fn draw_surface(
     compact: bool,
     fullscreen: bool,
 ) -> bool {
-    // Cloned once per frame so sub-renderers can read the theme while `app`
-    // stays mutably borrowed for scroll and rect bookkeeping.
-    let mut t = if app.linux_console {
-        app.theme.for_console()
-    } else {
-        app.theme.clone()
-    };
-    if app.linux_console {
-        // The console keeps only the top bit of each channel for a background, so
-        // every theme's dark selection shade turns black there: use its own blue.
-        t.sel = ratatui::style::Color::Blue;
-    }
+    let t = frame_theme(app);
     app.screen = (area.width, area.height);
     app.check_focus_mode();
     app.clear_view_rects();
     app.pins.board_hits.borrow_mut().clear();
     app.pins.board_preview.set(Rect::default());
 
-    // In focus mode the menu can still appear over the first line of prose.
-    app.bar_hits.borrow_mut().clear();
-    let nonwriting_view = app.desk_view != DeskView::Write;
+    let nonwriting_view = !app.desk_view.writes();
     let focused = fullscreen || app.focus_mode && !nonwriting_view;
+    // The desk draws the bars, and what a click on them does belongs to it.
+    let bars = !app.bars_apart;
+    if bars {
+        app.bar_hits.borrow_mut().clear();
+        app.widget_hits.clear();
+        app.progress_hit = Rect::default();
+    }
     let warning = if focused {
         focus_warning(app, &t)
     } else {
         None
     };
     let [bar, main, info, progress] = Layout::vertical([
-        Constraint::Length(u16::from(!focused)),
+        Constraint::Length(u16::from(!focused && bars)),
         Constraint::Min(0),
-        Constraint::Length(u16::from(!focused || warning.is_some())),
-        Constraint::Length(u16::from(!focused)),
+        Constraint::Length(u16::from(!focused && bars || warning.is_some())),
+        Constraint::Length(u16::from(!focused && bars)),
     ])
     .areas(area);
     app.rect_scene = Rect::default();
     app.view_hits.clear();
-    app.widget_hits.clear();
-    app.progress_hit = Rect::default();
     app.music_row_hits.clear();
     app.commonplace.side_area = Rect::default();
 
+    let main = if focused {
+        app.strip_hits.clear();
+        main
+    } else {
+        app.draw_strip(f, main, &t)
+    };
     if nonwriting_view {
         app.rect_tree = Rect::default();
         app.create_hits.clear();
@@ -185,10 +314,12 @@ fn draw_surface(
                 let visible = matches!(app.overlay, Overlay::None);
                 crate::app::read::draw(f, app, main, &t, pictures, visible);
             }
-            _ => {}
+            _ => app.draw_box_view(f, main, &t),
         }
+    } else if app.desk_view == DeskView::Second {
+        draw_second(f, app, main, &t, pictures);
     } else {
-        draw_write(f, app, main, &t, compact);
+        draw_write(f, app, main, &t, compact, pictures);
     }
     let now = Instant::now();
     if focused {
@@ -196,7 +327,7 @@ fn draw_surface(
         if let Some(warning) = warning {
             f.render_widget(warning, info);
         }
-    } else {
+    } else if bars {
         f.render_stateful_widget(InfoBar::from_app(app, &t, now), info, &mut app.widget_hits);
         f.render_stateful_widget(
             ProgressBar::from_app(app, &t, now),
@@ -207,7 +338,9 @@ fn draw_surface(
             },
         );
     }
+    // In focus mode the menu can still appear over the first line of prose.
     let top = if focused
+        && bars
         && matches!(
             app.overlay,
             Overlay::Bar { .. }
@@ -230,7 +363,7 @@ fn draw_surface(
 
     if matches!(app.overlay, Overlay::None) {
         app.caret = None;
-    } else {
+    } else if bars || !app.box_over_the_desk() {
         let mut overlay_area = area;
         if matches!(app.overlay, Overlay::Bar { .. }) {
             overlay_area.height = info.y.saturating_sub(overlay_area.y);
@@ -248,35 +381,29 @@ fn draw_surface(
             now,
         )
     });
-    if let Some(canvas) = t.bg {
-        let buf = f.buffer_mut();
-        let fill = area.intersection(buf.area);
-        for y in fill.top()..fill.bottom() {
-            for x in fill.left()..fill.right() {
-                let cell = &mut buf[(x, y)];
-                if cell.bg == ratatui::style::Color::Reset {
-                    cell.set_bg(canvas);
-                }
-                if cell.fg == ratatui::style::Color::Reset {
-                    cell.set_fg(t.text);
-                }
-            }
-        }
-    }
     // The top bar uses the selection colour as a ground for its tiles.
     let content = Rect {
         y: area.y.saturating_add(top.height),
         height: area.height.saturating_sub(top.height),
         ..area
     };
-    keep_highlights_legible(f.buffer_mut(), &t, content);
-    if t.is_rainbow() {
-        paint_rainbow(f.buffer_mut(), t.accent, rainbow_phase());
-    }
+    finish(f.buffer_mut(), &t, area, content);
     animating
 }
 
-fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool) {
+fn draw_write(
+    f: &mut Frame,
+    app: &mut App,
+    main: Rect,
+    t: &Theme,
+    compact: bool,
+    mut pictures: Option<&mut crate::display::FramePictures>,
+) {
+    #[cfg(target_os = "linux")]
+    app.big_letters.begin(app.headings);
+    #[cfg(target_os = "linux")]
+    app.text_pictures.begin();
+    app.path_hits = Default::default();
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
         // nothing left behind for a click to land on.
@@ -284,7 +411,11 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
         app.create_hits.clear();
         app.scene_visible = false;
         main
-    } else if !compact && app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
+    } else if !compact
+        && app.deck.state.current().outline
+        && !app.chapter_alone()
+        && main.width >= MIN_LEFT + MIN_EDIT
+    {
         draw_left(f, app, main, t)
     } else {
         app.rect_tree = Rect::default();
@@ -315,13 +446,17 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
     // Editable documents have independent contexts. Wide terminals put them
     // side by side; 80x24 remains useful by stacking prose vertically. Hidden
     // views retain their buffers but never receive Tab or mouse input.
-    let secondary =
-        !app.focus_mode && app.views.secondary_visible && app.view_open(Pane::Secondary).is_some();
-    app.views.secondary_room = secondary && (edit_area.width >= 72 || edit_area.height >= 12);
-    app.side_room = !app.focus_mode && !app.views.secondary_room && edit_area.width >= 70;
+    let apart = app.second_apart();
+    let secondary = !app.focus_mode
+        && !apart
+        && app.views.secondary_visible
+        && app.view_open(Pane::Secondary).is_some();
+    let split = secondary && (edit_area.width >= 72 || edit_area.height >= 12);
+    app.views.secondary_room = split || apart;
+    app.side_room = !app.focus_mode && !split && edit_area.width >= 70;
     app.rect_codex = Rect::default();
     app.rect_beside = Rect::default();
-    if app.views.secondary_room {
+    if split {
         let percent = app.deck.state.current().secondary_percent;
         let parts = if edit_area.width >= 72 {
             Layout::horizontal([
@@ -336,23 +471,35 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
             ])
             .areas::<2>(edit_area)
         };
-        app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, parts[0], t));
-        app.with_editor_view(Pane::Secondary, |app| draw_editor(f, app, parts[1], t));
+        app.with_editor_view(Pane::Primary, |app| {
+            draw_editor(f, app, parts[0], t, pictures.as_deref_mut())
+        });
+        app.with_editor_view(Pane::Secondary, |app| {
+            draw_editor(f, app, parts[1], t, pictures)
+        });
     } else {
-        if app.focus == Focus::Secondary {
+        if app.focus == Focus::Secondary && !apart {
             app.activate_editor(Pane::Primary);
         }
         if app.side_room && (app.codex.is_some() || app.beside.is_some()) {
             let [ed, side] = Layout::horizontal([Constraint::Min(34), Constraint::Percentage(38)])
                 .areas(edit_area);
-            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t));
+            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, ed, t, pictures));
             if app.codex.is_some() {
                 draw_codex(f, app, side, t);
             } else {
                 draw_beside(f, app, side, t);
             }
+        } else if app.page_beside() && app.side_room {
+            let [ed, side] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(edit_area);
+            app.with_editor_view(Pane::Primary, |app| {
+                draw_editor(f, app, ed, t, pictures.as_deref_mut())
+            });
+            draw_page_beside(f, app, side, t, pictures);
         } else {
-            app.with_editor_view(Pane::Primary, |app| draw_editor(f, app, edit_area, t));
+            app.with_editor_view(Pane::Primary, |app| {
+                draw_editor(f, app, edit_area, t, pictures)
+            });
         }
     }
     if matches!(app.focus, Focus::Codex | Focus::Beside) && !app.side_room {
@@ -361,6 +508,63 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool
     if !app.commonplace.side_area.is_empty() {
         crate::app::outline::draw(f, app, app.commonplace.side_area, t, true);
     }
+}
+
+/// The page beside the text. It follows the cursor.
+fn draw_page_beside(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
+    let block = pane_block("Page · follows the cursor", false, t);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures {
+        app.with_editor_view(Pane::Primary, |app| {
+            crate::app::page_view::draw(f, app, inner, t, pictures, false)
+        });
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, pictures);
+    let says = Paragraph::new("The page needs the desk.").style(Style::default().fg(t.dim));
+    f.render_widget(says, inner);
+}
+
+/// The second editor in a tile of its own.
+fn draw_second(
+    f: &mut Frame,
+    app: &mut App,
+    main: Rect,
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+) {
+    #[cfg(target_os = "linux")]
+    app.text_pictures.begin();
+    // Nothing of Write is here for a click to land on.
+    app.rect_tree = Rect::default();
+    app.rect_codex = Rect::default();
+    app.rect_beside = Rect::default();
+    app.create_hits.clear();
+    app.pins.hits.clear();
+    app.scene_visible = false;
+    app.views.secondary_room = true;
+    if app.view_open(Pane::Secondary).is_some() {
+        app.with_editor_view(Pane::Secondary, |app| {
+            draw_editor(f, app, main, t, pictures)
+        });
+        return;
+    }
+    let block = pane_block("Second editor", true, t);
+    let inner = block.inner(main);
+    f.render_widget(block, main);
+    let hint = Paragraph::new("Press Enter to choose a scene to edit here.")
+        .style(Style::default().fg(t.dim))
+        .wrap(ratatui::widgets::Wrap { trim: true });
+    f.render_widget(hint, inner);
 }
 
 /// How far apart two colours must be for words to read on a highlight.
@@ -1044,8 +1248,15 @@ fn marked(st: Style, colour: ratatui::style::Color, underline_colour: bool) -> S
     }
 }
 
-fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
+fn draw_editor(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    t: &Theme,
+    mut pictures: Option<&mut crate::display::FramePictures>,
+) {
     let focused = app.view_is_focused() && !app.desk_accepts_input();
+    let alone = app.chapter_alone() && app.views.active == Pane::Primary;
     let mut title = app.open_title();
     if app.views.active == Pane::Secondary {
         title = format!("Secondary · {title}");
@@ -1056,6 +1267,9 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     let mut block = if app.focus_mode {
         // Focus mode draws the page, not a pane: no frame, no title.
         Block::default().padding(Padding::horizontal(2))
+    } else if alone {
+        // No frame either: the line above it says where you are.
+        Block::default().padding(Padding::new(2, 2, 2, 0))
     } else {
         pane_block(&title, focused, t).padding(Padding::new(2, 2, 0, 0))
     };
@@ -1065,6 +1279,15 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     let inner = block.inner(area);
     app.rect_prose = area;
     f.render_widget(block, area);
+    if alone {
+        let line = Rect {
+            x: inner.x,
+            width: inner.width,
+            height: 1.min(area.height),
+            ..area
+        };
+        app.draw_path(f, line, t);
+    }
 
     // Prose is set in a column no wider than the line width, centred.
     let col = prose_column(inner, app.line_width);
@@ -1098,6 +1321,19 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
         return;
     }
 
+    app.look_up_cite_names();
+    #[cfg(target_os = "linux")]
+    if app.page_view.on
+        && app.views.active == Pane::Primary
+        && let Some(pictures) = pictures.as_deref_mut()
+        && crate::app::page_view::draw(f, app, inner, t, pictures, focused)
+    {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pictures;
+    #[cfg(target_os = "linux")]
+    app.fit_pictures(pictures.is_some());
     let rows = app.editor.layout(app.edit_width);
     app.follow_caret(&rows);
 
@@ -1123,18 +1359,47 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
         Vec::new()
     };
     let echo_bg = blend(t.border, t.moon, 0.35);
+    let mut faces: std::collections::HashMap<usize, grimoire_core::clean::Line> =
+        std::collections::HashMap::new();
+    // Headings in big letters: their row, and what they say.
+    let mut big: Vec<BigRow> = Vec::new();
+    // The pictures in the text: the first row of each, and its line.
+    let mut framed: Vec<(usize, usize)> = Vec::new();
+    // One whose lower part is all that shows is drawn too.
+    let first_row = match rows.get(app.editor.scroll) {
+        Some(r) => (app.editor.scroll).saturating_sub(usize::from(r.lower)),
+        _ => app.editor.scroll,
+    };
     let visible: Vec<Line> = rows
         .iter()
-        .skip(app.editor.scroll)
-        .take(app.edit_height)
-        .map(|&r| {
+        .enumerate()
+        .skip(first_row)
+        .take(app.edit_height + app.editor.scroll - first_row)
+        .map(|(at, &r)| {
+            if r.lower > 0 {
+                if r.lower == 1 {
+                    framed.push((at, r.line));
+                }
+                return Line::default();
+            }
             let plain = Style::default().fg(t.text);
             let chars: Vec<char> = app.editor.lines[r.line]
                 .chars()
                 .skip(r.start)
                 .take(r.end - r.start)
                 .collect();
+            let face = faces
+                .entry(r.line)
+                .or_insert_with(|| app.editor.face(r.line));
+            let first = face.cells.partition_point(|c| c.from < r.start);
+            let last = face.slot(r.end).max(first);
             let mut styles = vec![plain; chars.len()];
+            for cell in &face.cells[first..last] {
+                let st = cell_style(plain, face.block, cell, t);
+                for c in cell.from.max(r.start)..cell.to.min(r.end) {
+                    styles[c - r.start] = st;
+                }
+            }
             let mut paint = |from: usize, to: usize, f: &dyn Fn(Style) -> Style| {
                 for c in from.max(r.start)..to.min(r.end) {
                     styles[c - r.start] = f(styles[c - r.start]);
@@ -1194,15 +1459,58 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
                         .fg(if find.is_some() { t.accent } else { t.text })
                 });
             }
+            // What a list or a quotation begins with stands in the empty
+            // columns before the words.
             let mut spans: Vec<Span> = Vec::new();
+            let under = rows.get(at + 1).is_some_and(|r| r.lower > 0);
+            if under && matches!(face.block, grimoire_core::clean::Block::Heading(_)) {
+                let mut row = BigRow {
+                    at,
+                    line: r.line,
+                    pad: r.pad,
+                    said: Vec::new(),
+                    edges: Vec::new(),
+                };
+                for (i, cell) in face.cells[first..last].iter().enumerate() {
+                    let st = styles.get(cell.to.saturating_sub(1 + r.start));
+                    let said = app.editor.said(r.line, cell);
+                    let said = said.unwrap_or_else(|| cell.c.to_string());
+                    row.said.push((said, st.copied().unwrap_or(plain)));
+                    row.edges.push(face.place(first + i));
+                }
+                row.edges.push(if last == face.cells.len() {
+                    face.end()
+                } else {
+                    face.place(last)
+                });
+                big.push(row);
+                return Line::default();
+            }
+            let sign = face.block.shown();
+            let has_sign = r.start == 0 || face.block == grimoire_core::clean::Block::Quote;
+            let room = r.pad.saturating_sub(crate::text::width(&sign));
+            if has_sign && !sign.is_empty() && crate::text::width(&sign) <= r.pad {
+                spans.push(Span::raw(" ".repeat(room)));
+                spans.push(Span::styled(sign, Style::default().fg(t.dim)));
+            } else if r.pad > 0 {
+                spans.push(Span::raw(" ".repeat(r.pad)));
+            }
             let mut run = String::new();
             let mut run_style = plain;
-            for (ch, st) in chars.iter().zip(styles) {
+            for cell in &face.cells[first..last] {
+                // The backslash before a letter is never what was marked.
+                let st = styles
+                    .get(cell.to.saturating_sub(1 + r.start))
+                    .copied()
+                    .unwrap_or(plain);
                 if st != run_style && !run.is_empty() {
                     spans.push(Span::styled(std::mem::take(&mut run), run_style));
                 }
                 run_style = st;
-                run.push(*ch);
+                match app.editor.said(r.line, cell) {
+                    Some(said) => run.push_str(&said),
+                    None => run.push(cell.c),
+                }
             }
             if !run.is_empty() {
                 spans.push(Span::styled(run, run_style));
@@ -1214,6 +1522,10 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     // An empty scene shows where the words go. It is only drawn, never
     // part of the text, and the first keystroke replaces it.
     let empty = app.editor.lines.len() == 1 && app.editor.lines[0].is_empty();
+    let visible: Vec<Line> = visible
+        .into_iter()
+        .skip(app.editor.scroll - first_row)
+        .collect();
     if empty {
         let cue = if focused {
             "Start writing · Esc for the menu"
@@ -1231,13 +1543,143 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
         f.render_widget(Paragraph::new(visible), col);
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures.as_deref_mut() {
+        for (row, line) in framed {
+            app.draw_picture(pictures, col, row, line);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(framed);
+
     if focused && matches!(app.overlay, Overlay::None) {
         let (r, c) = app.editor.cursor_vis(&rows);
-        if r >= app.editor.scroll && r < app.editor.scroll + app.edit_height {
+        let in_big = big.iter().any(|b| b.at == r);
+        let in_big = in_big && draw_big(f, app, col, &big, t, pictures.as_deref_mut(), Some(r));
+        if !in_big && r >= app.editor.scroll && r < app.editor.scroll + app.edit_height {
             let x = col.x + c.min(app.edit_width.saturating_sub(1)) as u16;
             let y = col.y + (r - app.editor.scroll) as u16;
             f.set_cursor_position((x, y));
         }
+        if in_big || big.is_empty() {
+            return;
+        }
+    }
+    draw_big(f, app, col, &big, t, pictures, None);
+}
+
+/// A row of a heading in big letters.
+struct BigRow {
+    /// Its number among the rows, and the line it is of.
+    at: usize,
+    line: usize,
+    pad: usize,
+    said: Vec<(String, Style)>,
+    /// Where in the line the cursor can stand: before each, and at the end.
+    edges: Vec<usize>,
+}
+
+/// Draw the big headings, and the cursor if it is in row `caret`. True: it is,
+/// and it was.
+fn draw_big(
+    f: &mut Frame,
+    app: &mut App,
+    col: Rect,
+    big: &[BigRow],
+    t: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+    caret: Option<usize>,
+) -> bool {
+    let over = app.overlay != Overlay::None && !(app.bars_apart && app.box_over_the_desk());
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = pictures.filter(|_| !over) {
+        let mut in_big = false;
+        for row in big {
+            let y = row.at as i32 - app.editor.scroll as i32;
+            let pad = row.pad.min(usize::from(col.width)) as u16;
+            let shown = |y: i32| (0..i32::from(col.height)).contains(&y);
+            let first = y.max(0) as u16;
+            let area = Rect {
+                x: col.x + pad,
+                y: col.y + first,
+                width: col.width - pad,
+                height: (u16::from(shown(y)) + u16::from(shown(y + 1))).min(col.height),
+            };
+            let top = (i32::from(col.y) + y) * 16;
+            let along = app
+                .big_letters
+                .draw(pictures, area, col, top, row.line, &row.said, &row.edges);
+            if caret == Some(row.at) {
+                let here = row.edges.partition_point(|&e| e < app.editor.cx);
+                let x = along[here.min(along.len() - 1)];
+                let [r, g, b] = match t.accent {
+                    ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
+                    _ => [220; 3],
+                };
+                pictures.push(wros_wayland::image::Placement::tint(
+                    i32::from(area.x) * 8 + x,
+                    top,
+                    2,
+                    32,
+                    [r, g, b, 255],
+                    col,
+                ));
+                in_big = true;
+            }
+        }
+        return in_big;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pictures;
+    // No pictures here: the letters stand as far apart as the big ones would.
+    let _ = (t, over);
+    for row in big {
+        let Some(y) = row.at.checked_sub(app.editor.scroll) else {
+            continue;
+        };
+        if y >= usize::from(col.height) {
+            continue;
+        }
+        let mut spans = vec![Span::raw(" ".repeat(row.pad))];
+        for (said, style) in &row.said {
+            for c in said.chars() {
+                let gap = " ".repeat(crate::text::width(&c.to_string()));
+                spans.push(Span::styled(format!("{c}{gap}"), *style));
+            }
+        }
+        let area = Rect {
+            y: col.y + y as u16,
+            height: 1,
+            ..col
+        };
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+    false
+}
+
+/// What a letter on the page looks like before anything is marked on it.
+fn cell_style(
+    plain: Style,
+    block: grimoire_core::clean::Block,
+    cell: &grimoire_core::clean::Cell,
+    t: &Theme,
+) -> Style {
+    use grimoire_core::clean::{BOLD, Block, ITALIC, Kind};
+    let mut st = plain;
+    if matches!(block, Block::Heading(_)) {
+        st = st.fg(t.accent).add_modifier(Modifier::BOLD);
+    }
+    if cell.look[ITALIC] {
+        st = st.add_modifier(Modifier::ITALIC);
+    }
+    if cell.look[BOLD] {
+        st = st.add_modifier(Modifier::BOLD);
+    }
+    match cell.kind {
+        Kind::Footnote => st.fg(t.accent),
+        Kind::Link => st.add_modifier(Modifier::UNDERLINED),
+        Kind::Picture | Kind::Cite => st.fg(t.dim),
+        Kind::Word | Kind::Note => st,
     }
 }
 

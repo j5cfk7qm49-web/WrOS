@@ -89,7 +89,7 @@ At the Round 2 baseline (`e7319a1`), `nix path-info -S` on the built `nixosConfi
 | Linux kernel (`bzImage`) | `13.0 MiB` | Copied to `/boot/kernels/` (`WROS-ESP`) |
 | Stage-1 `initrd` | `19.5 MiB` | Copied to `/boot/kernels/` (`WROS-ESP`) |
 
-*(Note: LibreOffice and Pandoc are not in the WrOS closure; `grimoire` exports DOCX and EPUB natively in Rust.)*
+*(Note: LibreOffice and Pandoc are not in the WrOS closure; `grimoire` exports DOCX and EPUB natively in Rust, and PDF with Typst.)*
 
 ### Round 2 closure removals and individual expected savings (`S1`)
 
