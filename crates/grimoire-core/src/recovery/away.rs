@@ -888,9 +888,6 @@ mod tests {
     fn words_kept_while_others_come_home_are_never_lost() {
         let root = project_at("newer");
         let (mut p, i) = open_with(&root, "");
-        let file = folder(&root)
-            .join(this_run())
-            .join("manuscript/01-One/01-Gravel.md");
         for round in 0..160 {
             p.nodes[i].body = format!("Early words {round}.\n");
             keep(&p, i).unwrap();
@@ -903,10 +900,14 @@ mod tests {
                 let _ = home.join().unwrap();
             });
             let later = p.nodes[i].file_text();
-            let home = pending(&Project::load(&root).unwrap());
+            // Opening can give the project a directory identity between keeps.
+            // The later copy may be in a second folder. It must be offered on reopen.
+            let back = Project::load(&root).unwrap();
+            bring_home(&back).unwrap();
             assert!(
-                fs::read_to_string(&file).is_ok_and(|kept| kept == later)
-                    || home.iter().any(|item| item.text == later),
+                pending(&back)
+                    .iter()
+                    .any(|item| item.scene == scene_in(&root) && item.text == later),
                 "round {round}: the later words are gone"
             );
             let _ = fs::remove_dir_all(dir(&root));
