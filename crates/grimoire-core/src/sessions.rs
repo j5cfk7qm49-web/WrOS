@@ -1917,7 +1917,11 @@ pub(crate) mod tests {
             let tree = git(&d, ["rev-parse", &format!("{then}^{{tree}}")])
                 .text()
                 .unwrap();
-            git(&d, ["commit-tree", &tree, "-p", &then, "-m", "Other branch"])
+            git(&d, [
+                "-c", "user.name=Test Writer",
+                "-c", "user.email=writer@example.invalid",
+                "commit-tree", &tree, "-p", &then, "-m", "Other branch",
+            ])
                 .text()
                 .unwrap()
         };
@@ -1927,7 +1931,11 @@ pub(crate) mod tests {
         let tree = git(&d, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
         let merge = git(
             &d,
-            ["commit-tree", &tree, "-p", &first, "-p", &side, "-m", "Merge"],
+            [
+                "-c", "user.name=Test Writer",
+                "-c", "user.email=writer@example.invalid",
+                "commit-tree", &tree, "-p", &first, "-p", &side, "-m", "Merge",
+            ],
         )
         .text()
         .unwrap();
