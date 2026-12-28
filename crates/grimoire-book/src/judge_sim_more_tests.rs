@@ -363,7 +363,7 @@ fn scripts() -> Shape {
 
 #[test]
 fn shared_words_survive_scripts() {
-    for seed in [28278750, 16178518, 22790883] {
+    for seed in [16178518, 22790883, 28278750] {
         let k = scripts();
         check_replay(play(k, &script(k, seed), seed), seed);
     }

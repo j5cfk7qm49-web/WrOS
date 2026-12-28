@@ -158,6 +158,62 @@ impl Known {
         v.iter().all(|e| e.0 == *first).then(|| first.clone())
     }
 
+    // The clock sees intermediate moves as well. Compare the actual
+    // occurrences to the common version before reporting competing edits.
+    fn reconcile(&mut self, trial: &Trial, d: usize) {
+        let Some(base) = &trial.base else { return };
+        let clashes: Vec<_> = self
+            .words
+            .keys()
+            .filter(|w| self.of(w).is_none())
+            .cloned()
+            .collect();
+        if clashes.is_empty() {
+            return;
+        }
+        let (b, m, t) = (places(base), places(&trial.mine), places(&trial.theirs));
+        self.clock[d] += 1;
+        for w in clashes {
+            let [before, mine, theirs] =
+                [&b, &m, &t].map(|s| s.get(&w).cloned().unwrap_or_default());
+            // Only infer a quiet merge. An explicit answer to a previous
+            // conflict can discard a word that was absent from the common
+            // ancestor. It isn't a fresh insertion on the other device.
+            if mine
+                .iter()
+                .chain(&theirs)
+                .any(|(id, _)| trial.ask.contains(id))
+            {
+                continue;
+            }
+            if let Some(one) = either(Some(&before), &mine, &theirs) {
+                self.set(d, &w, one.clone());
+                continue;
+            }
+            // Separate copies may change independently. If both took the
+            // same occurrence away they may have moved it differently.
+            if before
+                .iter()
+                .any(|p| !mine.contains(p) && !theirs.contains(p))
+            {
+                continue;
+            }
+            let mut result: Place = mine
+                .iter()
+                .filter(|p| !before.contains(p) || theirs.contains(p))
+                .cloned()
+                .collect();
+            result.extend(
+                theirs
+                    .iter()
+                    .filter(|p| !before.contains(p) && !mine.contains(p))
+                    .cloned(),
+            );
+            result.sort();
+            self.set(d, &w, result);
+        }
+    }
+
     fn faults(&self, s: &State, skip: &BTreeSet<String>) -> Vec<String> {
         let there = places(s);
         let mut out = Vec::new();
@@ -509,12 +565,14 @@ impl Play {
                 Judged::Fits(trial) => trial,
             };
             let (mine, theirs) = (trial.mine.clone(), trial.theirs.clone());
+            let mut known = self.devices[d].known.with(&file.known);
+            known.reconcile(&trial, d);
             self.devices[d].book.accept(trial).unwrap();
             if self.power_cut(d, dice) {
                 return;
             }
             let dev = &mut self.devices[d];
-            dev.known = dev.known.with(&file.known);
+            dev.known = known;
             let s = dev.book.state();
             let mut faults = dev.known.faults(&s, &BTreeSet::new());
             faults.extend(out_of_order(&s, &mine, &theirs));
@@ -559,6 +617,7 @@ impl Play {
         let dev = &mut self.devices[d];
         let s = dev.book.state();
         let mut known = dev.known.with(&file.known);
+        known.reconcile(&trial, d);
         let mut faults = two_of_a_name(&dev.book);
         faults.extend(check_answer(&trial, pick, &s, &mut known, d));
         let twice = |f: &str| f.strip_prefix("doubled: ").map(String::from);
@@ -672,7 +731,23 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
         }
         let most = [&mine, &theirs].map(|s| s.get(w).map_or(0, Vec::len));
         if have > most[0].max(most[1]) && pick != Pick::Both {
-            faults.push(format!("doubled: {w}"));
+            // A fragment of fewer than six words is deliberately not
+            // recognised as a move. Both original places may survive
+            // when just one was in the question. Never allow a new place.
+            let separate = most == [1, 1]
+                && have == 2
+                && mine[w][0] != theirs[w][0]
+                && now[w].contains(&mine[w][0])
+                && now[w].contains(&theirs[w][0])
+                && t.ask.contains(&mine[w][0].0) != t.ask.contains(&theirs[w][0].0)
+                && shown
+                    .iter()
+                    .filter(|v| mine.get(*v) == mine.get(w) && theirs.get(*v) == theirs.get(w))
+                    .count()
+                    < 6;
+            if !separate {
+                faults.push(format!("doubled: {w}"));
+            }
         }
         let wanted = known.of(w).is_some_and(|p| !p.is_empty());
         if have == 0 && wanted && pick == Pick::Both {

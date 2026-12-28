@@ -250,6 +250,30 @@ fn id_links(mine: &State, theirs: &State) -> Vec<(String, String)> {
         .collect()
 }
 
+// A split or join can leave a passage with no common paragraph ID.
+// Check single words and short runs too, so a stray occurrence of a
+// common word elsewhere need not hide the loss of a phrase.
+fn passages(s: &str) -> impl Iterator<Item = &str> {
+    s.lines()
+        .filter(|line| crate::doc::scene_in(line).is_none())
+        .flat_map(|line| {
+            let mut starts = [0; 3];
+            line.split(|c: char| c.is_whitespace() || c == '，')
+                .filter(|w| !w.is_empty())
+                .enumerate()
+                .flat_map(move |(i, w)| {
+                    let start = w.as_ptr() as usize - line.as_ptr() as usize;
+                    starts.rotate_right(1);
+                    starts[0] = start;
+                    let ends = start + w.len();
+                    starts
+                        .into_iter()
+                        .take((i + 1).min(3))
+                        .map(move |a| &line[a..ends])
+                })
+        })
+}
+
 /// The text that a scene, or a page's own details, are in.
 fn home_of(id: &str, s: &State) -> Option<String> {
     if s.texts.contains_key(id) {
@@ -375,6 +399,92 @@ impl Trial {
         want
     }
 
+    // Outside the question the merge stands, whichever side is picked.
+    // If either pick would lose shared words, include their homes and
+    // check again: expanding one question may uncover another move.
+    fn include_shared(&mut self, links: &[(String, String)]) {
+        let live = |t: &&Text| !t.gone;
+        let mut links = links.to_vec();
+        if let Some(base) = &self.base {
+            // A short passage can move while the other device deletes it.
+            // Link only unambiguous moves, never all uses of a common word.
+            fn homes(s: &State) -> std::collections::HashMap<&str, Option<&String>> {
+                let mut home = std::collections::HashMap::new();
+                for (id, t) in s.texts.iter().filter(|(_, t)| !t.gone) {
+                    for w in passages(&t.typst) {
+                        home.entry(w).and_modify(|v| *v = None).or_insert(Some(id));
+                    }
+                }
+                home
+            }
+            let (m, t) = (homes(&self.mine), homes(&self.theirs));
+            for (w, from) in homes(base) {
+                let Some(from) = from else { continue };
+                if let (Some(Some(to)), None) | (None, Some(Some(to))) = (m.get(w), t.get(w))
+                    && *to != from
+                {
+                    links.push((from.clone(), (*to).clone()));
+                }
+            }
+            self.ask = with_links(&self.ask, &links);
+        }
+        let mine: HashSet<_> = self
+            .mine
+            .texts
+            .values()
+            .filter(live)
+            .flat_map(|t| passages(&t.typst))
+            .collect();
+        let shared: HashSet<_> = self
+            .theirs
+            .texts
+            .values()
+            .filter(live)
+            .flat_map(|t| passages(&t.typst))
+            .filter(|w| mine.contains(w))
+            .collect();
+        loop {
+            let mut missing = shared.clone();
+            for (id, t) in &self.merged.texts {
+                if self.ask.contains(id) {
+                    continue;
+                }
+                let t = if self.settle.contains(id) {
+                    &self.mine.texts[id]
+                } else {
+                    t
+                };
+                if !t.gone {
+                    for w in passages(&t.typst) {
+                        missing.remove(w);
+                    }
+                }
+            }
+            let mut more = BTreeSet::new();
+            for side in [&self.mine, &self.theirs] {
+                let mut lost = missing.clone();
+                for id in &self.ask {
+                    if let Some(t) = side.texts.get(id).filter(live) {
+                        for w in passages(&t.typst) {
+                            lost.remove(w);
+                        }
+                    }
+                }
+                if !lost.is_empty() {
+                    for (id, t) in &side.texts {
+                        if !t.gone && passages(&t.typst).any(|w| lost.contains(w)) {
+                            more.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            self.ask.extend(with_links(&more, &links));
+        }
+    }
+
     /// The version a pick stands for, for the units that ask.
     pub fn version(&self, pick: Pick) -> State {
         let side = match pick {
@@ -488,6 +598,18 @@ impl Trial {
                 .flat_map(|(_, t)| t.ids.iter().filter(|p| !p.is_empty()).cloned())
                 .collect()
         };
+        let mut lost: HashSet<_> = self
+            .theirs
+            .texts
+            .iter()
+            .filter(|(id, t)| self.ask.contains(*id) && !t.gone)
+            .flat_map(|(_, t)| passages(&t.typst))
+            .collect();
+        for t in draft.texts.values().filter(|t| !t.gone) {
+            for w in passages(&t.typst) {
+                lost.remove(w);
+            }
+        }
         let mut missing = ids(&self.theirs);
         for id in ids(draft) {
             missing.remove(&id);
@@ -496,13 +618,16 @@ impl Trial {
             let Some(m) = self.mine.texts.get(unit).filter(|m| !m.gone) else {
                 continue;
             };
-            if !m.ids.iter().any(|id| missing.contains(id)) {
+            if lost.is_empty() && !m.ids.iter().any(|id| missing.contains(id)) {
                 continue;
             }
             let mut words = parts(t).1;
             let mut at = 0;
             for (id, p) in m.ids.iter().zip(parts(m).1) {
-                if missing.remove(id) {
+                if missing.remove(id) || passages(&p).any(|w| lost.contains(w)) {
+                    for w in passages(&p) {
+                        lost.remove(w);
+                    }
                     words.insert(at, p);
                     t.ids.insert(at, id.clone());
                     at += 1;
@@ -596,12 +721,10 @@ impl Book {
         } else {
             self.judge_merge(&other, bytes)?
         };
-        let units: Vec<String> = trial.ask.iter().cloned().collect();
         let mut links = self.moves_beside(&other)?;
         links.extend(id_links(&trial.mine, &trial.theirs));
-        for unit in units {
-            trial.ask.extend(with_links(&[unit].into(), &links));
-        }
+        trial.ask = with_links(&trial.ask, &links);
+        trial.include_shared(&links);
         Ok(if trial.ask.is_empty() {
             Judged::Fits(trial)
         } else {

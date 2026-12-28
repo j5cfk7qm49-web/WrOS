@@ -389,6 +389,7 @@ impl Desk {
         let mut faults = Vec::new();
         if within(&theirs, &book.version()) {
             let mut known = one.known.with(&file.known);
+            known.reconcile(&trial, d);
             if asks {
                 faults = check_answer(&trial, pick, &now, &mut known, d);
                 self.p.asked += 1;
