@@ -3,7 +3,7 @@
 //! a frozen snapshot, never a second copy or a live rewrite of the manuscript.
 use crate::{
     diagnostics::{Snapshot, SourceRole, SourceUnit},
-    prose::{self, Metrics, Options, Status},
+    prose_metrics::{self, Metrics, Options, Status},
     statefile::{Store, Validate},
 };
 use anyhow::{Result, ensure};
@@ -191,7 +191,7 @@ pub fn prepare(
             source.stamp.role == SourceRole::Manuscript,
             "exclude research, notes and third-party references from author baseline"
         );
-        let report = prose::analyze(source.clone(), options.clone())?;
+        let report = prose_metrics::analyze(source.clone(), options.clone())?;
         ensure!(
             report.status == Status::Complete,
             "reference is empty/too large; no partial baseline is created"
@@ -204,10 +204,10 @@ pub fn prepare(
             analysis_words: report.metrics.analysis_words,
             unique_normalized_words: report.metrics.unique_normalized_words,
         });
-        metrics.push(report.metrics);
+        metrics.push(report.voice_metrics.unwrap_or(report.metrics));
     }
     references.sort_by(|a, b| a.document.cmp(&b.document));
-    let metrics = prose::merge_metrics(&metrics)?;
+    let metrics = prose_metrics::merge_metrics(&metrics)?;
     let candidate = VoiceProfile {
         id: 1,
         label: name.into(),
@@ -269,20 +269,20 @@ pub struct Deviation {
     pub relative_change: f64,
     pub explanation: String,
 }
-pub fn compare(profile: &VoiceProfile, current: &prose::Report) -> Result<Vec<Deviation>> {
+pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Result<Vec<Deviation>> {
     profile.validate()?;
     ensure!(
         current.status == Status::Complete,
         "current analysis is unavailable/incomplete"
     );
     current.metrics.validate()?;
+    let metrics = current.voice_metrics.as_ref().unwrap_or(&current.metrics);
     ensure!(
         current.snapshot.stamp.role == SourceRole::Manuscript,
         "voice comparison requires manuscript prose"
     );
     ensure!(
-        current.metrics.analysis_words >= MIN_COMPARE_WORDS
-            && current.metrics.sentence_segments >= 5,
+        metrics.analysis_words >= MIN_COMPARE_WORDS && metrics.sentence_segments >= 5,
         "need at least 300 current analysis words and five segments; no reliable deviation is claimed for a fragment"
     );
     ensure!(
@@ -290,7 +290,7 @@ pub fn compare(profile: &VoiceProfile, current: &prose::Report) -> Result<Vec<De
         "reference/current footnote scope differs; select a matching profile"
     );
     let baseline = profile.metrics.voice_features();
-    let now = current.metrics.voice_features();
+    let now = metrics.voice_features();
     let mut out = vec![];
     for (feature, reference) in baseline {
         let Some(current) = now.get(&feature).copied() else {
@@ -362,7 +362,7 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     fn source(path: &str, text: &str) -> Snapshot {
@@ -439,6 +439,22 @@ mod tests {
             .is_err()
         );
     }
+    /// Profiles that writers saved took "plan B! Then leave" for one sentence.
+    /// A new count beside an old one would show a change that isn't there.
+    #[test]
+    fn a_profile_counts_sentences_as_the_saved_ones_do() {
+        let text = material().replace('.', " Choose plan B! Then leave.");
+        let all = [source("scene.md", &text)];
+        let made = prepare("Shout", &all, Options::default(), "2026-10-26T10:00:00Z").unwrap();
+        assert_eq!(made.metrics().sentence_segments, 40);
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("manuscript")).unwrap();
+        let mut store = load(root.path()).unwrap();
+        save(&mut store, made).unwrap();
+        let now = prose_metrics::analyze(all[0].clone(), Options::default()).unwrap();
+        assert!(compare(&store.value.profiles[0], &now).unwrap().is_empty());
+        assert_eq!(now.metrics.sentence_segments, 80);
+    }
     #[test]
     fn exact_sources_are_not_counted_twice_and_source_snapshots_are_frozen() {
         let a = source("scene.md", &material());
@@ -504,9 +520,10 @@ mod tests {
         let mut store = load(&root).unwrap();
         save(&mut store, prepared()).unwrap();
         let profile = &store.value.profiles[0];
-        let short = prose::analyze(source("current.md", "I waited."), Options::default()).unwrap();
+        let short =
+            prose_metrics::analyze(source("current.md", "I waited."), Options::default()).unwrap();
         assert!(compare(profile, &short).is_err());
-        let now = prose::analyze(
+        let now = prose_metrics::analyze(
             source(
                 "current.md",
                 &"I saw the sea. We waited for her.\n\n".repeat(60),

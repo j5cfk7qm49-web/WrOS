@@ -195,6 +195,7 @@ const RC12_ROWS: &[A] = &[
     A::Footnotes,
     A::FootnoteAtCaret,
     A::InsertFootnote,
+    A::InsertPicture,
     A::CheckNames,
     A::Continuity,
     A::Milestones,
@@ -342,7 +343,10 @@ fn nothing_in_ctrl_k_is_missing_from_the_bar() {
                     // Settings rows, reached through the Settings menu.
                     | A::Settings | A::SystemSettings | A::MusicSource
                     | A::Spellcheck | A::SpellingLanguage | A::Icons | A::LineWidth
-                    | A::Typewriter | A::Voices | A::ManuscriptLook | A::AuthorDetails
+                    | A::Typewriter | A::Formatting | A::Voices | A::ManuscriptLook | A::AuthorDetails
+                    | A::PaperbackLook | A::EbookDetails
+                    // The first start's page. The menu stays as it was.
+                    | A::Welcome
                     // Reached through File › Export Commonplace….
                     | A::ExportBrainMarkdown | A::ExportWrosLibrary
             )
@@ -1612,6 +1616,7 @@ fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
         root,
         focus: DeskView::Write,
         book: None,
+        screens: Default::default(),
     };
     let layouts: Vec<(&str, Option<Layout>, bool)> = vec![
         ("1-view solo", None, false),
@@ -1718,8 +1723,13 @@ fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
                 && matches!(focused, DeskView::Read | DeskView::Outline)
             {
                 1
+            } else if count == 4 {
+                0
             } else {
-                (4 - count) * 2
+                // Any view beside it, and the four main ones below.
+                let open = base_layout.as_ref().map_or(vec![focused], Layout::views);
+                let main = DeskView::MAIN.iter().filter(|v| !open.contains(v)).count();
+                DeskView::ALL.len() - open.len() + main
             };
             assert_eq!(
                 open_rows.len(),

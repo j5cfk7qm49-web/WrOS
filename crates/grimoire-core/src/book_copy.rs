@@ -454,7 +454,7 @@ fn verify_entries(
     Ok(())
 }
 
-fn open_regular(path: &Path) -> Result<fs::File> {
+pub fn open_regular(path: &Path) -> Result<fs::File> {
     ensure!(
         fs::symlink_metadata(path)
             .with_context(|| format!("reading {}", path.display()))?

@@ -4,7 +4,7 @@ Each TK preview shows up to 256 characters around the mark. Jump to the mark to 
 
 Leave yourself notes in the middle of the prose. They stay in the scene's file but **stay out of exports**.
 
-- Anything between `%%` marks is a note: `%% check the date of the siege %%`. A note can run across several lines.
+- Anything between `%%` marks is a note: `%% check the date of the siege %%`. A note can run across several lines. In a block of source, between two lines of three backticks, `%%` is part of the source and hides nothing.
 - `TK`, on its own and in capitals, is the editor's mark for "to come": *she took the TK train north*.
 
 Notes are shown dimmed in italics and TKs in bold. Neither is counted in any word count, and notes are never compiled or exported. Obsidian treats `%% â€¦ %%` as a hidden comment too.
@@ -26,9 +26,11 @@ To write a new footnote, put the cursor in an editable scene and choose **Edit â
 
 In the navigator, **Enter** selects the original reference and **d** moves to the definition for ordinary editing with Undo, autosave and history. Missing or duplicate definitions refuse the definition jump. A changed, missing or unresolved source refuses stale navigation: return to writing, reconcile the source and reopen the navigator. F1 opens this help; paste, cut and undo cannot alter hidden prose while the navigator or Help is open. The browser limits inspection to 2 MiB per scene, 16 MiB total, 8192 candidate markers per scene and 2048 listed items with 256-character previews; exceeding a limit preserves the manuscript and reports it.
 
-The manuscript **Word** export supports real page footnotes; **PDF** uses the
-same DOCX through headless LibreOffice. **EPUB** supports linked notes with
+The manuscript **Word** and **PDF** files both have page footnotes.
+Page breaks can differ between them. **EPUB** supports linked notes with
 return links. Paperback also supports footnotes, set at the foot of each page.
+On paper a note starts at the foot of the page its number is on, and a long one goes
+on at the foot of the next.
 
 Manuscript notes support text paragraphs, emphasis, code and readable link
 targets. Each reference receives a consecutive numbered note; repeated labels

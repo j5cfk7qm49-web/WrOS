@@ -446,10 +446,16 @@ impl ChapterLayout {
 
 fn needs_blank_line_between(prev: &Block, next: &Block) -> bool {
     // Keep consecutive items of a list compact; separate all other blocks with a blank row.
-    !matches!(
-        (&prev.kind, &next.kind),
-        (BlockKind::ListItem { .. }, BlockKind::ListItem { .. })
-    )
+    let item = |block: &Block| {
+        matches!(
+            block.kind,
+            BlockKind::ListItem {
+                continued: false,
+                ..
+            }
+        )
+    };
+    !(item(prev) && item(next))
 }
 
 /// A width-specific index of row counts, with sparse wrap checkpoints inside
@@ -729,6 +735,9 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
 
+        // A window can start in the middle of an item. Remember the
+        // initial paragraph at each depth, including across nested lists.
+        let mut starts = std::collections::HashMap::new();
         for block_index in range.clone() {
             if self.done() {
                 break;
@@ -757,7 +766,22 @@ impl<'a> LayoutBuilder<'a> {
                 self.emit_blank(block_index, &block.anchor)?;
             }
             if !self.done() {
-                self.emit_block(block_index, block)?;
+                let mut first = block;
+                if let BlockKind::ListItem {
+                    depth, continued, ..
+                } = &block.kind
+                {
+                    if !continued {
+                        starts.insert(*depth, block);
+                    } else {
+                        first = starts.entry(*depth).or_insert_with(|| {
+                            chapter.blocks[..block_index].iter().rev().find(|other| {
+                                matches!(other.kind, BlockKind::ListItem { depth: d, continued: false, .. } if d == *depth)
+                            }).unwrap_or(block)
+                        });
+                    }
+                }
+                self.emit_block(block_index, block, first)?;
             }
         }
         Ok(())
@@ -909,7 +933,12 @@ impl<'a> LayoutBuilder<'a> {
         Ok(())
     }
 
-    fn emit_block(&mut self, block_index: usize, block: &Block) -> Result<(), EpubError> {
+    fn emit_block(
+        &mut self,
+        block_index: usize,
+        block: &Block,
+        first: &Block,
+    ) -> Result<(), EpubError> {
         match &block.kind {
             BlockKind::Heading { level: _, runs } => {
                 let style = SpanStyle {
@@ -932,6 +961,7 @@ impl<'a> LayoutBuilder<'a> {
                 ordered,
                 number,
                 depth,
+                continued,
                 runs,
             } => {
                 let base_indent = (depth.min(&6) * 2).min(self.measure.saturating_sub(4));
@@ -941,10 +971,31 @@ impl<'a> LayoutBuilder<'a> {
                     "• ".to_owned()
                 };
                 let marker_w: usize = marker.graphemes(true).map(grapheme_cell_width).sum();
-                let first_width = runs
+                let first_runs = match &first.kind {
+                    BlockKind::ListItem { runs, .. } => runs,
+                    _ => runs,
+                };
+                let first_width = first_runs
                     .iter()
                     .find_map(|run| run.text.graphemes(true).next())
                     .map_or(1, grapheme_cell_width);
+                if *continued {
+                    let indent = if base_indent + marker_w + first_width > self.measure {
+                        base_indent
+                    } else {
+                        base_indent + marker_w
+                    };
+                    return self.emit_wrapped_runs(
+                        block_index,
+                        &block.anchor,
+                        runs,
+                        indent,
+                        indent.min(self.measure.saturating_sub(2)),
+                        None,
+                        SpanStyle::default(),
+                        0,
+                    );
+                }
                 let prefix = if base_indent + marker_w + first_width > self.measure {
                     let run = Run {
                         anchor: block.anchor.clone(),
@@ -1989,6 +2040,31 @@ mod tests {
     }
 
     #[test]
+    fn r3_text_list_width() {
+        let item = |continued, text| Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                ordered: true,
+                number: Some(1),
+                depth: 0,
+                continued,
+                runs: vec![plain_run(&[1, 2, 1], text)],
+            },
+        };
+        let chapter = stream_of(vec![item(false, "漢"), item(true, "B")]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(4)).unwrap();
+        let col = |s: &str| {
+            view.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .find(|p| p.text == s)
+                .unwrap()
+                .start_cell
+        };
+        assert_eq!(col("漢"), col("B"));
+    }
+
+    #[test]
     fn an_overlong_list_marker_wraps_without_clipping_item_text() {
         let chapter = stream_of(vec![Block {
             anchor: anchor(&[1, 2, 1]),
@@ -1996,6 +2072,7 @@ mod tests {
                 ordered: true,
                 number: Some(10_000_000_000_000_000_000),
                 depth: 0,
+                continued: false,
                 runs: vec![plain_run(&[1, 2, 1], "Tide")],
             },
         }]);
@@ -2507,6 +2584,7 @@ mod tests {
                     ordered: true,
                     number: Some(1),
                     depth: 0,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1], "Outer item")],
                 },
             },
@@ -2516,6 +2594,7 @@ mod tests {
                     ordered: false,
                     number: None,
                     depth: 1,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1, 1, 1], "Nested bullet")],
                 },
             },

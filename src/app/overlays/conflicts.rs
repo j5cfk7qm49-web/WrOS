@@ -5,6 +5,7 @@
 use super::*;
 use grimoire_core::merge::{self, Choice, Piece};
 use grimoire_core::project::Settle;
+use grimoire_core::sync::Fingerprint;
 use grimoire_core::tutorial::Event;
 
 /// The three ways to settle one, in the order they're offered.
@@ -74,14 +75,27 @@ impl App {
             self.reveal(copy);
             self.open_scene(copy);
         }
-        self.overlay = Overlay::Settle { copy: path, sel: 0 };
+        // What's on the page is what is compared, so it's in the file first.
+        self.commit_saves();
+        self.overlay = self.settle_box(path);
+    }
+
+    /// The three ways out of a conflict, for the two versions as they are now.
+    fn settle_box(&self, copy: PathBuf) -> Overlay {
+        let ci = self.project.nodes.iter().position(|n| n.path == copy);
+        let seen = |i: Option<usize>| i.and_then(|i| self.project.nodes[i].seen);
+        Overlay::Settle {
+            seen: (seen(ci.and_then(|i| self.original_of(i))), seen(ci)),
+            copy,
+            sel: 0,
+        }
     }
 
     pub(super) fn on_settle_key(&mut self, key: Key) {
-        let Overlay::Settle { copy, .. } = &self.overlay else {
+        let Overlay::Settle { copy, seen, .. } = &self.overlay else {
             return;
         };
-        let copy = copy.clone();
+        let (copy, seen) = (copy.clone(), *seen);
         let mergeable = self.merge_base_of(&copy).is_some();
         let Overlay::Settle { sel, .. } = &mut self.overlay else {
             return;
@@ -96,7 +110,7 @@ impl App {
         };
         match pick {
             Some(3) if mergeable => return self.open_merge(copy),
-            Some(i) if i < CHOICES.len() => return self.settle_copy(copy, CHOICES[i]),
+            Some(i) if i < CHOICES.len() => return self.settle_copy(copy, CHOICES[i], seen),
             _ => {}
         }
         if key == Key::Esc {
@@ -198,7 +212,7 @@ impl App {
             Key::End => return *at = max,
             Key::Esc => {
                 self.overlay = match copy.clone() {
-                    Some(copy) => Overlay::Settle { copy, sel: 0 },
+                    Some(copy) => self.settle_box(copy),
                     None => Overlay::Deck(wros::Page::Lesson { id: 49 }),
                 };
                 return;
@@ -566,7 +580,12 @@ impl App {
     }
 
     /// Settle the copy at `copy` the way chosen, and make it one undo step.
-    pub(crate) fn settle_copy(&mut self, copy: PathBuf, how: Settle) {
+    pub(crate) fn settle_copy(
+        &mut self,
+        copy: PathBuf,
+        how: Settle,
+        shown: (Option<Fingerprint>, Option<Fingerprint>),
+    ) {
         self.flush();
         if !self.commit_saves() {
             return;
@@ -581,19 +600,37 @@ impl App {
             .as_ref()
             .map_or("copy", |c| c.source.label())
             .to_string();
-        let original = self.original_of(ci);
-        let title = original.map_or_else(
+        let title = self.original_of(ci).map_or_else(
             || self.project.nodes[ci].title.clone(),
             |o| self.project.nodes[o].title.clone(),
         );
-        let seen = original.and_then(|o| self.project.nodes[o].seen);
+        // By its name, not by the tree: a scene that was gone may be back.
+        let original = self.project.nodes[ci]
+            .copy_of
+            .as_ref()
+            .map(|of| copy.with_file_name(format!("{}.md", of.original)));
+        let now = original.as_deref().and_then(Fingerprint::read);
+        if (now, Fingerprint::read(&copy)) != shown {
+            self.overlay = Overlay::Conflicts { sel: 0 };
+            if self.reload_tree().is_ok()
+                && let Some(ci) = self
+                    .project
+                    .nodes
+                    .iter()
+                    .position(|n| n.path == copy && n.copy_of.is_some())
+            {
+                self.show_conflict(ci);
+            }
+            self.msg = "one of the two has changed since · compare them again, then choose".into();
+            return;
+        }
         let root = self.project.root.clone();
         self.close_beside_of(&copy);
-        let done = match project::settle(&root, &copy, how, seen) {
+        let done = match project::settle_compared(&root, &copy, how, shown.0, shown.1) {
             Ok(done) => done,
             Err(e) => {
                 self.overlay = Overlay::None;
-                self.msg = format!("left both as they were: {e}");
+                self.msg = format!("couldn't settle it: {e}");
                 return;
             }
         };
@@ -618,7 +655,7 @@ impl App {
                 ),
             ),
         };
-        let kept = done.kept.clone();
+        let (kept, warning) = (done.kept.clone(), done.warning.clone());
         self.record(TreeStep::Settled {
             what,
             moves: done.moves,
@@ -634,12 +671,22 @@ impl App {
             self.reveal(i);
         }
         // More to settle: back to the list; otherwise done.
-        self.overlay = if self.conflicts().is_empty() {
+        // A warning is read first: the copy it's about is still in the list.
+        self.overlay = if warning.is_some() || self.conflicts().is_empty() {
             Overlay::None
         } else {
             Overlay::Conflicts { sel: 0 }
         };
-        self.msg = said;
+        self.msg = warning.unwrap_or(said);
+    }
+
+    /// Settle a copy as it is this moment, without the box.
+    #[cfg(test)]
+    pub(crate) fn settle_as_it_is(&mut self, copy: PathBuf, how: Settle) {
+        let Overlay::Settle { seen, .. } = self.settle_box(copy.clone()) else {
+            unreachable!()
+        };
+        self.settle_copy(copy, how, seen);
     }
 }
 
@@ -937,7 +984,7 @@ pub(super) fn draw_conflicts(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 }
 
 pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
-    let Overlay::Settle { copy, sel } = &app.overlay else {
+    let Overlay::Settle { copy, sel, .. } = &app.overlay else {
         return;
     };
     let Some(ci) = app.project.nodes.iter().position(|n| &n.path == copy) else {
