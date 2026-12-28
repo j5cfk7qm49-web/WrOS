@@ -24,9 +24,17 @@ pub fn put(root: &Path, path: &Path, bytes: &[u8]) -> Result<Option<PathBuf>> {
         step_aside(root, path)?
     };
     let expected = if kept.is_some() { None } else { seen };
-    if crate::sync::save_bytes_guarded(path, bytes, expected)? != crate::sync::SaveOutcome::Written
-    {
-        anyhow::bail!("The file changed during export. Try again.");
+    let saved = crate::sync::save_bytes_guarded(path, bytes, expected).and_then(|outcome| {
+        anyhow::ensure!(
+            outcome == crate::sync::SaveOutcome::Written,
+            "The file changed during export. Try again."
+        );
+        Ok(())
+    });
+    if let Some(kept) = &kept {
+        saved.with_context(|| format!("The earlier export is at {}.", kept.display()))?;
+    } else {
+        saved?;
     }
     remember(root, path, Fingerprint::of_bytes(bytes));
     Ok(kept)

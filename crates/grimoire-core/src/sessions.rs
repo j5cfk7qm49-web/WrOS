@@ -23,7 +23,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -619,7 +619,7 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
     } else {
         stage_all(root, Some(index.path()))?;
     }
-    let Some(at) = renamed_since(root, &commit, &was) else {
+    let Some(at) = renamed_since(root, &commit, &was)? else {
         return Ok(None);
     };
     let now = in_index(root, index.path(), "HEAD", &at)?;
@@ -632,68 +632,132 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
 
 /// The name the last commit has for the file called `was` in `commit`, by the
 /// renames recorded in between. Words written after a rename don't hide it.
-/// The same name when git can't say.
-fn renamed_since(root: &Path, commit: &str, was: &str) -> Option<String> {
-    let renames = || -> Result<Vec<u8>> {
-        let range = format!("{commit}..HEAD");
-        let since = git(
-            root,
-            [
-                "rev-list",
-                "--reverse",
-                "--topo-order",
-                "--ancestry-path",
-                &range,
-            ],
-        )
-        .stdout()?;
-        if since.is_empty() {
-            return Ok(since);
+fn renamed_since(root: &Path, commit: &str, was: &str) -> Result<Option<String>> {
+    let range = format!("{commit}..HEAD");
+    let since = git(
+        root,
+        [
+            "rev-list",
+            "--parents",
+            "--reverse",
+            "--topo-order",
+            "--ancestry-path",
+            &range,
+        ],
+    )
+    .text()
+    .context("Reading the session history")?;
+    // Pick the first parent of each commit that still leads back to the
+    // selected session. A merge appears exactly once, against that parent.
+    let mut parents = HashMap::new();
+    let mut head = commit;
+    for line in since.lines() {
+        let mut ids = line.split_whitespace();
+        let child = ids.next().context("Missing session commit")?;
+        if let Some(parent) = ids.find(|&id| id == commit || parents.contains_key(id)) {
+            parents.insert(child, parent);
         }
-        git(
-            root,
-            [
-                "diff-tree",
-                "--stdin",
-                "-r",
-                "-M",
-                "-B",
-                "-z",
-                "--raw",
-                "--no-abbrev",
-                "--",
-                "*.md",
-            ],
-        )
-        .input(since)
-        .stdout()
-    };
-    follow_changes(&renames().ok()?, was)
+        head = child;
+    }
+    let mut through = Vec::new();
+    while let Some(&parent) = parents.get(head) {
+        through.push((head, parent));
+        head = parent;
+    }
+    if through.is_empty() {
+        return Ok(Some(was.to_owned()));
+    }
+    let mut input = Vec::new();
+    for (child, parent) in through.into_iter().rev() {
+        writeln!(input, "{child} {parent}")?;
+    }
+    let raw = git(
+        root,
+        [
+            "diff-tree",
+            "--stdin",
+            "-r",
+            "-M",
+            "-B",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            "--",
+            "*.md",
+        ],
+    )
+    .input(input)
+    .stdout()
+    .context("Reading the changes between sessions")?;
+    follow_changes(&raw, was)
+}
+
+struct PathChange<'a> {
+    from: &'a str,
+    to: &'a str,
+    old: &'a str,
+    new: &'a str,
+    status: u8,
 }
 
 // Each commit changes the names simultaneously. Small files swapped in
 // place can be two modifications even with -B. Follow a unique exchange
 // of the old blobs there too, without mistaking a new copy for a move.
-fn follow_changes(raw: &[u8], was: &str) -> Option<String> {
-    struct Change<'a> {
-        from: &'a str,
-        to: &'a str,
-        old: &'a str,
-        new: &'a str,
-        status: u8,
+fn exchanged<'a>(batch: &[PathChange<'a>], first: &PathChange<'a>) -> Option<&'a str> {
+    let mut olds = HashMap::new();
+    let mut news = HashMap::new();
+    for change in batch {
+        olds.entry(change.old).and_modify(|n| *n += 1).or_insert(1);
+        news.entry(change.new)
+            .and_modify(|c| *c = None)
+            .or_insert(Some(change));
     }
+    let mut at = first;
+    let mut dest = None;
+    for _ in 0..batch.len() {
+        if olds[at.old] != 1 {
+            return None;
+        }
+        let to = news.get(at.old).copied().flatten()?;
+        if to.status != b'M' || to.old == to.new {
+            return None;
+        }
+        dest.get_or_insert(to.to);
+        if to.from == first.from {
+            return dest;
+        }
+        at = to;
+    }
+    None
+}
+
+fn follow_changes(raw: &[u8], was: &str) -> Result<Option<String>> {
     let mut at = was;
-    let mut batch: Vec<Change<'_>> = Vec::new();
-    let mut fields = std::str::from_utf8(raw).ok()?.split('\0');
+    let mut batch: Vec<PathChange<'_>> = Vec::new();
+    let mut fields = std::str::from_utf8(raw)
+        .context("A filename in session history is not UTF-8")?
+        .split_terminator('\0')
+        .chain(std::iter::once(""));
+    let missing = || anyhow!("A change in session history was incomplete");
     while let Some(field) = fields.next() {
         if field.starts_with(':') {
             let mut words = field.split_whitespace();
-            let old = words.nth(2)?;
-            let new = words.next()?;
-            let status = *words.next()?.as_bytes().first()?;
-            let from = fields.next()?;
-            let to = if status == b'R' { fields.next()? } else { from };
-            batch.push(Change {
+            let old = words.nth(2).ok_or_else(missing)?;
+            let new = words.next().ok_or_else(missing)?;
+            let status = words.next().ok_or_else(missing)?.as_bytes()[0];
+            let mut path = || {
+                fields
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(missing)
+            };
+            let from = path()?;
+            let to = if matches!(status, b'R' | b'C') {
+                path()?
+            } else {
+                from
+            };
+            batch.push(PathChange {
                 from,
                 to,
                 old,
@@ -705,24 +769,17 @@ fn follow_changes(raw: &[u8], was: &str) -> Option<String> {
         // A commit header, or the empty field at the end.
         if let Some(e) = batch.iter().find(|e| e.from == at) {
             match e.status {
-                b'D' => return None,
+                b'D' => return Ok(None),
                 b'R' => at = e.to,
                 b'M' if e.old != e.new => {
-                    let mut dest = batch.iter().filter(|x| x.new == e.old);
-                    if let (Some(other), None) = (dest.next(), dest.next())
-                        && other.status == b'M'
-                        && other.old == e.new
-                        && batch.iter().filter(|x| x.old == e.old).count() == 1
-                    {
-                        at = other.to;
-                    }
+                    at = exchanged(&batch, e).unwrap_or(at);
                 }
                 _ => {}
             }
         }
         batch.clear();
     }
-    Some(at.to_string())
+    Ok(Some(at.to_string()))
 }
 
 /// Where the file called `was` in `commit` is in `index`, if it's a scene or
@@ -746,7 +803,7 @@ fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option
     )
     .index(Some(index))
     .stdout()?;
-    let now = follow_changes(&raw, was).map(|name| native_path(&name));
+    let now = follow_changes(&raw, was)?.map(|name| native_path(&name));
     Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
 }
 
@@ -1919,13 +1976,23 @@ pub(crate) mod tests {
             let tree = git(&d, ["rev-parse", &format!("{then}^{{tree}}")])
                 .text()
                 .unwrap();
-            git(&d, [
-                "-c", "user.name=Test Writer",
-                "-c", "user.email=writer@example.invalid",
-                "commit-tree", &tree, "-p", &then, "-m", "Other branch",
-            ])
-                .text()
-                .unwrap()
+            git(
+                &d,
+                [
+                    "-c",
+                    "user.name=Test Writer",
+                    "-c",
+                    "user.email=writer@example.invalid",
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &then,
+                    "-m",
+                    "Other branch",
+                ],
+            )
+            .text()
+            .unwrap()
         };
         fs::create_dir_all(d.join(A3).parent().unwrap()).unwrap();
         fs::rename(d.join(A2), d.join(A3)).unwrap();
@@ -1934,9 +2001,18 @@ pub(crate) mod tests {
         let merge = git(
             &d,
             [
-                "-c", "user.name=Test Writer",
-                "-c", "user.email=writer@example.invalid",
-                "commit-tree", &tree, "-p", &first, "-p", &side, "-m", "Merge",
+                "-c",
+                "user.name=Test Writer",
+                "-c",
+                "user.email=writer@example.invalid",
+                "commit-tree",
+                &tree,
+                "-p",
+                &first,
+                "-p",
+                &side,
+                "-m",
+                "Merge",
             ],
         )
         .text()

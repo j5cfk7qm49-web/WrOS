@@ -626,11 +626,15 @@ impl Editor {
                 let last = if y == to.0 { to.1 } else { usize::MAX };
                 line = line.chars().take(last).skip(first).collect();
             } else {
+                let mut first = from.1;
                 if y == to.0 && to.1 < self.line_len(y) {
                     line = clean::split(&line, to.1).0;
+                    if y == from.0 {
+                        first = Line::read(&line).place(self.face(y).slot(from.1));
+                    }
                 }
                 if y == from.0 && self.face(y).slot(from.1) > 0 {
-                    line = clean::split(&line, from.1).1;
+                    line = clean::split(&line, first).1;
                 }
             }
             out.push(line);
@@ -782,13 +786,19 @@ impl Editor {
                 b => b,
             };
             let (text, moved) = clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
+            let rebuilt = (text.chars().count() != self.line_len(y).saturating_add_signed(moved))
+                .then(|| Line::read(&text));
+            let same_place = |x: usize| match &rebuilt {
+                Some(face) => face.place(line.slot(x)),
+                None => x.saturating_add_signed(moved),
+            };
             self.measure_signs(y, &text);
             self.lines[y] = text;
             if y == self.cy {
-                self.cx = self.cx.saturating_add_signed(moved);
+                self.cx = same_place(self.cx);
             }
             if let Some(a) = keep.filter(|a| a.0 == y) {
-                self.anchor = Some((y, a.1.saturating_add_signed(moved)));
+                self.anchor = Some((y, same_place(a.1)));
             }
         }
         self.cx = self.cx.min(self.line_len(self.cy));

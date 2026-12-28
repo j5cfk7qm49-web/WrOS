@@ -188,9 +188,16 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
     if let Some(beside) = beside {
         return place(root, path, name_of(path), parent, beside);
     }
-    let story = section == Some(Area::Manuscript);
     let homes = section.map_or_else(Vec::new, |a| {
-        homes(&a.path(root), parent, path.is_dir(), story)
+        let story = (a == Area::Manuscript).then(|| {
+            let settings =
+                crate::project_files::path(root, crate::project_files::FileKind::Settings);
+            fs::read_to_string(settings)
+                .ok()
+                .and_then(|text| crate::project::ProjectMeta::from_settings(&text).ok())
+                .unwrap_or_default()
+        });
+        homes(&a.path(root), parent, path.is_dir(), story.as_ref())
     });
     let mine = homes.iter().position(|h| h == parent);
     let next = mine.and_then(|i| match up {
@@ -371,7 +378,12 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
 /// and also the ones outside the parts, like a Prologue. A part with nothing
 /// in it yet is passed by. A chapter, or a scene that stands beside chapters,
 /// stays on its own level and goes from part to part.
-fn homes(top: &Path, parent: &Path, folder: bool, story: bool) -> Vec<PathBuf> {
+fn homes(
+    top: &Path,
+    parent: &Path,
+    folder: bool,
+    story: Option<&crate::project::ProjectMeta>,
+) -> Vec<PathBuf> {
     let mut homes = Homes {
         level: depth(parent),
         parent,
@@ -380,7 +392,7 @@ fn homes(top: &Path, parent: &Path, folder: bool, story: bool) -> Vec<PathBuf> {
         in_chapter: !folder && !tree_entries(parent).iter().any(|p| p.is_dir()),
         found: Vec::new(),
     };
-    homes.look_in(top, top);
+    homes.look_in(top, top, tree_entries(top), Section::Scene);
     homes.found
 }
 
@@ -391,26 +403,34 @@ struct Homes<'a> {
     /// It's a folder that moves, and not a scene.
     folder: bool,
     /// It's in the story, where a folder is a part or a chapter.
-    story: bool,
+    story: Option<&'a crate::project::ProjectMeta>,
     /// It's a scene, and `parent` is a chapter.
     in_chapter: bool,
     found: Vec<PathBuf>,
 }
 
 impl Homes<'_> {
-    fn look_in(&mut self, dir: &Path, top: &Path) {
-        let entries = tree_entries(dir);
+    fn look_in(&mut self, dir: &Path, top: &Path, entries: Vec<PathBuf>, neighbour: Section) {
         let folders: Vec<&PathBuf> = entries.iter().filter(|p| p.is_dir()).collect();
         let below = depth(dir) >= self.level;
         // A folder with only scenes in it is a chapter, and so is an empty
         // one by its name or by its place.
+        let chapter = folders.is_empty()
+            && (!entries.is_empty()
+                || self.story.map_or(below, |meta| {
+                    crate::manuscript::empty_section(
+                        &titles::of(dir),
+                        meta,
+                        dir.parent().is_some_and(|parent| parent != top),
+                        std::iter::once(neighbour),
+                    ) == Section::Chapter
+                }));
         let fits = if self.in_chapter {
-            folders.is_empty() && (below || !entries.is_empty() || says_chapter(dir))
+            chapter
         } else if below {
             // A chapter doesn't go into another one: that would make a part
             // of it.
-            let chapter = folders.is_empty() && (!entries.is_empty() || says_chapter(dir));
-            !(self.folder && self.story && chapter)
+            !(self.folder && self.story.is_some() && chapter)
         } else {
             !self.folder && folders.is_empty() && !entries.is_empty()
         };
@@ -418,8 +438,16 @@ impl Homes<'_> {
             self.found.push(dir.to_path_buf());
         }
         if self.in_chapter || !below {
-            for inside in folders {
-                self.look_in(inside, top);
+            let children: Vec<_> = folders.into_iter().map(|p| (p, tree_entries(p))).collect();
+            let neighbour = if children.iter().any(|(_, v)| v.iter().any(|p| p.is_dir())) {
+                Section::Part
+            } else if children.iter().any(|(_, v)| !v.is_empty()) {
+                Section::Chapter
+            } else {
+                Section::Scene
+            };
+            for (inside, entries) in children {
+                self.look_in(inside, top, entries, neighbour);
             }
         }
     }
@@ -427,14 +455,6 @@ impl Homes<'_> {
 
 fn depth(path: &Path) -> usize {
     path.components().count()
-}
-
-/// Whether the folder's own title says it's a chapter: "Chapter Two", or a
-/// Prologue.
-fn says_chapter(dir: &Path) -> bool {
-    let title = titles::of(dir);
-    let first = title.split_whitespace().next().unwrap_or("");
-    first.eq_ignore_ascii_case("chapter") || crate::export::is_unnumbered(&title)
 }
 
 /// Put `path` right after `other`, in the same folder, and call it `name`
@@ -521,7 +541,9 @@ fn place(root: &Path, path: &Path, name: String, dir: &Path, at: usize) -> Resul
     }
     if let Err(e) = apply_moves(root, &renames, false) {
         let back: Vec<_> = room.into_iter().map(|(from, to)| (to, from)).collect();
-        apply_moves(root, &back, false)?;
+        if let Err(back_error) = apply_moves(root, &back, false) {
+            return Err(e.context(format!("Could not undo the first moves: {back_error:#}")));
+        }
         return Err(e);
     }
     let links = rewrite_links(root, &all);

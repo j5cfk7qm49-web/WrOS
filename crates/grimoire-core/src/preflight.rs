@@ -463,30 +463,31 @@ fn inspect_markdown_links_and_assets(
                             "Remote image URL '{dest}' on line {line} cannot be bundled offline."
                         ),
                     ));
-                } else if let Some(root) = project_root
-                    && !safe_project_asset(root, dest)
-                {
-                    out.push((
-                        PreflightSeverity::Error,
-                        "Assets",
-                        line,
-                        format!("Missing or outside-project image asset '{dest}' on line {line}."),
-                    ));
-                } else if let Some(root) = project_root
-                    && let Some(shown) = content.lines().nth(line - 1).and_then(pictures::alone)
-                    && let Some(why) = checked.entry(shown.file.to_owned()).or_insert_with(|| {
-                        pictures::open(root, shown.file)
-                            .err()
-                            .map(|e| format!("{e:#}"))
-                    })
-                {
-                    // An export stops at one, so it's said here first.
-                    out.push((
-                        PreflightSeverity::Error,
-                        "Assets",
-                        line,
-                        format!("The picture on line {line} can't be printed: {why}."),
-                    ));
+                } else if let Some(root) = project_root {
+                    let why = if let Some(shown) =
+                        content.lines().nth(line - 1).and_then(pictures::alone)
+                    {
+                        checked
+                            .entry(shown.file.to_owned())
+                            .or_insert_with(|| {
+                                pictures::open(root, shown.file)
+                                    .err()
+                                    .map(|e| format!("{e:#}"))
+                            })
+                            .as_ref()
+                            .map(|why| {
+                                format!("The picture on line {line} can't be printed: {why}.")
+                            })
+                    } else if !safe_project_asset(root, dest) {
+                        Some(format!(
+                            "Missing or outside-project image asset '{dest}' on line {line}."
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        out.push((PreflightSeverity::Error, "Assets", line, why));
+                    }
                 }
             }
             _ => {}
@@ -607,12 +608,19 @@ mod tests {
             project_root: Some(d.path()),
             ..Default::default()
         };
-        for name in ["cover#1.png", "cover?1.png"] {
+        for name in [
+            "cover#1.png",
+            #[cfg(unix)]
+            "cover?1.png",
+        ] {
             let path = d.path().join(name);
             std::fs::write(&path, pictures::samples::png(2, 2)).unwrap();
             let relative = pictures::bring(d.path(), &path).unwrap();
             let scenes = [(1, "Lake".into(), pictures::line("Lake", &relative))];
-            assert_eq!(run_unified_preflight(&scenes, &ctx).unwrap().errors_count(), 0);
+            assert_eq!(
+                run_unified_preflight(&scenes, &ctx).unwrap().errors_count(),
+                0
+            );
         }
     }
 

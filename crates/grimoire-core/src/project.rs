@@ -185,7 +185,7 @@ impl Default for ProjectMeta {
 }
 
 impl ProjectMeta {
-    fn from_settings(text: &str) -> std::result::Result<Self, toml::de::Error> {
+    pub(crate) fn from_settings(text: &str) -> std::result::Result<Self, toml::de::Error> {
         let mut settings: toml::Table = toml::from_str(text)?;
         if let Some(tag) = settings.remove("brain_tag")
             && !settings.contains_key("outline_tag")
@@ -1531,6 +1531,7 @@ impl Project {
                 new.put_front(old.front.clone());
                 new.body = old.body.clone();
                 new.seen = old.seen;
+                new.read_only = old.read_only;
                 new.stat = None;
                 new.disk.unavailable = old.disk.unavailable.clone();
                 continue;
@@ -3974,9 +3975,33 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-    let unstage = |staged: &[(PathBuf, PathBuf, PathBuf)]| {
-        for (from, tmp, _) in staged.iter().rev() {
-            let _ = fs::rename(tmp, from);
+    let rollback = |staged: &[(PathBuf, PathBuf, PathBuf)], landed: usize, err: anyhow::Error| {
+        let mut failures = Vec::new();
+        let mut back = |was: &Path, to: &Path| {
+            if let Err(e) = atomic::publish_new(was, to) {
+                failures.push(format!(
+                    "Could not move {} back to {}: {e}",
+                    was.display(),
+                    to.display()
+                ));
+                return false;
+            }
+            true
+        };
+        let restored: Vec<_> = staged[..landed]
+            .iter()
+            .rev()
+            .map(|(_, tmp, to)| back(to, tmp))
+            .collect();
+        for (i, (from, tmp, _)) in staged.iter().enumerate().rev() {
+            if i >= landed || restored[landed - 1 - i] {
+                back(tmp, from);
+            }
+        }
+        if failures.is_empty() {
+            err
+        } else {
+            err.context(failures.join("\n"))
         }
     };
     let host = moving_host();
@@ -3989,8 +4014,8 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
         match waiting {
             Ok(tmp) => staged.push((from.clone(), tmp, to.clone())),
             Err(e) => {
-                unstage(&staged);
-                return Err(e).with_context(|| format!("moving {}", from.display()));
+                let err = anyhow::Error::from(e).context(format!("moving {}", from.display()));
+                return Err(rollback(&staged, 0, err));
             }
         }
     }
@@ -4016,15 +4041,12 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
             })
         })();
         if let Err(e) = landed {
-            for (_, tmp, to) in staged[..k].iter().rev() {
-                let _ = fs::rename(to, tmp);
-            }
-            unstage(&staged);
+            let error = rollback(&staged, k, e);
             made.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
             for d in &made {
                 let _ = fs::remove_dir(d);
             }
-            return Err(e);
+            return Err(error);
         }
     }
     Ok(())
@@ -5368,7 +5390,11 @@ mod tests {
         let p = Project::load(root).unwrap();
         assert_eq!(p.meta.part_word(), "Page");
         assert_eq!(p.meta.ebook.language, "fr");
-        assert!(fs::read_to_string(settings).unwrap().starts_with('\u{feff}'));
+        assert!(
+            fs::read_to_string(settings)
+                .unwrap()
+                .starts_with('\u{feff}')
+        );
     }
 
     #[cfg(unix)]
@@ -5456,7 +5482,11 @@ mod tests {
             ..Default::default()
         });
         atomic::drive::when_claimed(compete);
-        let result = apply_moves(root, &[(one.clone(), three), (two.clone(), four.clone())], false);
+        let result = apply_moves(
+            root,
+            &[(one.clone(), three), (two.clone(), four.clone())],
+            false,
+        );
         let error = format!("{:#}", result.unwrap_err());
         assert_eq!(fs::read(&one).unwrap(), b"New words.");
         assert_eq!(fs::read(&two).unwrap(), b"Second scene.");

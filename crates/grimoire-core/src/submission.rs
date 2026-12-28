@@ -562,46 +562,6 @@ fn put_table(old: &str, name: &str, table: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Replace one top-level `key = …` line (before the first table), or add it
-/// there.
-fn put_key(old: &str, key: &str, value: &str) -> Result<String> {
-    if has_ambiguous_multiline_header(old) {
-        bail!(
-            "settings contain a header-like line inside a multiline string, so nothing was changed"
-        );
-    }
-    let line = format!("{key} = {value}");
-    let mut out = String::new();
-    let mut done = false;
-    let mut in_table = false;
-    for l in old.lines() {
-        let t = l.trim_start();
-        if t.starts_with('[') {
-            if !done {
-                out.push_str(&line);
-                out.push_str("\n\n");
-                done = true;
-            }
-            in_table = true;
-        }
-        if !in_table && t.starts_with(key) && t[key.len()..].trim_start().starts_with('=') {
-            if !done {
-                out.push_str(&line);
-                out.push('\n');
-                done = true;
-            }
-            continue;
-        }
-        out.push_str(l);
-        out.push('\n');
-    }
-    if !done {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out)
-}
-
 /// The project's settings file (project.toml, or novel.toml before rc22), its name, and what
 /// it says. Refuses when it exists but can't be read, or doesn't read as TOML: rewriting
 /// settings it couldn't see would lose them.
@@ -640,11 +600,17 @@ pub(crate) fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, 
 /// Save the byline, the contact block and the manuscript look to the project's settings.
 pub fn save(root: &Path, byline: &str, contact: &Contact, look: &Manuscript) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "author", &quoted(byline.trim()))?;
+    let text = crate::novel_toml::put(
+        &old,
+        &name,
+        "",
+        "author",
+        Some(&toml::Value::from(byline.trim())),
+    )?;
     let text = put_table(&text, "contact", &contact_table(contact))?;
     let text = put_table(&text, "manuscript", &manuscript_table(look))?;
     verify_only_keys_changed(&old, &text, &name, &["author", "contact", "manuscript"])?;
-    crate::atomic::write_text(&path, &text)
+    crate::novel_toml::save_read_settings(&path, &old, &text)
 }
 
 /// Save the paper's heading and export profile alongside the existing settings.
@@ -655,10 +621,12 @@ pub fn save_mla(
     seen: Option<crate::sync::Fingerprint>,
 ) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let profile = put_key(
+    let profile = crate::novel_toml::put(
         &old,
+        &name,
+        "",
         "export_profile",
-        if enabled { "\"mla-9\"" } else { "\"\"" },
+        Some(&toml::Value::from(if enabled { "mla-9" } else { "" })),
     )?;
     let details = format!("[mla]\n{}", toml::to_string(details)?);
     let text = put_table(&profile, "mla", &details)?;
@@ -673,17 +641,11 @@ pub fn save_mla(
 
 /// Write what the project calls its largest division.
 pub(crate) fn save_part_label(root: &Path, word: &str) -> Result<()> {
-    let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "part_label", &quoted(word))?;
-    verify_only_keys_changed(&old, &text, &name, &["part_label"])?;
-    crate::atomic::write_text(&path, &text)
+    crate::novel_toml::change(root, &[("", "part_label", Some(word.into()))])
 }
 
 pub fn save_outline_tag(root: &Path, tag: &str) -> Result<()> {
-    let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "outline_tag", &quoted(tag))?;
-    verify_only_keys_changed(&old, &text, &name, &["outline_tag"])?;
-    crate::atomic::write_text(&path, &text)
+    crate::novel_toml::change(root, &[("", "outline_tag", Some(tag.into()))])
 }
 
 #[cfg(test)]

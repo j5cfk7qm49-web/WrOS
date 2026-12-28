@@ -56,35 +56,51 @@ pub fn section_of(p: &Project, idx: usize) -> Section {
     if holds(idx, Kind::Scene) {
         return Section::Chapter;
     }
-    // A book that calls its parts Acts says "Act One" here, so the label from
-    // novel.toml counts alongside the default word.
-    match n.title.to_lowercase().split_whitespace().next() {
-        Some("chapter") => return Section::Chapter,
-        Some("page") | Some("part") => return Section::Part,
-        // A book of poems says "Poem Two" where a novel says "Chapter Two".
-        Some(w) if w == p.meta.chapter_word().to_lowercase() => return Section::Chapter,
-        Some(w) if w == p.meta.part_noun() => return Section::Part,
-        _ => {}
-    }
     let parent = n.path.parent();
-    if p.nodes
+    let nested = p
+        .nodes
         .iter()
-        .any(|m| m.kind == Kind::Container && Some(m.path.as_path()) == parent)
-    {
-        return Section::Chapter;
-    }
-    let neighbours: Vec<usize> = (0..p.nodes.len())
+        .any(|m| m.kind == Kind::Container && Some(m.path.as_path()) == parent);
+    let neighbours = (0..p.nodes.len())
         .filter(|&i| {
             i != idx && p.nodes[i].kind == Kind::Container && p.nodes[i].path.parent() == parent
         })
-        .collect();
-    if neighbours.iter().any(|&i| holds(i, Kind::Container)) {
-        Section::Part
-    } else if neighbours.iter().any(|&i| holds(i, Kind::Scene)) {
-        Section::Chapter
-    } else {
-        Section::Part
+        .map(|i| {
+            if holds(i, Kind::Container) {
+                Section::Part
+            } else if holds(i, Kind::Scene) {
+                Section::Chapter
+            } else {
+                Section::Scene
+            }
+        });
+    empty_section(&n.title, &p.meta, nested, neighbours)
+}
+
+/// An empty folder takes its kind from its name, then its place in the outline.
+pub(crate) fn empty_section(
+    title: &str,
+    meta: &crate::project::ProjectMeta,
+    nested: bool,
+    neighbours: impl Iterator<Item = Section>,
+) -> Section {
+    match title.to_lowercase().split_whitespace().next() {
+        Some("chapter") => return Section::Chapter,
+        Some("page") | Some("part") => return Section::Part,
+        Some(w) if w.eq_ignore_ascii_case(meta.chapter_word()) => return Section::Chapter,
+        Some(w) if w == meta.part_noun() => return Section::Part,
+        _ if crate::export::is_unnumbered(title) || nested => return Section::Chapter,
+        _ => {}
     }
+    let mut section = Section::Part;
+    for neighbour in neighbours {
+        match neighbour {
+            Section::Part => return Section::Part,
+            Section::Chapter => section = Section::Chapter,
+            Section::Scene => {}
+        }
+    }
+    section
 }
 
 /// "Chapter" and 2 make "Chapter Two" — how the book names its own divisions,

@@ -370,6 +370,21 @@ pub(crate) enum What {
     Name,
 }
 
+impl Atom {
+    pub(crate) fn mask_marks(&self, chars: &mut [char]) {
+        for c in chars.iter_mut() {
+            if matches!(c, '*' | '_' | '\\') {
+                *c = 'a';
+            }
+        }
+        if self.what == What::Note {
+            // Two neighboring notes have distinct opening and closing signs
+            // when finding the marks between them. Both are still punctuation.
+            chars[0] = '﹪';
+        }
+    }
+}
+
 /// Is all of `start..end` still outside the atoms found so far?
 fn free(found: &[Atom], start: usize, end: usize) -> bool {
     let i = found.partition_point(|a| {
@@ -592,11 +607,7 @@ fn say_line(line: &str) -> Option<String> {
     // The marks are looked for in the line without what's inside an atom.
     let mut chars = whole.clone();
     for a in &atoms {
-        for c in &mut chars[index(a.start)..index(a.end)] {
-            if matches!(c, '*' | '_' | '\\') {
-                *c = 'a';
-            }
-        }
+        a.mask_marks(&mut chars[index(a.start)..index(a.end)]);
     }
     let mut marks = prose::pairs(&chars).into_iter().peekable();
     let mut atoms = atoms.into_iter().peekable();
@@ -666,7 +677,7 @@ fn say_line(line: &str) -> Option<String> {
             }
         } else if c == '\n' {
             return None;
-        } else if c == '\\' && next.is_some_and(|n| n.is_ascii_punctuation()) {
+        } else if c == '\\' && next.is_some_and(prose::escapable) {
             out.put(&hex(next?));
             i += 2;
         } else if c == '-' && next == Some('-') {
@@ -921,7 +932,7 @@ fn hear_until<'t>(typst: &'t str, until: Until, out: &mut String) -> Option<&'t 
                     'u' => {
                         let (said, more) = hear_hex(rest)?;
                         // A sign the writer said is only a sign.
-                        if said.is_ascii_punctuation() {
+                        if prose::escapable(said) {
                             out.push('\\');
                         }
                         out.push(said);

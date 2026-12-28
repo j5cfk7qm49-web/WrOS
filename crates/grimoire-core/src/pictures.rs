@@ -158,9 +158,49 @@ fn whole(bytes: &[u8], kind: Kind) -> bool {
     whole == Some(true)
 }
 
+fn png_scan_bytes(bytes: &[u8]) -> Option<u64> {
+    let number = |at| {
+        Some(u64::from(u32::from_be_bytes(
+            bytes.get(at..at + 4)?.try_into().ok()?,
+        )))
+    };
+    let (width, height) = (number(16)?, number(20)?);
+    let depth = u64::from(*bytes.get(24)?);
+    let channels = match (*bytes.get(25)?, depth) {
+        (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
+        (2, 8 | 16) => 3,
+        (4, 8 | 16) => 2,
+        (6, 8 | 16) => 4,
+        _ => return None,
+    };
+    let passes: &[(u64, u64, u64, u64)] = match bytes.get(26..29)? {
+        [0, 0, 0] => &[(0, 0, 1, 1)],
+        [0, 0, 1] => &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ],
+        _ => return None,
+    };
+    let mut total = 0;
+    for &(x, y, dx, dy) in passes {
+        let w = width.saturating_sub(x).div_ceil(dx);
+        let h = height.saturating_sub(y).div_ceil(dy);
+        if w > 0 && h > 0 {
+            total += h * (1 + (w * channels * depth).div_ceil(8));
+        }
+    }
+    Some(total)
+}
+
 /// A PNG is a row of parts too, and the last one is called IEND.
 fn whole_png(bytes: &[u8]) -> Option<bool> {
     let mut at = 8;
+    let expected = png_scan_bytes(bytes)?;
     use flate2::{Decompress, FlushDecompress, Status};
     let mut stream = Decompress::new(true);
     let mut block = [0; 8192];
@@ -178,6 +218,9 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
         }
         if name == b"IDAT" {
             let mut input = &bytes[at + 8..next - 4];
+            if picture && !input.is_empty() {
+                return None;
+            }
             let mut full = false;
             while (!input.is_empty() || full) && !picture {
                 let before = stream.total_in();
@@ -185,8 +228,7 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
                 let status = stream
                     .decompress(input, &mut block, FlushDecompress::None)
                     .ok()?;
-                // Eight bytes per pixel at most, and a filter byte per row.
-                if stream.total_out() > MAX_DOTS * 9 {
+                if stream.total_out() > expected {
                     return None;
                 }
                 let used = (stream.total_in() - before) as usize;
@@ -198,7 +240,12 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
                     return None;
                 }
                 input = &input[used..];
-                picture = status == Status::StreamEnd && stream.total_out() > 0;
+                if status == Status::StreamEnd {
+                    if !input.is_empty() || stream.total_out() != expected {
+                        return None;
+                    }
+                    picture = true;
+                }
             }
         }
         at = next;
@@ -222,7 +269,20 @@ fn whole_jpeg(bytes: &[u8]) -> Option<bool> {
         at += 2;
         match part {
             0x01 | 0xD0..=0xD8 => {}
-            0xD9 => return Some(picture),
+            0xD9 => {
+                if !picture {
+                    return Some(false);
+                }
+                use zune_core::bytestream::ZCursor;
+                use zune_core::options::{DecoderOptions, JpegScale};
+                // Validate the whole scan, holding only a small preview.
+                let options = DecoderOptions::default()
+                    .set_strict_mode(true)
+                    .jpeg_set_scale(JpegScale::Eighth);
+                let mut decoder =
+                    zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+                return Some(decoder.decode().is_ok());
+            }
             _ => {
                 scan = part == 0xDA;
                 at += two(bytes, at)?;

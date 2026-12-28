@@ -100,22 +100,32 @@ pub(crate) fn change(root: &Path, changes: &[Setting]) -> Result<()> {
     for (table, key, value) in changes {
         text = put(&text, &name, table, key, value.as_ref())?;
     }
+    save_read_settings(&path, &old, &text)
+}
+
+pub(crate) fn save_read_settings(path: &Path, old: &str, text: &str) -> Result<()> {
     if text == old {
         return Ok(());
     }
     let seen = if old.is_empty() && !path.try_exists()? {
         None
     } else {
-        Some(crate::sync::Fingerprint::of(&old))
+        Some(crate::sync::Fingerprint::of(old))
     };
-    if crate::sync::save_guarded(&path, &text, seen)? != crate::sync::SaveOutcome::Written {
+    if crate::sync::save_guarded(path, text, seen)? != crate::sync::SaveOutcome::Written {
         anyhow::bail!("The settings changed. Open the project again before saving.");
     }
     Ok(())
 }
 
 /// `text` with one value set, or taken out. The rest stays to the byte.
-fn put(text: &str, file: &str, table: &str, key: &str, value: Option<&Value>) -> Result<String> {
+pub(crate) fn put(
+    text: &str,
+    file: &str,
+    table: &str,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<String> {
     let refuse = || {
         let place = match table {
             "" => String::new(),

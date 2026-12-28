@@ -176,8 +176,8 @@ pub fn get(front: &str, key: &str) -> Option<String> {
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
-    } else if value.is_empty() && lines_under(&entry).all(is_item) {
-        items_under(&entry).collect::<Vec<_>>().join(", ")
+    } else if value.starts_with('[') || value.is_empty() && lines_under(&entry).all(is_item) {
+        list_items(&entry).join(", ")
     } else {
         unquote(&joined(&entry))
     };
@@ -191,11 +191,15 @@ pub(crate) fn list(front: &str, key: &str) -> Vec<String> {
     let Some(entry) = entry(front, key) else {
         return Vec::new();
     };
-    if entry.value.is_empty() && lines_under(&entry).all(is_item) {
-        return items_under(&entry).collect();
+    list_items(&entry)
+}
+
+fn list_items(entry: &Entry<'_>) -> Vec<String> {
+    if entry.value.is_empty() && lines_under(entry).all(is_item) {
+        return items_under(entry).collect();
     }
-    let lines = || lines_of(&entry);
-    let mut text = joined(&entry);
+    let lines = || lines_of(entry);
+    let mut text = joined(entry);
     if text.starts_with('[') && lines().nth(1).is_some() {
         text = without_remarks(lines());
     }

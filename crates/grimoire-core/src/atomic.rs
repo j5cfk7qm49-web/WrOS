@@ -988,7 +988,13 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
             fs::remove_file(from)
         }
         // A prefix is no proof we still own the name.
-        (_, Err(e)) => Err(e),
+        (_, Err(e)) => Err(io::Error::new(
+            e.kind(),
+            format!(
+                "Could not finish writing {}. It may contain part of the file. {e}",
+                to.display()
+            ),
+        )),
         (Ok(now), Ok(())) if bytes.starts_with(&now) => {
             Err(io::Error::other("the drive didn't keep what was written"))
         }

@@ -154,7 +154,11 @@ fn read(chars: &[char], has: impl Fn(usize) -> Style) -> Vec<Run> {
 /// star, or a new line in the same paragraph.
 fn is_escape(chars: &[char], i: usize) -> bool {
     let next = chars.get(i + 1);
-    chars[i] == '\\' && next.is_some_and(|&c| c == '\n' || c.is_ascii_punctuation())
+    chars[i] == '\\' && next.is_some_and(|&c| c == '\n' || escapable(c))
+}
+
+pub(crate) fn escapable(c: char) -> bool {
+    c.is_ascii_punctuation() || c == '•'
 }
 
 /// Where the marks are, and which of them open and close what.
@@ -376,7 +380,12 @@ pub(crate) fn plain(s: &str) -> String {
 /// marks can't say what is in italics (a comma, three letters of a word),
 /// they say the nearest thing they can.
 pub(crate) fn written(runs: &[Run]) -> String {
-    let mut line = Styled::of(runs);
+    written_with_atoms(runs, |_| false)
+}
+
+pub(crate) fn written_with_atoms(runs: &[Run], is_atom: impl Fn(char) -> bool) -> String {
+    let letter = |c: char| c.is_alphanumeric() || is_atom(c);
+    let mut line = Styled::of(runs, &letter);
     let mut escaped = false;
     // Each turn mends one place, so this ends; a page of odd places is given
     // up all at once.
@@ -387,7 +396,7 @@ pub(crate) fn written(runs: &[Run]) -> String {
         };
         if !escaped && line.chars.iter().any(|c| matches!(c.0, '*' | '_')) {
             escaped = true;
-        } else if !line.mend(at) {
+        } else if !line.mend(at, &letter) {
             break;
         }
     }
@@ -407,14 +416,13 @@ struct Styled {
 }
 
 impl Styled {
-    fn of(runs: &[Run]) -> Styled {
+    fn of(runs: &[Run], letter: &dyn Fn(char) -> bool) -> Styled {
         let mut chars: Vec<(char, Style)> = runs
             .iter()
             .flat_map(|r| r.text.chars().map(|c| (c, [r.italic, r.bold])))
             .collect();
         // Nobody sees a space or a comma in italics. They go with the word
         // before them if the one after is the same, or if they touch it.
-        let letter = |c: char| c.is_alphanumeric();
         let mut i = 0;
         while i < chars.len() {
             if letter(chars[i].0) {
@@ -521,7 +529,7 @@ impl Styled {
 
     /// Give the styled letters nearest to `at` a style that marks can say:
     /// their whole word, or none. False when there are none left.
-    fn mend(&mut self, at: usize) -> bool {
+    fn mend(&mut self, at: usize, letter: &dyn Fn(char) -> bool) -> bool {
         let styled = |c: &(char, Style)| c.1 != PLAIN;
         let Some(near) = (at..self.chars.len())
             .find(|&k| styled(&self.chars[k]))
@@ -539,7 +547,7 @@ impl Styled {
         let end = (near..self.chars.len())
             .find(|&k| self.chars[k].1 != style)
             .unwrap_or(self.chars.len());
-        let gap = |c: &(char, Style)| !c.0.is_alphanumeric();
+        let gap = |c: &(char, Style)| !letter(c.0);
         let from = (0..start)
             .rev()
             .find(|&k| gap(&self.chars[k]))
@@ -548,7 +556,7 @@ impl Styled {
             .find(|&k| gap(&self.chars[k]))
             .unwrap_or(self.chars.len());
         let whole = from == start && to == end;
-        let words = self.chars[start..end].iter().any(|c| c.0.is_alphanumeric());
+        let words = self.chars[start..end].iter().any(|c| letter(c.0));
         for c in &mut self.chars[from..to] {
             c.1 = if whole || !words { PLAIN } else { style };
         }

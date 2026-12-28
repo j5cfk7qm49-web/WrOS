@@ -1,6 +1,6 @@
 # Compile: the manuscript
 
-If another program saves changes to an export as WrOS is writing it, WrOS keeps those changes and asks you to try again.
+If another program saves changes to an export as WrOS is writing it, WrOS keeps those changes and asks you to try again. If WrOS already moved the earlier export aside, it says where to find it.
 
 When the project is ready to send, *Export…* in the menu (*Export for readers* in `Ctrl-K`) compiles it into a manuscript in **William Shunn's modern standard manuscript format**, the one agents and editors expect.
 

@@ -244,7 +244,7 @@ fn snapshot_at_with_hook(
     // The clock can have gone back since the newest one: a flight west, or a laptop that had the
     // wrong time. The last one up to now counts.
     let last = newest(&kept[kept.partition_point(|(_, when)| *when > now)..]);
-    if newest(&kept).is_some_and(|v| v.text == text) {
+    if last.is_none() && newest(&kept).is_some_and(|v| v.text == text) {
         return Ok(false);
     }
     if let Some(v) = &last {

@@ -2,6 +2,11 @@
 
 ## Next release
 
+- If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
+  where to find them.
+- Project settings can start with a Unicode byte order mark. You can still save your byline,
+  paper details and outline tag.
+
 - **Formatting shows while you type.** Italics are italic, bold is bold and a heading looks like one.
   The stars and signs are out of sight, and a citation reads *(Rao 42)*. To see the signs as before,
   set *Settings › Writing › Editor › Formatting while typing* to *signs*. Nothing changes in your

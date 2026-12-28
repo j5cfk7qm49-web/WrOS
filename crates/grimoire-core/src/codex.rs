@@ -56,7 +56,7 @@ pub fn index(
 ) -> Vec<Entry> {
     let mut out = Vec::new();
     for (i, n) in p.nodes.iter().enumerate() {
-        if n.kind != Kind::Scene || !n.area.is_notebook() || p.in_trash(i) {
+        if !is_note(p, i) {
             continue;
         }
         // Characters and Places are sections of their own. Inside Notes, the
@@ -75,6 +75,11 @@ pub fn index(
         out.push(Entry::new(n.path.clone(), n.title.clone(), section, names));
     }
     out
+}
+
+fn is_note(p: &Project, i: usize) -> bool {
+    let n = &p.nodes[i];
+    n.kind == Kind::Scene && n.area.is_notebook() && !p.in_trash(i)
 }
 
 /// The names a note goes by: its title, its aliases, and the words of the title
@@ -196,8 +201,8 @@ pub fn link_at_root(
 pub fn link_name(p: &Project, target: &str) -> String {
     let target = target.strip_suffix(".md").unwrap_or(target);
     let path = target.contains('/');
-    let mut there = p.nodes.iter().filter(|n| {
-        n.kind == Kind::Scene
+    let mut there = p.nodes.iter().enumerate().filter(|(i, n)| {
+        is_note(p, *i)
             && if path {
                 n.path
                     .strip_prefix(&p.root)
@@ -207,9 +212,9 @@ pub fn link_name(p: &Project, target: &str) -> String {
             }
     });
     match there.next() {
-        Some(n) => n.title.clone(),
-        None if path => crate::titles::of_file(Path::new(target)),
-        None => target.to_string(),
+        Some((_, n)) if there.next().is_none() => n.title.clone(),
+        _ if path => crate::titles::of_file(Path::new(target)),
+        _ => target.to_string(),
     }
 }
 

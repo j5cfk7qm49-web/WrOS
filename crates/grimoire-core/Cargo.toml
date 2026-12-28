@@ -26,6 +26,8 @@ similar = "3"
 sha2 = "=0.10.9"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zune-core = "=0.5.6"
+zune-jpeg = "=0.5.19"
 unicode-normalization = "0.1"
 # What a reader sees as one letter: an accent on its own, a joined emoji.
 unicode-segmentation = "=1.14.0"

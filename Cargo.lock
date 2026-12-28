@@ -3356,6 +3356,8 @@ dependencies = [
  "unicode-width",
  "windows-sys 0.61.2",
  "zip 9.10.1",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -155,7 +155,6 @@ struct Wrap {
     open: usize,
     close: usize,
     to: usize,
-    look: Look,
 }
 
 /// A line, read.
@@ -244,11 +243,7 @@ impl Line {
         let pieces = typst_text::atoms(body);
         let mut bare = chars.clone();
         for p in &pieces {
-            for c in &mut bare[index(p.start)..index(p.end)] {
-                if matches!(c, '*' | '_' | '\\') {
-                    *c = 'a';
-                }
-            }
+            p.mask_marks(&mut bare[index(p.start)..index(p.end)]);
         }
         let mut marks = prose::pairs(&bare).into_iter().peekable();
         let mut pieces = pieces.into_iter().peekable();
@@ -294,7 +289,6 @@ impl Line {
                             open: at(from + before),
                             close: at(to - after),
                             to: at(to),
-                            look: now,
                         });
                     }
                     for (n, &c) in chars
@@ -335,7 +329,7 @@ impl Line {
                 }
                 continue;
             }
-            let escaped = chars[i] == '\\' && i + 1 < end && chars[i + 1].is_ascii_punctuation();
+            let escaped = chars[i] == '\\' && i + 1 < end && prose::escapable(chars[i + 1]);
             let to = i + 1 + usize::from(escaped);
             line.cells
                 .push(cell(i, to, chars[to - 1], Kind::Word, None));
@@ -486,6 +480,7 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
     // What is one thing goes through as one odd sign, and comes back as it
     // was written.
     const FIRST: u32 = 0xf_0000;
+    let atom = |c| (FIRST..0xf_fffe).contains(&(c as u32));
     fn hold(held: &mut Vec<String>, raw: String) -> String {
         let sign = char::from_u32(FIRST + held.len() as u32).unwrap_or('\u{fffd}');
         held.push(raw);
@@ -503,19 +498,24 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
             let cell = &part.cells[i];
             if let Some(w) = cell.wrap {
                 let end = (i..part.cells.len())
-                    .find(|&n| part.cells[n].wrap != Some(w))
+                    .find(|&n| part.cells[n].wrap != Some(w) || part.cells[n].look != cell.look)
                     .unwrap_or(part.cells.len());
                 let wrap = &part.of.wraps[w];
                 let words: String = part.cells[i..end].iter().map(|c| c.c).collect();
-                let said = raw(part.chars, wrap.from, wrap.open)
-                    + &words
-                    + &raw(part.chars, wrap.close, wrap.to);
-                put(hold(&mut held, said), wrap.look);
+                let mut said = raw(part.chars, wrap.from, wrap.open);
+                if said == "[[" && (cell.from != wrap.open || part.cells[end - 1].to != wrap.close)
+                {
+                    said.push_str(&raw(part.chars, wrap.open, wrap.close));
+                    said.push('|');
+                }
+                said.push_str(&words);
+                said.push_str(&raw(part.chars, wrap.close, wrap.to));
+                put(hold(&mut held, said), cell.look);
                 i = end;
                 continue;
             }
             let next = part.cells.get(i + 1).map(|n| n.c);
-            let text = if cell.kind.whole() || cell.to - cell.from > 1 {
+            let text = if cell.kind.whole() || cell.to - cell.from > 1 || atom(cell.c) {
                 hold(&mut held, raw(part.chars, cell.from, cell.to))
             } else if cell.c == '\\' && next.is_some_and(|n| !n.is_alphanumeric() && n != ' ') {
                 hold(&mut held, "\\\\".into())
@@ -527,7 +527,7 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
         }
     }
     let mut out = String::from(front);
-    for c in prose::written(&runs).chars() {
+    for c in prose::written_with_atoms(&runs, atom).chars() {
         let n = (c as u32).checked_sub(FIRST).map(|n| n as usize);
         match n.and_then(|n| held.get(n)) {
             Some(raw) => out.push_str(raw),
@@ -762,7 +762,7 @@ pub fn all_look(line: &Line, cells: Range<usize>, which: usize) -> bool {
 /// These cells in italics or in bold, or not any more. The line, and where
 /// they are now.
 pub fn style(text: &str, cells: Range<usize>, which: usize, on: bool) -> (String, usize, usize) {
-    let mut line = Line::read(text);
+    let line = Line::read(text);
     let as_it_was = (
         text.to_string(),
         line.place(cells.start),
@@ -772,13 +772,10 @@ pub fn style(text: &str, cells: Range<usize>, which: usize, on: bool) -> (String
         return as_it_was;
     }
     let mut want = line.cells.clone();
+    let chars: Vec<char> = text.chars().collect();
     for c in &mut want[cells.clone()] {
         c.look[which] = on;
-        if let Some(w) = c.wrap {
-            line.wraps[w].look[which] = on;
-        }
     }
-    let chars: Vec<char> = text.chars().collect();
     let mut made = build(
         &raw(&chars, 0, line.front),
         &[Part {
@@ -791,8 +788,21 @@ pub fn style(text: &str, cells: Range<usize>, which: usize, on: bool) -> (String
         made.push('\\');
     }
     let read = Line::read(&made);
-    if read.letters() != line.letters() {
+    if !same(&read.cells, &want) {
         return as_it_was;
+    }
+    if text.contains("%%wros-locator v1 ") {
+        // A citation's locator only counts when its note is still attached.
+        let before = crate::citations::PreparedCitations::from_raw(text);
+        let after = crate::citations::PreparedCitations::from_raw(&made);
+        if before
+            .markers()
+            .into_iter()
+            .map(|m| m.items)
+            .ne(after.markers().into_iter().map(|m| m.items))
+        {
+            return as_it_was;
+        }
     }
     let (from, to) = (read.cells[cells.start].from, read.cells[cells.end - 1].to);
     (made, from, to)
@@ -801,9 +811,19 @@ pub fn style(text: &str, cells: Range<usize>, which: usize, on: bool) -> (String
 /// `text` as another kind of paragraph, and how far its words moved.
 pub fn become_block(text: &str, side: Side, block: Block) -> (String, isize) {
     let line = Line::read(text);
-    let words: String = text.chars().skip(line.front).collect();
+    let mut words: String = text.chars().skip(line.front).collect();
     let front = format!("{}{}", side.sign(), block.sign());
     let moved = front.chars().count() as isize - line.front as isize;
+    if block == Block::Text {
+        let escape = match Block::of(&words) {
+            (Block::Number(_), prefix) => Some(prefix - 2),
+            (Block::Text, _) if side != Side::Left || Side::of(&words).0 == Side::Left => None,
+            _ => Some(0),
+        };
+        if let Some(at) = escape {
+            words.insert(at, '\\');
+        }
+    }
     (format!("{front}{words}"), moved)
 }
 
