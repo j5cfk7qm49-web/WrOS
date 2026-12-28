@@ -1907,6 +1907,8 @@ pub(crate) mod tests {
     fn r4_follow_the_selected_parent_through_a_merge() {
         let Some(d) = book("merge-path") else { return };
         write(&d, A1, &scene(60));
+        fs::remove_file(d.join(A2)).unwrap();
+        fs::remove_file(d.join(A3)).unwrap();
         enable(&d).unwrap();
         let then = sessions(&d, 1).unwrap().remove(0).hash;
         fs::create_dir_all(d.join(A2).parent().unwrap()).unwrap();
@@ -1964,7 +1966,7 @@ pub(crate) mod tests {
         let repo = outside_dir(&d).unwrap();
         fs::remove_file(repo.join("objects").join(&parent[..2]).join(&parent[2..])).unwrap();
         let result = where_now(&d, &then, &native_path(A1));
-        assert!(result.unwrap_err().to_string().contains("rev-list"));
+        assert!(format!("{:#}", result.unwrap_err()).contains("rev-list"));
         cleanup(&[&d, &repo]);
     }
 
