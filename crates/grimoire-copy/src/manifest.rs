@@ -93,7 +93,11 @@ impl Manifest {
         if out.kind.folder(&out.id)? != folder || out.device.id != device {
             return Err(bad("belongs to another one"));
         }
+        let mut total = 0u64;
         for file in &out.files {
+            total = total
+                .checked_add(file.size)
+                .ok_or_else(|| bad("is too large"))?;
             let at = file.at.split_once('/').filter(|(dir, name)| {
                 (*dir == FILES || *dir == device) && is_plain(name) && name.contains(&file.sha256)
             });
@@ -137,7 +141,10 @@ impl Manifest {
 
     /// How much there is to get.
     pub fn size(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
+        self.files
+            .iter()
+            .map(|f| f.size)
+            .fold(0, u64::saturating_add)
     }
 }
 

@@ -188,6 +188,21 @@ def open_regular(path):
         yield stream
 
 
+@contextmanager
+def copy_parent(path):
+    """Keep the checked directory open across rclone, even if a parent is renamed."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open('/', flags)
+    try:
+        for name in Path(path).parent.parts[1:]:
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield f'/proc/{os.getpid()}/fd/{fd}/{Path(path).name}'
+    finally:
+        os.close(fd)
+
+
 def digests(path):
     md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
     with open_regular(path) as stream:
@@ -386,6 +401,7 @@ class Service:
         self.landed = []  # scenes that are Drive's version now, and the copy with the newer save
         self.no_room = []  # files too large to send until this laptop has more room
         self.replaced = False  # whether the file at hand was changed on this laptop
+        self.checkpoint_ns = None
         self.before_replace = None  # test seam: called just before a local file is replaced
 
     # ------------------------------------------------------------- rclone
@@ -748,14 +764,14 @@ class Service:
         require(isinstance(path, str) and os.path.isabs(path), 'Choose a file to copy.')
         require(type(others) is int and others >= 0, 'Invalid number of files.')
         try:
-            md5, now = digests(path)
-            right = now == sha256 and os.stat(path).st_size == size
+            with copy_parent(path) as pinned:
+                md5, now = digests(pinned)
+                if now != sha256 or os.stat(pinned).st_size != size:
+                    raise CopyTrouble('here', f'{path} changed while it was being copied.')
+                part = f"{final.rpartition('/')[0]}/{PART}{int(time.time())}-{secrets.token_hex(8)}"
+                self.copy_rclone('copyto', pinned, part, size=size)
         except OSError as error:
             raise CopyTrouble('here', f'{path} can not be read: {error}') from None
-        if not right:
-            raise CopyTrouble('here', f'{path} changed while it was being copied.')
-        part = f"{final.rpartition('/')[0]}/{PART}{int(time.time())}-{secrets.token_hex(8)}"
-        self.copy_rclone('copyto', path, part, size=size)
         # What arrived is what counts: the file can have changed meanwhile.
         result = self.copy_rclone('lsjson', '--stat', '--no-mimetype', '--no-modtime', '--hash', part)
         row = json.loads(result.stdout) if result else {}
@@ -765,8 +781,16 @@ class Service:
             with suppress(CopyTrouble):
                 self.copy_erase(part)
             raise CopyTrouble('offline', 'A file did not arrive whole on Google Drive.')
-        # Whatever is there under this name goes for good, too. The move replaces one file. Drive can
-        # have others of that name, and only now is there no more need for them.
+        # Deletion by name can pick any duplicate. Never remove a possible
+        # good copy while the replacement still has its temporary name.
+        if others:
+            folder, _, leaf = final.rpartition('/')
+            listing = self.copy_rclone('lsjson', '--files-only', '--hash', folder)
+            rows = [r for r in json.loads(listing.stdout) if r.get('Path') == leaf] if listing else []
+            if len(rows) != others + 1 or any(r.get('Size') == size for r in rows):
+                with suppress(CopyTrouble):
+                    self.copy_erase(part)
+                raise CopyTrouble('here', 'Several files on Drive have the same name. WrOS left them alone.')
         for _ in range(others):
             self.copy_erase(final)
         if self.copy_rclone('moveto', part, final, '--ignore-times', '--drive-use-trash=false') is None:
@@ -991,6 +1015,13 @@ class Service:
                     continue
                 landed, self.replaced = len(self.landed), False
                 try:
+                    # Even an undo back to the shared version can be a new save.
+                    # Let the next checkpoint record it before replacing it.
+                    if (timeline and self.checkpoint_ns is not None and path in local
+                            and action in ('download', 'delete_local')
+                            and (root / path).lstat().st_ctime_ns >= self.checkpoint_ns):
+                        summary['skipped'].append(path)
+                        continue
                     # The timeline leaves out exports, and every folder with this name, the
                     # writer's too.
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
@@ -1557,6 +1588,7 @@ def main():
         elif operation == 'disable':
             result = service.disable(project)
         elif operation == 'sync':
+            service.checkpoint_ns = request.get('checkpoint_ns')
             result = service.sync(project, allow_deletes=request.get('allow_deletes') is True,
                                   timeline=request.get('timeline') is True)
         elif op == 'timeline-list':

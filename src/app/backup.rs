@@ -412,6 +412,10 @@ impl SyncState {
                         Some(timeline),
                     ) => {
                         // The worker waits for Git so the input thread can keep going.
+                        let checkpoint_ns = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .and_then(|d| u64::try_from(d.as_nanos()).ok());
                         let checkpoint =
                             timeline.queue_checkpoint(Entry::Save, timeline::CHECKPOINT_WAIT);
                         let (project, allow_deletes) = (project.clone(), *allow_deletes);
@@ -419,7 +423,12 @@ impl SyncState {
                             move |stop| {
                                 let recorded = checkpoint.wait();
                                 after_book(stop);
-                                Sync::sync(project, allow_deletes, recorded)
+                                Sync::SyncWithTimeline {
+                                    project,
+                                    allow_deletes,
+                                    timeline: recorded && checkpoint_ns.is_some(),
+                                    checkpoint_ns,
+                                }
                             },
                             script,
                             env,

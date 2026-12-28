@@ -62,6 +62,8 @@ If Drive stops answering, **Verify Google Drive connection** on the Google Drive
 account on this laptop. Your projects, recovery keys and snapshots stay. To end it at Google as well, remove WrOS in
 your Google account's settings.
 
+If you save a file while sync is waiting to start, WrOS can leave it for the next sync so your save goes into history first.
+
 Readable Google
 Drive sync runs on opening, 90 seconds after the last save or edit, and every five
 minutes while the project is open. When you switch projects, the one you left gets a
@@ -116,6 +118,7 @@ as your files take here. The page says how much that is before you say yes.
 - The Backups page says when the last copy was made, and names files that can't be copied. If a copy
   has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
   until WrOS can check again.
+- The list includes reading places too large to copy. A reading place can be up to 1 MB.
 - *Copy everything now* looks right away. *Stop keeping a complete copy* stops uploads of complete
   copies in every window. What is on Drive stays there.
 - A project copied by hand gets its own copies on Drive even if the original is on an
@@ -123,7 +126,8 @@ as your files take here. The page says how much that is before you say yes.
 - A project in the old format isn't copied. Move it first: see *Your projects*.
 
 The copy is in the folder `WrOS-Copy` on Drive. Leave its files as they are: WrOS checks each one,
-and a changed one can't be used.
+and a changed one can't be used. If several files have the same name and one might still be good,
+WrOS leaves them alone and reports the problem.
 
 **To bring something back,** open Backups › *Bring back from Google Drive* and choose *See which
 copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
@@ -131,7 +135,7 @@ project… › Import a project… › A complete copy on Google Drive*. Each on
 two of each project. If files are still waiting, WrOS keeps the last complete copy alongside
 the newest one. Forget history removes copies from before you forgot. If the newest copy is
 damaged, try the other one.
-The latest copy from the same laptop comes first even if its clock went back.
+The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.
 

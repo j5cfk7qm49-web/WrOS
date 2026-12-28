@@ -832,7 +832,10 @@ fn r3_a_partial_copy_keeps_a_fallback_with_files() {
     copy(&shelf, &lamp_later(), "red", 2);
     let latest = look(&shelf).unwrap().found.remove(0).manifest;
     let book = latest.files.iter().find(|f| f.name == BOOK).unwrap();
-    shelf.files.borrow_mut().remove(&format!("projects/the-lamp/{}", book.at));
+    shelf
+        .files
+        .borrow_mut()
+        .remove(&format!("projects/the-lamp/{}", book.at));
     let dir = tempfile::tempdir().unwrap();
     let mut out = outgoing(dir.path(), &lamp_later(), "red", 3);
     for f in &mut out.files {

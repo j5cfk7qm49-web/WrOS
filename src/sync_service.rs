@@ -26,6 +26,8 @@ pub enum Request {
         project: String,
         allow_deletes: bool,
         timeline: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        checkpoint_ns: Option<u64>,
     },
 }
 
@@ -35,6 +37,7 @@ impl Request {
             project,
             allow_deletes,
             timeline,
+            checkpoint_ns: None,
         }
     }
 }
@@ -116,13 +119,16 @@ fn turn_at<'a>(
     cancelled: &AtomicBool,
 ) -> Result<MutexGuard<'a, ()>, String> {
     loop {
-        match helper.try_lock() {
-            Ok(turn) => return Ok(turn),
-            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
+        let turn = match helper.try_lock() {
+            Ok(turn) => Some(turn),
+            Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
         if cancelled.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
+        }
+        if let Some(turn) = turn {
+            return Ok(turn);
         }
         std::thread::sleep(Duration::from_millis(10));
     }

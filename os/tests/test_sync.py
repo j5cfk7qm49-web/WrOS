@@ -2291,15 +2291,21 @@ class Copies(unittest.TestCase):
         path, size, sha = self.source()
         rclone = self.service.rclone
 
+        good = {'Path': 'book-1.wros', 'Size': size}
+        bad = {'Path': 'book-1.wros', 'Size': 0}
+
         def interrupt(*args, **kwargs):
+            if args[0] == 'lsjson' and '--stat' not in args:
+                return mock.Mock(returncode=0, stdout=json.dumps(rows).encode())
             if args[0] == 'moveto':
                 raise module.CopyTrouble('offline', 'Stopped')
             return rclone(*args, **kwargs)
 
-        with mock.patch.object(self.service, 'rclone', side_effect=interrupt):
-            with self.assertRaises(module.CopyTrouble):
-                self.service.copy_put(path, name, size, sha, others=1)
-        self.assertEqual((self.there / name).read_bytes(), b'Wren lit the lamp.')
+        for rows in ([good, bad], [bad, good]):
+            with mock.patch.object(self.service, 'rclone', side_effect=interrupt):
+                with self.assertRaises(module.CopyTrouble):
+                    self.service.copy_put(path, name, size, sha, others=1)
+            self.assertEqual((self.there / name).read_bytes(), b'Wren lit the lamp.')
 
     def test_there_and_back(self):
         self.assertEqual(self.service.copy_list('projects'), {'files': []})
@@ -2393,6 +2399,9 @@ class Copies(unittest.TestCase):
             def rclone(*arguments, **kwargs):
                 asked.append(arguments)
                 if arrives:
+                    if arguments[0] == 'lsjson' and '--stat' not in arguments:
+                        bad = [{'Path': 'book-1.wros', 'Size': 0}] * 3
+                        return mock.Mock(returncode=0, stdout=json.dumps(bad).encode(), stderr=b'')
                     return mock.Mock(returncode=0, stdout=there, stderr=b'')
                 return mock.Mock(returncode=1, stdout=b'', stderr=b'dial tcp: no such host')
 
@@ -2403,9 +2412,9 @@ class Copies(unittest.TestCase):
                     self.assertEqual((said['trouble'], steps), ('offline', ['copyto']))
                     continue
                 self.assertEqual(said, {})
-                self.assertEqual(steps, ['copyto', 'lsjson', 'deletefile', 'deletefile', 'moveto'])
+                self.assertEqual(steps, ['copyto', 'lsjson', 'lsjson', 'deletefile', 'deletefile', 'moveto'])
                 final = asked[-1][2]
-                self.assertEqual([arguments[1] for arguments in asked[2:4]], [final, final])
+                self.assertEqual([arguments[1] for arguments in asked[3:5]], [final, final])
 
     def test_what_an_upload_left_behind_goes_after_a_day(self):
         folder = self.there / 'projects/a/red'

@@ -94,8 +94,19 @@ pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
         .collect();
     dated.sort_by(|(ta, a), (tb, b)| {
         let (a, b) = (&a.manifest, &b.manifest);
-        (a.kind, &a.title, &a.id, b.book, tb, b.number)
-            .cmp(&(b.kind, &b.title, &b.id, a.book, ta, a.number))
+        (a.kind, &a.id, b.book, tb, b.number).cmp(&(b.kind, &b.id, a.book, ta, a.number))
+    });
+    // Each group takes its newest title, even if earlier copies had another.
+    let mut titles = BTreeMap::new();
+    for (_, f) in &dated {
+        let m = &f.manifest;
+        titles
+            .entry((m.kind, m.id.clone()))
+            .or_insert_with(|| m.title.clone());
+    }
+    dated.sort_by_key(|(_, f)| {
+        let m = &f.manifest;
+        (m.kind, &titles[&(m.kind, m.id.clone())])
     });
     out.found = dated.into_iter().map(|(_, f)| f).collect();
     Ok(out)

@@ -88,7 +88,8 @@ impl Places {
             };
             let same_row = places.rows.last().is_some_and(|r| {
                 r.page == letter.page
-                    && (r.baseline - letter.baseline).abs() < 0.5
+                    // A raised or lowered glyph still belongs to this line.
+                    && (r.baseline - letter.baseline).abs() < 0.5 * r.size.max(letter.size)
                     && places.spots.last().is_some_and(|s| s.x <= letter.x + 0.5)
             });
             if !same_row {
@@ -122,7 +123,10 @@ impl Places {
             }
             if let Some(row) = places.rows.last_mut() {
                 row.spots.end = places.spots.len();
-                row.size = row.size.max(letter.size);
+                if letter.size > row.size {
+                    row.baseline = letter.baseline;
+                    row.size = letter.size;
+                }
             }
         }
         places.rows.sort_by(|a, b| {
@@ -394,7 +398,12 @@ mod tests {
         let mut letters = Vec::new();
         let mut said = Vec::new();
         for (i, c) in "a¹b".chars().enumerate() {
-            said.push(Said { byte: i as u32, c, from: i, to: i + 1 });
+            said.push(Said {
+                byte: i as u32,
+                c,
+                from: i,
+                to: i + 1,
+            });
             letters.push(Letter {
                 page: 0,
                 piece: 100,
@@ -406,7 +415,13 @@ mod tests {
                 size: if i == 1 { 8.0 } else { 12.0 },
             });
         }
-        chapter.pieces.push(Piece { at: 100, scene: 7, line: 0, letters: said, locked: false });
+        chapter.pieces.push(Piece {
+            at: 100,
+            scene: 7,
+            line: 0,
+            letters: said,
+            locked: false,
+        });
         let places = Places::new(&chapter, &letters);
         assert_eq!(places.at(0, 29.0, 15.0), Some(at(0, 3)));
         assert_eq!(places.row_from(at(0, 1), 1, 15.0), None);

@@ -18,6 +18,7 @@ use tests::data_dir;
 const NOTE: &str = ".grimoire/moved-to-new-format.json";
 /// The list this computer keeps, for when the note is gone.
 const LIST: &str = "moved-to-new-format.json";
+const MARKER: &str = ".wros-converting";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Moved {
@@ -33,6 +34,8 @@ struct Moved {
     /// Where it's made until then.
     #[serde(default)]
     hidden: Option<PathBuf>,
+    #[serde(default)]
+    token: Option<String>,
     /// The ID of the new project, once it has one. Another project may get the
     /// folder's name first.
     #[serde(default)]
@@ -40,8 +43,32 @@ struct Moved {
 }
 
 impl Moved {
+    fn same_source(&self, old: &Path, id: Option<&str>) -> bool {
+        match (self.id.as_deref(), id) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.old == old,
+        }
+    }
+
     fn is_a_try_at(&self, old: &Path) -> bool {
-        self.trying && self.old == old
+        self.trying
+            && (self.old == old || matches!(self.old.try_exists(), Ok(false)))
+            && self.same_source(old, projects_shelf::project_id_of(old).as_deref())
+    }
+
+    fn clear_staging(&self) {
+        let Some(path) = &self.hidden else { return };
+        if path.is_symlink() {
+            return;
+        }
+        let marked = self.token.as_ref().is_some_and(|token| {
+            path.join(format!("{MARKER}-{token}"))
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        });
+        if marked || self.project.is_some() && project_of(path) == self.project {
+            let _ = fs::remove_dir_all(path);
+        }
     }
 
     fn happened(&self) -> bool {
@@ -99,7 +126,7 @@ pub fn moved_to(old: &Path) -> Option<PathBuf> {
         return Some(m.new);
     }
     let id = projects_shelf::project_id_of(old);
-    let same = |m: &Moved| (m.old == old || (id.is_some() && m.id == id)) && m.happened();
+    let same = |m: &Moved| m.same_source(old, id.as_deref()) && m.happened();
     list().ok()?.1.into_iter().rev().find(same).map(|m| m.new)
 }
 
@@ -148,15 +175,6 @@ pub fn unsettled(p: &Project) -> Result<Vec<Unsettled>> {
     Ok(out)
 }
 
-/// Makes a hidden folder go when it isn't wanted any more.
-struct Hidden<'a>(&'a Path);
-
-impl Drop for Hidden<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(self.0);
-    }
-}
-
 /// Where the new project goes: beside the old one.
 pub fn place_for(old: &Path) -> Result<PathBuf> {
     let (dir, name) = (old.parent(), old.file_name());
@@ -191,28 +209,30 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     if let Some(new) = moved_to(old) {
         bail!("this project was moved already, to {}", new.display());
     }
-    // What a power loss left goes first. Only the list says that it's ours: the
-    // writer may have a hidden folder too.
+    // A pending name alone could belong to somebody else.
     let before = list()?.1.into_iter().filter(|m| m.is_a_try_at(old));
-    for left in before.filter_map(|m| m.hidden) {
-        let _ = fs::remove_dir_all(left);
+    for pending in before {
+        pending.clear_staging();
     }
     let new = place_for(old)?;
     let mut moved = Moved {
         old: old.clone(),
         id: projects_shelf::project_id_of(old),
         hidden: Some(hidden_for(&new)),
+        token: Some(crate::fresh_id()),
         new,
         trying: true,
         project: None,
     };
     remember(&moved)?;
     if let Err(e) = make(&mut moved, stop, step) {
+        moved.clear_staging();
         let _ = give_up(&moved);
         return Err(e);
     }
     moved.trying = false;
     moved.hidden = None;
+    moved.token = None;
     // It's there now, and the list says so already. The old folder's note is
     // for other computers, and it may be a folder nobody can write in.
     let _ = remember(&moved);
@@ -233,7 +253,9 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
         step(Step::Copying { files: p.files });
     })?;
     // From here on the folder is ours: the copy goes nowhere where one is.
-    let _hidden = Hidden(at);
+    let token = moved.token.as_deref().context("missing conversion ID")?;
+    let marker = at.join(format!("{MARKER}-{token}"));
+    File::create_new(&marker)?;
     // It's a project of its own from here on.
     for own in [".grimoire/project-id", ".grimoire/book-id"] {
         match fs::remove_file(at.join(own)) {
@@ -257,6 +279,7 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     // In the list first, so that a power loss right after the new folder
     // appears can't lead to a second one.
     remember(moved)?;
+    fs::remove_file(marker)?;
     book_copy::rename_new(at, &moved.new)?;
     atomic::sync_parent(&moved.new);
     Ok(())

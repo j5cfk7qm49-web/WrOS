@@ -120,8 +120,9 @@ pub fn follow(
     // Whose each letter is, and whether it is one that says something.
     let mut owner: Vec<Option<usize>> = vec![None; old.len()];
     for (k, (s, e, _)) in old_ids.iter().enumerate() {
+        let punctuation = !old[*s..*e].iter().any(|c| c.is_alphanumeric());
         for i in *s..*e {
-            if old[i].is_alphanumeric() {
+            if punctuation || old[i].is_alphanumeric() {
                 owner[i] = Some(k);
             }
         }
@@ -146,6 +147,13 @@ pub fn follow(
         let here = letters(&new[s..e]);
         for (k, n) in count {
             let (os, oe, _) = old_ids[k];
+            let before = letters(&old[os..oe]);
+            if here == 0 || before == 0 {
+                if old[os..oe] == new[s..e] {
+                    found.push((n, p, k));
+                }
+                continue;
+            }
             // A different scene can share most of the letters of a marker.
             let marker = |p: &[char]| {
                 p.starts_with(&['#', 's', 'c', 'e', 'n', 'e', '(', '"']) && p.ends_with(&['"', ')'])
@@ -154,7 +162,7 @@ pub fn follow(
                 continue;
             }
             // A few words in common don't make it the same paragraph.
-            if n * 4 >= here.min(letters(&old[os..oe])) {
+            if n * 4 >= here.min(before) {
                 found.push((n, p, k));
             }
         }
@@ -167,19 +175,6 @@ pub fn follow(
         if out[p].is_none() && !id.is_empty() && !used.contains(id) {
             used.insert(id.clone());
             out[p] = Some(id.clone());
-        }
-    }
-    // A paragraph with no letters at all (`#scene-break("#")` has some) keeps
-    // its ID while it stands in the same place in the same words.
-    for (p, &(s, e)) in new_spans.iter().enumerate() {
-        if out[p].is_none() && letters(&new[s..e]) == 0 {
-            let same = old_ids
-                .iter()
-                .find(|(os, oe, id)| old[*os..*oe] == new[s..e] && !used.contains(id));
-            if let Some((_, _, id)) = same.filter(|o| !o.2.is_empty()) {
-                used.insert(id.clone());
-                out[p] = Some(id.clone());
-            }
         }
     }
     out

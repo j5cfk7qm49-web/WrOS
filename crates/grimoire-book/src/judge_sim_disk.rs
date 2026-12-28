@@ -12,10 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-/// Save a merge before it's written out, as `Store` allows. Today that can undo
-/// it (`a_merge_saved_before_it_is_written_out_stays`), so it isn't played.
-const SAVES_FIRST: bool = false;
-
 const SMALL_DISK: &str = "WROS_SMALL_DISK";
 /// A full disk gives and takes whole pages.
 const PAGE: u64 = 4096;
@@ -343,10 +339,7 @@ impl Desk {
             Judged::Fits(t) => (t, false),
             Judged::Asks(t) => (t, true),
         };
-        let (save_first, stop) = (
-            dice.often(50) && SAVES_FIRST,
-            dice.often(20).then(|| dice.below(6)),
-        );
+        let (save_first, stop) = (dice.often(50), dice.often(20).then(|| dice.below(6)));
         let how = if asks { format!("{pick:?}") } else { "".into() };
         self.p.log.push(format!("{d} merges {} {how}", file.n));
         let mut wrote = 0;

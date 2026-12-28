@@ -14,7 +14,7 @@ use grimoire_core::{project, sources, sync};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read as _};
 use std::path::Path;
 
 /// One file of prose.
@@ -318,17 +318,20 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         } else {
             SMALL
         };
-        if meta.len() > most {
-            out.left.push((at.into(), "too big for the book".into()));
-            return Ok(());
-        }
         #[cfg(test)]
         tests::BEFORE_SMALL.with(|hook| {
             if let Some(run) = hook.take() {
                 run(&path);
             }
         });
-        match String::from_utf8(fs::read(&path)?) {
+        let file = grimoire_core::book_copy::open_regular(&path)?;
+        let mut bytes = Vec::with_capacity(meta.len().min(most) as usize);
+        file.take(most + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > most {
+            out.left.push((at.into(), "too big for the book".into()));
+            return Ok(());
+        }
+        match String::from_utf8(bytes) {
             Ok(text) => {
                 out.files.insert(at.into(), text);
             }

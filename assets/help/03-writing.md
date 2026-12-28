@@ -15,6 +15,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 ## Selecting, cutting and pasting
 
 - **Drag** with the mouse to select. **Double-click** picks a word, and a third click picks the paragraph.
+- In page view, a raised letter stays on the same row when you click or move up and down.
 - In page view, if a word wraps, End stops before the last letter on the row so you stay on that row.
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.

@@ -118,9 +118,12 @@ fn a_try_that_was_cut_off_is_cleared_by_the_next() {
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
     let new = place_for(&old).unwrap();
-    remember(&moved(&old, &new, "", true)).unwrap();
+    let mut pending = moved(&old, &new, "", true);
+    pending.token = Some("this attempt".into());
+    remember(&pending).unwrap();
     let left = hidden_for(&new);
     fs::create_dir_all(left.join("manuscript")).unwrap();
+    File::create_new(left.join(format!("{MARKER}-this attempt"))).unwrap();
     go(&old).unwrap();
     assert_eq!(beside(&old).len(), 2, "{:?}", beside(&old));
 }

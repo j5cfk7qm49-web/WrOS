@@ -31,6 +31,8 @@ If you change one of these copies in another program, WrOS never takes the chang
 
 A Typst comment can mention `#scene(` without starting a scene. Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
 
+The last scene keeps its final line breaks. If you save a scene while WrOS is taking in a plain copy, the new save stays. Check both versions before you try again.
+
 A scene you copy into another chapter's copy becomes a new scene there, with a number after its name if that name is taken. One scene can't be in the same copy twice: WrOS says so and leaves everything as it is, until you take one of the two out. If another program saves in a copy at the very moment WrOS writes it, your version stays and WrOS asks about it. Its own is beside yours, with your laptop's name and the date.
 
 ## Moving an older project to the new format

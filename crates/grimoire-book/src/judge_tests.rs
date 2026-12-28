@@ -349,5 +349,6 @@ fn r3_unrelated_json_edits_must_still_make_json() {
     assert_eq!(merge::clashes(&pieces), 0);
     let merged = merge::assemble(&pieces, &[]);
     assert!(serde_json::from_str::<serde_json::Value>(&merged).is_err());
-    assert!(small_file(".grimoire/writingdeck/cards.json", Some(&base), mine, theirs).is_none());
+    let name = ".grimoire/writingdeck/cards.json";
+    assert!(small_file(name, Some(&base), mine, theirs).is_none());
 }

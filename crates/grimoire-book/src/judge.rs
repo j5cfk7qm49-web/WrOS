@@ -281,7 +281,10 @@ fn small_file(name: &str, b: Option<&String>, m: &str, t: &str) -> Option<String
     (merge::clashes(&pieces) == 0)
         .then(|| merge::assemble(&pieces, &[]))
         // A list in JSON can merge by lines and still be no list.
-        .filter(|s| !m.starts_with('{') || serde_json::from_str::<serde_json::Value>(s).is_ok())
+        .filter(|s| {
+            !(name.ends_with(".json") || m.starts_with('{'))
+                || serde_json::from_str::<serde_json::Value>(s).is_ok()
+        })
 }
 
 /// The sources of both, and mine where both changed the same one. One that was

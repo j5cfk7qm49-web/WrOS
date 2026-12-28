@@ -6,7 +6,9 @@
 //! still has the old words: clearing that may have to wait.
 
 use crate::doc::Book;
-use crate::store::{BOOK, COPIES, DIR, Store, is_there};
+#[cfg(test)]
+use crate::store::BOOK;
+use crate::store::{COPIES, DIR, Store, is_there};
 use crate::working::working;
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
@@ -106,6 +108,9 @@ fn below(path: &Path) -> Vec<PathBuf> {
 /// [`below`], and what kept it from looking everywhere.
 fn look_below(path: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    if path.is_symlink() {
+        return vec![path.to_path_buf()];
+    }
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         match look_in(&dir, &mut dirs, &mut out) {
@@ -288,6 +293,7 @@ impl Store {
                 serde_json::from_slice(&note).context("reading what was being forgotten")?
             }
         };
+        no_link(&root, DIR)?;
         if self.book.number().0 <= note.number {
             let new = self.book.without_past()?;
             if !says_the_same(&new, &self.book) {
@@ -335,7 +341,7 @@ fn says_the_same(a: &Book, b: &Book) -> bool {
 
 /// For a project whose book file isn't open: finish a Forget that was cut off.
 pub fn finish(root: &Path) -> Result<()> {
-    if is_there(root) && is_under_way(root) && root.join(DIR).join(BOOK).exists() {
+    if is_there(root) && is_under_way(root) {
         Store::open(root)?;
     }
     Ok(())
@@ -621,7 +627,11 @@ mod tests {
             drive: false,
         };
         drop(store);
-        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
+        put(
+            &root,
+            &format!("{DIR}/{NOTE}"),
+            &serde_json::to_string(&note).unwrap(),
+        );
         let away = dir.path().join("Elsewhere");
         fs::rename(root.join(".grimoire"), &away).unwrap();
         std::os::unix::fs::symlink(&away, root.join(".grimoire")).unwrap();
@@ -641,8 +651,16 @@ mod tests {
             drive: false,
         };
         drop(store);
-        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
-        fs::rename(root.join(DIR).join(BOOK), root.join(DIR).join("book.damaged.wros")).unwrap();
+        put(
+            &root,
+            &format!("{DIR}/{NOTE}"),
+            &serde_json::to_string(&note).unwrap(),
+        );
+        fs::rename(
+            root.join(DIR).join(BOOK),
+            root.join(DIR).join("book.damaged.wros"),
+        )
+        .unwrap();
         finish(&root).unwrap();
         assert!(!is_under_way(&root));
         assert!(rare(&root).is_empty());

@@ -576,7 +576,7 @@ impl Book {
     /// Take in a plain copy that somebody changed in another program.
     pub fn take_copy(&mut self, id: &str, typst: &str) -> Result<()> {
         let words = typst.replace("\r\n", "\n");
-        let words = format!("\n\n{}", words.trim_matches('\n'));
+        let words = format!("\n\n{}", words.trim_start_matches('\n'));
         if typst_syntax::parse(&words).diagnosis().errors {
             return Err(anyhow!("Typst finds a mistake in it"));
         }

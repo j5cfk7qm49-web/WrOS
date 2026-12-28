@@ -108,8 +108,19 @@ pub fn brain(library: &Path, places: &[(&str, PathBuf)], dir: &Path) -> Result<O
         }
     }
     all.retain(|(at, path)| {
-        let small = fs::metadata(path).is_ok_and(|m| m.len() <= SMALL);
-        at.ends_with(".json") && small
+        if !at.ends_with(".json") {
+            return false;
+        }
+        let why = match fs::metadata(path) {
+            Ok(m) if m.len() <= SMALL => return true,
+            Ok(_) => "too big to copy".into(),
+            Err(e) => e.to_string(),
+        };
+        left.push(Waiting {
+            name: at.clone(),
+            why: Some(why),
+        });
+        false
     });
     if !all.is_empty() {
         files.push(Source {

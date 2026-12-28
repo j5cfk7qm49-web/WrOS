@@ -146,6 +146,8 @@
 
   This copy is **not encrypted**: whoever can open your Google account can read it. The encrypted
   backups work as before. RC36 leaves the copy on Drive alone, and doesn't bring it up to date.
+- If you undo a change while Google Drive sync is waiting to start, WrOS gives your save
+  time to go into history before it replaces the file.
 - **The graphical desk has one set of bars.** The menu bar and the status bars run across the whole
   screen, however many views are open, and the tiles show which views you can see. A menu, a small
   panel or the search for a source opens over everything, so a narrow view no longer cuts it off.

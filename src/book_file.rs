@@ -10,7 +10,7 @@ use grimoire_book::Newer;
 use grimoire_book::store::{Busy, Edited, Store, had_one, is_there};
 use grimoire_copy::Trouble;
 use grimoire_core::{atomic, history, project};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
@@ -326,7 +326,8 @@ fn one(root: &Path, slot: &mut Option<Store>, job: Job, say: &Sender<Note>) -> R
             // The small files too: what the book doesn't know yet would be put
             // back to what they said before.
             store.take_in(true)?;
-            let wrote = store.take_copy(&edited, |path, text| put(root, path, text))?;
+            let wrote =
+                store.take_copy_checked(&edited, |path, text, old| put(root, path, text, old))?;
             let _ = say.send(Note::Say(format!(
                 "Took in {} · {} file{} changed, and what they said is in their history",
                 edited.file,
@@ -381,11 +382,13 @@ pub(crate) fn pack_closed(root: &Path, last: &str) -> Option<Pack> {
 
 /// Change a file of the project for words that came from elsewhere. What it
 /// said goes into its history first, and a scene that goes, goes to the Trash.
-fn put(root: &Path, path: &Path, text: Option<&str>) -> Result<()> {
+fn put(root: &Path, path: &Path, text: Option<&str>, old: Option<&str>) -> Result<()> {
+    use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
+
     if path.extension().is_some_and(|e| e == "md")
-        && let Ok(old) = std::fs::read_to_string(path)
+        && let Some(old) = old
     {
-        history::snapshot(root, path, &old, None)?;
+        history::snapshot(root, path, old, None)?;
     }
     #[cfg(test)]
     tests::BEFORE_PUT.with(|hook| {
@@ -398,16 +401,29 @@ fn put(root: &Path, path: &Path, text: Option<&str>) -> Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            atomic::write(path, text.as_bytes())
+            if matches!(
+                save_guarded(path, text, old.map(Fingerprint::of))?,
+                SaveOutcome::Written
+            ) {
+                return Ok(());
+            }
         }
-        None => project::trash(root, path).map(|_: PathBuf| ()),
+        None => {
+            let kept = project::trash(root, path)?;
+            if old.is_some_and(|text| Fingerprint::read(&kept) == Some(Fingerprint::of(text))) {
+                return Ok(());
+            }
+            atomic::publish_new(&kept, path)?;
+        }
     }
+    anyhow::bail!("The file changed while WrOS was taking in the copy.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     const SCENE: &str = "manuscript/01-Part One/01-Chapter One/01-Lamp.md";
     const COPY: &str = "typst/manuscript/01-Part One/01-Chapter One.typ";
@@ -607,7 +623,7 @@ mod tests {
         fs::write(root.join(COPY), words.replace("lamp", "light")).unwrap();
         let edit = store.edited_copies().unwrap().remove(0);
         BEFORE_PUT.with(|hook| hook.set(Some(|path| fs::write(path, "Just saved").unwrap())));
-        let result = store.take_copy(&edit, |path, text| put(&root, path, text));
+        let result = store.take_copy_checked(&edit, |path, text, old| put(&root, path, text, old));
         assert_eq!(fs::read_to_string(root.join(SCENE)).unwrap(), "Just saved");
         assert!(result.is_err());
     }

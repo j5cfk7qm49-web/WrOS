@@ -170,6 +170,11 @@ pub fn send(
     for (_, name) in there.manifests().into_iter().filter(|m| m.0 == device) {
         last = last.max(manifest_parts(&name).map_or(0, |(number, _)| number));
         match there.manifest(device, &name) {
+            Ok(one) if one.book > out.book => {
+                return Err(Trouble::Here(
+                    "This project is older than the copy on Drive.".into(),
+                ));
+            }
             Ok(one) => before.push((name, Some(one))),
             Err(Trouble::Damaged(_)) => before.push((name, None)),
             Err(e) => return Err(e),
@@ -298,13 +303,24 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
     // Words that were forgotten aren't kept for the sake of an older copy.
     let book = keep.values().map(|m| m.book).max();
     keep.retain(|_, m| Some(m.book) == book);
-    // Two unfinished lists must not displace the last complete one.
+    // A list with missing files is no fallback either.
+    let complete = |m: &Manifest| {
+        m.waiting.is_empty()
+            && m.files.iter().all(|file| {
+                there.files.get(&file.at).is_some_and(|all| {
+                    all.iter().any(|e| {
+                        e.size == file.size
+                            && e.sha256.as_ref().is_none_or(|sum| *sum == file.sha256)
+                    })
+                })
+            })
+    };
     if keep.len() == 2
-        && keep.values().all(|m| !m.waiting.is_empty())
+        && keep.values().all(|m| !complete(m))
         && let Some(complete) = good
             .clone()
             .skip(2)
-            .find(|(_, m)| Some(m.book) == book && m.waiting.is_empty())
+            .find(|(_, m)| Some(m.book) == book && complete(m))
     {
         keep = good.take(1).chain([complete]).collect();
     }

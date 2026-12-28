@@ -515,7 +515,11 @@ fn r3_the_last_scene_keeps_its_line_end() {
     let dir = tempfile::tempdir().unwrap();
     let mut book = taken(&project(dir.path()));
     let before = book.state();
-    let (id, chapter) = before.texts.iter().find(|(_, t)| t.place.ends_with("Harbour")).unwrap();
+    let (id, chapter) = before
+        .texts
+        .iter()
+        .find(|(_, t)| t.place.ends_with("Harbour"))
+        .unwrap();
     book.take_copy(id, &chapter.typst).unwrap();
     assert_eq!(book.state(), before);
 }

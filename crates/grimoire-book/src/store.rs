@@ -280,6 +280,9 @@ impl Store {
     /// then to the folder. One from a newer WrOS ([`Newer`]) or one that can't be read just now
     /// doesn't: then nothing on the disk changes.
     pub fn open(root: &Path) -> Result<Store> {
+        if crate::forget::is_under_way(root) {
+            no_copy_link(root, DIR)?;
+        }
         let lock = lock(root)?;
         let dir = root.join(DIR);
         let before = dir.join(BEFORE);
@@ -444,19 +447,24 @@ impl Store {
             let there = self.look()?;
             let want = working(&self.book.state());
             let files = every_file(&there);
-            let marks = files
-                .iter()
-                .map(|(at, t)| (at.clone(), mark_of(t.as_bytes())))
-                .collect::<BTreeMap<_, _>>();
-            if marks != self.seen.working {
-                bail!("The project changed while it was being saved.");
-            }
+            self.check_seen(&files)?;
             self.note_write(
                 &files,
                 &every_file(&want),
                 &every_folder(&there),
                 &every_folder(&want),
             )?;
+        }
+        Ok(())
+    }
+
+    fn check_seen(&self, files: &BTreeMap<String, String>) -> Result<()> {
+        if files.len() != self.seen.working.len()
+            || files
+                .iter()
+                .any(|(at, text)| self.seen.working.get(at) != Some(&mark_of(text.as_bytes())))
+        {
+            bail!("The project changed while it was being saved.");
         }
         Ok(())
     }
@@ -604,6 +612,14 @@ impl Store {
         &mut self,
         mut write: impl FnMut(&Path, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
+        self.publish(false, |path, text, _| write(path, text))
+    }
+
+    fn publish(
+        &mut self,
+        taking_copy: bool,
+        mut write: impl FnMut(&Path, Option<&str>, Option<&str>) -> Result<()>,
+    ) -> Result<Vec<String>> {
         // A folder with only the book file in it gets the whole project.
         if !is_there(&self.root) {
             bail!("{AWAY}");
@@ -613,6 +629,9 @@ impl Store {
         let want = &intended;
         let (had, folders) = (every_folder(&there), every_folder(want));
         let (there, want) = (every_file(&there), every_file(want));
+        if self.book.merged || taking_copy {
+            self.check_seen(&there)?;
+        }
         let writing = self.root.join(DIR).join(WRITING);
         let noted = self.note_write(&there, &want, &had, &folders)?;
         // Somebody may type between the look and the write. Their words win.
@@ -635,13 +654,17 @@ impl Store {
         for (at, text) in &want {
             if there.get(at) != Some(text) {
                 still(at)?;
-                write(&self.root.join(at), Some(text))?;
+                write(
+                    &self.root.join(at),
+                    Some(text),
+                    there.get(at).map(String::as_str),
+                )?;
                 done.push(at.clone());
             }
         }
         for at in there.keys().filter(|at| !want.contains_key(*at)) {
             still(at)?;
-            write(&self.root.join(at), None)?;
+            write(&self.root.join(at), None, there.get(at).map(String::as_str))?;
             done.push(at.clone());
         }
         for at in had.difference(&folders) {
@@ -750,7 +773,16 @@ impl Store {
     pub fn take_copy(
         &mut self,
         edited: &Edited,
-        write: impl FnMut(&Path, Option<&str>) -> Result<()>,
+        mut write: impl FnMut(&Path, Option<&str>) -> Result<()>,
+    ) -> Result<Vec<String>> {
+        self.take_copy_checked(edited, |path, text, _| write(path, text))
+    }
+
+    /// Also pass the expected old text so the caller can guard publication.
+    pub fn take_copy_checked(
+        &mut self,
+        edited: &Edited,
+        write: impl FnMut(&Path, Option<&str>, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
         no_copy_link(&self.root, &edited.file)?;
         let words = without_head(&edited.typst, &edited.file);
@@ -758,7 +790,7 @@ impl Store {
         // From here on it's the book's own words, so it may be written over.
         let mark = mark_of(edited.typst.as_bytes());
         self.seen.copies.insert(edited.file.clone(), mark);
-        self.write_out(write)
+        self.publish(true, write)
     }
 
     /// The changed copy stays out of the book. It's kept beside the new one.
