@@ -1876,6 +1876,91 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn r4_follow_a_closed_exchange_of_three_scenes() {
+        let Some(d) = book("three-paths") else {
+            return;
+        };
+        for (at, text) in [(A1, "Red."), (A2, "Blue."), (A3, "Green.")] {
+            write(&d, at, text);
+        }
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        for (at, text) in [(A1, "Green."), (A2, "Red."), (A3, "Blue.")] {
+            write(&d, at, text);
+        }
+        for committed in [false, true] {
+            if committed {
+                commit_session(&d, Local::now()).unwrap().unwrap();
+            }
+            for (from, to) in [(A1, A2), (A2, A3), (A3, A1)] {
+                assert_eq!(
+                    where_now(&d, &then, &native_path(from)).unwrap(),
+                    Some(native_path(to))
+                );
+            }
+        }
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r4_follow_the_selected_parent_through_a_merge() {
+        let Some(d) = book("merge-path") else { return };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::create_dir_all(d.join(A2).parent().unwrap()).unwrap();
+        fs::rename(d.join(A1), d.join(A2)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let first = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        let side = {
+            let tree = git(&d, ["rev-parse", &format!("{then}^{{tree}}")])
+                .text()
+                .unwrap();
+            git(&d, ["commit-tree", &tree, "-p", &then, "-m", "Other branch"])
+                .text()
+                .unwrap()
+        };
+        fs::create_dir_all(d.join(A3).parent().unwrap()).unwrap();
+        fs::rename(d.join(A2), d.join(A3)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let tree = git(&d, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let merge = git(
+            &d,
+            ["commit-tree", &tree, "-p", &first, "-p", &side, "-m", "Merge"],
+        )
+        .text()
+        .unwrap();
+        git(&d, ["update-ref", "HEAD", &merge]).stdout().unwrap();
+        assert_eq!(
+            where_now(&d, &then, &native_path(A1)).unwrap(),
+            Some(native_path(A3))
+        );
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r4_a_broken_history_walk_reports_the_error() {
+        let Some(d) = book("missing-parent") else {
+            return;
+        };
+        write(&d, A1, "First.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, A1, "Second.");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let parent = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        write(&d, A1, "Third.");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let repo = outside_dir(&d).unwrap();
+        fs::remove_file(repo.join("objects").join(&parent[..2]).join(&parent[2..])).unwrap();
+        let result = where_now(&d, &then, &native_path(A1));
+        assert!(result.unwrap_err().to_string().contains("rev-list"));
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
     fn moving_the_cursor_alone_is_not_a_session() {
         let Some(d) = book("cursor-only") else { return };
         enable(&d).unwrap();

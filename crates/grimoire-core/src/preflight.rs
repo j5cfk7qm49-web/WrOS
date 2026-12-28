@@ -601,6 +601,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r4_picture_asset_names_can_contain_url_separators() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = PreflightContext {
+            project_root: Some(d.path()),
+            ..Default::default()
+        };
+        for name in ["cover#1.png", "cover?1.png"] {
+            let path = d.path().join(name);
+            std::fs::write(&path, pictures::samples::png(2, 2)).unwrap();
+            let relative = pictures::bring(d.path(), &path).unwrap();
+            let scenes = [(1, "Lake".into(), pictures::line("Lake", &relative))];
+            assert_eq!(run_unified_preflight(&scenes, &ctx).unwrap().errors_count(), 0);
+        }
+    }
+
+    #[test]
     fn r3_one_picture_read() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("pictures")).unwrap();

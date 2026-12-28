@@ -928,6 +928,21 @@ mod tests {
         assert_eq!(versions(&r, &scene).len(), 3);
     }
 
+    #[test]
+    fn r4_a_future_version_does_not_hide_a_later_reversion() {
+        let r = root("clock-back-then-revert");
+        let scene = r.join("manuscript/01-A.md");
+        let keep = |text, h, m| {
+            let now = Local.with_ymd_and_hms(2026, 9, 16, h, m, 0).unwrap();
+            snapshot_at(&r, &scene, text, Some(GAP), now).unwrap()
+        };
+        assert!(keep("Rain", 21, 0));
+        assert!(keep("Snow", 10, 0));
+        assert!(keep("Rain", 10, 6));
+        assert_eq!(versions(&r, &scene).len(), 3);
+        fs::remove_dir_all(r).unwrap();
+    }
+
     /// A folder made in Obsidian or a file manager can have a dot in its
     /// name. That's no ending like a scene's `.md`.
     #[test]

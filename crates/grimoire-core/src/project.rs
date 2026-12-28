@@ -5355,6 +5355,95 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn r4_migrate_a_page_label_above_a_bom_prefixed_table() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let page = root.join("manuscript/01-Page-One/01-Chapter-One");
+        fs::create_dir_all(&page).unwrap();
+        fs::write(page.join("01-a.md"), "Words.\n").unwrap();
+        let settings = root.join("novel.toml");
+        fs::write(&settings, "\u{feff}[ebook]\nlanguage = 'fr'\n").unwrap();
+        upgrade(root).unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(p.meta.part_word(), "Page");
+        assert_eq!(p.meta.ebook.language, "fr");
+        assert!(fs::read_to_string(settings).unwrap().starts_with('\u{feff}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_a_reloaded_empty_scene_can_become_editable_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let file = root.join("manuscript/01.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "Words still here.\n").unwrap();
+        let mut old = Project::load(root).unwrap();
+        let scene = |p: &Project| p.nodes.iter().position(|n| n.path == file).unwrap();
+        let i = scene(&old);
+        fs::write(&file, "").unwrap();
+        assert!(matches!(
+            old.check_disk(i, true).unwrap(),
+            DiskChange::Unavailable(_)
+        ));
+        let mode = fs::metadata(&file).unwrap().permissions();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut next = Project::load(root).unwrap();
+        let i = scene(&next);
+        assert!(next.nodes[i].read_only);
+        old.hand_over(&mut next);
+        fs::set_permissions(&file, mode).unwrap();
+        fs::write(&file, "Words still here.\n").unwrap();
+        assert_eq!(next.check_disk(i, true).unwrap(), DiskChange::Available);
+        assert!(!next.nodes[i].read_only);
+        assert!(next.nodes[i].body.contains("Words still here."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_a_move_rollback_keeps_a_new_file_in_the_old_place() {
+        fn compete(to: &Path) {
+            if to.file_name().unwrap() != "04-Done.md" {
+                atomic::drive::when_claimed(compete);
+                return;
+            }
+            fs::write(to.with_file_name("01-Mine.md"), "New words.").unwrap();
+            let other = to.with_extension("incoming");
+            fs::write(&other, "Other words.").unwrap();
+            fs::rename(other, to).unwrap();
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir(&ms).unwrap();
+        let one = ms.join("01-Mine.md");
+        let two = ms.join("02-Two.md");
+        let three = ms.join("03-Done.md");
+        let four = ms.join("04-Done.md");
+        fs::write(&one, "Original words.").unwrap();
+        fs::write(&two, "Second scene.").unwrap();
+        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
+        atomic::drive::when_claimed(compete);
+        let result = apply_moves(root, &[(one.clone(), three), (two.clone(), four.clone())], false);
+        let error = format!("{:#}", result.unwrap_err());
+        assert_eq!(fs::read(&one).unwrap(), b"New words.");
+        assert_eq!(fs::read(&two).unwrap(), b"Second scene.");
+        assert_eq!(fs::read(&four).unwrap(), b"Other words.");
+        let waiting = find_stranded(root);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(fs::read(&waiting[0]).unwrap(), b"Original words.");
+        assert!(error.contains(&*waiting[0].to_string_lossy()));
+        let restored = restore_stranded(root);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(fs::read(&restored[0]).unwrap(), b"Original words.");
+        assert_eq!(fs::read(&one).unwrap(), b"New words.");
+    }
+
     /// The editor shows Markdown as typed, so the guide a new book opens on
     /// has no emphasis marks or code quotes in it.
     #[test]

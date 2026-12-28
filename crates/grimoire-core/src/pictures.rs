@@ -553,6 +553,27 @@ mod tests {
     }
 
     #[test]
+    fn r4_png_scanlines_must_match_the_header() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("lake.png");
+        let mut png = samples::png(1, 1);
+        png[19] = 2;
+        fs::write(&path, png).unwrap();
+        assert!(bring(d.path(), &path).is_err());
+    }
+
+    #[test]
+    fn r4_jpeg_scans_must_contain_the_declared_image() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("lake.jpg");
+        let mut jpeg = samples::jpeg(400, 300, 1);
+        let scan = jpeg.windows(2).position(|w| w == [0xff, 0xda]).unwrap() + 10;
+        jpeg.splice(scan..jpeg.len() - 2, [0]);
+        fs::write(&path, jpeg).unwrap();
+        assert!(bring(d.path(), &path).is_err());
+    }
+
+    #[test]
     fn only_a_line_of_its_own_is_a_picture() {
         let found = alone("  ![The harbour, 1911](pictures/harbour.png) ").unwrap();
         assert_eq!(found.words, "The harbour, 1911");

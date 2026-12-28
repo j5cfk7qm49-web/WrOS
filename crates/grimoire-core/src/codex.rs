@@ -541,4 +541,19 @@ mod r2_tests {
         let p = Project::load(root).unwrap();
         assert_eq!(link_name(&p, "places/01-Lamp.md"), "The tower");
     }
+
+    #[test]
+    fn r4_a_filename_link_shows_the_notebook_title() {
+        let d = tempfile::tempdir().unwrap();
+        for (area, title) in [("manuscript", "The chapter"), ("places", "The tower")] {
+            std::fs::create_dir(d.path().join(area)).unwrap();
+            std::fs::write(
+                d.path().join(area).join("01-Lamp.md"),
+                format!("---\ntitle: {title}\n---\nLight."),
+            )
+            .unwrap();
+        }
+        let p = Project::load(d.path()).unwrap();
+        assert_eq!(link_name(&p, "01-Lamp.md"), "The tower");
+    }
 }

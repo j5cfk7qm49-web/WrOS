@@ -179,6 +179,26 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r4_an_export_conflict_names_the_earlier_edited_file() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let path = root.join("Draft.docx");
+        fs::write(&path, "First edits.").unwrap();
+        crate::sync::BEFORE_PUBLISH.with(|cb| {
+            cb.set(Some(|p| fs::write(p, "More edits.").unwrap()));
+        });
+        let err = format!("{:#}", put(root, &path, b"New version.").unwrap_err());
+        let kept = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|p| fs::read(p).is_ok_and(|b| b == b"First edits."))
+            .unwrap();
+        assert!(err.contains(&*kept.to_string_lossy()), "{err}");
+        assert_eq!(fs::read(path).unwrap(), b"More edits.");
+    }
+
+    #[test]
     fn r2_an_edit_during_export_survives() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

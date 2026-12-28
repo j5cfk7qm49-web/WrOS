@@ -1190,6 +1190,47 @@ mod tests {
     }
 
     #[test]
+    fn r4_paragraph_changes_keep_leading_punctuation() {
+        for words in ["> quoted", "{.right} set", "9. years", "# sign", "• dot"] {
+            let mut e = page(&format!("# {words}"));
+            e.scene_end();
+            assert!(e.set_paragraph(None, Some(Block::Heading(1))));
+            assert_eq!(e.paragraph(), (Side::Left, Block::Text));
+            assert_eq!(e.face(0).letters().iter().collect::<String>(), words);
+            e.insert('!');
+            assert_eq!(
+                e.face(0).letters().iter().collect::<String>(),
+                format!("{words}!")
+            );
+        }
+    }
+
+    #[test]
+    fn r4_copy_only_selected_spaces_between_marks() {
+        let mut e = page("*one   two*");
+        e.select((0, 5), (0, 7));
+        assert_eq!(e.selected_text().as_deref(), Some("  "));
+        assert_eq!(e.text(), "*one   two*");
+    }
+
+    #[test]
+    fn r4_bold_only_the_selected_words_of_a_note_or_link() {
+        for raw in ["%%one two%%", "[one two](map.md)", "[[map|one two]]"] {
+            let mut e = page(raw);
+            let line = e.face(0);
+            e.select((0, line.cells[4].from), (0, line.cells[6].to));
+            assert!(e.toggle_look(1));
+            let now = e.face(0);
+            assert_eq!(now.letters(), line.letters());
+            assert!(now.cells[..3].iter().all(|cell| !cell.look[1]));
+            assert!(now.cells[4..].iter().all(|cell| cell.look[1]));
+            assert!(now.cells.iter().all(|cell| cell.kind == line.cells[0].kind));
+            assert!(e.undo());
+            assert_eq!(e.text(), raw);
+        }
+    }
+
+    #[test]
     fn source_is_shown_as_it_is() {
         let text = "a *b*\n```typst\n#table[*x*]\n```\n*c*";
         let e = page(text);

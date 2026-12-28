@@ -840,6 +840,21 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn r4_a_scene_leaving_a_prologue_skips_an_empty_part() {
+        let root = book(
+            "empty-part-past-prologue",
+            &["01-Prologue/01-Ada.md", "02-Act/", "03-Act/01-One/01-Bo.md"],
+        );
+        let done = moved(&root, "01-Prologue/01-Ada.md", false).unwrap();
+        assert_eq!(
+            done.target.parent(),
+            Some(root.join("manuscript/03-Act/01-One").as_path())
+        );
+        assert!(tree_entries(&root.join("manuscript/02-Act")).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// The node with this file or folder name. In the trash there's a date in
     /// front of it.
     fn node(p: &Project, name: &str) -> usize {

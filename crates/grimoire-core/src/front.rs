@@ -978,6 +978,14 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r4_inline_and_block_lists_supply_the_same_metadata() {
+        let inline = "pov: [Wren, 'Ada, the elder'] # mine\n";
+        let block = "pov:\n  - Wren\n  - 'Ada, the elder'\n";
+        assert_eq!(get(inline, "pov"), get(block, "pov"));
+        assert_eq!(get(inline, "pov").as_deref(), Some("Wren, Ada, the elder"));
+    }
+
+    #[test]
     fn r2_a_remark_on_an_empty_title_stays() {
         assert!(
             set(Some("title: # working title\n"), "title", "Tide").contains(" # working title")
