@@ -5427,6 +5427,33 @@ mod tests {
         let _drive = atomic::drive::that_cant(atomic::drive::Cant {
             claim: true,
             ..Default::default()
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r4_a_full_disk_names_the_partial_move_and_keeps_the_original() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir(&ms).unwrap();
+        let from = ms.join("01-Mine.md");
+        let to = ms.join("02-Away.md");
+        fs::write(&from, "Original words.").unwrap();
+        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        atomic::drive::FILL_AT.replace(Some(to.clone()));
+        let result = apply_moves(root, &[(from.clone(), to.clone())], false);
+        let error = format!("{:#}", result.unwrap_err());
+        assert_eq!(fs::read(&from).unwrap(), b"Original words.");
+        assert_eq!(fs::read(&to).unwrap(), b"Origina");
+        assert!(error.contains("may contain part of the file"), "{error}");
+        assert!(error.contains(&*to.to_string_lossy()));
+        assert!(apply_moves(root, &[(from.clone(), to.clone())], false).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"Original words.");
+        assert_eq!(fs::read(&to).unwrap(), b"Origina");
+    }
+
         });
         atomic::drive::when_claimed(compete);
         let result = apply_moves(root, &[(one.clone(), three), (two.clone(), four.clone())], false);

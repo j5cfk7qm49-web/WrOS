@@ -965,6 +965,12 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
     }
     let put = (|| -> io::Result<()> {
         preserve_access(&source, &file)?;
+        #[cfg(test)]
+        if drive::FILL_AT.with(|at| at.borrow().as_deref() == Some(to)) {
+            drive::FILL_AT.take();
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
         file.write_all(&bytes)?;
         if let Ok(when) = source.metadata()?.modified() {
             let _ = file.set_modified(when);
@@ -1263,6 +1269,12 @@ pub(crate) mod drive {
     }
 
     thread_local! { pub(crate) static LATE: Cell<bool> = const { Cell::new(false) }; }
+
+    #[cfg(unix)]
+    thread_local! {
+        pub(crate) static FILL_AT: std::cell::RefCell<Option<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     pub(crate) fn when_claimed(other: fn(&Path)) {
         CLAIMED.set(Some(other));
