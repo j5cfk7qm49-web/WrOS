@@ -951,6 +951,39 @@ mod tests {
     }
 
     #[test]
+    fn r3_app_lost_ids() {
+        let mut red = Laptop::new();
+        let lamp = red.project("Lamp");
+        red.run();
+        let twin = red.documents().join("Twin");
+        assert!(std::process::Command::new("cp").arg("-r").args([&lamp, &twin]).status().unwrap().success());
+        red.run();
+        let first = red.thing(&lamp).id.clone();
+        let second = red.thing(&twin).id.clone();
+        assert_ne!(first, second);
+        fs::remove_file(red.dir.path().join("state").join(KEPT)).unwrap();
+        let book = BookFile::start(&twin).unwrap();
+        red.begin(vec![Ask::Open(twin.clone(), book.pack(String::new()))], Some(red.others()));
+        red.wait();
+        assert_ne!(red.thing(&twin).id, first);
+        assert_ne!(red.thing(&lamp).id, second);
+    }
+
+    #[test]
+    fn r3_app_rechecked() {
+        let mut red = Laptop::new();
+        let lamp = red.project("Lamp");
+        red.run();
+        let (gone, packed) = std::sync::mpsc::channel();
+        drop(gone);
+        red.begin(vec![Ask::Open(lamp, packed)], None);
+        red.wait();
+        assert!(red.copier.line().contains("behind"));
+        red.run();
+        assert!(red.copier.line().starts_with("Complete"), "{}", red.copier.line());
+    }
+
+    #[test]
     fn a_project_copied_by_hand_has_copies_of_its_own() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");

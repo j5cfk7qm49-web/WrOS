@@ -4642,3 +4642,14 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn r3_app_release_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = CommonplaceDesk::default();
+    desk.set_paths(dir.path().join("notes"), dir.path().join("cache"));
+    desk.side_visible = true;
+    desk.select_side(true);
+    desk.let_go();
+    assert!(!desk.active_side && !desk.side_visible);
+}

@@ -181,3 +181,33 @@ fn desk_fix_swap_tabs() {
     assert_eq!(moved.screen_of(Read), Some("eDP-1"));
     assert!(moved.valid());
 }
+
+#[test]
+fn r3_app_swap() {
+    let mut desk = state();
+    desk.command(Command::ToScreen, Read);
+    assert!(desk.switch(Read, Write));
+    let rect = |x| super::super::ViewRect { x, y:0, width:100, height:100 };
+    desk.confirm_rects(&layout(&desk).clone(), vec![(Read, rect(0)), (Write, rect(100))]);
+    desk.command(Command::SwapDirection(Direction::Left), Write);
+    assert_eq!(layout(&desk).screen_of(Write), Some("HDMI-A-1"));
+    desk.command(Command::FocusDirection(Direction::Right), Write);
+    assert_eq!(layout(&desk).focus, Read);
+}
+
+#[test]
+fn r3_app_fifth_tile() {
+    let mut desk = state();
+    desk.command(Command::ToScreen, Read);
+    desk.command(Command::OpenBelow(Outline), Read);
+    desk.command(Command::NextShow, Read);
+    assert!(layout(&desk).tabs(Read).is_some());
+    assert!(desk.switch(Read, Write));
+    desk.command(Command::OpenBeside(Study), Write);
+    desk.command(Command::OpenBeside(DeskView::Second), Write);
+    assert_eq!(layout(&desk).leaf_count(), 4);
+    assert!(desk.switch(Write, Read));
+    let before = layout(&desk).clone();
+    assert_eq!(desk.command(Command::ToScreen, Read), Some(super::super::LIMIT_VIEWS));
+    assert_eq!(layout(&desk), &before);
+}

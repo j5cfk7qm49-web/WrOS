@@ -1386,7 +1386,25 @@ fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> 
     None
 }
 
+#[cfg(test)]
+thread_local! {
+    static XMP_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn r3_app_invalid_xmp() {
+    let mut data = b"<rdf:RDF>".repeat(1000);
+    data.push(255);
+    data.extend_from_slice(b"</rdf:RDF><rdf:RDF>Hill</rdf:RDF>");
+    XMP_SCAN.set(0);
+    let (_, packet) = extract_xmp_packet(&data, data.len()).unwrap();
+    assert_eq!(packet, "<rdf:RDF>Hill</rdf:RDF>");
+    assert!(XMP_SCAN.get() < 4 * data.len());
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    #[cfg(test)]
+    XMP_SCAN.set(XMP_SCAN.get() + haystack.len());
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }

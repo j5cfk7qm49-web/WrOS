@@ -560,3 +560,64 @@ fn r2_app_another_scene_gets_a_page() {
     l.draw();
     assert!(l.d.app.page_busy());
 }
+
+#[test]
+fn r3_app_page_turn() {
+    if !shelf_home("page_view_ui_tests::r3_app_page_turn") { return; }
+    use crate::page_worker::{Ask, Press};
+    let mut l = review_leaf();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+    let turn = || asked.try_iter().find_map(|a| match a {
+        Ask::LayOut { turn, .. } => Some(turn), _ => None,
+    }).unwrap();
+    l.d.app.run_action(palette::Action::Page);
+    l.draw();
+    let first = turn();
+    l.d.key(KeyCode::Char('x'));
+    l.d.app.run_action(palette::Action::PageBeside);
+    l.draw();
+    assert_ne!(turn(), first);
+}
+
+#[test]
+fn r3_app_pending_lock() {
+    if !shelf_home("page_view_ui_tests::r3_app_pending_lock") { return; }
+    let mut l = Leaf::open("pending", 120, 40);
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    let (asks, _asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(crate::page_worker::Press::with(asks, told));
+    l.d.key(KeyCode::Enter);
+    l.draw();
+    let before = l.d.app.editor.text();
+    l.d.app.editor.place(5, 0);
+    l.d.key(KeyCode::Char('x'));
+    assert_eq!(l.d.app.editor.text(), before);
+}
+
+#[test]
+fn r3_app_draw_retry() {
+    if !shelf_home("page_view_ui_tests::r3_app_draw_retry") { return; }
+    use crate::page_worker::{Ask, Laid, PageSize, Press, Told};
+    let mut l = review_leaf();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+    l.d.app.run_action(palette::Action::Page);
+    l.draw();
+    let Ask::LayOut { turn, .. } = asked.try_recv().unwrap() else { panic!() };
+    drop(asked);
+    tell.send(Told::Laid(turn, Laid {
+        pages: vec![PageSize { width: 612., height: 792., number: 1 }],
+        letters: vec![],
+    })).unwrap();
+    l.draw();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+    l.draw();
+    assert!(matches!(asked.try_recv(), Ok(Ask::LayOut { .. })));
+}

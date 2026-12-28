@@ -5667,3 +5667,21 @@ fn a_project_comes_back_from_the_page() {
         desk.app.msg
     );
 }
+
+#[test]
+fn r3_app_checkpoint_notice() {
+    if !shelf_home("shell_ui_tests::r3_app_checkpoint_notice") { return; }
+    let mut desk = Desk::open(book("checkpoint", true), 100, 30);
+    let world = UpdateWorld::install(&mut desk);
+    world.sim.lock().unwrap().staged_live = true;
+    system_panel(&mut desk, 5);
+    wait_system(&mut desk);
+    reach_confirm(&mut desk);
+    set_backup(&mut desk, true, true);
+    desk.choose("Stage this update");
+    wait_system(&mut desk);
+    desk.app.productivity.unrecorded.added = 1;
+    desk.choose("Install now");
+    assert_eq!(world.count(|r| *r == Request::ApplyStagedUpdate), 0);
+    assert!(!desk.app.deck.note.contains("unsaved buffers"), "{}", desk.app.deck.note);
+}
