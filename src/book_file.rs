@@ -387,6 +387,12 @@ fn put(root: &Path, path: &Path, text: Option<&str>) -> Result<()> {
     {
         history::snapshot(root, path, &old, None)?;
     }
+    #[cfg(test)]
+    tests::BEFORE_PUT.with(|hook| {
+        if let Some(run) = hook.take() {
+            run(path);
+        }
+    });
     match text {
         Some(text) => {
             if let Some(dir) = path.parent() {
@@ -586,5 +592,23 @@ mod tests {
         let root = dir.path().join("Old");
         project::Template::Blank.scaffold(&root, None).unwrap();
         assert!(BookFile::start(&root).is_none());
+    }
+
+    thread_local! {
+        pub(super) static BEFORE_PUT: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn r3_a_save_during_publication_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::open(&root).unwrap();
+        let words = fs::read_to_string(root.join(COPY)).unwrap();
+        fs::write(root.join(COPY), words.replace("lamp", "light")).unwrap();
+        let edit = store.edited_copies().unwrap().remove(0);
+        BEFORE_PUT.with(|hook| hook.set(Some(|path| fs::write(path, "Just saved").unwrap())));
+        let result = store.take_copy(&edit, |path, text| put(&root, path, text));
+        assert_eq!(fs::read_to_string(root.join(SCENE)).unwrap(), "Just saved");
+        assert!(result.is_err());
     }
 }

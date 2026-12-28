@@ -367,4 +367,34 @@ mod tests {
         assert_eq!(names, ["net/"]);
         assert!(left[0].why.is_some());
     }
+
+    #[test]
+    fn r3_large_notes_are_unpacked_in_pieces() {
+        // Measure just this extraction, in a process of its own.
+        if std::env::var_os("WROS_UNPACK_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "project::tests::r3_large_notes_are_unpacked_in_pieces"])
+                .env("WROS_UNPACK_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("notes.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&pack).unwrap());
+        zip.start_file("records", zip::write::SimpleFileOptions::default()).unwrap();
+        let size = 32 * 1024 * 1024;
+        std::io::copy(&mut std::io::repeat(0).take(size), &mut zip).unwrap();
+        drop(zip.finish().unwrap());
+        let peak = || {
+            let status = fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap()
+        };
+        let before = peak();
+        unpack(&pack, &mut Vec::new(), u64::MAX, |at| Some(dir.path().join(at))).unwrap();
+        assert_eq!(fs::metadata(dir.path().join("records")).unwrap().len(), size);
+        assert!(peak() < before + 16 * 1024);
+    }
 }

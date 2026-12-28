@@ -477,4 +477,13 @@ mod tests {
             assert!(!to.exists());
         }
     }
+
+    #[test]
+    fn r3_an_oversized_place_is_named() {
+        let mut desk = Desk::new();
+        let path = desk.places()[0].1.join("large.json");
+        fs::File::create(path).unwrap().set_len(SMALL + 1).unwrap();
+        let sent = desk.copy(&StandIn::default(), true);
+        assert!(sent.waiting.iter().any(|w| w.name.ends_with("/large.json")));
+    }
 }

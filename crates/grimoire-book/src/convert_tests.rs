@@ -311,3 +311,63 @@ fn r2_the_conversion_register_goes_with_its_test() {
     };
     assert!(!register.exists());
 }
+
+#[test]
+fn r3_a_pending_name_is_not_ownership() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let new = place_for(&old).unwrap();
+    remember(&moved(&old, &new, "", true)).unwrap();
+    let left = hidden_for(&new);
+    fs::create_dir(&left).unwrap();
+    let draft = left.join("draft.md");
+    fs::write(&draft, "Keep me").unwrap();
+    go(&old).unwrap();
+    assert_eq!(fs::read_to_string(draft).unwrap(), "Keep me");
+}
+
+fn identify(old: &Path, last: char) {
+    let id = format!("00000000-0000-4000-8000-00000000000{last}");
+    fs::write(
+        old.join(".grimoire/sync.json"),
+        serde_json::json!({"project_id": id}).to_string(),
+    )
+    .unwrap();
+    assert!(projects_shelf::project_id_of(old).is_some());
+}
+
+#[test]
+fn r3_another_project_at_the_same_place() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    identify(&old, '1');
+    go(&old).unwrap();
+    fs::rename(&old, dir.path().join("First")).unwrap();
+    let other = project(dir.path());
+    identify(&other, '2');
+    assert_eq!(moved_to(&other), None);
+    go(&other).unwrap();
+}
+
+#[test]
+fn r3_a_renamed_source_finishes_its_interrupted_move() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    identify(&old, '1');
+    let new = place_for(&old).unwrap();
+    let mut pending = moved(&old, &new, "", true);
+    pending.id = projects_shelf::project_id_of(&old);
+    let hidden = pending.hidden.clone().unwrap();
+    book_copy::copy_book_without_sync_identity(&old, &hidden, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    pending.project = Some(Store::create(&hidden).unwrap().book.project());
+    remember(&pending).unwrap();
+    let renamed = dir.path().join("Renamed");
+    fs::rename(old, &renamed).unwrap();
+    go(&renamed).unwrap();
+    assert!(!hidden.exists());
+    assert_eq!(list().unwrap().1.len(), 1);
+}

@@ -387,4 +387,28 @@ mod tests {
         let end = places.caret(at(0, 4)).unwrap().left;
         assert_eq!(places.caret(at(0, 5)).unwrap().left, end + 3.0);
     }
+
+    #[test]
+    fn r3_a_raised_letter_does_not_split_a_row() {
+        let mut chapter = Chapter::default();
+        let mut letters = Vec::new();
+        let mut said = Vec::new();
+        for (i, c) in "a¹b".chars().enumerate() {
+            said.push(Said { byte: i as u32, c, from: i, to: i + 1 });
+            letters.push(Letter {
+                page: 0,
+                piece: 100,
+                from: i as u32,
+                len: 1,
+                x: i as f32 * 10.0,
+                baseline: if i == 1 { 11.0 } else { 15.0 },
+                width: 10.0,
+                size: if i == 1 { 8.0 } else { 12.0 },
+            });
+        }
+        chapter.pieces.push(Piece { at: 100, scene: 7, line: 0, letters: said, locked: false });
+        let places = Places::new(&chapter, &letters);
+        assert_eq!(places.at(0, 29.0, 15.0), Some(at(0, 3)));
+        assert_eq!(places.row_from(at(0, 1), 1, 15.0), None);
+    }
 }

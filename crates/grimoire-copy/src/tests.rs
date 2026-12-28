@@ -801,3 +801,62 @@ fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
     assert_eq!(bring(&shelf, &complete.manifest).0, lamp());
     assert!(copies.iter().any(|c| c.manifest.number == 3));
 }
+
+#[test]
+fn r3_a_list_cannot_overflow_its_total() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let mut one = look(&shelf).unwrap().found.remove(0).manifest;
+    one.files[0].size = u64::MAX;
+    let bytes = serde_json::to_vec(&one).unwrap();
+    assert!(Manifest::read(&bytes, "projects/the-lamp", "red").is_err());
+    assert_eq!(one.size(), u64::MAX);
+}
+
+#[test]
+fn r3_an_older_generation_never_goes_up() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 1);
+    out.book = 1;
+    send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    let before = shelf.files.borrow().clone();
+    assert!(try_copy(&shelf, &lamp_later(), "red", 2).is_err());
+    assert_eq!(*shelf.files.borrow(), before);
+}
+
+#[test]
+fn r3_a_partial_copy_keeps_a_fallback_with_files() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp_later(), "red", 2);
+    let latest = look(&shelf).unwrap().found.remove(0).manifest;
+    let book = latest.files.iter().find(|f| f.name == BOOK).unwrap();
+    shelf.files.borrow_mut().remove(&format!("projects/the-lamp/{}", book.at));
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp_later(), "red", 3);
+    for f in &mut out.files {
+        if f.name == BOOK {
+            fs::write(dir.path().join("third"), "Dawn").unwrap();
+            f.what = What::File(dir.path().join("third"));
+        } else if f.name == "notes/map.png" {
+            f.what = What::File(dir.path().join("gone"));
+        }
+    }
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    assert_eq!(sent.waiting.len(), 1);
+    let copies = look(&shelf).unwrap().found;
+    let first = copies.iter().find(|c| c.manifest.number == 1).unwrap();
+    assert_eq!(bring(&shelf, &first.manifest).0, lamp());
+}
+
+#[test]
+fn r3_a_renamed_project_shows_the_latest_copy_first() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp_later(), "red", 2);
+    out.title = "Winter".into();
+    send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+    assert_eq!(look(&shelf).unwrap().found[0].manifest.number, 2);
+}

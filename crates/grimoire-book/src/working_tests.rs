@@ -509,3 +509,32 @@ fn r2_a_file_back_at_an_old_path_has_its_own_words() {
         "Wind."
     );
 }
+
+#[test]
+fn r3_the_last_scene_keeps_its_line_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = taken(&project(dir.path()));
+    let before = book.state();
+    let (id, chapter) = before.texts.iter().find(|(_, t)| t.place.ends_with("Harbour")).unwrap();
+    book.take_copy(id, &chapter.typst).unwrap();
+    assert_eq!(book.state(), before);
+}
+
+thread_local! {
+    pub(super) static BEFORE_SMALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+#[test]
+fn r3_a_replaced_small_file_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    fs::write(root.join("outside"), "Other words").unwrap();
+    BEFORE_SMALL.with(|hook| {
+        hook.set(Some(|path| {
+            fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink("outside", path).unwrap();
+        }));
+    });
+    assert!(Reader::default().read(&root).is_err());
+}

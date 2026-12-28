@@ -1177,3 +1177,16 @@ fn r2_reordered_scenes_are_never_silently_reverted() {
     let after = fs::read_to_string(root.join(HARBOUR)).unwrap();
     assert!(after.find("The tide").unwrap() < after.find("Wren lit").unwrap());
 }
+
+#[test]
+fn r3_an_edit_after_accepting_a_merge_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let far = from_far(&store, dir.path());
+    accept(&mut store, &far);
+    fs::write(root.join(WREN), "Later").unwrap();
+    assert!(store.write_out(guarded).is_err());
+    assert!(!book_file(&root, WRITING).exists());
+    assert_eq!(fs::read_to_string(root.join(WREN)).unwrap(), "Later");
+}

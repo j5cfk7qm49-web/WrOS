@@ -596,4 +596,36 @@ mod tests {
             assert!(!is_under_way(&root) && count(&root) == 0);
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn r3_history_link_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let away = tempfile::tempdir().unwrap();
+        put(away.path(), "one", "One");
+        put(away.path(), "two", "Two");
+        std::os::unix::fs::symlink(away.path(), root.join(PAST[0])).unwrap();
+        assert_eq!(past(&root).dated_copies, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r3_resuming_forget_does_not_follow_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let store = talkative(&root);
+        let note = Note {
+            number: store.book.number().0,
+            keep_drafts: false,
+            drive: false,
+        };
+        drop(store);
+        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
+        let away = dir.path().join("Elsewhere");
+        fs::rename(root.join(".grimoire"), &away).unwrap();
+        std::os::unix::fs::symlink(&away, root.join(".grimoire")).unwrap();
+        assert!(finish(&root).is_err());
+        assert!(away.join("history").is_dir());
+    }
 }

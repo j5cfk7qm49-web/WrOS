@@ -267,4 +267,9 @@ mod tests {
             "ABC"
         );
     }
+
+    #[test]
+    fn r3_the_surviving_dots_keep_their_id() {
+        assert_eq!(after("\n\n...\n\nAlpha\n\n...", "\n\nAlpha\n\n..."), "BC");
+    }
 }

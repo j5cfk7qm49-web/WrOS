@@ -252,4 +252,11 @@ mod tests {
             vec!["manuscript/01.md".to_owned(), "notes/deleted.md".to_owned()]
         );
     }
+
+    #[test]
+    fn r3_cancellation_wins_a_free_turn() {
+        let helper = Mutex::new(());
+        let stop = AtomicBool::new(true);
+        assert_eq!(turn_at(&helper, &stop).err().as_deref(), Some(STOPPED));
+    }
 }

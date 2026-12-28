@@ -322,6 +322,12 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
             out.left.push((at.into(), "too big for the book".into()));
             return Ok(());
         }
+        #[cfg(test)]
+        tests::BEFORE_SMALL.with(|hook| {
+            if let Some(run) = hook.take() {
+                run(&path);
+            }
+        });
         match String::from_utf8(fs::read(&path)?) {
             Ok(text) => {
                 out.files.insert(at.into(), text);

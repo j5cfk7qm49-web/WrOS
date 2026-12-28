@@ -2249,6 +2249,61 @@ class Copies(unittest.TestCase):
     def files(self):
         return sorted(p.relative_to(self.there).as_posix() for p in self.there.rglob('*') if p.is_file())
 
+    def test_r3_upload_does_not_reopen_a_replaced_folder(self):
+        local = self.base / 'local'
+        local.mkdir()
+        path = local / 'words'
+        data = b'Original'
+        path.write_bytes(data)
+        away = self.base / 'away'
+        away.mkdir()
+        (away / 'words').write_bytes(b'Private')
+        rclone = self.service.rclone
+
+        def swap(*args, **kwargs):
+            if args[0] == 'copyto':
+                local.rename(self.base / 'old')
+                local.symlink_to(away)
+                self.assertEqual(Path(args[1]).read_bytes(), data)
+            return rclone(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=swap):
+            self.service.copy_put(str(path), 'projects/a/red/x', len(data), hashlib.sha256(data).hexdigest())
+
+    def test_r3_download_stays_in_its_original_folder(self):
+        self.put()
+        local = self.base / 'local'
+        local.mkdir()
+        away = self.base / 'away'
+        away.mkdir()
+        rclone = self.service.rclone
+
+        def swap(*args, **kwargs):
+            local.rename(self.base / 'old')
+            local.symlink_to(away)
+            return rclone(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=swap):
+            self.service.copy_get('projects/a/red/book-1.wros', str(local / 'words'))
+        self.assertFalse((away / 'words').exists())
+        self.assertEqual((self.base / 'old/words').read_bytes(), b'Wren lit the lamp.')
+
+    def test_r3_duplicates_are_not_erased_before_publication(self):
+        name = 'projects/a/red/book-1.wros'
+        self.put(name)
+        path, size, sha = self.source()
+        rclone = self.service.rclone
+
+        def interrupt(*args, **kwargs):
+            if args[0] == 'moveto':
+                raise module.CopyTrouble('offline', 'Stopped')
+            return rclone(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=interrupt):
+            with self.assertRaises(module.CopyTrouble):
+                self.service.copy_put(path, name, size, sha, others=1)
+        self.assertEqual((self.there / name).read_bytes(), b'Wren lit the lamp.')
+
     def test_there_and_back(self):
         self.assertEqual(self.service.copy_list('projects'), {'files': []})
         self.put()
