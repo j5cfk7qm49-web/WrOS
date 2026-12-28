@@ -35,6 +35,13 @@ class InstalledPages(unittest.TestCase):
         for page in shipped:
             self.assertTrue((ROOT / 'docs' / page).is_file(), page)
 
+    def test_installation_guidance_links_work_offline(self):
+        shipped = named_pages() | WITH_THE_NOTICES
+        text = (ROOT / 'docs/INSTALLATION.md').read_text(encoding='utf-8')
+        for link in re.findall(r'\]\(([^)#]+)', text):
+            with self.subTest(link=link):
+                self.assertIn(link, shipped)
+
     def test_recovery_and_drive_guidance_is_available_offline(self):
         shipped = named_pages() | WITH_THE_NOTICES
         for page, heading in [('INSTALLATION.md', 'Update an installed system'),

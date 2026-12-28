@@ -80,6 +80,19 @@ class Launcher(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         return Machine(temp.name, **kwargs)
 
+    def test_idle_lock_starts_without_the_journal(self):
+        import subprocess
+
+        config = (ROOT / 'nixos/modules/sway.nix').read_text(encoding='utf-8')
+        line = next(line for line in config.splitlines() if 'wros-swayidle' in line)
+        command = line.split('"')[1]
+        command = command.replace('$' + '{pkgs.systemd}/bin/systemd-cat', 'false')
+        command = command.replace('$' + '{pkgs.swayidle}/bin/swayidle', 'echo')
+        with tempfile.TemporaryDirectory() as home:
+            ran = subprocess.run(['sh', '-c', command], cwd=home, env={'HOME': home},
+                                 capture_output=True, text=True, check=False)
+        self.assertEqual(ran.stdout.splitlines(), ['-w -C /etc/wros/swayidle-writing.conf'])
+
     def test_an_explicit_console_choice_is_respected(self):
         for kwargs in ({'choice': 'console'},):
             with self.subTest(**kwargs):
