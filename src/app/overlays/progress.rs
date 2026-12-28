@@ -291,6 +291,26 @@ fn chapter_columns(
         .find(|&(w, gap)| fits(w, gap))
         .unwrap_or((1, 0));
     let open = app.open.and_then(|i| app.project.parents()[i]);
+    // Keep the current chapter in view even at one cell per chapter.
+    let mut start = 0;
+    if let Some(current) = all.iter().position(|c| Some(c.1) == open) {
+        let mut wide = current
+            + 1
+            + all[..=current]
+                .windows(2)
+                .filter(|p| p[0].0 != p[1].0)
+                .count()
+                * 2;
+        while wide > room && start < current {
+            wide -= if all[start].0 == all[start + 1].0 {
+                1
+            } else {
+                3
+            };
+            start += 1;
+        }
+    }
+    let all = &all[start..];
     const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
     for row in (0..SHAPE_H).rev() {
         let mut spans = Vec::new();
@@ -392,6 +412,7 @@ impl App {
             }
             _ => {}
         }
+        let before = (book.clone(), by.clone());
         match *sel {
             BOOK => line::number(book, &mut self.caret, key, 7, fresh),
             BY => line::edit(by, &mut self.caret, key, 24, |_| true),
@@ -420,6 +441,9 @@ impl App {
                 return;
             }
         };
+        if before.0 == *book && before.1 == *by {
+            return;
+        }
         // With a date to be done by, a day's words follow from it; without
         // one, they go back to what they were.
         let goal = line::figure(book).unwrap_or(0);

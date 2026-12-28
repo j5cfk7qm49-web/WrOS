@@ -345,9 +345,7 @@ impl App {
         if let Some(source) = &mut self.source
             && !source.detached
         {
-            source
-                .editor
-                .insert_str_as(text, grimoire_core::measure::Origin::Paste);
+            source.editor.replace_selection_with(text);
             self.source_changed();
         }
     }

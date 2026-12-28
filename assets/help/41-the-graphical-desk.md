@@ -21,7 +21,7 @@ In Focus, you can still open a box from the bar on another screen. It stays on t
 The menu bar runs along the top of the screen and the status bars along the
 bottom, whatever is open between them. On the bar, the tile of the view with
 the keyboard is filled and the tiles of the others you can see are bright.
-Menus open over everything. A click anywhere else closes a menu.
+Menus open over everything. If a screen is too short for separate bars, each view draws its own. A click anywhere else closes a menu.
 
 A box keeps the keyboard even if you click another view. Close the box
 with Esc and carry on in the same view. If a new view cannot open, your

@@ -237,6 +237,8 @@
 - **The corkboard** no longer saves what you type on the wrong card if the scenes change order.
 - **After an export**, you can scroll to see every file and message on a short screen.
 - **Turning on writing sessions** waits until WrOS can save your changes.
+- **Writing sessions** no longer show a file moved out of the draft as a new scene.
+  If a version cannot be read, you stay in the list and see why.
 
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 

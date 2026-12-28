@@ -23,7 +23,7 @@ For phones, tablets and e-readers. It gets a contents page, as Kindle and others
 
 - **Cover**: type where the picture is. A copy goes in the project's folder. You can also put a `cover.jpg` or a `cover.png` there yourself.
 - **Description**: the words for the back of the book. Paste them from anywhere.
-- **Subjects**, with commas between them, the **series** and the book's number in it.
+- **Subjects**, with commas between them, the **series** and the book's number in it. Enter a number or clear the field. If the number is invalid, the form stays open.
 - **Publisher**, **ISBN** (if there's a slip in the digits, the box says so), and the day it's **published**. A year alone is fine.
 - **Rights** and **language**.
 

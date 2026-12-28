@@ -79,7 +79,7 @@ While the page catches up, some letters or the cursor may wait for the next draw
 
 ## The source
 
-*View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own.
+*View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own. Pasting replaces the selected words.
 
 Spaces and tabs at the start or end of the scene stay in the source. You may see a block of Typst on the page to keep them there.
 

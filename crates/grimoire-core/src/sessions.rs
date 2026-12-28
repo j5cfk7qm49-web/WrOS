@@ -527,7 +527,23 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
     .stdout()?;
     let entries: Vec<Entry> = parse_name_status(&raw)
         .into_iter()
-        .filter(|e| is_writing(&e.path) || e.from.as_deref().is_some_and(is_writing))
+        // A rename across the writing boundary only adds or removes a scene.
+        .filter_map(|mut e| {
+            if let Some(from) = e.from.as_ref() {
+                match (is_writing(from), is_writing(&e.path)) {
+                    (true, false) => {
+                        e.path = e.from.take()?;
+                        e.status = Status::Deleted;
+                    }
+                    (false, true) => {
+                        e.from = None;
+                        e.status = Status::Added;
+                    }
+                    _ => {}
+                }
+            }
+            is_writing(&e.path).then_some(e)
+        })
         .collect();
 
     let mut specs = Vec::new();
@@ -2764,7 +2780,9 @@ pub(crate) mod tests {
 
     #[test]
     fn r3_box_sources_are_never_a_scene() {
-        let Some(d) = book("sources_move") else { return };
+        let Some(d) = book("sources_move") else {
+            return;
+        };
         write(&d, A1, "[]");
         enable(&d).unwrap();
         let scene = d.join(native_path(A1));

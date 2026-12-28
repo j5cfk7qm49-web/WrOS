@@ -74,7 +74,11 @@ fn places(setup: &str) -> Vec<Place> {
             height: height.parse().ok()?,
         })
     };
-    setup.split('+').filter_map(one).collect()
+    let all: Vec<_> = setup.split('+').filter_map(one).collect();
+    if all.iter().any(|place| cells(place).is_none()) {
+        return Vec::new();
+    }
+    all
 }
 
 /// Its size in cells, if there is room for the bars and something between them.
@@ -263,6 +267,7 @@ impl Bars {
     pub(super) fn draw(&mut self, app: &mut App, shown: bool, other_screen: bool) {
         self.other_screen = !shown && other_screen;
         if self.screens.is_empty() {
+            self.close_over();
             return;
         }
         if !shown {

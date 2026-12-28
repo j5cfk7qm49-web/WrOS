@@ -5533,6 +5533,27 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
+    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+    let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
+    let copy = grimoire_copy::look(&shelf)
+        .unwrap()
+        .found
+        .remove(0)
+        .manifest;
+    let tmp = tempfile::tempdir().unwrap();
+    let got = tmp.path().join("got");
+    let restored = tmp.path().join("restored");
+    grimoire_copy::fetch(&shelf, &copy, &got, &mut |_| true).unwrap();
+    grimoire_copy::unfold(&got, &restored).unwrap();
+    let scene = desk.app.project.nodes[desk.app.open.unwrap()]
+        .path
+        .strip_prefix(&desk.app.project.root)
+        .unwrap();
+    let words = std::fs::read_to_string(restored.join(scene)).unwrap();
+    assert!(
+        words.contains("A lamp.") && words.contains("A wick."),
+        "{words}"
+    );
 }
 
 #[cfg(target_os = "linux")]

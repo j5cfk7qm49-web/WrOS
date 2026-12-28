@@ -446,7 +446,11 @@ fn r3_box_session() {
     let path = path.strip_prefix(&d.root).unwrap().to_owned();
     let hash = &list[0].hash;
     assert!(sessions::file_at(&d.root, hash, &path).unwrap().is_none());
-    assert!(sessions::file_at(&d.root, &format!("{hash}^"), &path).unwrap().is_some());
+    assert!(
+        sessions::file_at(&d.root, &format!("{hash}^"), &path)
+            .unwrap()
+            .is_some()
+    );
     // A modified entry promises both blobs. Simulate the selected blob going missing.
     let change = Change {
         path,
@@ -474,7 +478,12 @@ fn r3_box_chapters() {
     let root = grimoire_core::paths::home().join("Hills");
     fs::create_dir_all(&root).unwrap();
     project::scaffold(&root).unwrap();
-    let part = first_scene(&root).parent().unwrap().parent().unwrap().to_owned();
+    let part = first_scene(&root)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
     for i in 10..100 {
         let chapter = part.join(format!("{i}-Hill"));
         fs::create_dir_all(&chapter).unwrap();
@@ -489,7 +498,10 @@ fn r3_box_chapters() {
     d.draw();
     assert!(d.shows("Each chapter"));
     let rows = d.rows();
-    let heading = rows.iter().position(|r| r.contains("Each chapter")).unwrap();
+    let heading = rows
+        .iter()
+        .position(|r| r.contains("Each chapter"))
+        .unwrap();
     assert!(rows[heading + 2].contains('█'), "{}", d.screen());
 }
 

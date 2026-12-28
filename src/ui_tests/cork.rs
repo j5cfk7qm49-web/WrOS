@@ -559,6 +559,12 @@ fn r3_box_pov() {
     d.typed("Blue");
     for h in 10..17 {
         d.resize(120, h);
-        assert!(!d.rows().iter().any(|r| r.contains("Blue") && r.contains("────")), "{}", d.screen());
+        assert!(
+            !d.rows()
+                .iter()
+                .any(|r| r.contains("Blue") && r.contains("────")),
+            "{}",
+            d.screen()
+        );
     }
 }

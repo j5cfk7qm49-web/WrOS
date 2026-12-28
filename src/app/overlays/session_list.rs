@@ -106,9 +106,18 @@ impl App {
             ChangeKind::Renamed { from } => from,
             _ => &c.path,
         };
-        let was = read(format!("{}^", s.hash), from);
-        let then = read(s.hash.clone(), &c.path);
-        let Some(last) = then.as_ref().or(was.as_ref()) else {
+        let was = (c.kind != ChangeKind::Added)
+            .then(|| read(format!("{}^", s.hash), from))
+            .flatten();
+        let then = (c.kind != ChangeKind::Deleted)
+            .then(|| read(s.hash.clone(), &c.path))
+            .flatten();
+        let last = match c.kind {
+            ChangeKind::Added => then.as_ref(),
+            ChangeKind::Deleted => was.as_ref(),
+            _ => was.as_ref().and(then.as_ref()),
+        };
+        let Some(last) = last else {
             self.msg = "couldn't read that scene from the session".into();
             return;
         };

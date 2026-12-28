@@ -486,7 +486,18 @@ impl App {
                         .collect();
                 }
                 3 => now.series = typed,
-                NUMBER => now.series_number = typed.parse().ok(),
+                NUMBER if typed.is_empty() => now.series_number = None,
+                NUMBER => {
+                    let Some(number) = typed.parse::<f64>().ok().filter(|n| n.is_finite()) else {
+                        self.msg = "Enter a series number or clear the field.".into();
+                        if let Overlay::Ebook { sel, .. } = &mut self.overlay {
+                            *sel = NUMBER;
+                            self.caret = None;
+                        }
+                        return;
+                    };
+                    now.series_number = Some(number);
+                }
                 5 => now.publisher = typed,
                 ISBN => now.isbn = typed,
                 PUBLISHED => now.published = as_published(&typed, today()),

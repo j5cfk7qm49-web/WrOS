@@ -15,7 +15,7 @@ The bottom bar shows where you are: the project's words against its goal, and *t
 
 A single scene can have a target of its own, in *Scene details…* (`i` in the outline). The page's title then shows how far along the scene is, like `Scene One · 812 / 1,500`, and so does its card on the corkboard.
 
-The goals are kept in the project's `project.toml` (`target_words`, `finish_by`, `daily_target`), and a scene's in its own file (`target`).
+The goals are kept in the project's `project.toml` (`target_words`, `finish_by`, `daily_target`), and a scene's in its own file (`target`). Moving the cursor leaves your daily target alone.
 
 Notes and TKs never count. The outline and scene counts always include footnotes. In the project's count and today's, press `f` in *Tools › Progress › Edits…* to include or leave them out.
 
@@ -28,7 +28,7 @@ Notes and TKs never count. The outline and scene counts always include footnotes
 - **Lately**: about how many words a week you write, once there are enough to say.
 - **The goal**: roughly when you'll reach it at that pace. With a date of your own, how many words a day get you there by then.
 - **Each week**: the last eight weeks, as bars.
-- **Each chapter**: how long every chapter is, side by side, with the one you're writing in the accent colour. A quick way to see which one runs long. In a small window it makes room for the rest.
+- **Each chapter**: how long every chapter is, side by side, with the one you're writing in the accent colour. A quick way to see which one runs long. In a small window it makes room for the rest. If there are too many chapters to fit, the chart follows the one you open.
 
 `g` changes the goals.
 

@@ -495,6 +495,11 @@ pub(super) fn draw_cork(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         .saturating_sub(tall / 2)
         .min(long.saturating_sub(tall))
         .min(on_row);
+    let first = if matches!(typing, Some((CardField::Pov, ..))) {
+        first.max((on_row + SAYS_H + 2).saturating_sub(tall))
+    } else {
+        first
+    };
     kit::thumb(f, body, first, long, t);
     let shown = |y: usize| {
         y.checked_sub(first)
@@ -610,7 +615,7 @@ fn top_line(
         width: (right - at.x).saturating_sub(if names > 0 { 3 } else { 0 }),
         ..at
     };
-    let used = if boards > 1 {
+    let used = if boards > 1 && !app.overlay_takes_text() {
         let back = [KeyCode::Char('['), KeyCode::Char(']')];
         kit::arrows(f, app, left, title, back, t)
     } else {
@@ -798,7 +803,7 @@ fn type_on_card(f: &mut Frame, app: &App, card: Rect, field: CardField, buf: &st
         .draw(
             f,
             Rect {
-                y: inside.bottom(),
+                y: inside.bottom().min(card.bottom() - 1),
                 height: 1,
                 ..inside
             },
