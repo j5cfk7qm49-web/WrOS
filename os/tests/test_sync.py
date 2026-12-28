@@ -419,6 +419,17 @@ class Sync(unittest.TestCase):
         self.assertEqual(local.read_bytes(), before)
         self.assertEqual(remote.read_bytes(), b'Drive revision')
 
+    def test_r4_sync_waits_for_conversion(self):
+        self.service.enable(str(self.book))
+        fd = os.open(self.book, os.O_RDONLY)
+        try:
+            module.fcntl.flock(fd, module.fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, 'moving'):
+                self.sync()
+        finally:
+            os.close(fd)
+        self.sync()
+
     def test_a_project_that_moved_to_the_new_format_stays_as_it_was_on_drive(self):
         self.service.enable(str(self.book))
         self.sync()
@@ -2263,6 +2274,35 @@ class Copies(unittest.TestCase):
 
     def files(self):
         return sorted(p.relative_to(self.there).as_posix() for p in self.there.rglob('*') if p.is_file())
+
+    def test_r4_a_download_does_not_follow_a_swapped_parent(self):
+        into, away = self.base / 'into', self.base / 'away'
+        into.mkdir()
+        away.mkdir()
+
+        def swap(op, source, target, *args, **kwargs):
+            into.rename(self.base / 'saved')
+            into.symlink_to(away)
+            Path(target).write_bytes(b'copy')
+            return True
+
+        with mock.patch.object(self.service, 'copy_rclone', swap):
+            with contextlib.suppress(module.CopyTrouble, ValueError, OSError):
+                self.service.copy_get('projects/a/red/x', str(into / 'x'))
+        self.assertFalse((away / 'x').exists())
+
+    def test_r4_a_download_keeps_a_new_file(self):
+        to = self.base / 'new'
+
+        def save(op, source, target, *args, **kwargs):
+            to.write_bytes(b'new words')
+            Path(target).write_bytes(b'copy')
+            return True
+
+        with mock.patch.object(self.service, 'copy_rclone', save):
+            with contextlib.suppress(module.CopyTrouble, ValueError, OSError):
+                self.service.copy_get('projects/a/red/x', str(to))
+        self.assertEqual(to.read_bytes(), b'new words')
 
     def test_r3_upload_does_not_reopen_a_replaced_folder(self):
         local = self.base / 'local'

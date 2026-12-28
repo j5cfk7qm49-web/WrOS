@@ -252,6 +252,8 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     book_copy::copy_book_without_sync_identity(old, at, stop, &mut |p| {
         step(Step::Copying { files: p.files });
     })?;
+    #[cfg(test)]
+    tests::AFTER_COPY.with(|flag| assert!(!flag.replace(false), "interrupted after copying"));
     // From here on the folder is ours: the copy goes nowhere where one is.
     let token = moved.token.as_deref().context("missing conversion ID")?;
     let marker = at.join(format!("{MARKER}-{token}"));

@@ -339,7 +339,11 @@ pub(super) fn import_history(
 /// A Forget that was cut off clears the timeline too, so it ends first. The
 /// book file's thread may be at it already.
 fn finish_forgetting(root: &Path) -> Result<()> {
-    for _ in 0..600 {
+    #[cfg(test)]
+    let attempts = tests::ATTEMPTS.with(|n| n.get());
+    #[cfg(not(test))]
+    let attempts = 600;
+    for _ in 0..attempts {
         if !forget::is_under_way(root) {
             return Ok(());
         }
@@ -545,6 +549,25 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    thread_local! {
+        pub(super) static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(600) };
+    }
+
+    #[test]
+    fn r4_last_recovery_attempt_succeeds() {
+        with_book("r4_last_recovery_attempt_succeeds", |root| {
+            crate::book_file::give(root).unwrap();
+            fs::write(
+                root.join(".grimoire/book/forgetting.json"),
+                r#"{"number":0,"keep_drafts":false}"#,
+            ).unwrap();
+            ATTEMPTS.with(|n| n.set(1));
+            let result = finish_forgetting(root);
+            assert!(!forget::is_under_way(root));
+            result.unwrap();
+        });
     }
 
     fn no_upload(_: Value) -> Result<Value, String> {

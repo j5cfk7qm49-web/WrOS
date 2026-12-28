@@ -1190,3 +1190,36 @@ fn r3_an_edit_after_accepting_a_merge_stays() {
     assert!(!book_file(&root, WRITING).exists());
     assert_eq!(fs::read_to_string(root.join(WREN)).unwrap(), "Later");
 }
+
+#[test]
+fn r4_leaving_a_copy_cannot_write_through_a_missing_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    change(&root, HARBOUR, "lamp", "light");
+    let edited = store.edited_copies().unwrap().remove(0);
+    let page = one_of(&store, Kind::Page);
+    let at = "notes/new/../../../../outside.md";
+    store.book.place(&page, Kind::Page, at, false).unwrap();
+    store.save().unwrap();
+    drop(store);
+    let mut store = Store::open(&root).unwrap();
+    let result = store.leave_copy(&edited);
+    assert!(!dir.path().join("outside.typ").exists());
+    assert!(result.is_err());
+}
+
+#[test]
+fn r4_prose_intake_cannot_authorize_overwriting_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let far = from_far(&store, dir.path());
+    let path = root.join("project.toml");
+    let new = "title = 'Morning'\n";
+    fs::write(&path, new).unwrap();
+    store.take_in(false).unwrap();
+    accept(&mut store, &far);
+    let _ = store.save().and_then(|()| store.write_out(guarded));
+    assert_eq!(fs::read_to_string(path).unwrap(), new);
+}

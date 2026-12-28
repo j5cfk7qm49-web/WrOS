@@ -367,6 +367,27 @@ mod tests {
     }
 
     #[test]
+    fn r4_notes_that_exceed_free_space_are_refused() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("notes.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&pack).unwrap());
+        let options = zip::write::SimpleFileOptions::default().large_file(true);
+        zip.start_file("records", options).unwrap();
+        zip.write_all(b"words").unwrap();
+        drop(zip.finish().unwrap());
+        let to = dir.path().join("records");
+        ROOM.with(|room| room.set(Some(4)));
+        let result = unpack(&pack, &mut Vec::new(), u64::MAX, |_| Some(to.clone()));
+        assert!(result.is_err());
+        assert!(!to.exists());
+    }
+
+    thread_local! {
+        pub(super) static ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
     fn r3_large_notes_are_unpacked_in_pieces() {
         // Measure just this extraction, in a process of its own.
         if std::env::var_os("WROS_UNPACK_CHILD").is_none() {

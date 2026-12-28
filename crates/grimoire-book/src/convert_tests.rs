@@ -374,3 +374,67 @@ fn r3_a_renamed_source_finishes_its_interrupted_move() {
     assert!(!hidden.exists());
     assert_eq!(list().unwrap().1.len(), 1);
 }
+
+#[test]
+fn r4_unsynced_replacement_has_its_own_move() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    identify(&old, '1');
+    go(&old).unwrap();
+    fs::rename(&old, dir.path().join("First")).unwrap();
+    let other = project(dir.path());
+    assert_eq!(moved_to(&other), None);
+    go(&other).unwrap();
+}
+
+#[test]
+fn r4_changed_attachment_stops_conversion() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let cover = old.join("cover.png");
+    fs::write(&cover, b"first").unwrap();
+    let result = convert(&old, &AtomicBool::new(false), &mut |step| {
+        if step == Step::Building {
+            fs::write(&cover, b"later").unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(beside(&old), ["The Lamp"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r4_a_scene_save_waits_while_the_project_moves() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let mut p = Project::load(&old).unwrap();
+    let i = p.nodes.iter().position(|n| n.path.ends_with("01-Wren.md")).unwrap();
+    p.nodes[i].body = "Still writing.".into();
+    p.nodes[i].dirty = true;
+    convert(&old, &AtomicBool::new(false), &mut |step| {
+        if step == Step::Checking {
+            assert_eq!(p.save_dirty().waiting, [i]);
+        }
+    }).unwrap();
+    assert_eq!(p.save_dirty().saved, [i]);
+}
+
+#[test]
+fn r4_retry_clears_a_copy_interrupted_before_building() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    assert!(std::panic::catch_unwind(|| {
+        AFTER_COPY.with(|flag| flag.set(true));
+        go(&old).unwrap();
+    }).is_err());
+    go(&old).unwrap();
+    assert_eq!(beside(&old), ["The Lamp", "The Lamp (new)"]);
+}
+
+thread_local! {
+    pub(super) static AFTER_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}

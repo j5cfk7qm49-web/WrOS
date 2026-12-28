@@ -967,6 +967,19 @@ mod tests {
     }
 
     #[test]
+    fn r4_a_prepared_copy_cannot_send_forgotten_history() {
+        let mut red = Laptop::new();
+        let lamp = red.project("Lamp");
+        let book = BookFile::start(&lamp).unwrap();
+        let packed = book.pack(String::new());
+        assert!(book.finish(crate::book_file::WAIT));
+        book_file::forget(&lamp, false).unwrap();
+        red.begin(vec![Ask::Open(lamp, packed)], None);
+        red.wait();
+        assert!(red.titles().is_empty());
+    }
+
+    #[test]
     fn r3_app_lost_ids() {
         let mut red = Laptop::new();
         let lamp = red.project("Lamp");

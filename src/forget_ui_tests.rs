@@ -228,3 +228,43 @@ fn clearing_google_drive_waits_for_its_turn() {
     drop(held);
     until(&mut d, "the answer", |_| !forget::drive_has_the_past(&root));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r4_drive_confirmation_includes_complete_copies() {
+    if !shelf_home("forget_ui_tests::r4_drive_confirmation_includes_complete_copies") {
+        return;
+    }
+    let mut d = talkative("forget-complete");
+    let root = d.app.project.root.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (script, env) = crate::drive_shelf::tests::drive(dir.path());
+    let stub = fs::read_to_string(&script).unwrap().replace(
+        "at = here / 'drive'",
+        "if request['op'] == 'forget':\n    print(json.dumps(dict(ok=True, data=dict(cleared=True))))\n    sys.exit()\nat = here / 'drive'",
+    );
+    fs::write(&script, stub).unwrap();
+    let backup = &mut d.app.deck.shell.backup;
+    backup.copies = crate::copies::Copier::new(&dir.path().join("state"));
+    backup.copies.agree(true).unwrap();
+    let others = crate::copies::Others {
+        documents: dir.path().join("empty"),
+        known: vec![root.clone()],
+    };
+    backup.copies.start(script.clone(), env.clone(), Vec::new(), Some(others));
+    while backup.copies.is_running() {
+        backup.copies.tick();
+        std::thread::yield_now();
+    }
+    let shelf = crate::drive_shelf::DriveShelf::new(script.clone(), env.clone(), Default::default());
+    assert_eq!(grimoire_copy::look(&shelf).unwrap().found.len(), 1);
+    backup.copies.agree(false).unwrap();
+    fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+    backup.sync.script = Some(script);
+    backup.sync.env = env;
+    backup.status.google_connected = true;
+    backup.forget = Default::default();
+    crate::book_file::forget(&root, false).unwrap();
+    until(&mut d, "the answer", |_| !forget::drive_has_the_past(&root));
+    assert!(grimoire_copy::look(&shelf).unwrap().found.is_empty());
+}

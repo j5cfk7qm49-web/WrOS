@@ -542,3 +542,20 @@ fn r3_a_replaced_small_file_is_not_read() {
     });
     assert!(Reader::default().read(&root).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn r4_replaced_small_file_parent_cannot_supply_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    fs::remove_file(root.join("project.toml")).unwrap();
+    fs::write(dir.path().join("days.txt"), "Other words").unwrap();
+    BEFORE_SMALL.with(|hook| {
+        hook.set(Some(|path| {
+            let parent = path.parent().unwrap();
+            fs::rename(parent, parent.with_file_name("saved")).unwrap();
+            std::os::unix::fs::symlink("..", parent).unwrap();
+        }));
+    });
+    assert!(Reader::default().read(&root).is_err());
+}
