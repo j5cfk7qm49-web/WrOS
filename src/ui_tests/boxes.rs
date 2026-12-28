@@ -471,7 +471,7 @@ fn r3_box_chapters() {
     if !shelf_home("boxes::r3_box_chapters") {
         return;
     }
-    let mut d = box_desk();
+    let d = box_desk();
     let part = first_scene(&d.root).parent().unwrap().parent().unwrap().to_owned();
     for i in 10..100 {
         let chapter = part.join(format!("{i}-Hill"));

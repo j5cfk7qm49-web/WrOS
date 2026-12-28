@@ -2763,6 +2763,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn r3_box_sources_are_never_a_scene() {
+        let Some(d) = book("sources_move") else { return };
+        write(&d, A1, "[]");
+        enable(&d).unwrap();
+        let scene = d.join(native_path(A1));
+        let sources = d.join(crate::sources::FILENAME);
+        for (a, b, kind) in [
+            (&scene, &sources, ChangeKind::Deleted),
+            (&sources, &scene, ChangeKind::Added),
+        ] {
+            fs::rename(a, b).unwrap();
+            let hash = commit_session(&d, tuesday_evening()).unwrap().unwrap();
+            let got = changes(&d, &hash).unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].path, native_path(A1));
+            assert_eq!(got[0].kind, kind);
+        }
+    }
+
+    #[test]
     fn changes_count_words_both_sides_and_follow_renames() {
         let Some(d) = book("changes") else { return };
         let long: String = (1..=20)
