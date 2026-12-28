@@ -76,6 +76,11 @@ pub(crate) fn exercise_popup(app: &mut App, case: u8) {
             bars.draw(app, false, true);
             assert!(bars.over.is_some());
         }
+        4 => {
+            bars.sync(&presenter, "a:960x48+b:960x48", "a", true);
+            bars.draw(app, true, false);
+            assert!(bars.over.is_none());
+        }
         _ => {
             bars.leaving = bars.over.take();
             let event = WindowEvent::Key {
@@ -88,4 +93,9 @@ pub(crate) fn exercise_popup(app: &mut App, case: u8) {
             assert!(matches!(bars.input(app, &event), Some(Some(Event::Key(_)))));
         }
     }
+}
+
+#[test]
+fn r3_box_short_screen() {
+    assert!(places("a:960x640+b:960x48").is_empty());
 }

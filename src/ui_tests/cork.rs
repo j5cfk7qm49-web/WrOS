@@ -534,3 +534,31 @@ fn r2_box_card_reload() {
     assert_eq!(fs::read_to_string(path).unwrap(), "Earlier.");
     assert!(d.shows("Extra."));
 }
+
+#[test]
+fn r3_box_arrows() {
+    if !shelf_home("cork::r3_box_arrows") {
+        return;
+    }
+    let mut d = board_desk("board-arrows", 120, 40);
+    d.key(KeyCode::Char('e'));
+    for (_, hit) in d.app.box_hits.borrow().iter() {
+        if let crate::app::click::Hit::Key(key) = hit {
+            assert!(!matches!(key.code, KeyCode::Char('[' | ']')));
+        }
+    }
+}
+
+#[test]
+fn r3_box_pov() {
+    if !shelf_home("cork::r3_box_pov") {
+        return;
+    }
+    let mut d = board_desk("board-pov", 120, 40);
+    d.key(KeyCode::Char('v'));
+    d.typed("Blue");
+    for h in 10..17 {
+        d.resize(120, h);
+        assert!(!d.rows().iter().any(|r| r.contains("Blue") && r.contains("────")), "{}", d.screen());
+    }
+}

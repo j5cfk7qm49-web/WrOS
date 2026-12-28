@@ -383,3 +383,118 @@ fn r2_box_outgoing_key() {
     }
     crate::display::exercise_popup(&mut box_desk().app, 3);
 }
+
+#[test]
+fn r3_box_paste() {
+    if !shelf_home("boxes::r3_box_paste") {
+        return;
+    }
+    let mut d = box_desk();
+    d.typed("Old words.");
+    d.app.open_source();
+    d.ctrl('a');
+    d.app.paste("New words.");
+    assert_eq!(d.app.editor.text().trim(), "New words.");
+}
+
+#[test]
+fn r3_box_number() {
+    if !shelf_home("boxes::r3_box_number") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.project.meta.ebook.series_number = Some(3.0);
+    d.app.open_ebook(None);
+    let Overlay::Ebook { fields, .. } = &mut d.app.overlay else {
+        panic!()
+    };
+    fields[4] = ".".into();
+    d.key(KeyCode::Esc);
+    assert!(matches!(d.app.overlay, Overlay::Ebook { .. }));
+    assert_eq!(d.app.project.meta.ebook.series_number, Some(3.0));
+}
+
+#[test]
+fn r3_box_goal() {
+    if !shelf_home("boxes::r3_box_goal") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.run_action(palette::Action::Goals);
+    let Overlay::Goals { by, day, sel, .. } = &mut d.app.overlay else {
+        panic!()
+    };
+    *by = "10 days".into();
+    *day = "137".into();
+    *sel = 1;
+    d.key(KeyCode::Left);
+    assert!(matches!(&d.app.overlay, Overlay::Goals { day, .. } if day == "137"));
+}
+
+#[test]
+fn r3_box_session() {
+    if !shelf_home("boxes::r3_box_session") {
+        return;
+    }
+    let mut d = box_desk();
+    use grimoire_core::sessions::{self, Change, ChangeKind};
+    sessions::enable(&d.root).unwrap();
+    let path = first_scene(&d.root);
+    fs::remove_file(&path).unwrap();
+    sessions::commit_session(&d.root, chrono::Local::now()).unwrap();
+    let list = sessions::sessions(&d.root, 1).unwrap();
+    let path = path.strip_prefix(&d.root).unwrap().to_owned();
+    let hash = &list[0].hash;
+    assert!(sessions::file_at(&d.root, hash, &path).unwrap().is_none());
+    assert!(sessions::file_at(&d.root, &format!("{hash}^"), &path).unwrap().is_some());
+    // A modified entry promises both blobs. Simulate the selected blob going missing.
+    let change = Change {
+        path,
+        kind: ChangeKind::Modified,
+        words_before: 1,
+        words_after: 2,
+    };
+    d.app.overlay = Overlay::Sessions {
+        list,
+        sel: 0,
+        pending: None,
+        backup: String::new(),
+        changes: Some((0, vec![change], 0)),
+    };
+    d.key(KeyCode::Enter);
+    assert!(matches!(d.app.overlay, Overlay::Sessions { .. }));
+    assert!(d.app.msg.contains("couldn't read"));
+}
+
+#[test]
+fn r3_box_chapters() {
+    if !shelf_home("boxes::r3_box_chapters") {
+        return;
+    }
+    let mut d = box_desk();
+    let part = first_scene(&d.root).parent().unwrap().parent().unwrap().to_owned();
+    for i in 10..100 {
+        let chapter = part.join(format!("{i}-Hill"));
+        fs::create_dir_all(&chapter).unwrap();
+        fs::write(chapter.join("01-Walk.md"), "Up.").unwrap();
+    }
+    let path = part.join("99-Hill/01-Walk.md");
+    fs::write(&path, "Up. ".repeat(500)).unwrap();
+    d.app.project = Project::load(&d.root).unwrap();
+    d.app.open = d.app.project.nodes.iter().position(|n| n.path == path);
+    assert!(d.app.open.is_some());
+    d.app.overlay = Overlay::Progress;
+    d.draw();
+    assert!(d.shows("Each chapter"));
+    assert!(d.shows("█"), "{}", d.screen());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r3_box_last_screen() {
+    if !shelf_home("boxes::r3_box_last_screen") {
+        return;
+    }
+    let mut d = box_desk();
+    crate::display::exercise_popup(&mut d.app, 4);
+}
