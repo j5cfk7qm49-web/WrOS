@@ -252,7 +252,7 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
 (Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. If WrOS is in the middle of a system request, it
+Lock saves and locks right away. On the graphical desk the idle lock can start even if the system log is unavailable. If WrOS is in the middle of a system request, it
 waits up to three seconds first. On the graphical desk, WrOS drops stray keys
 typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair

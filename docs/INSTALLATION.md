@@ -6,11 +6,11 @@ WrOS rc36 is built on NixOS 26.11, for UEFI amd64 with Secure Boot disabled. Che
 the ISO against the SHA-256 published with the release, and write it to a USB stick (it is a
 hybrid image: write the whole file to the whole stick). Rufus's **DD image mode** or balenaEtcher
 does that; from rc16 Rufus's default "ISO image mode" (a FAT32 copy of the files) also works.
-Have a verified backup of anything on the target disk. [Release checklist](RELEASE_CHECKLIST.md)
+Have a verified backup of anything on the target disk. Try opening files from the backup before you start.
 
 1. Start the laptop from the stick and choose **Start WrOS** in its menu. The live dashboard
    offers **Install WrOS to disk**. Save live-session work to persistent storage before
-   restarting. [Live session](LIVE_SESSION.md)
+   restarting. Files left in the live session disappear when you restart.
 2. Choose the keyboard layout, a host name, your name, login name and password, and the disk
    password. Check the layout by typing in the host name field. The installer stops before
    asking for passwords if the layout switch fails. The name `wros-keys` is reserved.
@@ -21,7 +21,7 @@ Have a verified backup of anything on the target disk. [Release checklist](RELEA
 3. When installation finishes, restart from the installed disk. Check that it unlocks, that you
    can sign in, and that your keyboard layout works at both prompts. Check backup restoration
    and recovery before relying on the machine for the only copy of a project.
-   [Hardware checks](HARDWARE_CHECKLIST.md)
+   Try the keyboard, screen, sound and Wi-Fi. Check that sleep and wake work.
 
 ## Moving from rc13 (Debian) to NixOS
 
@@ -47,7 +47,7 @@ the laptop on. Choose **WrOS recovery**. Enter the disk passphrase and then your
 You can go back to the previous version or repair the system there.
 If the laptop won't start from its disk, start it from the WrOS USB stick and choose
 **WrOS rescue**. Disconnect other encrypted disks first. If the stick finds
-several encrypted partitions, see the [rescue guide](RC_RESCUE.md).
+several encrypted partitions, stop. Leave only the WrOS disk connected before trying again.
 
 ## Run the editor in a development terminal
 
@@ -61,8 +61,8 @@ cargo run --locked --no-default-features -- wros status --simulate
 ```
 
 The writing window for sway is part of every Linux build.
-`nix develop` gives a shell with the pinned toolchain and the libraries it needs. [Development shell](../flake.nix) · [Graphical design](GRAPHICAL_SESSION.md)
+`nix develop` gives a shell with the pinned toolchain and the libraries it needs. The source tree describes the shell in `flake.nix` and the desk in `docs/GRAPHICAL_SESSION.md`.
 
 ## NixOS appliance build and installation (rc14 and later)
 
-For the NixOS operating-system layer (`nixosConfigurations.wros` and `nixosConfigurations.wros-live`), the live ISO (`nix build .#wros-iso`) embeds the complete pre-built system closure in `/iso/nix-store.squashfs` and installs offline to `WROS-ESP` + `WROS-LUKS` (`wros_crypt` -> `WROS-ROOT`) via `wros-install-session`, `wros-installer-backend`, and `wros-install-core`. No Nix evaluation or compilation runs on the target laptop. See [`NIXOS_BASE.md`](NIXOS_BASE.md) and [`NIXOS_QUALIFICATION.md`](NIXOS_QUALIFICATION.md).
+For the NixOS operating-system layer (`nixosConfigurations.wros` and `nixosConfigurations.wros-live`), the live ISO (`nix build .#wros-iso`) embeds the complete pre-built system closure in `/iso/nix-store.squashfs` and installs offline to `WROS-ESP` + `WROS-LUKS` (`wros_crypt` -> `WROS-ROOT`) via `wros-install-session`, `wros-installer-backend`, and `wros-install-core`. No Nix evaluation or compilation runs on the target laptop. See `docs/NIXOS_BASE.md` and `docs/NIXOS_QUALIFICATION.md` in the source tree.

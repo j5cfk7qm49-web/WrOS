@@ -65,6 +65,11 @@ fn a_command_finishes_when_nobody_reads_what_it_says() {
     let book = home.join("book");
     std::fs::create_dir_all(book.join("manuscript")).unwrap();
     std::fs::write(book.join("manuscript/01-Scene.md"), "She took the lamp.").unwrap();
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
     let export = ["export", "--epub", "--docx", "--markdown"];
     for errors_too in [false, true] {
         for args in [
@@ -74,21 +79,17 @@ fn a_command_finishes_when_nobody_reads_what_it_says() {
             &["index"],
             &export,
         ] {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_grimoire"))
+            let child = Command::new(env!("CARGO_BIN_EXE_grimoire"))
                 .args(args)
                 .current_dir(&book)
                 .env("HOME", home)
                 .env("XDG_DATA_HOME", home.join("data"))
                 .env("USERPROFILE", home)
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .stdout(closed())
+                .stderr(if errors_too { closed() } else { Stdio::piped() })
                 .spawn()
                 .unwrap();
-            drop(child.stdout.take());
-            if errors_too {
-                drop(child.stderr.take());
-            }
             let end = child.wait_with_output().unwrap();
             let said = String::from_utf8_lossy(&end.stderr);
             assert!(end.status.success(), "{args:?} {}: {said}", end.status);
