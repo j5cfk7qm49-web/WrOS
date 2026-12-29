@@ -5,7 +5,7 @@
 
 use crate::manifest::{Waiting, places};
 use crate::shelf::{Mark, Result, Trouble};
-use crate::source::{Source, What, copy_root, stamp_files};
+use crate::source::{PackMember, Source, What, copy_root, stamp_files};
 use grimoire_book::forget;
 use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
 use grimoire_book::working::{Reader, working};
@@ -61,7 +61,7 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
     let mut held: BTreeSet<String> = now.prose().into_keys().collect();
     held.extend(now.files.into_keys());
 
-    let mut packs: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let mut packs: BTreeMap<String, Vec<PackMember>> = BTreeMap::new();
     let mut loose = Vec::new();
     for (at, size) in all {
         let copy = at.starts_with(&format!("{COPIES}/"));
@@ -70,13 +70,20 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
         }
         let path = root.join(&at);
         match pack_of(&at, today).filter(|_| size <= SMALL) {
-            Some(pack) => packs.entry(pack).or_default().push((at, path)),
+            Some(pack) => packs.entry(pack).or_default().push(PackMember {
+                relative: PathBuf::from(&at),
+                name: at,
+                root: root.clone(),
+            }),
             None => loose.push((size, at, path)),
         }
     }
     // The newest dated copies first, and small files before big ones.
-    out.files.extend(packs.into_iter().rev().map(|(name, all)| {
-        let what = What::Pack(all);
+    out.files.extend(packs.into_iter().rev().map(|(name, members)| {
+        let what = What::Pack {
+            members,
+            limit: Some(SMALL),
+        };
         Source {
             name,
             what,

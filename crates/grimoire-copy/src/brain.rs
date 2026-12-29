@@ -7,7 +7,7 @@
 use crate::manifest::{Waiting, is_sum};
 use crate::project::unpack;
 use crate::shelf::{Result, Trouble};
-use crate::source::{Source, What, copy_root, stamp_files};
+use crate::source::{PackMember, Source, What, copy_root, stamp_files};
 use grimoire_brain::bounded_store::bundle::{
     BundleError, ExportOptions, RestoreOptions, export_store_dir, restore_bundle_isolated,
 };
@@ -93,7 +93,18 @@ pub fn brain(library: &Path, places: &[(&str, PathBuf)], dir: &Path) -> Result<O
     };
     let mut files = vec![Source {
         name: NOTES.into(),
-        what: What::Pack(below(&notes).map_err(io)?),
+        what: What::Pack {
+            members: below(&notes)
+                .map_err(io)?
+                .into_iter()
+                .map(|(name, _)| PackMember {
+                    relative: PathBuf::from(&name),
+                    name,
+                    root: notes.clone(),
+                })
+                .collect(),
+            limit: None,
+        },
         own: Some(NOTES.into()),
         must: None,
     }];
@@ -101,24 +112,28 @@ pub fn brain(library: &Path, places: &[(&str, PathBuf)], dir: &Path) -> Result<O
     let mut all = Vec::new();
     for (name, folder) in places {
         match below(folder) {
-            Ok(found) => all.extend(found.into_iter().map(|(at, p)| (format!("{name}/{at}"), p))),
+            Ok(found) => all.extend(found.into_iter().map(|(at, _)| PackMember {
+                name: format!("{name}/{at}"),
+                relative: PathBuf::from(at),
+                root: folder.clone(),
+            })),
             Err(e) => left.push(Waiting {
                 name: name.to_string(),
                 why: Some(e.to_string()),
             }),
         }
     }
-    all.retain(|(at, path)| {
-        if !at.ends_with(".json") {
+    all.retain(|member| {
+        if !member.name.ends_with(".json") {
             return false;
         }
-        let why = match fs::metadata(path) {
+        let why = match fs::symlink_metadata(member.root.join(&member.relative)) {
             Ok(m) if m.len() <= SMALL => return true,
             Ok(_) => "too big to copy".into(),
             Err(e) => e.to_string(),
         };
         left.push(Waiting {
-            name: at.clone(),
+            name: member.name.clone(),
             why: Some(why),
         });
         false
@@ -126,7 +141,10 @@ pub fn brain(library: &Path, places: &[(&str, PathBuf)], dir: &Path) -> Result<O
     if !all.is_empty() {
         files.push(Source {
             name: PLACES.into(),
-            what: What::Pack(all),
+            what: What::Pack {
+                members: all,
+                limit: Some(SMALL),
+            },
             own: None,
             must: None,
         });

@@ -586,9 +586,9 @@ fn sheet(font: &str) -> (String, HashMap<u32, (String, [bool; 2])>) {
         );
         for c in chars.chars() {
             // The space has nothing to show but its width.
-            let c = if c == ' ' { '\u{a0}' } else { c };
             typst.push_str("#box[#");
             said.insert(typst.len() as u32, (c.to_string(), look));
+            let c = if c == ' ' { '\u{a0}' } else { c };
             if matches!(c, '"' | '\\') {
                 let _ = std::fmt::Write::write_fmt(&mut typst, format_args!("\"\\{c}\""));
             } else {

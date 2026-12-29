@@ -191,7 +191,13 @@ impl Places {
         } else {
             spot.at.col
         };
-        Some(At { col, ..spot.at })
+        let to = At { col, ..spot.at };
+        if self.stands(to).is_none_or(|(there, _)| there == row) {
+            return Some(to);
+        }
+        // Where a row breaks inside a word, its end is the start of the next.
+        // Before its last letter the cursor stays in it.
+        spots.last().map(|last| last.at)
     }
 
     /// The place nearest to a point on a page.
@@ -212,14 +218,7 @@ impl Places {
         let row = row
             .checked_add_signed(rows)
             .filter(|r| *r < self.rows.len())?;
-        let to = self.in_row(row, x)?;
-        if self.stands(to).is_none_or(|(there, _)| there == row) {
-            return Some(to);
-        }
-        // Where a row breaks inside a word, its end is the start of the next.
-        // Before its last letter the cursor stays in it.
-        let last = self.spots[self.rows[row].spots.clone()].last()?;
-        Some(last.at)
+        self.in_row(row, x)
     }
 
     /// The two ends of the row the cursor is in.

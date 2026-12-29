@@ -142,6 +142,7 @@ two of each project. WrOS keeps the newest copy and prefers a complete older one
 Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
 If several files have the same name, WrOS looks for one that matches the copy. To unpack your notes, you need 512 MiB free plus twice the size of your notes.
+WrOS can keep using a verified file on Drive even if another file has the same name. If a file changes while WrOS is packing it, it may wait for the next copy.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.

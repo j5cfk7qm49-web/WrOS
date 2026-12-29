@@ -279,13 +279,14 @@ fn a_damaged_or_missing_file_is_named_and_the_copy_before_is_whole() {
     assert_eq!(look(&shelf).unwrap().found[0].missing, ["notes/map.png"]);
     assert_eq!(copy(&shelf, &lamp_later(), "red", 4).uploaded, 1);
     assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
-    // Two files of one name, and one of them wrong.
+    // Two files of one name, and one of them wrong. Keep the good one safe.
     shelf.sums.set(true);
     let mut two = good.clone();
     two.insert(0, b"Wren lit the odd lamp.".to_vec());
-    shelf.files.borrow_mut().insert(at.clone(), two);
+    shelf.files.borrow_mut().insert(at.clone(), two.clone());
     copy(&shelf, &lamp_later(), "red", 5);
-    assert_eq!(shelf.files.borrow()[&at], good);
+    assert_eq!(shelf.files.borrow()[&at], two);
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
 }
 
 #[test]
@@ -957,13 +958,23 @@ fn r5_a_pack_uses_its_current_member_names() {
         .unwrap();
     out.files.push(Source {
         name: "places.zip".into(),
-        what: What::Pack(vec![("first/place.json".into(), path.clone())]),
+        what: What::Pack {
+            members: vec![PackMember {
+                name: "first/place.json".into(),
+                root: dir.path().to_path_buf(),
+                relative: "place.json".into(),
+            }],
+            limit: Some(1024 * 1024),
+        },
         own: None,
         must: None,
     });
     let mut marks = Marks::default();
     send(&shelf, &out, &mut marks, &mut || true).unwrap();
-    out.files[1].what = What::Pack(vec![("second/place.json".into(), path)]);
+    let What::Pack { members, .. } = &mut out.files[1].what else {
+        unreachable!();
+    };
+    members[0].name = "second/place.json".into();
     send(&shelf, &out, &mut marks, &mut || true).unwrap();
     let current = look(&shelf).unwrap().found.remove(0).manifest;
     let (got, bad) = bring(&shelf, &current);

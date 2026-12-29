@@ -47,6 +47,7 @@ LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 COPY = 'WrOS-Copy'  # complete copies of projects and of Brain (crates/grimoire-copy)
 PART = '.part-'
+COPY_PART = re.compile(r'\.part-([0-9]{1,20})-[0-9a-f]{16}')
 MARKER = '.wros-sync.json'
 # WrOS leaves this in an old project that moved to the new format (grimoire-book's convert.rs).
 MOVED = '.grimoire/moved-to-new-format.json'
@@ -749,21 +750,21 @@ class Service:
                 continue  # WrOS never made it: a Google Doc has no size
             last = path.rsplit('/', 1)[-1]
             if last.startswith(PART):
-                if (forget and re.fullmatch(r'projects/[\w.-]+', name)
-                        and path.rpartition('/')[0] in (forget, 'files')
-                        and re.fullmatch(r'\.part-[0-9]+-[0-9a-f]{16}', last)):
-                    self.copy_erase(f'{at}/{path}')
-                else:
-                    self.copy_leftover(f'{at}/{path}', last)
+                part = COPY_PART.fullmatch(last)
+                if part:
+                    if (forget and re.fullmatch(r'projects/[\w.-]+', name)
+                            and path.rpartition('/')[0] in (forget, 'files')):
+                        self.copy_erase(f'{at}/{path}')
+                    else:
+                        self.copy_leftover(f'{at}/{path}', int(part[1]))
                 continue
             files.append({'name': path, 'size': size,
                           'sha256': (row.get('Hashes') or {}).get('sha256')})
         return {'files': files}
 
-    def copy_leftover(self, at, last):
+    def copy_leftover(self, at, made):
         """What an upload that was cut off left there. Another laptop's may still be coming in."""
-        made = last.removeprefix(PART).partition('-')[0]
-        if made.isdecimal() and int(made) < time.time() - 24 * 3600:
+        if made < time.time() - 24 * 3600:
             with suppress(CopyTrouble):
                 self.copy_erase(at)
 
@@ -859,8 +860,9 @@ class Service:
                                          '--cutoff-mode', 'hard', size=size)
                 if found is None or not stat.S_ISREG(staged.lstat().st_mode):
                     raise CopyTrouble('missing', 'It is not on Google Drive any more.')
-                if sha256 and size and size > 0 and digests(staged)[1] != sha256:
-                    self.copy_duplicates(at, staged, size, sha256, room)
+                if sha256 and (staged.stat().st_size != size or digests(staged)[1] != sha256):
+                    if size > 0:
+                        self.copy_duplicates(at, staged, size, sha256, room)
                     if staged.stat().st_size != size or digests(staged)[1] != sha256:
                         raise CopyTrouble('missing', 'No file with that name matches the copy.')
                 publish_new(staged, pinned)

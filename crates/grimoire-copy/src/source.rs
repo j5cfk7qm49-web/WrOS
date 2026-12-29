@@ -5,7 +5,7 @@ use crate::shelf::{Mark, Result, Trouble};
 use grimoire_core::sync::{Stat, settled};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -29,7 +29,33 @@ pub enum What {
     File(PathBuf),
     /// Small files in one, each by its place: a thousand of them would take
     /// thousands of requests.
-    Pack(Vec<(String, PathBuf)>),
+    Pack {
+        members: Vec<PackMember>,
+        limit: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PackMember {
+    pub name: String,
+    pub root: PathBuf,
+    pub relative: PathBuf,
+}
+
+impl PackMember {
+    fn open(&self) -> anyhow::Result<File> {
+        use grimoire_core::book_copy::{open_regular, project_folder};
+        let filename = self
+            .relative
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let parent = self
+            .relative
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let (_held, pinned) = project_folder(&self.root, parent)?;
+        open_regular(&pinned.join(filename))
+    }
 }
 
 /// A source as one file on this computer.
@@ -45,15 +71,25 @@ impl Source {
     fn stats(&self) -> Option<Vec<Input>> {
         match &self.what {
             What::File(path) => Some(vec![Input::read(None, path)?]),
-            What::Pack(all) => all
+            What::Pack { members, .. } => members
                 .iter()
-                .map(|(name, path)| Input::read(Some(name), path))
+                .map(|member| {
+                    let meta = member.open().ok()?.metadata().ok()?;
+                    Some(Input {
+                        member: Some(member.name.clone()),
+                        path: member.root.join(&member.relative),
+                        stat: settled(Some(Stat {
+                            len: meta.len(),
+                            modified: meta.modified().ok(),
+                        }))?,
+                    })
+                })
                 .collect(),
         }
     }
 
     pub(crate) fn ready(&self, dir: &Path) -> Result<Ready> {
-        let all = match &self.what {
+        let (members, limit) = match &self.what {
             What::File(path) => {
                 return Ok(Ready {
                     mark: Mark::of(path)?,
@@ -61,7 +97,7 @@ impl Source {
                     lost: Vec::new(),
                 });
             }
-            What::Pack(all) => all,
+            What::Pack { members, limit } => (members, *limit),
         };
         let path = dir.join("pack.zip");
         let shut = |e: String| Trouble::Here(format!("{} can't be made: {e}", self.name));
@@ -71,23 +107,39 @@ impl Source {
         let how = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default())
-            .unix_permissions(0o600);
+            .unix_permissions(0o600)
+            .large_file(limit.is_none());
         let mut lost = Vec::new();
-        for (at, from) in all {
-            let bytes = match fs::read(from) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+        for member in members {
+            let open = || -> anyhow::Result<_> {
+                let mut file = member.open()?;
+                let mut bytes = Vec::new();
+                if let Some(limit) = limit {
+                    (&mut file)
+                        .take(limit.saturating_add(1))
+                        .read_to_end(&mut bytes)?;
+                    anyhow::ensure!(bytes.len() as u64 <= limit, "too big for this copy");
+                }
+                Ok((file, bytes))
+            };
+            let (mut file, bytes) = match open() {
+                Ok(opened) => opened,
+                Err(e) if self.own.is_some() => return Err(shut(e.to_string())),
                 Err(e) => {
                     lost.push(Waiting {
-                        name: at.clone(),
+                        name: member.name.clone(),
                         why: Some(e.to_string()),
                     });
                     continue;
                 }
             };
-            zip.start_file(at.as_str(), how)
+            zip.start_file(member.name.as_str(), how)
                 .map_err(|e| shut(e.to_string()))?;
-            zip.write_all(&bytes).map_err(|e| shut(e.to_string()))?;
+            if limit.is_some() {
+                zip.write_all(&bytes).map_err(|e| shut(e.to_string()))?;
+            } else {
+                io::copy(&mut file, &mut zip).map_err(|e| shut(e.to_string()))?;
+            }
         }
         zip.finish().map_err(|e| shut(e.to_string()))?;
         Ok(Ready {
