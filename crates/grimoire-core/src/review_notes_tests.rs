@@ -39,6 +39,61 @@ fn r5_a_rejected_move_leaves_revision_notes_connected() {
 }
 
 #[test]
+fn r5_a_rejected_outline_move_can_be_retried() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, "First scene").unwrap();
+    add(&mut ReviewNotes::load(root).unwrap(), "a.md", "First scene");
+    AFTER_MOVE_PREPARE.set(Some(|to| fs::write(to, "Outside words").unwrap()));
+    let moves = [(a.clone(), b.clone())];
+    assert!(crate::project::apply_moves(root, &moves, false).is_err());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "First scene");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "Outside words");
+    fs::remove_file(&b).unwrap();
+    crate::project::apply_moves(root, &moves, false).unwrap();
+    assert_eq!(fs::read_to_string(&b).unwrap(), "First scene");
+}
+
+#[test]
+fn r5_a_rejected_trash_move_can_be_retried() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    let scene = root.join("a.md");
+    fs::write(&scene, "First scene").unwrap();
+    add(&mut ReviewNotes::load(root).unwrap(), "a.md", "First scene");
+    AFTER_MOVE_PREPARE.set(Some(|to| fs::write(to, "Outside words").unwrap()));
+    assert!(crate::project::trash(root, &scene).is_err());
+    let to = crate::project::trash(root, &scene).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "First scene");
+    assert!(!scene.exists());
+}
+
+#[test]
+fn r5_restoring_from_trash_reports_the_completed_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    fs::write(&scene, "First scene").unwrap();
+    add(
+        &mut ReviewNotes::load(root).unwrap(),
+        "manuscript/01-Gravel.md",
+        "First scene",
+    );
+    let gone = crate::project::trash(root, &scene).unwrap();
+    FAIL_MOVE_FINISH.set(true);
+    let (back, note) = crate::project::restore_with_note(root, &gone).unwrap();
+    assert_eq!(back, scene);
+    assert!(note.unwrap().contains("revision notes"));
+    assert_eq!(fs::read_to_string(back).unwrap(), "First scene");
+}
+
+#[test]
 fn r5_a_completed_conflict_trash_move_can_be_undone() {
     use crate::{project, sync};
     let temp = tempfile::tempdir().unwrap();
