@@ -49,6 +49,7 @@ function desk(previous) {
         while (parked.has('parked-' + number)) number++;
         const kept = 'parked-' + number;
         parked.set(kept, args.text);
+        await native.afterParking?.();
         return {result:'conflict', theirs:old, kept};
       }
       files.set(args.path,args.text);
@@ -257,6 +258,25 @@ test('after reopening a draft the comparison reports earlier phone copies', asyn
   await reopened.ui('keep-theirs').click();
   assert.deepEqual([...d.parked.values()], ['phone draft']);
   assert.match(reopened.ui('saved-state').textContent, /1 phone copy remains.*parked-1/i);
+});
+
+test('reopening while the parking reply was pending warns about unconfirmed copies', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('phone draft');
+  const reply = gate();
+  d.native.afterParking = reply.stop;
+  const saving = d.save();
+  await reply.entered;
+  const reopened = desk(d);
+  await reopened.open('a');
+  await reopened.save();
+  await reopened.ui('keep-theirs').click();
+  const note = reopened.ui('saved-state').textContent;
+  reply.release();
+  await saving;
+  assert.match(note, /another phone copy may remain/i);
 });
 
 test('M29 disk failure retains a retryable draft and displays the error',async()=>{
