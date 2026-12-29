@@ -1522,7 +1522,7 @@ mod sync_timing_tests {
             background: false,
         };
         let mut app = crate::app::App::with(project, setup).unwrap();
-        timeline::enable(temp.path()).unwrap();
+        grimoire_core::timeline::enable(temp.path()).unwrap();
         app.timeline = Some(crate::app::timeline::Timeline::start(temp.path().to_owned()));
         let file = grimoire_core::project_files::path(
             temp.path(),
