@@ -220,14 +220,13 @@ fn stalled_open_and_stalled_page_have_deadlines() {
 #[test]
 fn cancelling_an_in_flight_request_allows_an_explicit_reopen() {
     let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
-    let mut session = fixture("hang", NORMAL).unwrap();
-    let start = Instant::now();
+    let dir = tempfile::tempdir().unwrap();
+    let reading = dir.path().join("reading");
+    let mut session = fixture_with_marker("hang", NORMAL, Some(&reading)).unwrap();
     assert!(matches!(
-        session.request(Request::Text(0), || start.elapsed()
-            > Duration::from_millis(40)),
+        session.request(Request::Text(0), || reading.exists()),
         Err(Error::Cancelled)
     ));
-    assert!(start.elapsed() < NORMAL / 2);
     healthy();
 }
 

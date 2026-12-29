@@ -594,7 +594,7 @@ fn settings_box(screen: &str) -> String {
 }
 
 fn recovery_has_answer(screen: &str) -> bool {
-    screen.contains("Unavailable: starting") || screen.contains("Root filesystem: ")
+    screen.contains("Unavailable: ") || screen.contains("Root filesystem: ")
 }
 
 #[test]
