@@ -27,14 +27,16 @@ impl App {
             ];
         }
         let mut rows = vec![Entry::info(format!("Complete copy: {}", copies.line()))];
-        rows.extend(copies.left().into_iter().map(Entry::info));
-        if !copies.is_running() {
-            rows.push(Entry::new("Copy everything now", Choice::CopiesNow));
-        }
+        rows.push(if copies.is_running() {
+            Entry::info("A copy is running.")
+        } else {
+            Entry::new("Copy everything now", Choice::CopiesNow)
+        });
         rows.push(Entry::new(
             "Stop keeping a complete copy",
             Choice::CopiesAgree(false),
         ));
+        rows.extend(copies.left().into_iter().map(Entry::info));
         rows
     }
 

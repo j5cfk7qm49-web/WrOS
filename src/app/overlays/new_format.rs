@@ -81,7 +81,7 @@ impl App {
     }
 
     pub(crate) fn open_new_format(&mut self) {
-        if !self.commit_saves() || self.project.dirty_count() != 0 {
+        if !self.save_before_project_change() || self.project.dirty_count() != 0 {
             return;
         }
         match convert::unsettled(&self.project) {
@@ -136,7 +136,7 @@ impl App {
                 if all.is_empty() {
                     self.overlay = Overlay::None;
                 }
-                if !self.commit_saves() || self.project.dirty_count() != 0 {
+                if !self.save_before_project_change() || self.project.dirty_count() != 0 {
                     self.overlay = Overlay::None;
                     return;
                 }

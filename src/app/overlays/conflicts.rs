@@ -76,7 +76,9 @@ impl App {
             self.open_scene(copy);
         }
         // What's on the page is what is compared, so it's in the file first.
-        self.commit_saves();
+        if !self.save_before_project_change() {
+            return;
+        }
         self.overlay = self.settle_box(path);
     }
 
@@ -145,7 +147,7 @@ impl App {
     fn open_merge(&mut self, copy: PathBuf) {
         // Build "Mine" from the saved editor buffers, rather than the older
         // disk text that settling would otherwise overwrite those words with.
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         if self.project.dirty_count() != 0 || self.tree_stale {
@@ -275,7 +277,7 @@ impl App {
         };
 
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             if automatic {
                 self.overlay = before;
             }
@@ -587,7 +589,7 @@ impl App {
         shown: (Option<Fingerprint>, Option<Fingerprint>),
     ) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let Some(ci) = self.project.nodes.iter().position(|n| n.path == copy) else {

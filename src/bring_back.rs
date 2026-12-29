@@ -568,7 +568,7 @@ fn notes(
     let parent = library.path.parent().ok_or("Commonplace has no folder")?;
     let mut first = copy.clone();
     first.files.retain(|f| !f.name.starts_with(MEDIA));
-    room(parent, copy.size().saturating_add(first.size()))?;
+    room(parent, first.size().saturating_mul(2))?;
     let dir = hidden(parent)?;
     let bad = get(shelf, &first, dir.path(), say)?;
     tell(say, "checking every note", None);

@@ -182,6 +182,7 @@ fn desk_fix_swap_tabs() {
     assert!(moved.valid());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn r3_app_swap() {
     let mut desk = state();

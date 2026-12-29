@@ -42,11 +42,17 @@ pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentenc
             }
         }
         let (mut start, mut i) = (0, 0);
+        let mut links_left = true;
         while i < chars.len() {
             // No sentence ends in a link.
-            if let Some(end) = link_end(&chars, i) {
-                i = end;
-            } else if let Some(end) = sentence_end(&chars, start, i) {
+            if links_left && chars[i..].starts_with(&['[', '[']) {
+                if let Some(end) = link_end(&chars, i) {
+                    i = end;
+                    continue;
+                }
+                links_left = false;
+            }
+            if let Some(end) = sentence_end(&chars, start, i) {
                 push(&mut out, line, &chars, start, end, &name);
                 start = end;
                 i = end;
@@ -83,7 +89,7 @@ fn push(
 
 /// Where the `[[link]]` that begins at `i` ends.
 fn link_end(chars: &[char], i: usize) -> Option<usize> {
-    let inside = chars[i..].strip_prefix(&['[', '['])?;
+    let inside = &chars[i + 2..];
     let len = inside.windows(2).position(|w| {
         #[cfg(test)]
         LINK_STEPS.set(LINK_STEPS.get() + 1);
@@ -111,6 +117,10 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     if !sign(&c) && !wide(&c) {
         return None;
     }
+    let digit = |c: &char| c.is_ascii_digit() || matches!(c, '０'..='９');
+    if c == '．' && i > 0 && digit(&chars[i - 1]) && chars.get(i + 1).is_some_and(digit) {
+        return None;
+    }
     let run = |from: usize, of: &dyn Fn(&char) -> bool| {
         from + chars[from..].iter().take_while(|c| of(c)).count()
     };
@@ -136,7 +146,10 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     let word = word.trim_start_matches(opening);
     let small = word.to_lowercase();
     // `No. 7` is a number, and `No. Never.` is an answer.
-    let number = small == "no" && chars.get(gap).is_some_and(char::is_ascii_digit);
+    let number = small == "no"
+        && chars
+            .get(run(gap, &|c| matches!(c, '*' | '_')))
+            .is_some_and(digit);
     // The initials of J. R. Finch, but not the end of `It was I.`
     let previous = chars[start..from]
         .split(|c| c.is_whitespace())

@@ -1832,6 +1832,19 @@ impl App {
         self.commit_saves_inner(true)
     }
 
+    /// A recovery copy is enough to leave the project open or close it safely.
+    /// Its files can only be changed when the project itself is here.
+    fn save_before_project_change(&mut self) -> bool {
+        if !self.commit_saves() {
+            return false;
+        }
+        if self.folder_is_away() {
+            self.msg = "The project's folder isn't there. Try again when it is back.".into();
+            return false;
+        }
+        true
+    }
+
     fn commit_saves_inner(&mut self, record_timeline: bool) -> bool {
         self.flush();
         self.last_attempt = Some(Instant::now());
@@ -2006,6 +2019,7 @@ impl App {
     fn folder_is_away(&self) -> bool {
         let root = &self.project.root;
         (!project::is_here(root) && !root.join(".grimoire").is_dir())
+            || self.project.root_was_replaced()
             || (self.away && !self.project.is_still_there())
     }
 
@@ -2809,7 +2823,7 @@ impl App {
             return;
         }
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let name = self.project.nodes[idx].title.clone();
@@ -5077,7 +5091,7 @@ impl App {
         // Save first, so re-reading the tree can't lose an unsaved sentence.
         self.flush();
         let saved = self.project.dirty_count();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         // Brand new: nothing parked or kept for an older thing at this path
@@ -5223,7 +5237,7 @@ impl App {
 
     fn finish_rename(&mut self, path: PathBuf, name: String) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let done = project::rename_with_dictionary(&path, &name, &|w| self.is_ordinary(w));
@@ -5275,7 +5289,7 @@ impl App {
         if self.selection_in_trash() {
             // An edit saved after the question would make it a different file.
             self.flush();
-            if !self.commit_saves() {
+            if !self.save_before_project_change() {
                 return;
             }
         }
@@ -5297,7 +5311,7 @@ impl App {
     /// Ask before emptying the Trash: the one delete that can't be undone.
     pub fn start_empty_trash(&mut self) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let trash = project::trash_dir(&self.project.root);
@@ -5353,7 +5367,7 @@ impl App {
         trash_entries: Option<Vec<PathBuf>>,
     ) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let root = self.project.root.clone();
@@ -5785,7 +5799,7 @@ impl App {
             return;
         };
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             // Nothing was touched; keep the step for when saving works.
             if back {
                 self.tree_undo.push(step)
@@ -6069,7 +6083,7 @@ impl App {
         }
         let name = self.project.nodes[idx].title.clone();
         let noun = self.noun_of(idx);
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let root = self.project.root.clone();
@@ -6168,7 +6182,7 @@ impl App {
         show: Option<grimoire_core::project::Area>,
     ) -> Result<()> {
         // Save first, like every other change to the tree.
-        self.commit_saves();
+        anyhow::ensure!(self.save_before_project_change(), "{}", self.msg);
         project::save_section_order(&self.project.root, order)?;
         self.reload_tree()?;
         if let Some(i) = show.and_then(|a| {

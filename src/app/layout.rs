@@ -1346,7 +1346,9 @@ impl State {
                 if let Some(layout) = &mut self.saved
                     && let Node::Container { children, .. } = &mut layout.root
                     && children.len() == 2
-                    && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
+                    && children
+                        .iter()
+                        .all(|c| matches!(c, Node::Leaf { tabs: None, .. }))
                     && let Some(slot) = children
                         .iter()
                         .position(|c| matches!(c, Node::Leaf { view, .. } if *view == current))

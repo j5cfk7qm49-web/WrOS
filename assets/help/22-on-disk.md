@@ -39,6 +39,8 @@ Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format
 
 Words you write while a project's folder is away (a stick pulled out, a network drive that dropped) wait in a `recovery` folder in WrOS's data folder: `~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows. They're plain files too, and they go once they're back in the project.
 
+Renaming, moving or deleting files waits for the same project folder to come back.
+
 ## Two files made on request
 
 Both are in `Ctrl-K`:

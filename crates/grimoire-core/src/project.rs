@@ -1622,8 +1622,11 @@ impl Project {
             .collect()
     }
 
-    /// Has something else added or removed files or folders since the tree
-    /// was read? Only names are compared — no file is opened.
+    /// Has another directory or project taken this one's path?
+    pub fn root_was_replaced(&self) -> bool {
+        self.recovery_identity.is_at(&self.root) == Some(false)
+    }
+
     /// After its folder was away: is it this project that's there, and not
     /// another one at the same place? One scene as it was last seen settles it.
     pub fn is_still_there(&self) -> bool {
@@ -1642,6 +1645,8 @@ impl Project {
         written.any(|n| Fingerprint::read(&n.path) == n.seen)
     }
 
+    /// Has something else added or removed files or folders since the tree
+    /// was read? Only names are compared — no file is opened.
     pub fn tree_is_stale(&self) -> bool {
         if !is_here(&self.root) {
             return false;

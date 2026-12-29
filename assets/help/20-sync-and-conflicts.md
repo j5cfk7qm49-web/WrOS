@@ -121,8 +121,9 @@ as your files take here. The page says how much that is before you say yes.
   has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
   until WrOS can check again.
 - The list includes reading places too large to copy. A reading place can be up to 1 MB.
-- *Copy everything now* looks right away. *Stop keeping a complete copy* stops uploads of complete
-  copies in every window. What is on Drive stays there.
+- *Copy everything now* looks right away. While it runs, that line shows the copy is running.
+  *Stop keeping a complete copy* stops uploads of complete copies in every window. What is on
+  Drive stays there.
 - A project copied by hand gets its own copies on Drive even if the original is on an
   unplugged stick.
 - A project in the old format isn't copied. Move it first: see *Your projects*.
@@ -145,8 +146,8 @@ WrOS reports the problem and keeps the previous copy.
 - You can cancel before WrOS puts the project or notes in place.
 - A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS
   compares every word before the folder appears. Sync is off in it until you turn it on.
-- Commonplace comes back with its notes first, so you can use it at once. Its books, PDFs and
-  recordings follow in the background for each copy you bring back. Your reading places
+- Commonplace comes back with its notes first, even if there is no room for all its books,
+  PDFs and recordings. Those follow in the background as space allows. Your reading places
   stay as they are. WrOS adds only missing places.
 - WrOS won't download a file through a symbolic link.
 - WrOS saves the download list before putting your notes in place. If that fails,

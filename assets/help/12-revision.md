@@ -14,6 +14,8 @@ Tools for going back over a draft.
 
 Read aloud keeps pairs of initials together. A sentence can end with a single letter, as in “She chose plan B.” You can jump straight to the next sentence.
 
+Read aloud keeps decimals and numbers like “No. 7” together.
+
 Hearing your prose catches what the eye skips: the missing word, the sentence that runs out of breath, the rhythm that's off. *Tools › Read aloud* (or `Ctrl-K` › *Read aloud from here*) reads the scene out loud from the sentence you're on, and highlights each sentence as it goes.
 
 - `Space` pauses, and `Space` again goes on.

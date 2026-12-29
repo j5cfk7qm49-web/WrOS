@@ -44,7 +44,7 @@ impl OnDrive {
 
 impl App {
     pub(crate) fn open_forget(&mut self) {
-        if !self.commit_saves() || self.project.dirty_count() != 0 {
+        if !self.save_before_project_change() || self.project.dirty_count() != 0 {
             return;
         }
         let root = &self.project.root;

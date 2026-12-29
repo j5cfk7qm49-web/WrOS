@@ -166,7 +166,7 @@ impl App {
     /// wherever that has gone and whatever it's called now, or into the project
     /// again if it isn't there any more.
     fn scene_back(&mut self, then: &Then) {
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let root = self.project.root.clone();
