@@ -292,13 +292,13 @@ test('the prototype retains each distinct refused draft across a restart', async
   };
   const backend = start();
   const book = (await backend.books())[0].path;
-  const path = (await backend.outline({book})).scenes[0].path;
-  const { seen } = await backend.read_scene({book, path});
-  backend.simulate({book, path});
+  const scene = (await backend.outline({book})).scenes[0].path;
+  const { seen } = await backend.read_scene({book, path:scene});
+  backend.simulate({book, path:scene});
   const texts = ['water by the steps', 'water halfway up the steps'];
   const paths = [];
   for (const text of texts) {
-    const result = await backend.save_scene({book, path, text, seen});
+    const result = await backend.save_scene({book, path:scene, text, seen});
     assert.equal(result.result, 'conflict');
     paths.push(result.kept);
   }
