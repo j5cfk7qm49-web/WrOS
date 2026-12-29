@@ -99,7 +99,10 @@ fn link_end(chars: &[char], i: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-thread_local! { static LINK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static LINK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SIGN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Where the sentence from `start` ends, when the sign at `i` ends it: after
 /// all its signs, and the quotes and brackets that close with it.
@@ -124,7 +127,11 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     let run = |from: usize, of: &dyn Fn(&char) -> bool| {
         from + chars[from..].iter().take_while(|c| of(c)).count()
     };
-    let signs = run(i, &|c| sign(c) || wide(c));
+    let signs = run(i, &|c| {
+        #[cfg(test)]
+        SIGN_STEPS.set(SIGN_STEPS.get() + 1);
+        sign(c) || wide(c)
+    });
     let end = run(signs, &closing);
     if end < chars.len() && !chars[end].is_whitespace() && !chars[i..signs].iter().any(wide) {
         return None;
@@ -901,6 +908,46 @@ mod tests {
                 ["Room No. 7.", "No.", "Never."]
             );
         }
+    }
+
+    #[test]
+    fn r5_read_aloud_keeps_abbreviations_with_decimal_digits() {
+        for digit in ['٧', '७', '৭', '𝟟', '７'] {
+            let sentence = format!("Room No. {digit} is ready.");
+            assert_eq!(said(&[&sentence]), [sentence]);
+        }
+        assert_eq!(
+            said(&["No. ² is an exponent."]),
+            ["No.", "² is an exponent."]
+        );
+        assert_eq!(said(&["No. Never."]), ["No.", "Never."]);
+    }
+
+    #[test]
+    fn r5_read_aloud_keeps_abbreviations_with_spoken_link_numbers() {
+        let named = |_: &str| "७".to_owned();
+        for link in [
+            "[[rooms/seven|٧]]",
+            "[[rooms/seven|**٧**]]",
+            "[[rooms/seven]]",
+        ] {
+            let raw = format!("Room No. {link} is ready.");
+            let sentences = sentences(&[raw.clone()], named);
+            assert_eq!(sentences.len(), 1, "{sentences:?}");
+            assert_eq!(sentences[0].end, raw.chars().count());
+        }
+        assert_eq!(said(&["No. [[rooms/seven|Never]]."]), ["No.", "Never."]);
+    }
+
+    #[test]
+    fn r5_read_aloud_checks_a_rejected_punctuation_run_once() {
+        let first = "Wait".to_owned() + &"!?".repeat(1000) + "now.";
+        SIGN_STEPS.set(0);
+        assert_eq!(
+            said(&[&format!("{first} Next?! Yes.")]),
+            [&first, "Next?!", "Yes."]
+        );
+        assert!(SIGN_STEPS.get() < 4 * first.len(), "{}", SIGN_STEPS.get());
     }
 
     #[test]

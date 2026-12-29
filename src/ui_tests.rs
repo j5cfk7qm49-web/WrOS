@@ -18869,6 +18869,33 @@ fn r5_first_copy_notice_accounts_for_low_battery() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn r5_console_heading_keeps_whole_graphemes() {
+    if !shelf_home("r5_console_heading_keeps_whole_graphemes") {
+        return;
+    }
+    let root = book("heading-graphemes", true);
+    fs::write(first_scene(&root), "# Ve\u{301} 👩‍💻\n").unwrap();
+    let mut desk = Desk::open(root, 100, 25);
+    desk.app.headings = grimoire_core::settings::Headings::Big;
+    desk.app.formatting = true;
+    desk.app.linux_console = false;
+    desk.app.dress_editors();
+    desk.draw();
+    let buffer = desk.term.backend().buffer();
+    for grapheme in ["e\u{301}", "👩‍💻"] {
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == grapheme),
+            "{grapheme:?} is missing:\n{}",
+            desk.screen()
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn r5_copies_include_the_open_new_format_project_without_a_book_worker() {
     if !shelf_home("r5_copies_include_the_open_new_format_project_without_a_book_worker") {
         return;

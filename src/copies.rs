@@ -1007,6 +1007,35 @@ mod tests {
             Err(Refused::Trouble(Trouble::Stopped))
         ));
     }
+
+    #[test]
+    fn r5_consent_removed_in_another_window_rejects_the_pack_reply() {
+        let red = Laptop::new();
+        let root = red.project("Lamp");
+        let state = red.dir.path().join("state");
+        let (script, env) = drive(&red.dir.path().join("drive"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let run = Run {
+            shelf: DriveShelf::new(script, env, stop.clone()).with_consent(state.join(AGREED)),
+            state: state.clone(),
+            stop,
+            marks: Default::default(),
+            until: Instant::now(),
+        };
+        let (send, packed) = std::sync::mpsc::channel();
+        Copier::new(&state).agree(false).unwrap();
+        send.send(Err(Trouble::Here("late reply".into()))).unwrap();
+        assert!(matches!(
+            run.ready(
+                &root,
+                Some(Ask::Open(root.clone(), packed)),
+                "",
+                red.dir.path()
+            ),
+            Err(Refused::Trouble(Trouble::Stopped))
+        ));
+    }
+
     #[test]
     fn stopping_copies_in_another_window_stops_a_prepared_upload() {
         let mut red = Laptop::new();

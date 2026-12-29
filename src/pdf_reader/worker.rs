@@ -2345,6 +2345,43 @@ mod tests {
         .doi
     }
     const RDF: &str = "<rdf:RDF><prism:doi>10.1000/one</prism:doi></rdf:RDF>";
+
+    #[test]
+    fn r5_pdf_metadata_rewrites_allow_comments_in_the_object_header() {
+        for header in [
+            "2 % first\n0 obj",
+            "2 0 % second 45 0\r\nobj",
+            "2 % first\n0 % second\nobj",
+        ] {
+            let pdf = format!(
+                "%PDF-1.5\n2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n{RDF}\nendstream\nendobj\n\
+                 {header}\n<< /Type /Metadata /Filter /FlateDecode /Length 8 >>\nstream\nsqueezed\nendstream\nendobj",
+                RDF.len()
+            );
+            assert_eq!(read_raw_doi(pdf.as_bytes()), None, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn r5_pdf_omits_old_details_when_another_metadata_object_is_unreadable() {
+        assert_eq!(
+            doi_without_a_plain_object_list(&[(2, Some("10.1000/one")), (12, None)]),
+            None
+        );
+    }
+
+    #[test]
+    fn r5_pdf_stream_data_cannot_end_the_stream_before_its_length() {
+        let content = "BT (endstream 2 0 obj) Tj ET";
+        let pdf = format!(
+            "%PDF-1.5\n2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n{RDF}\nendstream\nendobj\n\
+             3 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj",
+            RDF.len(),
+            content.len()
+        );
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+    }
+
     #[test]
     fn desk_fix_object_whitespace() {
         let pdf = format!("%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n2\t0 obj\nsqueezed\nendobj");
