@@ -1010,11 +1010,22 @@
      folder — and the guarded save upstairs already assumes files can change
      underneath it, which is exactly what that folder does.
   --------------------------------------------------------------------- */
-  let at_ = null;    // the folder being browsed
+  let at_ = null;    // the folder whose choices are visible
   let home_ = null;  // what shelf_now last said
+  let folderSearch = 0;
+
+  function beginFolderSearch() {
+    at_ = null;
+    el("browse").hidden = true;
+    el("bring").hidden = true;
+    return ++folderSearch;
+  }
 
   async function showWhere() {
-    home_ = await call("shelf_now");
+    const search = beginFolderSearch();
+    const home = await call("shelf_now");
+    if (search !== folderSearch) return;
+    home_ = home;
     el("here-path").textContent = home_.root;
     el("here-note").textContent = home_.private
       ? "Only Grimoire can see this folder. Nothing else on this phone can sync it."
@@ -1027,10 +1038,11 @@
     for (const place of (home_.shared_storage ? home_.places : [])) {
       list.append(folderRow(place, () => browse(place.path)));
     }
-    el("browse").hidden = true;
-    el("bring").hidden = true;
     show("where", { title: "Your books" });
-    el("back").onclick = showShelf;
+    el("back").onclick = () => {
+      beginFolderSearch();
+      return showShelf();
+    };
   }
 
   function folderRow(folder, onPick) {
@@ -1047,7 +1059,7 @@
   }
 
   async function browse(dir) {
-    at_ = dir;
+    const search = beginFolderSearch();
     el("crumb").textContent = dir;
     const list = el("folder-list");
     list.innerHTML = "";
@@ -1055,15 +1067,17 @@
     try {
       inside = await call("folders", { dir });
     } catch (e) {
+      if (search !== folderSearch) return;
       // the write probe can pass while a folder another app made stays shut,
       // so a refusal here is the honest moment to offer the permission
       el("crumb").textContent = `${dir} — Grimoire is not allowed to open this`;
       el("ask-storage").hidden = false;
     }
+    if (search !== folderSearch) return;
+    at_ = dir;
     for (const folder of inside) list.append(folderRow(folder, () => browse(folder.path)));
     el("no-folders").hidden = inside.length > 0;
     el("browse").hidden = false;
-    el("bring").hidden = true;
     el("use-folder").textContent = `Keep my books in ${name_of(dir)}`;
     el("new-folder-name").value = "";
   }
@@ -1089,7 +1103,7 @@
      screen can frighten someone. Ask, in their own numbers, before anything
      moves. */
   async function settle(dir) {
-    if (!dir) return;
+    if (!dir || !at_) return;
     if (home_ && home_.books > 0 && dir !== home_.root) {
       const one = home_.books === 1;
       el("bring-ask").textContent = one
@@ -1101,11 +1115,16 @@
       el("bring").hidden = false;
       // a question asked below the fold is a question nobody answers
       el("bring").scrollIntoView({ block: "center", behavior: "smooth" });
-      el("bring-yes").onclick = () => keepHere(dir, true);
-      el("bring-no").onclick = () => keepHere(dir, false);
+      const search = folderSearch;
+      el("bring-yes").onclick = () => {
+        if (search === folderSearch) return keepHere(dir, true);
+      };
+      el("bring-no").onclick = () => {
+        if (search === folderSearch) return keepHere(dir, false);
+      };
       return;
     }
-    keepHere(dir, false);
+    return keepHere(dir, false);
   }
 
   async function keepHere(dir, bring_books) {
