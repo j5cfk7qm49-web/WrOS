@@ -1427,15 +1427,16 @@ mod tests {
         struct Heard {
             track: String,
             paused: bool,
+            started: Vec<String>,
         }
         struct Speaker(Arc<Mutex<Heard>>);
         impl SinkBackend for Speaker {
             fn load_and_play(&mut self, path: &Path) -> Result<()> {
                 let track = std::fs::read_to_string(path)?;
-                *self.0.lock().unwrap() = Heard {
-                    track,
-                    paused: false,
-                };
+                let mut heard = self.0.lock().unwrap();
+                heard.started.push(track.clone());
+                heard.track = track;
+                heard.paused = false;
                 Ok(())
             }
             fn is_paused(&self) -> bool {
@@ -1485,5 +1486,6 @@ mod tests {
         p.workers.take().unwrap().finish();
         assert_eq!(now(), ("three".into(), true), "it was paused");
         assert_eq!(p.index(), 2);
+        assert_eq!(heard.lock().unwrap().started, ["one"]);
     }
 }

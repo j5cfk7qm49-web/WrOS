@@ -424,6 +424,93 @@ fn review_leaf() -> Leaf {
         pictures: Vec::new(),
     }
 }
+
+#[test]
+fn r4_app_page_reacts_to_changes_outside_the_open_scene() {
+    if !shelf_home("page_view_ui_tests::r4_app_page_reacts_to_changes_outside_the_open_scene") {
+        return;
+    }
+    use crate::page_worker::{Ask, Press, Told};
+
+    let mut l = review_leaf();
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+
+    l.d.app.editor.names = std::sync::Arc::new(std::collections::HashMap::from([(
+        "tide".into(),
+        "The Tide Table".into(),
+    )]));
+    assert!(!l.d.app.page_is_new());
+    l.draw();
+    let turn = asked
+        .try_iter()
+        .find_map(|ask| match ask {
+            Ask::LayOut { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .unwrap();
+    tell.send(Told::Unreadable(turn, "Bad page input".into())).unwrap();
+    l.draw();
+    assert!(l.d.shows("last good page"));
+    let scene = &l.d.app.project.nodes[l.d.app.open.unwrap()].path;
+    fs::write(scene.with_file_name("02-Bank.md"), "There was a bank.\n").unwrap();
+    l.d.app.reload_tree().unwrap();
+    l.draw();
+    assert!(asked.try_iter().any(|ask| matches!(
+        ask, Ask::LayOut { typst, .. } if typst.contains("There was a bank.")
+    )));
+}
+
+#[test]
+fn r4_app_page_click_ignores_old_source_positions() {
+    if !shelf_home("page_view_ui_tests::r4_app_page_click_ignores_old_source_positions") {
+        return;
+    }
+    let mut l = Leaf::open("page-pointer-old", 120, 40);
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    l.d.app.editor.place(2, 8);
+    l.draw();
+    let (x, y, high) = l.caret().unwrap();
+    let (asks, _asked) = std::sync::mpsc::channel();
+    let (_tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(crate::page_worker::Press::with(asks, told));
+    l.d.app.editor.place(0, 0);
+    l.d.key(KeyCode::Enter);
+    l.draw();
+    let before = l.at();
+    l.click(x, y + high as i32 / 2);
+    assert_eq!(l.at(), before);
+    assert!(l.d.shows("Updating the page"));
+}
+
+#[test]
+fn r4_app_a_spelling_popup_routes_drags_to_text() {
+    if !shelf_home("page_view_ui_tests::r4_app_a_spelling_popup_routes_drags_to_text") {
+        return;
+    }
+    let mut l = Leaf::open("page-spelling-drag", 120, 40);
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    l.d.app.overlay = Overlay::Spelling {
+        line: 0,
+        start: 0,
+        end: 3,
+        word: "The".into(),
+        suggestions: vec!["That".into()],
+        sel: 0,
+        inline: true,
+    };
+    l.draw();
+    assert!(!l.d.app.on_page());
+    let area = l.d.app.rect_editor;
+    l.d.app.on_drag(area.x + 8, area.y);
+    assert_eq!(l.d.app.editor.selected_text().as_deref(), Some("The rain"));
+    assert_eq!(l.d.app.overlay, Overlay::None);
+}
 #[test]
 fn desk_fix_disconnected() {
     if !shelf_home("page_view_ui_tests::desk_fix_disconnected") {

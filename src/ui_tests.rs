@@ -16131,30 +16131,32 @@ fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn r4_app_desk_navigation_keeps_reader_save_notice() {
+fn r4_app_desk_navigation_keeps_reader_notice() {
     use crate::app::{outline::DeskView, pair};
 
-    if !shelf_home("r4_app_desk_navigation_keeps_reader_save_notice") {
+    if !shelf_home("r4_app_desk_navigation_keeps_reader_notice") {
         return;
     }
-    let (data, mut desk) = open_epub_for_desk_round6("desk-reader-notice");
-    desk.app.pair.saved = Some(pair::Layout::pair(DeskView::Read, DeskView::Write));
+    let mut desk = review_desk();
+    desk.app.pair.available = true;
+    let mut layout = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    layout.book = Some("0".repeat(64));
+    desk.app.pair.saved = Some(layout);
     assert_eq!(
-        desk.app.pair.take_to_desk(1, DeskView::Write).unwrap(),
-        Some(DeskView::Write)
-    );
-    assert_eq!(
-        desk.app.pair.go_to_desk(0, DeskView::Write).unwrap(),
+        desk.app.pair.take_to_desk(1, DeskView::Read).unwrap(),
         Some(DeskView::Read)
     );
-    let profile = data.path().join("profile");
-    if profile.exists() {
-        fs::remove_dir_all(&profile).unwrap();
-    }
-    fs::write(&profile, "Unavailable profile folder").unwrap();
-    desk.app.switch_desk_view(DeskView::Write);
-    assert_eq!(desk.app.desk_view, DeskView::Write);
-    assert!(desk.app.msg.contains("Could not save reading places"), "{}", desk.app.msg);
+    assert_eq!(
+        desk.app.pair.go_to_desk(0, DeskView::Read).unwrap(),
+        Some(DeskView::Write)
+    );
+    desk.app.switch_desk_view(DeskView::Read);
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    assert!(
+        desk.app.msg.contains("from the saved pair is missing"),
+        "{}",
+        desk.app.msg
+    );
 }
 
 #[cfg(target_os = "linux")]
