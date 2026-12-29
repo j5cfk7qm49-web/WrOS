@@ -765,7 +765,7 @@ pub fn to_working(typst: &str) -> String {
             out.push_str(&waits);
             let _ = write!(back, "#md({})", string(&waits));
         } else {
-            let (text, canonical) = shown(piece, piece.len() == inner.len(), scan);
+            let text = shown(piece, piece.len() == inner.len(), scan);
             if clean::fence(text.lines().next().unwrap_or_default()) > 0 && text.contains('\n') {
                 scan.end_line();
             } else {
@@ -775,7 +775,7 @@ pub fn to_working(typst: &str) -> String {
                 }
             }
             out.push_str(&text);
-            back.push_str(canonical.as_deref().unwrap_or(piece));
+            back.push_str(piece);
         }
     }
     out.push_str(after);
@@ -788,25 +788,15 @@ pub fn to_working(typst: &str) -> String {
 }
 
 /// One paragraph of Typst as working text.
-fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>) {
+fn shown(piece: &str, whole_scene: bool, scan: Scan) -> String {
     if let Some(text) = hear(piece)
         && !text.is_empty()
         && unit(&text, None) == text.len()
+        && turn_in(&text, whole_scene, scan).typst == piece
     {
-        let read = turn_in(&text, whole_scene, scan).typst;
-        if read == piece {
-            return (text, None);
-        }
-        // Old projects could store a date or an out-of-order item as an
-        // explicit Typst number. Keep the words and number as prose.
-        if scan.kind(&text).0 == Block::Text
-            && clean::number_dot(Side::of(&text).1).is_some()
-            && say(&text, Block::Number(1)).as_deref() == Some(piece)
-        {
-            return (text, Some(read));
-        }
+        return text;
     }
-    (source(piece), None)
+    source(piece)
 }
 
 /// A block of Typst source, with a fence that nothing in it closes.

@@ -228,6 +228,7 @@ impl Footnotes {
                     output.push(Event::InlineHtml(said.into()));
                     visible = true;
                     skip = more;
+                    first = true;
                 }
                 Event::FootnoteReference(label) => {
                     ensure!(

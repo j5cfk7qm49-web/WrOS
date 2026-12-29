@@ -2,8 +2,10 @@
 use super::{Side, side_alone, signs};
 use crate::notes;
 use anyhow::{Result, ensure};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// What the signs before a paragraph's words say about it.
 #[derive(Default)]
@@ -61,32 +63,8 @@ impl Lists {
 /// the Markdown parser owns all code. For standalone picture lines only a
 /// closed fence hides a picture, since an unfinished fence is ordinary text.
 pub(super) fn in_code(text: &str, all: bool) -> impl FnMut(usize) -> bool + '_ {
-    use pulldown_cmark::CodeBlockKind;
-    let mut ranges = Parser::new_ext(text, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
-        .into_offset_iter()
-        .filter_map(move |(event, range)| {
-            let Event::Start(Tag::CodeBlock(kind)) = event else {
-                return None;
-            };
-            if !all {
-                let CodeBlockKind::Fenced(_) = kind else {
-                    return None;
-                };
-                let source = text[range.clone()].trim_end();
-                let (before, end) = source.rsplit_once('\n')?;
-                let mark = before.trim_start().chars().next()?;
-                let width = before
-                    .trim_start()
-                    .chars()
-                    .take_while(|&c| c == mark)
-                    .count();
-                let end = end.trim_start();
-                if end.len() < width || !end.chars().all(|c| c == mark) {
-                    return None;
-                }
-            }
-            Some(range)
-        })
+    let mut ranges = code_ranges(text)
+        .filter_map(move |(range, kind)| (all || kind == Code::Closed).then_some(range))
         .peekable();
     move |at| {
         while ranges.peek().is_some_and(|r| r.end <= at) {
@@ -94,6 +72,117 @@ pub(super) fn in_code(text: &str, all: bool) -> impl FnMut(usize) -> bool + '_ {
         }
         ranges.peek().is_some_and(|r| r.contains(&at))
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum Code {
+    Indented,
+    Closed,
+    Unfinished,
+}
+
+fn code_ranges(text: &str) -> impl Iterator<Item = (Range<usize>, Code)> + '_ {
+    let mut events = Parser::new_ext(text, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
+        .into_offset_iter();
+    std::iter::from_fn(move || {
+        let (range, kind) = events.find_map(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(kind)) => Some((range, kind)),
+            _ => None,
+        })?;
+        if kind == CodeBlockKind::Indented {
+            return Some((range, Code::Indented));
+        }
+
+        // The parser emits the body, including fence-like lines it read as
+        // code. A real closer is in the block's range but outside its body.
+        let mut body_end = text[range.clone()]
+            .find('\n')
+            .map_or(range.end, |line| range.start + line + 1);
+        for (event, at) in events.by_ref() {
+            match event {
+                Event::Text(_) => body_end = body_end.max(at.end),
+                Event::End(TagEnd::CodeBlock) => break,
+                _ => {}
+            }
+        }
+        let kind = if text[body_end..range.end].trim().is_empty() {
+            Code::Unfinished
+        } else {
+            Code::Closed
+        };
+        Some((range, kind))
+    })
+}
+
+fn after_quote(mut line: &str) -> &str {
+    line = line.trim_start();
+    while let Some(inside) = line.strip_prefix('>') {
+        line = inside.trim_start();
+    }
+    line
+}
+
+/// Keep an unfinished fence literal so a Markdown reader still sees the
+/// paragraphs and pictures after it. Complete code blocks pass through.
+pub(super) fn literal_unclosed_fences(text: &str) -> Cow<'_, str> {
+    if !text.contains("```") && !text.contains("~~~") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let mut last = 0;
+    for (range, kind) in code_ranges(text) {
+        if kind != Code::Unfinished {
+            continue;
+        }
+        let mut offset = range.start;
+        for line in text[range].split_inclusive('\n') {
+            let words = after_quote(line);
+            if crate::clean::fence(words) > 0 || words.starts_with("~~~") {
+                let at = offset + line.len() - words.len();
+                out.push_str(&text[last..at]);
+                let mark = words.as_bytes()[0];
+                let width = words.bytes().take_while(|&byte| byte == mark).count();
+                for _ in 0..width {
+                    out.push('\\');
+                    out.push(char::from(mark));
+                }
+                last = at + width;
+            }
+            offset += line.len();
+        }
+    }
+    if out.is_empty() {
+        Cow::Borrowed(text)
+    } else {
+        out.push_str(&text[last..]);
+        Cow::Owned(out)
+    }
+}
+
+/// The Markdown file is in a folder of its own, so its pictures are one up.
+pub(super) fn markdown_beside_pictures(text: &str) -> String {
+    let text = literal_unclosed_fences(text);
+    let mut in_code = in_code(&text, false);
+    let mut offset = 0;
+    let lines = text.split('\n').map(|line| {
+        let mut rest = after_quote(line);
+        let code = in_code(offset + line.len() - rest.len());
+        offset += line.len() + 1;
+        if let Some((_, words)) = Sign::take(rest) {
+            rest = words;
+        }
+        if !code && let Some(found) = crate::pictures::alone(rest) {
+            let up = format!("../{}", found.file);
+            let prefix = &line[..line.len() - rest.len()];
+            Cow::Owned(format!(
+                "{prefix}{}",
+                crate::pictures::line(found.words, &up)
+            ))
+        } else {
+            Cow::Borrowed(line)
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Each line and whether its first non-space character belongs to code.

@@ -90,6 +90,7 @@ Clicks and drags wait for the current page. If an inline spelling box shows the 
 *View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own. Pasting replaces the selected words.
 
 Spaces and tabs at the start or end of the scene stay in the source. You may see a block of Typst on the page to keep them there.
+An explicit number in Typst stays in a source block if the page's list rules can't keep it.
 
 You can't edit a read-only scene in Source. If the scene changes while your edits are waiting, WrOS leaves the page alone. Copy your edits with `Ctrl-A`, then `Ctrl-C`, before closing Source.
 

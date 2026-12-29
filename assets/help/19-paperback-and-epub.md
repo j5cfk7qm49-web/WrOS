@@ -11,7 +11,7 @@ Tick **Paperback** in the export box; `←` `→` on its row choose the page siz
 - Every chapter opens on a right-hand page, a third of the way down, with a small-caps lead-in (or a drop cap).
 - Justified, hyphenated text; an ornament between scenes; a title page and a copyright page.
 
-You get a Word file and a print-ready PDF. If the font you chose isn't on this laptop, WrOS chooses a substitute for the PDF. The export box tells you which font it used. The Word file still asks for yours.
+You get a Word file and a print-ready PDF. If the font you chose isn't on this laptop, WrOS chooses a substitute for the PDF. If checking fonts takes too long, WrOS uses its built-in font. The export box tells you which font it used. The Word file still asks for yours.
 
 WrOS includes Typst. On other installations, LibreOffice can make the paperback PDF if Typst is missing.
 
@@ -25,7 +25,7 @@ For phones, tablets and e-readers. It gets a contents page, as Kindle and others
 
 Publication and author settings go into the project timeline if it is on. If Drive sync is on, it picks up the saved settings after a pause.
 
-- **Cover**: type where the picture is. If the picture is outside the project, WrOS copies it in. An existing file keeps its name and its contents. You can also put a `cover.jpg` or a `cover.png` there yourself.
+- **Cover**: type where the picture is. If the picture is outside the project, WrOS copies it in. An existing file keeps its name and its contents. If WrOS cannot check the cover's new name, it shows an error. You can also put a `cover.jpg` or a `cover.png` there yourself.
 - **Description**: the words for the back of the book. Paste them from anywhere.
 - **Subjects**, with commas between them, the **series** and the book's number in it. Enter a number or clear the field. If the number is invalid, the form stays open.
 - **Publisher**, **ISBN** (if there's a slip in the digits, the box says so), and the day it's **published**. A year alone is fine.

@@ -511,8 +511,7 @@ impl Styled {
                 open.push(k);
             }
             let next = self.chars.get(i + 1);
-            let sign_next = next
-                .is_some_and(|n| n.0.is_ascii_punctuation() || n.0 == '\n' || n.1 != style)
+            let sign_next = next.is_some_and(|n| escapable(n.0) || n.0 == '\n' || n.1 != style)
                 || (next.is_none() && !open.is_empty());
             // Two of these would begin a note, and hide the rest of the line.
             let note = c == '%' && i > 0 && self.chars[i - 1].0 == '%';
@@ -711,7 +710,11 @@ mod tests {
     fn r5_text_a_written_run_keeps_a_literal_slash_before_a_bullet() {
         for italic in [false, true] {
             let text = r"Words \• beside ink";
-            let printed = written(&[Run { text: text.into(), bold: false, italic }]);
+            let printed = written(&[Run {
+                text: text.into(),
+                bold: false,
+                italic,
+            }]);
             let read: String = inline(&printed).into_iter().map(|r| r.text).collect();
             assert_eq!(read, text, "{printed:?}");
         }

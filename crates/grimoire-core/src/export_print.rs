@@ -1034,11 +1034,28 @@ fn look(style: Style, l: &Layout) -> Look {
     }
 }
 
-/// `en-GB` → (`en`, `GB`).
+/// A language and its two-letter region. Scripts and other subtags are
+/// separate: `zh-Hant-TW` supplies `zh` and `TW`.
 fn lang_country(lang: &str) -> (String, String) {
     let mut parts = lang.split(['-', '_']);
     let l = parts.next().unwrap_or("en").to_lowercase();
-    let c = parts.next().map(str::to_uppercase).unwrap_or_else(|| {
+    let alpha =
+        |part: &str, width| part.len() == width && part.bytes().all(|b| b.is_ascii_alphabetic());
+    let mut parts = parts.peekable();
+    if l.len() <= 3 {
+        for _ in 0..3 {
+            if parts.next_if(|p| alpha(p, 3)).is_none() {
+                break;
+            }
+        }
+    }
+    parts.next_if(|p| alpha(p, 4));
+    let region = parts.next();
+    let c = if let Some(region) = region.filter(|p| alpha(p, 2)) {
+        region.to_uppercase()
+    } else if region.is_some_and(|p| p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit())) {
+        String::new()
+    } else {
         match l.as_str() {
             "en" => "US",
             "fr" => "FR",
@@ -1048,7 +1065,7 @@ fn lang_country(lang: &str) -> (String, String) {
             _ => "",
         }
         .to_string()
-    });
+    };
     (l, c)
 }
 

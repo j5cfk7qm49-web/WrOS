@@ -105,7 +105,8 @@ Here's how it's split up:
 - A letter or a poem in one of Word's quote styles comes in with `>` in front of each line, so it's still set in from both sides when you export.
 - **Comments** in a Word file turn into notes in the text, `%% like this %%`, right after the words they're about. You see them, your readers don't.
 - An empty numbered heading in Word takes its number from its list, including its starting number, letters and Roman numerals. A comment in a verse stays with its line. A backslash before a line break stays in the text. An unfinished footnote mark stays text.
-- **Suggested edits** in Word come in as if you'd said yes to all of them. Footnotes and endnotes come in as footnotes. Pictures stay behind in the draft.
+- **Suggested edits** in Word come in as if you'd said yes to all of them. Footnotes and endnotes come in as footnotes. Text that only looks like a footnote mark stays text. Pictures stay behind in the draft.
+- A block of code in a Markdown draft keeps its lines and backslashes. A heading inside it stays with the code.
 - Anything before the first chapter, like a title page or a list of the chapters, is kept in **Notes**, so it doesn't turn into a chapter.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
 - A draft with more than 64 MB of text, or more than 10,000 parts, chapters or scenes, is left alone. So is a text file larger than 64 MB, or a Word file with a part that large inside. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.

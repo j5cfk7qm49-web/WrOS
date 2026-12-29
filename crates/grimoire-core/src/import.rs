@@ -79,6 +79,8 @@ enum Block {
     /// `***`, `* * *`, `#`, `~`, `§`, `⁂`: the end of a scene.
     Break,
     Para(String),
+    /// A Word paragraph and the actual references in it.
+    Noted(String, Vec<String>),
 }
 
 /// The words of the footnotes in a Word file, by label.
@@ -88,6 +90,7 @@ type Notes = HashMap<String, String>;
 #[derive(Default)]
 struct DraftText {
     paragraphs: Vec<String>,
+    references: Vec<String>,
 }
 
 impl DraftText {
@@ -98,11 +101,13 @@ impl DraftText {
         self.paragraphs.clear();
         within_limit(written, text.len())?;
         let mut seen = HashSet::new();
-        for label in labels_in(&text, notes) {
+        for label in self.references.drain(..) {
+            let Some((label, note)) = notes.get_key_value(&label) else {
+                continue;
+            };
             if !seen.insert(label) {
                 continue;
             }
-            let note = &notes[label];
             let start = format!("\n\n[^{label}]: ");
             let mut lines = note.lines();
             let first = lines.next().unwrap_or_default();
@@ -124,21 +129,6 @@ impl DraftText {
         }
         Ok(text)
     }
-}
-
-/// The notes that `text` refers to, by label, in the order they are in it.
-fn labels_in<'n>(text: &str, notes: &'n Notes) -> Vec<&'n str> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    // Word labels never contain brackets. Only the last opener before
-    // each closing bracket can name a note.
-    text.split_inclusive(']')
-        .filter_map(|part| {
-            let (_, label) = part.strip_suffix(']')?.rsplit_once("[^")?;
-            notes.get_key_value(label).map(|(label, _)| label.as_str())
-        })
-        .collect()
 }
 
 // A draft can come from anyone, and a Word file is a zip: a small one can unpack to more than the
@@ -445,16 +435,20 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     use pulldown_cmark::{Event, Parser, Tag};
 
     let wrapped = is_hard_wrapped(text);
-    let items: HashSet<_> = if markdown {
-        Parser::new(text)
-            .into_offset_iter()
-            .filter_map(|(event, range)| {
-                matches!(event, Event::Start(Tag::Item)).then_some(range.start)
-            })
-            .collect()
-    } else {
-        HashSet::new()
-    };
+    let mut items = HashSet::new();
+    let mut code = Vec::new();
+    if markdown {
+        for (event, range) in Parser::new(text).into_offset_iter() {
+            match event {
+                Event::Start(Tag::Item) => {
+                    items.insert(range.start);
+                }
+                Event::Start(Tag::CodeBlock(_)) => code.push(range),
+                _ => {}
+            }
+        }
+    }
+    let mut code = code.into_iter().peekable();
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     // In Markdown, a heading's marks are how it looks and a backslash says
@@ -482,11 +476,26 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             para.clear();
         }
     };
-    for line in text.lines() {
+    let offset_of = |line: &str| line.as_ptr() as usize - text.as_ptr() as usize;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let offset = offset_of(line);
+        let (heading, only) = (headed.take(), alone.take());
+        if let Some(range) = code.next_if(|range| range.start <= offset + line.len()) {
+            if std::mem::take(&mut under_a_heading) {
+                name_the_heading(&mut out, &mut para);
+            }
+            flush(&mut para, &mut out);
+            let mut end = offset + line.len();
+            while let Some(raw) = lines.next_if(|line| offset_of(line) < range.end) {
+                end = offset_of(raw) + raw.len();
+            }
+            out.push(Block::Para(text[offset..end].to_string()));
+            continue;
+        }
         // A page break of an old file is no sign of the story's.
         let line = line.trim_matches(['\u{b}', '\u{c}']);
         let t = line.trim();
-        let (heading, only) = (headed.take(), alone.take());
         if t.is_empty() {
             if std::mem::take(&mut under_a_heading) {
                 name_the_heading(&mut out, &mut para);
@@ -524,7 +533,6 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         // CommonMark also uses a closing parenthesis after a number. Bring
         // that mark into the scene's syntax without changing the digits.
         // Keep a list item's boundary even in a hard-wrapped file.
-        let offset = line.as_ptr() as usize - text.as_ptr() as usize;
         let mut words = typed(line.trim_end());
         if items.contains(&offset) {
             if wrapped {
@@ -967,6 +975,9 @@ fn counted(blocks: &[Block]) -> Vec<(usize, String)> {
     // The last number, and the words since then.
     let (mut last, mut words) = (0, 0);
     for (i, b) in blocks.iter().enumerate() {
+        if let Block::Noted(t, _) = b {
+            words += count_words(t);
+        }
         let Block::Para(t) = b else { continue };
         let said = one_line(t).unwrap_or_default();
         if is_typed_part(&said) {
@@ -1001,7 +1012,7 @@ fn titles_as_chapters(blocks: &mut [Block]) {
             Block::Title(_) => titles.push((i, 0)),
             Block::Break => {}
             Block::Para(t) if heading_text(t).is_some_and(|t| is_typed_chapter(&t)) => return,
-            Block::Para(t) => {
+            Block::Para(t) | Block::Noted(t, _) => {
                 if let Some(last) = titles.last_mut() {
                     last.1 += count_words(t);
                 }
@@ -1043,7 +1054,7 @@ fn contents_as_words(blocks: &mut [Block]) {
                     .collect(),
                 words: 0,
             }),
-            Block::Para(t) | Block::Title(t) => {
+            Block::Para(t) | Block::Noted(t, _) | Block::Title(t) => {
                 if let Some(head) = heads.last_mut() {
                     head.words += count_words(t);
                 }
@@ -1273,6 +1284,10 @@ fn build(
                 Block::Title(t) | Block::Heading(_, t) | Block::Para(t) => {
                     before.paragraphs.push(t);
                 }
+                Block::Noted(t, labels) => {
+                    before.paragraphs.push(t);
+                    before.references.extend(labels);
+                }
                 Block::Break => {}
             }
             continue;
@@ -1334,6 +1349,10 @@ fn build(
                 close_scene(&mut chapter, &mut scene_title, text);
             }
             Block::Para(t) => body.paragraphs.push(t),
+            Block::Noted(t, labels) => {
+                body.paragraphs.push(t);
+                body.references.extend(labels);
+            }
         }
     }
     // "END" or "THE END" closing a manuscript is a marker, and the export
@@ -2487,7 +2506,11 @@ mod tests {
         );
         let chapters = chapters_of(&d);
         let text = chapters[0].1[0];
-        for wanted in ["[^docx-7]: Blue wick.", "[^docx-end-8]: Clay rim.", "Keep this."] {
+        for wanted in [
+            "[^docx-7]: Blue wick.",
+            "[^docx-end-8]: Clay rim.",
+            "Keep this.",
+        ] {
             assert!(text.contains(wanted), "{text}");
         }
     }
@@ -2496,10 +2519,12 @@ mod tests {
     fn r5_text_word_keeps_words_at_an_invalid_list_level() {
         let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='8'><w:numFmt w:val='decimal'/><w:lvlText w:val='%9.'/></w:lvl></w:abstractNum>
             <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='8'><w:startOverride w:val='12'/></w:lvlOverride></w:num>";
-        let item = |n, text| wps(
-            &format!("<w:numPr><w:ilvl w:val='{n}'/><w:numId w:val='4'/></w:numPr>"),
-            text,
-        );
+        let item = |n, text| {
+            wps(
+                &format!("<w:numPr><w:ilvl w:val='{n}'/><w:numId w:val='4'/></w:numPr>"),
+                text,
+            )
+        };
         let body = item(9, "Loose handle.") + &item(8, "Steady flame.");
         let d = word_with("list-level", &body, &[("word/numbering.xml", lists)]);
         assert_eq!(chapters_of(&d)[0].1, ["Loose handle.\n\n12. Steady flame."]);

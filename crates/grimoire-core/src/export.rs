@@ -909,7 +909,8 @@ pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
             {
                 return Ok(name);
             }
-            // Taken, by another picture or by something that can't be read.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            // Taken, by another picture or by a concurrent publication.
             _ => {}
         }
     }
@@ -1718,15 +1719,16 @@ fn md_number_escape(text: &str) -> Option<usize> {
     (digits > 0 && (rest.is_empty() || rest.starts_with([' ', '\t']))).then_some(digits)
 }
 
-fn md_literal_numbers(text: &str) -> String {
+fn md_literal_starts(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
         let words = line.trim_start();
-        if let Some(dot) = md_number_escape(words) {
-            let at = line.len() - words.len() + dot;
+        let fence = crate::clean::fence(words) > 0 || words.starts_with("~~~");
+        if let Some(at) = md_number_escape(words).or_else(|| fence.then_some(0)) {
+            let at = line.len() - words.len() + at;
             out.push_str(&line[..at]);
             out.push('\\');
             out.push_str(&line[at..]);
@@ -1751,11 +1753,13 @@ fn md_literal_numbers(text: &str) -> String {
 fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+    let source = footnote_source::literal_unclosed_fences(s);
+    let s = source.as_ref();
     let quoted = |lines: Vec<&str>| {
         let mut out = String::new();
         for (i, line) in lines.iter().enumerate() {
             out.push_str(if line.is_empty() { ">" } else { "> " });
-            out.push_str(&md_literal_numbers(line));
+            out.push_str(&md_literal_starts(line));
             out.push_str(match lines.get(i + 1) {
                 None => "",
                 Some(next) if line.is_empty() || next.is_empty() => "\n",
@@ -1773,7 +1777,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
             let said = match block {
                 Block::Break => "\\#".into(),
                 Block::Heading(text) => format!("### {text}"),
-                Block::Para(text) => md_literal_numbers(text),
+                Block::Para(text) => md_literal_starts(text),
                 // The Markdown file is in a folder of its own.
                 Block::Picture(found, _) if pictures.find(found.file).is_some() => {
                     let up = format!("../{}", found.file);
@@ -1792,7 +1796,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                         }
                         let digits = mark.trim_end_matches('.');
                         let stop = if alternate { ')' } else { '.' };
-                        format!("{digits}{stop} {}", md_literal_numbers(text))
+                        format!("{digits}{stop} {}", md_literal_starts(text))
                     }
                 }
                 Block::Set(side, text) => {
@@ -1809,7 +1813,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                     if text.is_empty() {
                         said.push_str("&nbsp;");
                     } else {
-                        said.push_str(&md_literal_numbers(text));
+                        said.push_str(&md_literal_starts(text));
                     }
                     if !more(blocks.get(i + 1)) {
                         said.push_str("\n\n</div>");
@@ -1908,7 +1912,7 @@ pub(crate) fn markdown(b: &Book) -> String {
     } else {
         // Front matter owns the title page.
         for f in &b.front {
-            let _ = writeln!(out, "{f}\n");
+            let _ = writeln!(out, "{}\n", footnote_source::markdown_beside_pictures(f));
         }
         let _ = writeln!(out, "\nabout {count} words\n");
     }
@@ -3426,7 +3430,11 @@ mod tests {
             "project.toml",
             "title = 'Water and Ink'\n[ebook]\nlanguage = 'zh-Hant-TW'",
         );
-        put(d.path(), "manuscript/01-Shore/01-Lamp.md", "Ink on the shore.");
+        put(
+            d.path(),
+            "manuscript/01-Shore/01-Lamp.md",
+            "Ink on the shore.",
+        );
         let p = Project::load(d.path()).unwrap();
         let b = book(&p, None, Scope::Whole).unwrap();
         let pr = crate::export_print::Print {

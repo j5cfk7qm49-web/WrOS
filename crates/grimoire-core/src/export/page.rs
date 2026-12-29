@@ -396,7 +396,7 @@ impl Writer<'_> {
                 continue;
             }
             if let Some((found, held)) = self.picture(text) {
-                self.shown((scene, y), text, found, &held);
+                self.shown((scene, y, 0), text, found, &held, false);
                 y += 1;
                 continue;
             }
@@ -468,7 +468,14 @@ impl Writer<'_> {
 
     /// A picture with its words under it. They stand for the whole line: the
     /// cursor is before it or after it.
-    fn shown(&mut self, (scene, y): (usize, usize), line: &str, found: Alone, held: &Held) {
+    fn shown(
+        &mut self,
+        (scene, y, origin): (usize, usize, usize),
+        line: &str,
+        found: Alone,
+        held: &Held,
+        note: bool,
+    ) {
         let (width, height) = self.look.picture_room();
         let (w, h) = held.facts.fit(width, height);
         let name = typst_string(&format!("/{}", held.name));
@@ -476,7 +483,7 @@ impl Writer<'_> {
         if !self.out.pictures.contains(&held.name) {
             self.out.pictures.push(held.name.clone());
         }
-        if let Some(n) = &mut self.figure {
+        if !note && let Some(n) = &mut self.figure {
             *n += 1;
             let _ = write!(self.out.typst, "#\"Fig. {n}. \"");
         }
@@ -498,8 +505,8 @@ impl Writer<'_> {
             .map(|(byte, c)| Letter {
                 byte: byte as u32,
                 c,
-                from,
-                to,
+                from: origin + from,
+                to: origin + to,
             })
             .collect();
         self.piece(scene, y, PLAIN_TEXT, letters);
@@ -742,8 +749,16 @@ impl Writer<'_> {
             if !first {
                 self.out.typst.push_str("#parbreak()");
             }
-            let line = Line::read(&lines[y], clean::At::for_block(clean::Block::Text));
             let from = if first { *start } else { 0 };
+            let raw = &lines[y];
+            let at = raw.char_indices().nth(from).map_or(raw.len(), |(i, _)| i);
+            let content = raw[at..].trim_start();
+            if let Some((found, held)) = self.picture(content) {
+                let origin = from + raw[at..raw.len() - content.len()].chars().count();
+                self.shown((scene, y, origin), content, found, &held, true);
+                continue;
+            }
+            let line = Line::read(raw, clean::At::for_block(clean::Block::Text));
             // A note has no notes of its own on the page.
             let cells: Vec<Cell> = (line.cells.iter())
                 .filter(|c| c.from >= from && c.kind != Thing::Footnote)
@@ -1017,7 +1032,12 @@ mod tests {
         let p = Project::load(root).unwrap();
         let c = laid(&p, 0, text, 0);
         assert_eq!(c.pictures, ["a1.png"]);
-        assert_eq!(c.typst.matches("#shown(\"/a1.png\"").count(), 3, "{}", c.typst);
+        assert_eq!(
+            c.typst.matches("#shown(\"/a1.png\"").count(),
+            3,
+            "{}",
+            c.typst
+        );
         assert_eq!(c.typst.matches("Fig. 1. ").count(), 1);
         assert!(!c.typst.contains("Fig. 2. "));
         for (line, from, caption) in [(2, 6, "Foot"), (4, 4, "Next")] {

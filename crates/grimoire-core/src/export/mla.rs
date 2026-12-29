@@ -1,6 +1,6 @@
 //! Prepare the same public Markdown and MLA citation runs for Word and PDF.
 
-use super::footnote_source::{Lists, Sign};
+use super::footnote_source::{Lists, Sign, markdown_beside_pictures as beside_the_pictures};
 use anyhow::{Context, Result, ensure};
 use hayagriva::Formatted;
 use hayagriva::citationberg::{FontStyle, FontWeight};
@@ -508,30 +508,6 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
         paperback_typst: None,
         pictures: b.pictures.clone(),
     })
-}
-
-/// The Markdown file is in a folder of its own, so its pictures are one up.
-fn beside_the_pictures(text: &str) -> String {
-    let lines = footnote_source::code_lines(text, false).map(|(line, code)| {
-        let mut rest = line.trim_start();
-        while let Some(inside) = rest.strip_prefix('>') {
-            rest = inside.trim_start();
-        }
-        if let Some((_, words)) = Sign::take(rest) {
-            rest = words;
-        }
-        if !code && let Some(found) = alone(rest) {
-            let up = format!("../{}", found.file);
-            let prefix = &line[..line.len() - rest.len()];
-            Cow::Owned(format!(
-                "{prefix}{}",
-                crate::pictures::line(found.words, &up)
-            ))
-        } else {
-            Cow::Borrowed(line)
-        }
-    });
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 impl Paper<'_> {

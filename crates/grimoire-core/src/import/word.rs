@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::Path;
 
 type Xml<'a, 'i> = roxmltree::Node<'a, 'i>;
-type ById<'a, 'i> = HashMap<&'a str, Vec<Xml<'a, 'i>>>;
+type ById<'a, 'i> = HashMap<WordId<'a>, Vec<Xml<'a, 'i>>>;
 /// Italic, bold.
 type Look = [bool; 2];
 
@@ -333,12 +333,25 @@ fn switch(props: Option<Xml>, name: &str) -> Option<bool> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum WordId<'a> {
+    Decimal(i64),
+    Literal(&'a str),
+}
+
+impl<'a> WordId<'a> {
+    fn read(node: Xml<'a, '_>) -> Option<Self> {
+        let id = attr(node, "id")?;
+        Some(id.trim().parse().map_or(Self::Literal(id), Self::Decimal))
+    }
+}
+
 /// Two with one number are both kept.
 fn by_id<'a, 'i>(doc: Option<&'a Document<'i>>, name: &str) -> ById<'a, 'i> {
     let mut out = ById::new();
     for n in doc.into_iter().flat_map(|d| d.descendants()) {
         if word(n) == name
-            && let Some(id) = attr(n, "id")
+            && let Some(id) = WordId::read(n)
         {
             out.entry(id).or_default().push(n);
         }
@@ -370,7 +383,9 @@ impl ListRef {
         let list = props.and_then(|p| child(p, "numPr"));
         ListRef {
             id: list.and_then(|n| val(n, "numId")).map(String::from),
-            level: list.and_then(|n| number(n, "ilvl")),
+            level: list
+                .and_then(|n| val(n, "ilvl"))
+                .map(|n| n.parse().unwrap_or(u8::MAX)),
         }
     }
 }
@@ -594,7 +609,7 @@ impl Lists {
     }
 
     fn overridden(&self, list: &str, at: u8) -> Option<&LevelOverride> {
-        self.overrides.get(list)?[at as usize].as_ref()
+        self.overrides.get(list)?.get(usize::from(at))?.as_ref()
     }
 
     fn level(&self, list: &str, at: u8) -> Option<&ListLevel> {
@@ -647,7 +662,7 @@ enum Piece {
     /// An ornament from a font of pictures.
     Ornament,
     Comment(String),
-    /// Where a footnote or an endnote belongs: `[^docx-7]`.
+    /// The label of a footnote or an endnote: `docx-7`.
     Note(String),
 }
 
@@ -786,6 +801,9 @@ impl<'a, 'i> Reader<'a, 'i> {
                 })
                 .or(styled.level)
                 .unwrap_or(level.unwrap_or(1).saturating_sub(1));
+            if at >= 9 {
+                return None;
+            }
             let has_number = level.is_some()
                 || self
                     .lists
@@ -840,7 +858,6 @@ impl<'a, 'i> Reader<'a, 'i> {
     /// The next number of the list `id` at its level `at`, as Word writes it
     /// before the paragraph: "Chapter 3".
     fn count(&mut self, id: String, at: u8) -> String {
-        let at = at.min(8);
         let this = self.lists.level(&id, at).map(|l| l.text.clone());
         // A level that the plan leaves out counts for its list alone.
         let counter = match (&this, self.lists.plans.get(&id)) {
@@ -955,7 +972,11 @@ impl<'a, 'i> Reader<'a, 'i> {
     /// under it.
     fn references(&mut self, notes: Vec<String>) {
         if !notes.is_empty() {
-            self.out.push(Block::Para(notes.join(" ")));
+            let text = notes
+                .iter()
+                .map(|label| format!("[^{label}]"))
+                .collect::<Vec<_>>();
+            self.out.push(Block::Noted(text.join(" "), notes));
         }
     }
 
@@ -967,6 +988,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let before = self.out.len();
         let mut noted = false;
         let mut para: Vec<String> = Vec::new();
+        let mut references = Vec::new();
         let mut line: Vec<Piece> = Vec::new();
         for piece in pieces.into_iter().chain([Piece::Line]) {
             if !matches!(piece, Piece::Line | Piece::Rule) {
@@ -977,7 +999,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             noted |= !read.notes.is_empty();
             let alone = read.is_break || (is_heading_line(&read.words) && (several || read.noted));
             if alone || read.text.is_empty() {
-                self.push(&mut para);
+                self.push(&mut para, &mut references);
             }
             match read {
                 Line {
@@ -995,11 +1017,14 @@ impl<'a, 'i> Reader<'a, 'i> {
                     self.out.extend(read.comments.into_iter().map(Block::Para));
                     self.references(read.notes);
                 }
-                read if !read.text.is_empty() => para.push(read.text),
+                read if !read.text.is_empty() => {
+                    para.push(read.text);
+                    references.extend(read.notes);
+                }
                 _ => {}
             }
             if matches!(piece, Piece::Rule) {
-                self.push(&mut para);
+                self.push(&mut para, &mut references);
                 self.out.push(Block::Break);
             }
         }
@@ -1008,14 +1033,14 @@ impl<'a, 'i> Reader<'a, 'i> {
         if self.out.len() == before + 1 && !noted {
             name_the_heading(&mut self.out, &mut para);
         }
-        self.push(&mut para);
+        self.push(&mut para, &mut references);
     }
 
     /// What was read since `before` is a quote, or one line of it: a song has
     /// a paragraph for each line, and an empty one between two verses.
     fn quote(&mut self, before: usize, goes_on: bool) {
         for block in &mut self.out[before..] {
-            if let Block::Para(text) = block
+            if let Block::Para(text) | Block::Noted(text, _) = block
                 && !one_line(text).is_some_and(|t| is_heading_line(&t))
             {
                 *text = format!("> {}", text.replace('\n', "\n> "));
@@ -1023,24 +1048,47 @@ impl<'a, 'i> Reader<'a, 'i> {
         }
         // A paragraph with more lines is a verse of its own.
         let (read, new) = self.out.split_at_mut(before);
-        let [Block::Para(line)] = new else { return };
+        let [block] = new else { return };
+        let (line, refs) = match block {
+            Block::Para(line) => (line, None),
+            Block::Noted(line, refs) => (line, Some(refs)),
+            _ => return,
+        };
         if !line.starts_with("> ") || line.contains('\n') {
             return;
         }
-        if let Some(Block::Para(above)) = read.last_mut()
-            && goes_on
-            && above.starts_with("> ")
-        {
-            above.push('\n');
-            above.push_str(line);
-            self.out.truncate(before);
+        if goes_on && let Some(above) = read.last_mut() {
+            match above {
+                Block::Para(text) if text.starts_with("> ") => {
+                    text.push('\n');
+                    text.push_str(line);
+                    if let Some(refs) = refs {
+                        *above = Block::Noted(std::mem::take(text), std::mem::take(refs));
+                    }
+                    self.out.truncate(before);
+                }
+                Block::Noted(text, labels) if text.starts_with("> ") => {
+                    text.push('\n');
+                    text.push_str(line);
+                    if let Some(refs) = refs {
+                        labels.append(refs);
+                    }
+                    self.out.truncate(before);
+                }
+                _ => {}
+            }
         }
         self.quoted = Some(self.out.len());
     }
 
-    fn push(&mut self, para: &mut Vec<String>) {
+    fn push(&mut self, para: &mut Vec<String>, references: &mut Vec<String>) {
         if !para.is_empty() {
-            self.out.push(Block::Para(para.join("\n")));
+            let text = para.join("\n");
+            self.out.push(if references.is_empty() {
+                Block::Para(text)
+            } else {
+                Block::Noted(text, std::mem::take(references))
+            });
             para.clear();
         }
     }
@@ -1143,31 +1191,31 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     /// The place of a footnote or an endnote. Its words come in once, however
     /// often it's referred to.
-    fn note(&mut self, kind: usize, at: Xml, found: &mut Found) {
+    fn note(&mut self, kind: usize, at: Xml<'a, 'i>, found: &mut Found) {
         if self.in_a_note {
             self.nested = true;
             return;
         }
-        let id = attr(at, "id").unwrap_or_default();
+        let id = WordId::read(at).unwrap_or(WordId::Literal(""));
         // A label is a number, whatever the file says.
-        let number = match id.parse::<i64>() {
-            Ok(id) => id.to_string(),
-            Err(_) => "unknown".into(),
+        let number = match id {
+            WordId::Decimal(id) => id.to_string(),
+            WordId::Literal(_) => "unknown".into(),
         };
         let label = format!("docx-{}{number}", ["", "end-"][kind]);
         if self.noted.insert(label.clone()) {
-            let these = self.notes[kind].remove(id).unwrap_or_default();
+            let these = self.notes[kind].remove(&id).unwrap_or_default();
             self.waiting.push_back((label.clone(), these));
         }
-        found.pieces.push(Piece::Note(format!("[^{label}]")));
+        found.pieces.push(Piece::Note(label));
     }
 
     /// A comment is a note, in the place where it was made.
-    fn comment(&mut self, at: Xml, found: &mut Found) {
+    fn comment(&mut self, at: Xml<'a, 'i>, found: &mut Found) {
         if self.in_a_comment {
             return;
         }
-        let these = attr(at, "id").and_then(|id| self.comments.remove(id));
+        let these = WordId::read(at).and_then(|id| self.comments.remove(&id));
         for comment in these.into_iter().flatten() {
             self.in_a_comment = true;
             let words = self.apart(comment).join(" ").replace('\n', " ");
@@ -1196,7 +1244,9 @@ impl<'a, 'i> Reader<'a, 'i> {
         std::mem::replace(&mut self.out, out)
             .into_iter()
             .filter_map(|b| match b {
-                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) => Some(t),
+                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) | Block::Noted(t, _) => {
+                    Some(t)
+                }
                 Block::Break => None,
             })
             .collect()
@@ -1240,7 +1290,8 @@ impl Line {
                 Piece::Note(at) => {
                     text.push_str(&marked(&runs));
                     all.append(&mut runs);
-                    text.push_str(&at);
+                    use std::fmt::Write as _;
+                    let _ = write!(text, "[^{at}]");
                     notes.push(at);
                 }
                 Piece::Line | Piece::Rule => {}
@@ -1267,10 +1318,28 @@ fn marked(runs: &[Run]) -> String {
     let mut letters = runs.iter().flat_map(|r| r.text.chars());
     let first = letters.find(|c| !c.is_whitespace());
     // Most of a book has nothing to mark, and it can be one long line.
-    if runs.iter().all(plain) && !matches!(first, Some('#' | '>')) {
-        return runs.iter().map(|r| r.text.as_str()).collect();
+    let text: String = if runs.iter().all(plain) && !matches!(first, Some('#' | '>')) {
+        runs.iter().map(|r| r.text.as_str()).collect()
+    } else {
+        written(&typed_marks(runs))
+    };
+    if !text.contains("[^") {
+        return text;
     }
-    written(&typed_marks(runs))
+    let mut out = String::with_capacity(text.len());
+    for part in text.split_inclusive(']') {
+        if let Some((before, label)) = part.strip_suffix(']').and_then(|s| s.rsplit_once("[^"))
+            && !label.is_empty()
+            && !label.contains(['[', '\r', '\n'])
+        {
+            out.push_str(before);
+            out.push('\\');
+            out.push_str(&part[before.len()..]);
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
 }
 
 /// Of words that a file has twice, for new and for old programs, the first.

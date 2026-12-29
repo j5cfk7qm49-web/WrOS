@@ -7,6 +7,7 @@
 - Project settings can start with a Unicode byte order mark. You can still save your byline,
   paper details and outline tag.
 - Importing a Word draft keeps its symbols and list numbers, including in headings.
+- Importing a Markdown draft keeps the lines in a block of code together.
 - The outline waits for your project folder to come back before it renames,
   moves or deletes anything.
 - The installed license page tells you where to find the notices and which

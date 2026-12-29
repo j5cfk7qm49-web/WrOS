@@ -14,7 +14,8 @@ use crate::export::Pictures;
 use crate::export_print::Face;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// How to reach LibreOffice on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,24 +75,56 @@ pub fn print(document: &str, pictures: &Pictures, output: &Path) -> Result<Optio
 /// The font a book asks for, or the nearest there is.
 pub fn face(wanted: &str) -> Face {
     static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let here = FAMILIES.get_or_init(|| {
-        let Some((command, fonts)) = typst_paths() else {
-            return Vec::new();
-        };
-        let listed = Command::new(command)
-            .arg("fonts")
-            .arg("--font-path")
-            .arg(fonts)
-            .output();
-        listed.map_or_else(
-            |_| Vec::new(),
-            |o| {
-                let names = String::from_utf8_lossy(&o.stdout);
-                names.lines().map(|l| l.trim().to_string()).collect()
-            },
-        )
-    });
+    let here = FAMILIES.get_or_init(|| families().unwrap_or_default());
     nearest(wanted, here)
+}
+
+fn families() -> Result<Vec<String>> {
+    use std::io::{Read, Seek};
+    let (command, fonts) = typst_paths().context("Typst is unavailable")?;
+    let mut output = tempfile::tempfile()?;
+    let child = Command::new(command)
+        .arg("fonts")
+        .arg("--font-path")
+        .arg(fonts)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let patience = Duration::from_secs(30);
+    #[cfg(test)]
+    let patience = if std::env::var_os("R5_FONT_QUERY").is_some() {
+        Duration::ZERO
+    } else {
+        patience
+    };
+    if !wait(child, patience)?.success() {
+        bail!("Typst couldn't list the fonts");
+    }
+    output.rewind()?;
+    let mut names = String::new();
+    output.take(1024 * 1024).read_to_string(&mut names)?;
+    Ok(names.lines().map(|line| line.trim().to_string()).collect())
+}
+
+fn wait(mut child: Child, patience: Duration) -> Result<ExitStatus> {
+    let started = Instant::now();
+    let result = loop {
+        if started.elapsed() >= patience {
+            break Err(anyhow::anyhow!(
+                "Typst took longer than {} seconds",
+                patience.as_secs()
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(error) => break Err(error.into()),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 fn nearest(wanted: &str, here: &[String]) -> Face {
@@ -122,8 +155,6 @@ fn compile(
     output: &Path,
     paper: bool,
 ) -> Result<Option<PathBuf>> {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
     let (command, fonts) = typst_paths().context("a PDF needs Typst and Liberation Serif")?;
     let stage = tempfile::tempdir().context("Creating a private PDF staging directory")?;
     let input = stage.path().join("paper.typ");
@@ -133,7 +164,7 @@ fn compile(
     pictures.put_beside(layout, stage.path())?;
     // A long book takes a small laptop a while.
     let patience = Duration::from_secs(if paper { 45 } else { 300 });
-    let mut child = Command::new(command)
+    let child = Command::new(command)
         .current_dir(stage.path())
         .arg("compile")
         .args(
@@ -150,18 +181,7 @@ fn compile(
         .stderr(std::fs::File::create(&trouble)?)
         .spawn()
         .context("Starting Typst")?;
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() > patience {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("Typst took longer than {} seconds", patience.as_secs());
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    };
+    let status = wait(child, patience)?;
     let said = std::fs::read(&trouble).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
     if !status.success() {
@@ -339,13 +359,20 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
         let run = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pdf::tests::r5_text_a_stalled_font_query_falls_back"])
+            .args([
+                "--exact",
+                "pdf::tests::r5_text_a_stalled_font_query_falls_back",
+            ])
             .env("R5_FONT_QUERY", "1")
             .env("WROS_TYPST", bin)
             .env("WROS_MLA_FONT_DIR", d.path())
             .output()
             .unwrap();
-        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
     }
 
     #[cfg(unix)]
