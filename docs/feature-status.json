@@ -739,7 +739,7 @@
       "capability": "Debian-era read-only system-view checkpoint",
       "status": "Tested",
       "verification": "Source 815ecb26 / 439 files: Debian CI 1008 Rust/config, 170 Python/zero skips, both Clippys and 20 gates; actual four-size availability PTY",
-      "detail": "Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see [feature review](archive/FEATURE_REVIEW.md)",
+      "detail": "Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see `docs/archive/FEATURE_REVIEW.md` in the source tree",
       "hardware_verified": false
     }
   ]
