@@ -88,7 +88,8 @@ pkgs.testers.runNixOSTest {
                 reading = subprocess.check_output(
                     ["tesseract", "stdin", "stdout", "--psm", "11"], input=pixels,
                 ).decode()
-                if re.search(r"Outline\W+Today", reading, re.I):
+                # What only Outline shows. Its small title doesn't read reliably.
+                if all(words in reading for words in ("matching notes", "Today", "Save search")):
                     return
             time.sleep(0.2)
         raise AssertionError(f"Outline did not return to {SECOND}: {reading!r}")
