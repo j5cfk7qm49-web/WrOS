@@ -9,6 +9,8 @@
 - Importing a Word draft keeps its symbols and the numbers from its heading lists.
 - The outline waits for your project folder to come back before it renames,
   moves or deletes anything.
+- The installed license page tells you where to find the notices and which
+  files are only in the source tree.
 
 - **Formatting shows while you type.** Italics are italic, bold is bold and a heading looks like one.
   The stars and signs are out of sight, and a citation reads *(Rao 42)*. To see the signs as before,
