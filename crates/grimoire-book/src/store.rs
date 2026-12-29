@@ -29,7 +29,7 @@ use crate::working::{
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
-use grimoire_core::book_copy::{create_project_folder, project_folder};
+use grimoire_core::book_copy::{create_project_folder, open_regular, project_folder};
 use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
@@ -215,7 +215,7 @@ pub fn from_file(file: &[u8]) -> Result<&[u8]> {
 }
 
 fn read_book(path: &Path) -> Result<Book> {
-    let file = fs::read(path)?;
+    let file = read_regular(path)?;
     Book::read(from_file(&file)?)
 }
 
@@ -384,10 +384,8 @@ impl Store {
     /// somebody wrote in since is left as it is.
     fn settle(&mut self) -> Result<()> {
         let path = self.storage_path().join(WRITING);
-        let note = match fs::read(&path) {
-            Ok(note) => note,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).context("reading what was being written"),
+        let Some(note) = bytes_at(&path).context("reading what was being written")? else {
+            return Ok(());
         };
         let note: Writing =
             serde_json::from_slice(&note).context("reading what was being written")?;
@@ -751,7 +749,10 @@ impl Store {
                 continue;
             };
             no_copy_link(&self.root, at)?;
-            let Ok(now) = fs::read_to_string(self.root.join(at)) else {
+            let Some(now) = read_regular(&self.root.join(at))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+            else {
                 continue;
             };
             if mark_of(now.as_bytes()) != *mark && (at != place || now != *wrote) {
@@ -767,7 +768,7 @@ impl Store {
 
     /// Is this file a plain copy, just as WrOS wrote it?
     pub fn is_plain_copy(&self, at: &str) -> bool {
-        let now = fs::read(self.root.join(at));
+        let now = read_regular(&self.root.join(at));
         let mark = self.seen.copies.get(at);
         now.is_ok_and(|now| mark == Some(&mark_of(&now)))
     }
@@ -794,10 +795,10 @@ impl Store {
                     continue;
                 };
                 let mut read = there.as_deref().map(Fingerprint::of_bytes);
-                let there = there.map(|b| mark_of(&b));
-                if there.is_some()
-                    && there.as_ref() != before
-                    && (changed_owner || there.as_ref() != Some(&mark))
+                let there_mark = there.as_deref().map(mark_of);
+                if let Some(there) = there.as_deref()
+                    && there_mark.as_ref() != before
+                    && (changed_owner || there_mark.as_ref() != Some(&mark))
                 {
                     // Somebody worked in it. It waits until they were asked.
                     if before.is_some() {
@@ -805,7 +806,7 @@ impl Store {
                         continue;
                     }
                     // A book made again has new IDs for the same words.
-                    if !fs::read_to_string(&path).is_ok_and(|old| same_words(&old, new)) {
+                    if !std::str::from_utf8(there).is_ok_and(|old| same_words(old, new)) {
                         set_aside(&path)?;
                         read = None;
                     }
@@ -966,23 +967,34 @@ fn no_copy_link(root: &Path, at: &str) -> Result<()> {
 }
 
 /// How a file begins. Nothing, if there is no such file.
-fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+fn first_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    match File::open(path) {
+    match open_regular(path) {
         Ok(file) => file.take(32).read_to_end(&mut out)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(e) if is_missing(&e) => 0,
         Err(e) => return Err(e),
     };
     Ok(out)
 }
 
 /// What a file holds, or `None` if there is no such file.
-fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+pub(crate) fn bytes_at(path: &Path) -> Result<Option<Vec<u8>>> {
+    match read_regular(path) {
         Ok(now) => Ok(Some(now)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if is_missing(&e) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_regular(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn is_missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// Remove a file that still says this. Another program can save in it between
@@ -991,7 +1003,7 @@ fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 fn remove_same(path: &Path, mark: &str) -> Result<bool> {
     let away = atomic::temp_path(path);
     atomic::publish_new(path, &away)?;
-    if fs::read(&away).is_ok_and(|b| mark_of(&b) == mark) {
+    if read_regular(&away).is_ok_and(|b| mark_of(&b) == mark) {
         fs::remove_file(&away)?;
         return Ok(true);
     }

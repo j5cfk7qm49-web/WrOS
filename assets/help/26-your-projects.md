@@ -21,7 +21,7 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 ## The book file and the plain copies
 
-Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS goes back to the one before it, or makes a new one from your folder, and tells you. It keeps the damaged one.
+Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS goes back to the one before it, or makes a new one from your folder, and tells you. It keeps the damaged one. If WrOS can't read the file or its saved history, it leaves them in place and reports the problem.
 
 If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update.
 
@@ -41,13 +41,13 @@ A scene you copy into another chapter's copy gets its own file. If the name is t
 
 A project from RC36 or earlier has no book file. You can go on writing in it as before. To move it, open *Project › This project › Where this project is kept…* and press `n`.
 
-WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project. If an unfinished copy can't be cleared, WrOS names the folder and waits to try again.
+WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. If recovered words turn up during the move, settle them and try again. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project. If an unfinished copy can't be cleared, WrOS names the folder and waits to try again.
 
 A few things to know first:
 
 - **Settle what's open.** Recovered words, conflict copies and files WrOS can't read have to be dealt with first. The box names each one.
 - **Move it once, on one laptop.** WrOS won't move the same project twice. Two moved copies would be two projects.
-- **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it. If WrOS says the old project may still sync, turn off sync there. The message tells you where the new project is.
+- **The old project stays where it is.** It stops syncing with Google Drive, and what you write in it later doesn't reach the new one. WrOS reminds you when you open it or save there after the move. If needed, copy your saved words from the old project into the new one. If WrOS says the old project may still sync, turn off sync there. The message tells you where the new project is.
 - **The new project starts out on this laptop.** If the old one was on Google Drive, turn sync on again in the new one.
 - **A `typst` folder of your own needs another place.** WrOS keeps its copies in `typst/` at the top of the project, and that folder doesn't sync. If you made one with that name, WrOS asks you to rename it first, or to move your files to another folder, like `research/`.
 - **Linked folders and files stay behind.** WrOS doesn't follow a link to somewhere else, so it asks you to replace it with the real folder or file. The same goes later: what's behind a link stays out of the book file.

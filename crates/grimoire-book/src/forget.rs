@@ -8,10 +8,11 @@
 use crate::doc::Book;
 #[cfg(test)]
 use crate::store::BOOK;
-use crate::store::{COPIES, DIR, Store, is_there};
+use crate::store::{COPIES, DIR, Store, bytes_at, is_there, read_regular};
 use crate::working::working;
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
+use grimoire_core::book_copy::project_folder;
 use grimoire_core::milestones::{MilestoneStore, VariantStore};
 use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use grimoire_core::{sessions, timeline};
@@ -51,7 +52,8 @@ struct Note {
 }
 
 fn done(root: &Path) -> Option<Note> {
-    let bytes = fs::read(root.join(DIR).join(DONE)).ok()?;
+    let (_held, dir) = project_folder(root, Path::new(DIR)).ok()?;
+    let bytes = read_regular(&dir.join(DONE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -73,11 +75,11 @@ pub fn drive_is_clear(root: &Path) -> Result<()> {
 /// ([`count`]). `false`: it was forgotten again since, here or in another
 /// window, so Drive may have what went then and has to be asked again.
 pub fn drive_is_clear_of(root: &Path, times: u64) -> Result<bool> {
-    let Ok((_held, dir)) = grimoire_core::book_copy::project_folder(root, Path::new(DIR)) else {
+    let Ok((_held, dir)) = project_folder(root, Path::new(DIR)) else {
         return Ok(false);
     };
     let path = dir.join(DONE);
-    let Ok(was) = fs::read(&path) else {
+    let Ok(was) = read_regular(&path) else {
         return Ok(false);
     };
     let Ok(mut note) = serde_json::from_slice::<Note>(&was) else {
@@ -103,22 +105,14 @@ pub struct Past {
     pub variants: usize,
 }
 
-/// Every file below, the hidden ones too. A link counts as one file.
-fn below(path: &Path) -> Vec<PathBuf> {
-    look_below(path, &mut Vec::new())
-}
-
-/// [`below`], and what kept it from looking everywhere.
-fn look_below(path: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
+/// Names relative to the given root. A link counts as one file.
+fn look_below(root: &Path, start: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if path.is_symlink() {
-        return vec![path.to_path_buf()];
-    }
-    let mut dirs = vec![path.to_path_buf()];
+    let mut dirs = vec![start.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        match look_in(&dir, &mut dirs, &mut out) {
-            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                let what = format!("looking through {}", dir.display());
+        match look_in(root, &dir, &mut dirs, &mut out) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                let what = format!("looking through {}", root.join(&dir).display());
                 wrong.push(anyhow::Error::new(e).context(what));
             }
             _ => {}
@@ -128,13 +122,20 @@ fn look_below(path: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
 }
 
 /// What one folder holds: folders to look through, and everything else.
-fn look_in(dir: &Path, dirs: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
+fn look_in(
+    root: &Path,
+    dir: &Path,
+    dirs: &mut Vec<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    let (_held, path) = project_folder(root, dir)?;
+    for entry in fs::read_dir(path)? {
         let entry = entry?;
+        let at = dir.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            dirs.push(entry.path());
+            dirs.push(at);
         } else {
-            out.push(entry.path());
+            out.push(at);
         }
     }
     Ok(())
@@ -187,43 +188,31 @@ fn is_put_aside(path: &Path) -> bool {
 }
 
 fn put_aside(root: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
-    put_aside_at(root, &root.join(DIR), wrong)
+    look_below(root, Path::new(COPIES), wrong)
+        .into_iter()
+        .filter(|p| is_put_aside(p))
+        .collect()
 }
 
-fn put_aside_at(root: &Path, storage: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
-    let mut all = Vec::new();
-    match no_link(root, COPIES) {
-        Ok(()) => all.extend(
-            look_below(&root.join(COPIES), wrong)
-                .into_iter()
-                .filter(|p| is_put_aside(p)),
-        ),
-        Err(e) => wrong.push(e),
-    }
-    match no_link(root, DIR) {
-        Ok(()) => all.extend(
-            // The held directory may be spelled through /proc/self/fd.
-            look_below(&storage.join("."), wrong)
-                .into_iter()
-                .filter(|p| p.to_string_lossy().ends_with(".damaged.wros")),
-        ),
-        Err(e) => wrong.push(e),
-    }
-    all
+fn damaged(root: &Path, start: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
+    look_below(root, start, wrong)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".damaged.wros"))
+        .collect()
 }
 
 /// The histories in the Trash that were inside the project once.
 fn moved_out(root: &Path) -> Result<Vec<PathBuf>> {
-    no_link(root, DRAFTS[0])?;
+    let trash = Path::new(DRAFTS[0]);
     let mut out = Vec::new();
-    let all = match fs::read_dir(root.join(DRAFTS[0])) {
+    let (_held, dir) = match project_folder(root, trash) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
         all => all.context("looking through the Trash")?,
     };
-    for entry in all {
+    for entry in fs::read_dir(dir).context("looking through the Trash")? {
         let entry = entry.context("looking through the Trash")?;
         if entry.file_name().to_string_lossy().starts_with(MOVED_OUT) {
-            out.push(entry.path());
+            out.push(trash.join(entry.file_name()));
         }
     }
     Ok(out)
@@ -232,9 +221,16 @@ fn moved_out(root: &Path) -> Result<Vec<PathBuf>> {
 /// What is there to forget?
 pub fn past(root: &Path) -> Past {
     let [trash, ..] = DRAFTS;
+    let history = Path::new(PAST[0]);
+    let dated_copies = if root.join(history).is_symlink() {
+        1
+    } else {
+        look_below(root, history, &mut Vec::new()).len()
+    };
     Past {
-        dated_copies: below(&root.join(PAST[0])).len(),
-        put_aside: put_aside(root, &mut Vec::new()).len(),
+        dated_copies,
+        put_aside: put_aside(root, &mut Vec::new()).len()
+            + damaged(root, Path::new(DIR), &mut Vec::new()).len(),
         trash: fs::read_dir(root.join(trash)).map_or(0, |all| {
             all.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
@@ -252,14 +248,21 @@ pub fn is_under_way(root: &Path) -> bool {
 
 /// Remove a file or a folder with all that's in it. A link goes, and what it
 /// leads to stays.
-fn clear(path: &Path) -> Result<()> {
+fn clear(root: &Path, at: &Path) -> Result<()> {
+    let what = || format!("clearing {}", root.join(at).display());
+    let (parent, name) = at.parent().zip(at.file_name()).with_context(what)?;
+    let (_held, parent) = match project_folder(root, parent) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        found => found.with_context(what)?,
+    };
+    let path = &parent.join(name);
     let gone = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => Err(e),
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
     };
-    gone.with_context(|| format!("clearing {}", path.display()))?;
+    gone.with_context(what)?;
     atomic::sync_parent(path);
     Ok(())
 }
@@ -296,13 +299,11 @@ impl Store {
     pub(crate) fn go_on_forgetting(&mut self) -> Result<()> {
         let root = self.root().to_path_buf();
         let path = self.storage_path().join(NOTE);
-        let note: Note = match fs::read(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).context("reading what was being forgotten"),
-            Ok(note) => {
-                serde_json::from_slice(&note).context("reading what was being forgotten")?
-            }
+        let reading = "reading what was being forgotten";
+        let Some(note) = bytes_at(&path).context(reading)? else {
+            return Ok(());
         };
+        let note: Note = serde_json::from_slice(&note).context(reading)?;
         no_link(&root, DIR)?;
         if self.book.number().0 <= note.number {
             let new = self.book.without_past()?;
@@ -318,20 +319,17 @@ impl Store {
         // next opening.
         let mut wrong: Vec<anyhow::Error> = Vec::new();
         wrong.extend(timeline::forget_outside(&root).err());
-        let mut gone = put_aside_at(&root, self.storage_path(), &mut wrong);
-        gone.extend(PAST.map(|at| root.join(at)));
+        let storage = self.storage_path().join(".");
+        let damaged = damaged(&storage, Path::new(""), &mut wrong);
+        let mut gone = put_aside(&root, &mut wrong);
+        gone.extend(PAST.map(PathBuf::from));
         if note.keep_drafts {
             match moved_out(&root) {
                 Ok(all) => gone.extend(all),
                 Err(e) => wrong.push(e),
             }
         } else {
-            for at in DRAFTS {
-                match no_link(&root, at.rsplit_once('/').map_or(at, |(dir, _)| dir)) {
-                    Ok(()) => gone.push(root.join(at)),
-                    Err(e) => wrong.push(e),
-                }
-            }
+            gone.extend(DRAFTS.map(PathBuf::from));
         }
         #[cfg(test)]
         tests::BEFORE_CLEAR.with(|change| {
@@ -339,7 +337,8 @@ impl Store {
                 change(&root);
             }
         });
-        wrong.extend(gone.iter().filter_map(|at| clear(at).err()));
+        wrong.extend(gone.iter().filter_map(|at| clear(&root, at).err()));
+        wrong.extend(damaged.iter().filter_map(|at| clear(&storage, at).err()));
         if let Some(e) = wrong.into_iter().next() {
             return Err(e);
         }
@@ -608,7 +607,7 @@ mod tests {
                 store.forget_the_one_before().unwrap();
             }
             if stop > 2 {
-                clear(&root.join(PAST[0])).unwrap();
+                clear(&root, Path::new(PAST[0])).unwrap();
             }
             let number = store.book.number().0;
             drop(store);

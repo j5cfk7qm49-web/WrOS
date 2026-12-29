@@ -80,6 +80,21 @@ impl App {
         }
     }
 
+    pub(crate) fn note_saved_after_move(&mut self, root: &Path) {
+        if self.book_file.is_some() || !convert::is_old(root) {
+            return;
+        }
+        if let Some(new) = convert::moved_to(root) {
+            let notice = format!(
+                "Your words were saved in the old project. You can copy them into the new project at {}.",
+                books::pretty(&new)
+            );
+            if !self.deck.shell.notices.iter().any(|said| said == notice) {
+                self.deck.shell.notices.push(&notice);
+            }
+        }
+    }
+
     pub(crate) fn open_new_format(&mut self) {
         if !self.save_before_project_change() || self.project.dirty_count() != 0 {
             return;

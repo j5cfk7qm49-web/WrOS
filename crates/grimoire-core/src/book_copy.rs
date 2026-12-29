@@ -555,13 +555,11 @@ fn verify_entries(
 }
 
 pub fn open_regular(path: &Path) -> Result<fs::File> {
-    ensure!(
-        fs::symlink_metadata(path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+    let reading = || format!("reading {}", path.display());
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if !fs::symlink_metadata(path).with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -569,16 +567,10 @@ pub fn open_regular(path: &Path) -> Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    ensure!(
-        file.metadata()
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+    let file = options.open(path).with_context(reading)?;
+    if !file.metadata().with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     Ok(file)
 }
 
