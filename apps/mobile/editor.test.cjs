@@ -10,48 +10,77 @@ function desk() {
   const nodes = new Map();
   const storage = new Map();
   const files = new Map([['a', 'first'], ['b', 'second']]);
+  const parked = new Map();
   const ui = id => {
     if (!nodes.has(id)) nodes.set(id, {
       focus() {}, setSelectionRange(a,b) { this.selectionStart=a; this.selectionEnd=b; },
       dataset: {}, children: [], hidden: true,
+      set value(text) { this.textValue = id === 'scene-text' ? text.replace(/\r\n?/g, '\n') : text; },
+      get value() { return this.textValue; },
       addEventListener(event, fn) { this[event] = fn; },
       append(node) { this.children.push(node); },
     });
     return nodes.get(id);
   };
   const seen = text => ({ hash: text, len: text.length, existed: true });
-  const native = { fail: false, async invoke(name, args) {
+  const native = { fail: false, writes: 0, async invoke(name, args) {
     if (name === 'mark_place') native.place=args;
     if (name === 'resuming') return native.resume;
     if (name === 'books') return [{path:'book', title:'Novel', words:2, scenes:2}];
     if (name === 'shelf_now') return { root:'/books', private:true };
-    if (name === 'outline') return {title:'Novel', words:2, scenes:[]};
+    if (name === 'outline') {
+      await native.beforeOutline?.();
+      return {title:'Novel', words:2, scenes:[]};
+    }
     if (name === 'read_scene') {
       assert.equal(args.book,'book','read belongs to the selected book');
+      await native.beforeRead?.();
       const text = files.get(args.path);
       return {text, seen:seen(text), path:args.path, title:args.path};
     }
     if (name === 'save_scene') {
       assert.equal(args.book,'book','write belongs to the selected book');
+      native.writes++;
+      await native.beforeSave?.(args);
       if (native.fail) throw Error('disk full');
       const old = files.get(args.path);
-      if (args.seen.hash !== old) return {result:'conflict', theirs:old, kept:'parked'};
+      if (args.seen.hash !== old) {
+        const kept = 'parked-' + native.writes;
+        parked.set(kept, args.text);
+        return {result:'conflict', theirs:old, kept};
+      }
       files.set(args.path,args.text);
       return {result:'ok', seen:seen(args.text), words:1};
+    }
+    if (name === 'drop_copy') {
+      if (native.failedDrops?.has(args.path)) throw Error('trash unavailable');
+      assert.ok(parked.delete(args.path));
     }
     return null;
   }};
   const context = {
     window:{ __TAURI__:{core:native} }, document:{
       getElementById:ui, createElement:()=>ui(Symbol()), querySelector:ui,
-      querySelectorAll:()=>[ui('first')], addEventListener(){}, visibilityState:'visible',
+      querySelectorAll:()=>[ui('first')], addEventListener(event, fn){ this[event]=fn; }, visibilityState:'visible',
     },
     localStorage:{ getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k) },
     setTimeout:()=>1, clearTimeout(){}, console,
   };
   vm.runInNewContext(script.replace('  showShelf();\n})();', '  globalThis.api = {showEditor, save, showShelf};\n})();'),context);
-  return {ui, files, native, storage, open:id=>context.api.showEditor({path:id, book:'book'}), shelf:()=>context.api.showShelf(), save:()=>context.api.save(),
-    type(text) { ui('scene-text').value=text; ui('scene-text').input(); }};
+  return {ui, files, native, storage, parked, resume:()=>context.document.visibilitychange(),
+    open:id=>context.api.showEditor({path:id, book:'book'}), shelf:()=>context.api.showShelf(), save:()=>context.api.save(),
+    type(text) {
+      if (ui('scene-text').readOnly) return false;
+      ui('scene-text').value=text; ui('scene-text').input();
+      return true;
+    }};
+}
+
+function gate() {
+  let arrive, release;
+  const entered = new Promise(resolve => { arrive = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  return { entered, release, stop() { arrive(); return wait; } };
 }
 
 test('C02 switching scenes flushes the draft to its own scene',async()=>{
@@ -62,9 +91,155 @@ test('C02 switching scenes flushes the draft to its own scene',async()=>{
 
 test('M03 Keep mine requires a new choice after another desktop edit',async()=>{
   const d=desk(); await d.open('a'); d.files.set('a','desktop'); d.type('my edit'); await d.save();
+  assert.equal(d.ui('conflict').hidden, false);
+  assert.equal(d.ui('theirs-text').textContent, 'desktop');
   d.files.set('a','newer desktop'); await d.ui('keep-mine').click();
   assert.equal(d.files.get('a'),'newer desktop');
   assert.equal(d.ui('theirs-text').textContent,'newer desktop');
+});
+
+test('opening, refreshing or settling CRLF text leaves a clean editor', async () => {
+  const d = desk();
+  d.files.set('a', 'one\r\ntwo');
+  await d.open('a');
+  await d.save();
+  assert.equal(d.native.writes, 0, 'opening');
+  d.files.set('a', 'new\r\nline');
+  await d.resume();
+  await d.save();
+  assert.equal(d.native.writes, 0, 'refreshing');
+  d.files.set('a', 'other\r\nline');
+  d.type('my draft');
+  await d.save();
+  await d.ui('keep-both').click();
+  const writes = d.native.writes;
+  await d.ui('back').onclick();
+  assert.equal(d.native.writes, writes, 'settling');
+  assert.equal(d.files.get('a'), 'other\r\nline');
+});
+
+test('reopening a draft counts the words actually shown', async () => {
+  const d = desk();
+  await d.open('a');
+  d.type('one two three');
+  // Leave a draft without letting the autosave timer fire.
+  const recovery = desk();
+  for (const [key, value] of d.storage) recovery.storage.set(key, value);
+  await recovery.open('a');
+  assert.equal(recovery.ui('bar-count').textContent, '3 w');
+});
+
+test('Back holds the editor until its destination is ready', async () => {
+  const d = desk();
+  await d.open('a');
+  d.type('keep these words');
+  const outline = gate();
+  d.native.beforeOutline = outline.stop;
+  const back = d.ui('back').onclick();
+  await outline.entered;
+  const typed = d.type('too late');
+  outline.release();
+  await back;
+  assert.equal(typed, false);
+  assert.equal(d.ui('editor-view').hidden, true);
+  assert.equal(d.files.get('a'), 'keep these words');
+});
+
+test('a failed scene exit keeps editing and saving the same scene', async () => {
+  for (const leave of [d => d.ui('back').onclick(), d => d.open('b')]) {
+    const d = desk();
+    await d.open('a');
+    const fail = () => { throw Error('cannot load destination'); };
+    d.native.beforeOutline = d.native.beforeRead = fail;
+    await leave(d);
+    assert.match(d.ui('saved-state').textContent, /cannot load destination/);
+    assert.equal(d.type('still here'), true);
+    assert.ok(d.storage.size);
+    await d.save();
+    assert.equal(d.files.get('a'), 'still here');
+    assert.equal(d.files.get('b'), 'second');
+  }
+});
+
+test('a pending conflict read cannot offer words that were never parked', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('already parked');
+  const read = gate();
+  d.native.beforeRead = read.stop;
+  const saving = d.save();
+  await read.entered;
+  const typed = d.type('words after parking');
+  read.release();
+  await saving;
+  assert.equal(typed, false);
+  await d.ui('keep-both').click();
+  assert.deepEqual([...d.parked.values()], ['already parked']);
+  assert.equal(d.storage.size, 0);
+});
+
+test('when the conflict read fails the draft can still be edited and retried', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('first draft');
+  d.native.beforeRead = () => { throw Error('read failed'); };
+  assert.equal(await d.save(), false);
+  assert.equal(d.type('second draft'), true);
+  d.native.beforeRead = null;
+  await d.save();
+  assert.equal(d.ui('mine-text').textContent, 'second draft');
+  await d.ui('keep-theirs').click();
+  assert.equal(d.parked.size, 0);
+});
+
+test('undoing to the saved text settles autosave without a write', async () => {
+  const d = desk();
+  await d.open('a');
+  d.type('first edited');
+  d.type('first');
+  await d.save();
+  assert.equal(d.native.writes, 0);
+  assert.equal(d.ui('saved-state').dataset.state, 'saved');
+  assert.equal(d.storage.size, 0);
+});
+
+test('two clicks on an old conflict cannot approve a newer desktop revision', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('phone draft');
+  await d.save();
+  d.files.set('a', 'newer desktop');
+  const reading = gate();
+  let reads = 0;
+  d.native.beforeRead = () => { if (++reads === 1) return reading.stop(); };
+  const first = d.ui('keep-mine').click();
+  await reading.entered;
+  const second = d.ui('keep-mine').click();
+  reading.release();
+  await Promise.all([first, second]);
+  assert.equal(d.files.get('a'), 'newer desktop');
+  assert.equal(d.ui('theirs-text').textContent, 'newer desktop');
+  assert.equal(d.native.writes, 1);
+});
+
+test('Keep theirs accounts for copies parked while typing and reports failed trash', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('first phone draft');
+  d.native.beforeSave = () => {
+    if (d.native.writes === 1) d.type('second phone draft');
+  };
+  await d.save();
+  assert.equal(d.parked.size, 2);
+  d.native.failedDrops = new Set(['parked-1']);
+  await d.ui('keep-theirs').click();
+  assert.deepEqual([...d.parked.values()], ['first phone draft']);
+  assert.match(d.ui('saved-state').textContent, /1 phone copy remains/i);
+  assert.equal(d.files.get('a'), 'desktop');
 });
 
 test('M29 disk failure retains a retryable draft and displays the error',async()=>{
@@ -106,4 +281,30 @@ test('the browser prototype opens each book and reads its own manuscript',async(
   assert.equal((await backend.read_scene({book:second.path,path:row.path})).title,'The Ledger');
   assert.ok(!(await backend.outline({book:first.path})).scenes.some(s=>s.path===row.path));
   assert.ok(fs.readFileSync(path.join(__dirname,'prototype.html'),'utf8').includes('url=src/index.html'));
+});
+
+test('the prototype retains each distinct refused draft across a restart', async () => {
+  const storage = new Map();
+  const start = () => {
+    const context = {window:{}, localStorage:{ getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v) }};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'src/demo.js'),'utf8'), context);
+    return context.window.grimoireDemo;
+  };
+  const backend = start();
+  const book = (await backend.books())[0].path;
+  const path = (await backend.outline({book})).scenes[0].path;
+  const { seen } = await backend.read_scene({book, path});
+  backend.simulate({book, path});
+  const texts = ['water by the steps', 'water halfway up the steps'];
+  const paths = [];
+  for (const text of texts) {
+    const result = await backend.save_scene({book, path, text, seen});
+    assert.equal(result.result, 'conflict');
+    paths.push(result.kept);
+  }
+  const reopened = start();
+  assert.notEqual(paths[0], paths[1]);
+  for (const [i, copy] of paths.entries()) {
+    assert.equal((await reopened.read_scene({book,path:copy})).text, texts[i]);
+  }
 });
