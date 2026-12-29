@@ -30,7 +30,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     ${encryptedDisk.pythonPreamble}
     import base64
-    import re
+    import gzip
     import subprocess
 
     PASSWORD = "writer-secret-password"
@@ -74,20 +74,22 @@ pkgs.testers.runNixOSTest {
         pid = desk.succeed("pgrep -u writer -o -x grimoire").strip()
         display = desk.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | sed -n 's/^WAYLAND_DISPLAY=//p'").strip()
         assert display, "the writing app has no Wayland display"
-        capture = f"XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={shlex.quote(display)} grim -o {SECOND} -"
-        command = "su -s /bin/sh writer -c " + shlex.quote(capture + " | base64 -w0")
+        capture = f"XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={shlex.quote(display)} grim -t ppm -o {SECOND} -"
+        command = "su -s /bin/sh writer -c " + shlex.quote(capture + " | gzip -1 | base64 -w0")
         deadline = time.monotonic() + 30
         reading = ""
         while time.monotonic() < deadline:
-            frame = base64.b64decode(desk.succeed(command))
+            # The test driver's ImageMagick reads no PNG.
+            frame = gzip.decompress(base64.b64decode(desk.succeed(command)))
             if frame:
                 pixels = subprocess.check_output(
-                    ["magick", "png:-", "-scale", "200%", "ppm:-"], input=frame,
+                    ["magick", "ppm:-", "-scale", "200%", "ppm:-"], input=frame,
                 )
                 reading = subprocess.check_output(
                     ["tesseract", "stdin", "stdout", "--psm", "11"], input=pixels,
                 ).decode()
-                if re.search(r"Outline\W+Today", reading, re.I):
+                # What only Outline shows. Its small title doesn't read reliably.
+                if all(words in reading for words in ("matching notes", "Today", "Save search")):
                     return
             time.sleep(0.2)
         raise AssertionError(f"Outline did not return to {SECOND}: {reading!r}")
