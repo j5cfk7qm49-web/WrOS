@@ -339,6 +339,23 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
     Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1)
 }
 
+#[cfg(test)]
+#[test]
+fn r5_inline_code_does_not_consume_a_private_note_opener() {
+    let line = "Rate: `100%%`.\n\nProse %% intended private note\nprivate paragraph";
+    assert_eq!(unclosed_comment_delimiter_line(line), Some(3));
+    assert_eq!(
+        crate::notes::strip_notes(line),
+        "Rate: `100%%`.\n\nProse\nprivate paragraph"
+    );
+    let closed = "Rate: `100%%`.\n\nProse %% private `100%%` thought %% after";
+    assert_eq!(unclosed_comment_delimiter_line(closed), None);
+    assert_eq!(
+        crate::notes::strip_notes(closed),
+        "Rate: `100%%`.\n\nProse after"
+    );
+}
+
 fn safe_project_asset(root: &Path, relative: &str) -> bool {
     let clean = relative.split(['#', '?']).next().unwrap_or("").trim();
     if clean.is_empty() || clean.starts_with('/') || clean.contains('\\') {

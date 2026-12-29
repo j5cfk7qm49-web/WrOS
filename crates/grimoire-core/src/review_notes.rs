@@ -393,6 +393,12 @@ pub(crate) struct MoveGuard {
     store: Store<ReviewNotes>,
     changes: Vec<(u64, String)>,
 }
+#[cfg(test)]
+thread_local! {
+    static AFTER_MOVE_PREPARE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static FAIL_MOVE_FINISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl MoveGuard {
     pub(crate) fn prepare(
         renames: &[(std::path::PathBuf, std::path::PathBuf)],
@@ -456,10 +462,18 @@ impl MoveGuard {
             }
             Ok(())
         })?;
+        #[cfg(test)]
+        AFTER_MOVE_PREPARE.with(|hook| {
+            if let Some(run) = hook.take() {
+                run(&renames[0].1);
+            }
+        });
         Ok(Some(Self { store, changes }))
     }
     pub(crate) fn finish(guard: Option<Self>) -> Result<()> {
         if let Some(mut guard) = guard {
+            #[cfg(test)]
+            anyhow::ensure!(!FAIL_MOVE_FINISH.take(), "could not save revision notes");
             guard
                 .store
                 .update(|s| {

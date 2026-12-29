@@ -257,6 +257,22 @@ fn ways(text: &str, table: &str, key: &str, value: Option<&Value>) -> Vec<String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn r5_clearing_a_setting_keeps_explicit_tables() {
+        for (text, expected) in [
+            ("# Keep this\nebook.series_number = 2\n", "# Keep this\n"),
+            ("[ebook]\nseries_number = 2\n", "[ebook]\n"),
+            (
+                "ebook.series_number = 2\nebook.series = 'Dawn'\n",
+                "ebook.series = 'Dawn'\n",
+            ),
+        ] {
+            assert_eq!(
+                super::put(text, "novel.toml", "ebook", "series_number", None).unwrap(),
+                expected
+            );
+        }
+    }
     use super::*;
     use crate::submission::{Contact, Paper};
     use std::path::PathBuf;

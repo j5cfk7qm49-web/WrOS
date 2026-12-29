@@ -4453,6 +4453,39 @@ pub fn leading_number(path: &Path) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn r5_restoring_stranded_moves_skips_linked_trash() {
+        for link_at in [".grimoire", ".grimoire/trash", ""] {
+            let d = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let root = d.path();
+            let trash = trash_dir(root);
+            let folder = match link_at {
+                ".grimoire" => {
+                    std::os::unix::fs::symlink(outside.path(), root.join(link_at)).unwrap();
+                    outside.path().join("trash")
+                }
+                ".grimoire/trash" => {
+                    fs::create_dir(root.join(".grimoire")).unwrap();
+                    std::os::unix::fs::symlink(outside.path(), root.join(link_at)).unwrap();
+                    outside.path().to_owned()
+                }
+                _ => trash.clone(),
+            };
+            fs::create_dir_all(&folder).unwrap();
+            let stranded = folder.join(format!("{MOVING}0-{}-01-Stone.md", std::process::id()));
+            fs::write(&stranded, "Original words").unwrap();
+            let recovered = restore_stranded(root);
+            if link_at.is_empty() {
+                assert_eq!(recovered, [trash.join("01-Stone.md")]);
+                assert_eq!(fs::read_to_string(&recovered[0]).unwrap(), "Original words");
+            } else {
+                assert!(recovered.is_empty(), "{link_at}");
+                assert_eq!(fs::read_to_string(&stranded).unwrap(), "Original words");
+            }
+        }
+    }
     #[test]
     fn r3_number_recovery() {
         let d = tempfile::tempdir().unwrap();

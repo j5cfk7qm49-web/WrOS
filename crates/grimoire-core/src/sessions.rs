@@ -2027,6 +2027,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn r5_a_merge_follows_the_parent_that_kept_the_scene() {
+        let Some(d) = book("merge-survivor") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        fs::remove_file(d.join(A2)).unwrap();
+        fs::remove_file(d.join(A3)).unwrap();
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::remove_file(d.join(A1)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let deleted = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        write(&d, A2, &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let tree = git(&d, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let commit = |parents: &[&str]| {
+            let mut args = vec![
+                "-c",
+                "user.name=Test Writer",
+                "-c",
+                "user.email=writer@example.invalid",
+                "commit-tree",
+                &tree,
+                "-m",
+                "Scene kept",
+            ];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            git(&d, args).text().unwrap()
+        };
+        let renamed = commit(&[&then]);
+        let merged = commit(&[&deleted, &renamed]);
+        git(&d, ["update-ref", "HEAD", &merged]).stdout().unwrap();
+        assert_eq!(
+            where_now(&d, &then, &native_path(A1)).unwrap(),
+            Some(native_path(A2))
+        );
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
     fn r4_a_broken_history_walk_reports_the_error() {
         let Some(d) = book("missing-parent") else {
             return;

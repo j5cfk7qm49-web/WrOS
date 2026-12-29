@@ -746,6 +746,16 @@ pub(crate) fn exact_name_matches(line: &str, name: &str) -> Vec<(usize, usize)> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn r5_name_replacement_keeps_the_modifier_apostrophe_ending() {
+        for mark in ['\'', '’', '‘', 'ʼ'] {
+            let text = format!("Kaelan{mark}s coat beside Kaelan{mark}ron.");
+            assert_eq!(
+                super::replace_word(&text, "Kaelan", "Kaelen"),
+                (format!("Kaelen{mark}s coat beside Kaelan{mark}ron."), 1)
+            );
+        }
+    }
     use super::*;
     use crate::dice::{Dice, many};
     use std::fs;

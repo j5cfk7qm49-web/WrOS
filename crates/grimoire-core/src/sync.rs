@@ -582,6 +582,34 @@ pub fn write_conflict_copy(path: &Path, text: &str) -> Result<PathBuf> {
     park(dir, path, text)
 }
 
+#[cfg(test)]
+#[test]
+fn r5_nested_long_parked_copies_follow_the_original_scene() {
+    let d = tempfile::tempdir().unwrap();
+    let scene = d.path().join(format!("01-{}.md", "a".repeat(227)));
+    fs::write(&scene, "First opening.").unwrap();
+    let first = write_conflict_copy(&scene, "Other closing.").unwrap();
+    let second = write_conflict_copy(&first, "Morning lake.").unwrap();
+    let third = write_conflict_copy(&second, "Winter valley.").unwrap();
+    assert_eq!(copies_of(&scene).len(), 3);
+    for copy in [&first, &second, &third] {
+        assert_eq!(
+            copy_of_path(copy).unwrap().original,
+            scene.file_stem().unwrap().to_str().unwrap()
+        );
+    }
+    let now = crate::project::rename(&scene, "Stone Steps").unwrap();
+    let copies = copies_of(&now);
+    assert_eq!(copies.len(), 3);
+    for words in ["Other closing.", "Morning lake.", "Winter valley."] {
+        assert!(
+            copies
+                .iter()
+                .any(|(p, _)| fs::read_to_string(p).unwrap() == words)
+        );
+    }
+}
+
 /// Write `text` into `dir` under the conflict-copy name for `scene`. Two
 /// clashes in the same minute get "… 2", "… 3": a parked version must never
 /// land on top of another one.

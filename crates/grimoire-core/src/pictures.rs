@@ -529,6 +529,10 @@ pub(crate) mod samples {
             raw.push(0);
             raw.extend((0..width).flat_map(|_| [40u8, 90, 140]));
         }
+        png_from_rows(width, height, 0, &raw)
+    }
+
+    pub(super) fn png_from_rows(width: u32, height: u32, interlace: u8, raw: &[u8]) -> Vec<u8> {
         // Stored, not packed: a zlib stream of plain blocks.
         let mut packed = vec![0x78, 0x01];
         let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
@@ -540,7 +544,7 @@ pub(crate) mod samples {
             packed.extend(*block);
         }
         let (mut a, mut b) = (1u32, 0u32);
-        for &byte in &raw {
+        for &byte in raw {
             a = (a + u32::from(byte)) % 65_521;
             b = (b + a) % 65_521;
         }
@@ -564,7 +568,7 @@ pub(crate) mod samples {
         let mut head = Vec::new();
         head.extend(width.to_be_bytes());
         head.extend(height.to_be_bytes());
-        head.extend([8, 2, 0, 0, 0]);
+        head.extend([8, 2, 0, 0, interlace]);
         part(b"IHDR", &head);
         part(b"IDAT", &packed);
         part(b"IEND", &[]);
@@ -605,6 +609,54 @@ pub(crate) mod samples {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn r5_a_picture_path_accepts_current_directory_but_not_parent_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("map.png");
+        fs::write(&file, samples::png(1, 1)).unwrap();
+        assert!(open(d.path(), "./map.png").is_ok());
+        assert!(open(d.path(), "./../map.png").is_err());
+        assert!(open(d.path(), file.to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            fs::write(outside.path().join("map.png"), samples::png(1, 1)).unwrap();
+            std::os::unix::fs::symlink(outside.path(), d.path().join("outside")).unwrap();
+            assert!(open(d.path(), "./outside/map.png").is_err());
+        }
+    }
+
+    #[test]
+    fn r5_png_filters_are_validated_across_blocks_and_passes() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("map.png");
+        for (width, height, interlace, mut rows, bad) in [
+            (1, 1, 0, vec![0, 40, 90, 140], 0),
+            (2731, 2, 0, vec![0; 8194 * 2], 8194),
+            (2, 2, 1, vec![0; 15], 8),
+        ] {
+            fs::write(
+                &file,
+                samples::png_from_rows(width, height, interlace, &rows),
+            )
+            .unwrap();
+            assert!(
+                read(&file).is_ok(),
+                "{width} x {height} interlace {interlace}"
+            );
+            rows[bad] = 5;
+            fs::write(
+                &file,
+                samples::png_from_rows(width, height, interlace, &rows),
+            )
+            .unwrap();
+            assert!(
+                read(&file).is_err(),
+                "{width} x {height} interlace {interlace}"
+            );
+        }
+    }
 
     #[test]
     fn r3_bad_stream() {

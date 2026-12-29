@@ -609,6 +609,53 @@ mod tests {
     }
 
     #[test]
+    fn r5_a_successful_save_clears_older_copies_of_the_same_scene() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        let scene = scene_in(root);
+        let other = scene.with_file_name("02-Reed.md");
+        fs::write(&scene, "First opening.").unwrap();
+        fs::write(&other, "Other opening.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let (p, i) = open_with(root, "First draft.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let earlier = folder(root);
+
+        fs::write(&other, "Other opening rewritten.").unwrap();
+        let (q, i) = open_with(root, "Final text.");
+        keep(&q, i).unwrap();
+        assert_ne!(earlier, folder(root));
+        fs::write(&scene, "Final text.").unwrap();
+        crate::recovery::clear(root, &scene);
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        assert!(pending(&q).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r5_a_checkpoint_uses_the_id_assigned_after_the_project_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "First opening.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let (p, i) = open_with(root, "Kept in the open editor.");
+        bring_home(&p).unwrap();
+        crate::sessions::assign_id(root, true).unwrap();
+        keep(&p, i).unwrap();
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        let found = pending(&q);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("Kept in the open editor."));
+    }
+
+    #[test]
     fn r3_reuse_scene() {
         let root = project_at("reuse_scene");
         fs::write(scene_in(&root), "Start.").unwrap();
