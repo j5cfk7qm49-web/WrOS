@@ -9,7 +9,7 @@ impl Fixture {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         Self(p)
     }
     fn engine(&self, seed: u64) -> Engine<'static> {
@@ -546,6 +546,7 @@ fn metadata_and_generated_source_aliases_cannot_escape_or_replace_originals() {
     use std::os::unix::fs::symlink;
     let d = Fixture::new("alias");
     let outside = Fixture::new("outside");
+    fs::remove_dir(outside.0.join("manuscript")).unwrap();
     let mut e = d.engine(4);
     e.generate(Mode::Plot, &now()).unwrap();
     fs::create_dir_all(d.0.join("notes")).unwrap();

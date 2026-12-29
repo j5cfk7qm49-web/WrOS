@@ -60,8 +60,8 @@ pkgs.testers.runNixOSTest {
         installed.send_key("ret")
 
     def open_import(from_dashboard=False):
-        # to_editor() waits for the demo book's GRIMOIRE title; it only leaves the dashboard
-        # the session may open on. After an import the editor shows the imported book.
+        # to_editor() waits for the first project's GRIMOIRE title; it only leaves the welcome
+        # page the session opens on. After an import the editor shows the imported book.
         if from_dashboard:
             to_editor(installed)
         installed.send_key("esc")
@@ -102,7 +102,7 @@ pkgs.testers.runNixOSTest {
         )
 
         log_in(installed, "writer", "writer-secret-password", colemak=False, console=True)
-        wait_screen("Resume writing|GRIMOIRE")
+        wait_screen(FIRST_SCREEN)
 
         with subtest("import a book from the BOOKS USB stick"):
             open_import(from_dashboard=True)

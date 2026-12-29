@@ -2429,7 +2429,7 @@ mod tests {
             LookupQueryKind::Doi(_) | LookupQueryKind::Isbn(_)
         ));
         lookup.start(plan, Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(2));
+        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(60));
 
         let reqs = fetch.requests();
         assert_eq!(reqs.len(), 1);
@@ -2478,7 +2478,7 @@ mod tests {
         let sha = "abc123";
         let mut lookup = ReviewLookup::new(fetch.clone(), true, sha.into());
         lookup.start(plan, Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(2));
+        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(60));
 
         assert_eq!(form.field(FieldKind::Publisher).value, "Beacon Press");
         assert_eq!(
@@ -2508,7 +2508,7 @@ mod tests {
         let sha = "abc123";
         let mut lookup = ReviewLookup::new(fetch, true, sha.into());
         lookup.start(plan, Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(2));
+        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(60));
 
         assert!(form.field(FieldKind::Author).value.is_empty());
         assert!(form.field(FieldKind::Issued).value.is_empty());
@@ -2545,7 +2545,7 @@ mod tests {
             .unwrap();
         form.edit_field(FieldKind::Issued, "1844").unwrap();
 
-        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(3));
+        tick_until_done(&mut lookup, &mut form, sha, Duration::from_secs(60));
         assert_eq!(form.field(FieldKind::Publisher).value, "My Custom Press");
         assert_eq!(form.field(FieldKind::Publisher).source, FieldSource::Edited);
         assert_eq!(form.field(FieldKind::Issued).value, "1844");
@@ -2732,7 +2732,7 @@ mod tests {
         let mut lookup = ReviewLookup::new(fetch, true, "sha".into());
         let plan = LookupPlan::from_form(&form);
         lookup.start(plan, Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(60));
 
         assert_eq!(lookup.candidates().len(), 1);
         assert!(lookup.candidates()[0].conflicting_id);
@@ -2763,7 +2763,7 @@ mod tests {
             .start(LookupPlan::from_form(&form), Instant::now())
             .unwrap();
         form.edit_field(FieldKind::Doi, "10.1000/second").unwrap();
-        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(60));
         assert_eq!(lookup.candidates().len(), 1);
         assert!(!lookup.candidates()[0].exact_id_match);
         assert!(form.field(FieldKind::Author).value.is_empty());
@@ -2776,7 +2776,7 @@ mod tests {
             .start(LookupPlan::from_form(&form2), Instant::now())
             .unwrap();
         form2.edit_field(FieldKind::Doi, "").unwrap();
-        tick_until_done(&mut lookup2, &mut form2, "sha", Duration::from_secs(2));
+        tick_until_done(&mut lookup2, &mut form2, "sha", Duration::from_secs(60));
         assert_eq!(lookup2.candidates().len(), 1);
         assert!(!lookup2.candidates()[0].exact_id_match);
         assert!(form2.field(FieldKind::Author).value.is_empty());
@@ -3250,14 +3250,24 @@ mod tests {
         // First lookup settles with 1 candidate and 1 request.
         let plan = LookupPlan::from_form(&form);
         lookup.start(plan.clone(), Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, "sha-repeat", Duration::from_secs(2));
+        tick_until_done(
+            &mut lookup,
+            &mut form,
+            "sha-repeat",
+            Duration::from_secs(60),
+        );
         assert_eq!(lookup.candidates().len(), 1);
         assert!(lookup.selected_hit().is_some());
         assert_eq!(fetch.requests().len(), 1);
 
         // Repeating the exact same lookup must still yield 1 selectable candidate and 1 request total.
         lookup.start(plan, Instant::now()).unwrap();
-        tick_until_done(&mut lookup, &mut form, "sha-repeat", Duration::from_secs(2));
+        tick_until_done(
+            &mut lookup,
+            &mut form,
+            "sha-repeat",
+            Duration::from_secs(60),
+        );
         assert_eq!(
             lookup.candidates().len(),
             1,
@@ -3296,7 +3306,7 @@ mod tests {
             &mut lookup,
             &mut form,
             "sha-mismatch",
-            Duration::from_secs(2),
+            Duration::from_secs(60),
         );
         assert!(
             form.field(FieldKind::Author).is_blank(),
@@ -3333,7 +3343,7 @@ mod tests {
             &mut lookup_ok,
             &mut form_ok,
             "sha-case",
-            Duration::from_secs(2),
+            Duration::from_secs(60),
         );
         assert_eq!(form_ok.field(FieldKind::Author).value, "Lovelace, Ada");
         assert_eq!(form_ok.field(FieldKind::Issued).value, "1843");

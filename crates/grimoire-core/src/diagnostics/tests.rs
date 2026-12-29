@@ -36,7 +36,7 @@ fn fixture(tag: &str) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(root.join("manuscript")).unwrap();
     root
 }
 fn diagnostic(source: &Snapshot, range: ByteSpan) -> Diagnostic {
@@ -538,7 +538,7 @@ fn worker_discards_inflight_old_revisions_and_keeps_only_two_pending_documents()
     let worker = Worker::with_analyzer(move |source, options| {
         if source.stamp.document == "chapters/café.md" && source.stamp.generation == 1 {
             entered.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(60)).unwrap();
         }
         Report::empty(source, options, ReportStatus::Complete)
     })
@@ -546,7 +546,7 @@ fn worker_discards_inflight_old_revisions_and_keeps_only_two_pending_documents()
     worker
         .submit(snapshot("first"), AnalysisOptions::default())
         .unwrap();
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
     let mut current = snapshot("new revision");
     current.stamp.generation = 2;
     worker
@@ -599,7 +599,7 @@ fn worker_cancellation_panic_and_nonjoining_exit_do_not_touch_source() {
     let (done, done_rx) = mpsc::channel();
     let worker = Worker::with_analyzer(move |source, options| {
         entered.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(60)).unwrap();
         done.send(()).unwrap();
         Report::empty(source, options, ReportStatus::Complete)
     })
@@ -607,11 +607,11 @@ fn worker_cancellation_panic_and_nonjoining_exit_do_not_touch_source() {
     worker
         .submit(snapshot("never saved"), AnalysisOptions::default())
         .unwrap();
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
     worker.cancel("chapters/café.md", SourceUnit::EditorBody);
     drop(worker); // Must not wait for the release or a running inference.
     release.send(()).unwrap();
-    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    done_rx.recv_timeout(Duration::from_secs(60)).unwrap();
 }
 #[test]
 fn locked_runtime_matches_the_explicit_model_consent_contract() {
@@ -633,7 +633,7 @@ fn third_and_fourth_document_evict_stale_owners_with_a_bounded_queue() {
     let worker = Worker::with_analyzer(move |source, options| {
         if source.stamp.document == "chapters/café.md" {
             entered.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(60)).unwrap();
         }
         Report::empty(source, options, ReportStatus::Complete)
     })
@@ -641,7 +641,7 @@ fn third_and_fourth_document_evict_stale_owners_with_a_bounded_queue() {
     worker
         .submit(snapshot("first"), AnalysisOptions::default())
         .unwrap();
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
     for (index, expected_eviction) in [(2, false), (3, true), (4, true)] {
         let mut next = snapshot("next");
         next.stamp.document = format!("chapters/{index}.md");

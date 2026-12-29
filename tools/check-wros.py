@@ -72,7 +72,40 @@ class OfflineHTML(HTMLParser):
             check(not value or value.startswith(('data:', '#')), f'HTML uses external resource {value!r}')
         check(tag not in ('script', 'iframe'), f'unnecessary active HTML: {tag}')
 
+def check_reader_guidance():
+    """Check published instructions against the constraints of the shipped desk."""
+    def text(file):
+        return ' '.join((ROOT/file).read_text(encoding='utf-8').split())
+
+    def topic(name):
+        return text(f'assets/help/{name}.md')
+
+    check('F1' in topic('01-getting-started').split('Any other key')[0], 'welcome help key missing')
+    check('the same pages' not in topic('05-notes-and-tks'), 'footnotes promise identical pages')
+    history = topic('11-history-and-recovery').split('WrOS-History')[-1]
+    check('sync' in history[:400].lower() and 'off' in history[:400], 'missing Drive cleanup exception')
+    music = topic('17-music').partition('Settings › Music')[2]
+    check('F7' in music[:250] and 'Plex' in music[:250], 'missing server player shortcut')
+    check('LibreOffice' in topic('18-compile').split('## PDF')[-1], 'PDF fallback missing')
+    check('PDF is set in Libertinus Serif' not in topic('19-paperback-and-epub'), 'fixed fallback font')
+    sessions = topic('21-writing-sessions').split('`b` brings')[-1]
+    check('created' in sessions[:190], 'missing session restore limit')
+    check('Super+1 to Super+4 or **Open a view**' not in topic('41-the-graphical-desk'), 'unavailable desk menu')
+    keys = text('docs/INPUT_OWNERSHIP.md').split('## Super')[-1]
+    check('Super+Ctrl' in keys and 'Super+1' in keys, 'missing desk chords')
+    check('Modifier(LeftSuper)' not in keys, 'Wayland cannot deliver a Super tap')
+    check('RC_RESCUE.md' in text('docs/INSTALLATION.md'), 'rescue instructions unreachable')
+    page = text('docs/keyboard-reference.html').split('<kbd>Ctrl-P</kbd>')[-1].split('</tr>')[0]
+    check('desk' in page, 'printable page key missing graphical prerequisite')
+    storage = text('docs/superpowers/specs/2026-12-24-rc37-book-storage-design.md')
+    check('whole project lives in one checked file' not in storage, 'snapshot described as complete')
+    check('changes.wros' in storage, 'save log absent from storage design')
+    boxes = text('docs/superpowers/specs/2026-12-25-rc37-boxes-design.md')
+    check('inline comment' in boxes.lower(), 'missing comment removal exception')
+    check('WROS_SESSION=wayland' in text('README.md'), 'source build lacks page prerequisite')
+
 def main():
+    check_reader_guidance()
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require-current-evidence', action='store_true', help='also reject stale-source or failed software/VM evidence')
     args=parser.parse_args()
