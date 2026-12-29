@@ -6,11 +6,11 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, 'src/index.html'), 'utf8');
 const script = html.split('<script>')[1].split('</script>')[0];
 
-function desk() {
+function desk(previous) {
   const nodes = new Map();
-  const storage = new Map();
-  const files = new Map([['a', 'first'], ['b', 'second']]);
-  const parked = new Map();
+  const storage = previous?.storage ?? new Map();
+  const files = previous?.files ?? new Map([['a', 'first'], ['b', 'second']]);
+  const parked = previous?.parked ?? new Map();
   const ui = id => {
     if (!nodes.has(id)) nodes.set(id, {
       focus() {}, setSelectionRange(a,b) { this.selectionStart=a; this.selectionEnd=b; },
@@ -45,7 +45,9 @@ function desk() {
       if (native.fail) throw Error('disk full');
       const old = files.get(args.path);
       if (args.seen.hash !== old) {
-        const kept = 'parked-' + native.writes;
+        let number = native.writes;
+        while (parked.has('parked-' + number)) number++;
+        const kept = 'parked-' + number;
         parked.set(kept, args.text);
         return {result:'conflict', theirs:old, kept};
       }
@@ -191,7 +193,8 @@ test('when the conflict read fails the draft can still be edited and retried', a
   await d.save();
   assert.equal(d.ui('mine-text').textContent, 'second draft');
   await d.ui('keep-theirs').click();
-  assert.equal(d.parked.size, 0);
+  assert.deepEqual([...d.parked.values()], ['first draft']);
+  assert.match(d.ui('saved-state').textContent, /1 phone copy remains.*parked-1/i);
 });
 
 test('undoing to the saved text settles autosave without a write', async () => {
@@ -235,11 +238,25 @@ test('Keep theirs accounts for copies parked while typing and reports failed tra
   };
   await d.save();
   assert.equal(d.parked.size, 2);
-  d.native.failedDrops = new Set(['parked-1']);
+  d.native.failedDrops = new Set(['parked-2']);
   await d.ui('keep-theirs').click();
-  assert.deepEqual([...d.parked.values()], ['first phone draft']);
-  assert.match(d.ui('saved-state').textContent, /1 phone copy remains/i);
+  assert.deepEqual([...d.parked.values()], ['first phone draft', 'second phone draft']);
+  assert.match(d.ui('saved-state').textContent, /2 phone copies remain.*parked-1.*parked-2/i);
   assert.equal(d.files.get('a'), 'desktop');
+});
+
+test('after reopening a draft the comparison reports earlier phone copies', async () => {
+  const d = desk();
+  await d.open('a');
+  d.files.set('a', 'desktop');
+  d.type('phone draft');
+  await d.save();
+  const reopened = desk(d);
+  await reopened.open('a');
+  await reopened.save();
+  await reopened.ui('keep-theirs').click();
+  assert.deepEqual([...d.parked.values()], ['phone draft']);
+  assert.match(reopened.ui('saved-state').textContent, /1 phone copy remains.*parked-1/i);
 });
 
 test('M29 disk failure retains a retryable draft and displays the error',async()=>{
