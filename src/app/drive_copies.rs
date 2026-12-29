@@ -195,8 +195,17 @@ impl App {
         if empty {
             self.commonplace.let_go();
         }
-        match self.deck.shell.backup.back.settle(notes, &library, empty) {
-            Err(why) => why,
+        let settled = self.deck.shell.backup.back.settle(notes, &library, empty);
+        let view_error = if empty || matches!(&settled, Ok((_, true))) {
+            self.reopen_commonplace_views()
+                .err()
+                .map(|error| format!(" Commonplace could not reopen. {error}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        match settled {
+            Err(why) => why + &view_error,
             Ok((at, there)) => {
                 let lacks = lacking(&notes.lacks);
                 let books = if self.deck.shell.backup.back.coming.is_some() {
@@ -205,7 +214,7 @@ impl App {
                     ""
                 };
                 if there {
-                    format!("Commonplace is back, with every note.{books}{lacks}")
+                    format!("Commonplace is back, with every note.{books}{lacks}{view_error}")
                 } else {
                     let at = crate::books::pretty(&at);
                     format!(

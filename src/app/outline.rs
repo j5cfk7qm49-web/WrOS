@@ -1596,6 +1596,47 @@ impl App {
         Ok(())
     }
 
+    /// A store that was installed after a view had already opened needs fresh
+    /// rows there too. Suspended views prepare theirs when opened again.
+    pub(super) fn reopen_commonplace_views(&mut self) -> anyhow::Result<()> {
+        self.pair.outline_ready = false;
+        if !self.commonplace.commonplace_path().join("store").is_dir() {
+            return Ok(());
+        }
+        let here = |view| {
+            self.desk_view == view
+                || self
+                    .pair
+                    .saved
+                    .as_ref()
+                    .is_some_and(|desk| desk.holds(view))
+        };
+        let (outline, read, study) = (
+            here(DeskView::Outline),
+            here(DeskView::Read),
+            here(DeskView::Study),
+        );
+        if outline {
+            if self
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|desk| desk.holds(DeskView::Outline))
+            {
+                self.prepare_paired_view(DeskView::Outline)?;
+            } else {
+                self.commonplace.open_today(Local::now().date_naive())?;
+            }
+        }
+        if read {
+            self.commonplace.refresh_read()?;
+        }
+        if study {
+            self.commonplace.refresh_study()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn activate_paired_view(&mut self, view: DeskView) {
         if self.desk_view != view {
             self.tree_drag = None;

@@ -148,7 +148,8 @@ WrOS reports the problem and keeps the previous copy.
   compares every word before the folder appears. Sync is off in it until you turn it on.
 - Commonplace comes back with its notes first, even if there is no room for all its books,
   PDFs and recordings. Those follow in the background as space allows. Your reading places
-  stay as they are. WrOS adds only missing places.
+  stay as they are. WrOS adds only missing places. If Commonplace was empty, open views
+  refresh when the notes come back.
 - WrOS won't download a file through a symbolic link.
 - WrOS saves the download list before putting your notes in place. If that fails,
   check the folder and try again. Downloads go on after a restart. If WrOS cannot
