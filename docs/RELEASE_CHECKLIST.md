@@ -33,25 +33,31 @@ rc13 was the last Debian release. Git history preserves its release procedure.
 
 ## Check Brain Go back before format activation
 
-Do this for any release that activates a new Brain format, starting with
-RC36. Activation waits for a recorded pass. The normal test run skips this
-test because it needs the shipped binary.
+Do this for each newly activated format in Brain. Activation waits for a
+recorded pass. The normal test run skips the Go back test because it needs the
+shipped binary.
 
-1. Get the exact shipped RC35 `grimoire` binary from the RC35 release
-   artifacts. Record its SHA-256.
-2. On the candidate commit, run both storage passes of the Go back test:
+1. Get the exact shipped `grimoire` binary of the release people go back to
+   from its artifacts. Record its SHA-256.
+2. On the candidate commit, run a rollback test for each operation that writes
+   the new format. Write with the candidate, open and edit with the shipped
+   binary, then reopen with the candidate and verify that the notes, edits and
+   results of the new operations survived.
+   The RC36 fixture below covers its placement operations in both storage
+   modes. Giving it a newer shipped binary still checks only those operations.
+   Add cases for any new operation before activating its format.
 
    ```sh
-   WROS_BRAIN_GO_BACK_BINARY=/path/to/rc35/grimoire \
+   WROS_BRAIN_GO_BACK_BINARY=/path/to/shipped/grimoire \
      cargo test -p grimoire-brain --locked --test brain \
      graph_publication::shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
    ```
 
-   The one test covers the journal-only and the checkpoint store. It must
+   The RC36 test covers the journal-only and the checkpoint store. It must
    report `1 passed`, not `0 passed` or `ignored`.
-3. Keep the output, the binary's SHA-256 and the candidate commit with the
-   qualification artifacts, and name the pass in the release notes.
-4. If it fails, do not activate the format. Take the output to the
+3. Keep the test output, the binary's SHA-256 and the candidate commit with the
+   qualification artifacts. Record each pass in the release notes.
+4. If any test fails, do not activate the format. Take the output to the
    coordinator, as the Brain outliner design says.
 
 ## Check firmware and Pages size
@@ -81,9 +87,9 @@ lid, lock and sleep, Wi-Fi after sleep and over a day, the school network, low
 battery, shutdown during a backup, the recovery boot, and what an update must
 carry over. Record the results in its table.
 
-For rc36, keep the installed rc35 generation and its closure until
-qualification is complete. On the same disk, use **Go back**, reboot into
-rc35 and check manual lock, a wrong password followed by the right one,
+Keep the generation of the previous release and its closure on the laptop
+until qualification is complete. On the same disk, use **Go back**, reboot into
+that release and check manual lock, a wrong password followed by the right one,
 idle lock and guarded sleep.
 
 ## Verify a live update after publication
@@ -103,6 +109,14 @@ idle lock and guarded sleep.
    a shell-driven `update-goback` VM result does not establish this UI path.
 3. On the HP Stream, confirm the recovery menu is reachable with Esc at boot.
    Try **Show what happened** and **Continue to the normal login**.
+
+## Finish the release
+
+1. Mark the release as out in [ROADMAP](ROADMAP.md).
+2. End the release notes with the checks the owner makes on the laptop.
+3. Close the issues the release settles, once they are checked in it.
+4. Clean up what the release no longer needs: old builds, ISOs and VM disks. Keep
+   the logs, the receipts and the versions the update tests start from.
 
 ## Renew the NixOS channel signature
 

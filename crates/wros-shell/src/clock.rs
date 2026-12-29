@@ -33,24 +33,14 @@ pub struct Clock {
 
 impl Clock {
     pub const WIDTH: u16 = 40;
-    pub const HEIGHT: u16 = 9;
+    pub const HEIGHT: u16 = 8;
 }
 
 impl Widget for Clock {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let label = self.time.label();
-        Paragraph::new(label.clone())
-            .centered()
-            .style(Style::default().fg(self.theme.dim))
-            .render(
-                Rect {
-                    height: area.height.min(1),
-                    ..area
-                },
-                buf,
-            );
         // The installed console font has full blocks, but not the half blocks
-        // used by compressed pixel modes (#105). Keep the label on small areas.
+        // used by compressed pixel modes (#105). Small areas get a line of text.
         if area.width >= Self::WIDTH && area.height >= Self::HEIGHT {
             BigText::builder()
                 .pixel_size(PixelSize::Full)
@@ -59,7 +49,21 @@ impl Widget for Clock {
                 .centered()
                 .build()
                 .render(
-                    Rect::new(area.x, area.y + 1, area.width, Self::HEIGHT - 1),
+                    Rect {
+                        height: Self::HEIGHT,
+                        ..area
+                    },
+                    buf,
+                );
+        } else {
+            Paragraph::new(label)
+                .centered()
+                .style(Style::default().fg(self.theme.dim))
+                .render(
+                    Rect {
+                        height: area.height.min(1),
+                        ..area
+                    },
                     buf,
                 );
         }
@@ -71,8 +75,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_clock_has_a_readable_label_and_large_console_safe_digits() {
-        let area = Rect::new(0, 0, 40, 9);
+    fn the_large_clock_shows_the_time_once_in_console_safe_digits() {
+        let area = Rect::new(0, 0, Clock::WIDTH, Clock::HEIGHT);
         let mut buf = Buffer::empty(area);
         Clock {
             time: Time::new(23, 45).unwrap(),
@@ -80,16 +84,8 @@ mod tests {
         }
         .render(area, &mut buf);
         let text: String = buf.content.iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("23:45"));
-        assert!(
-            text.contains(['▀', '▄', '█']),
-            "the large digits must be drawn"
-        );
-        assert!(
-            buf.content
-                .iter()
-                .all(|c| { c.symbol().chars().all(|c| c.is_ascii() || c == '█') })
-        );
+        assert!(text.contains('█'), "the large digits must be drawn");
+        assert!(text.chars().all(|c| c == ' ' || c == '█'), "{text}");
     }
 
     #[test]
@@ -111,10 +107,10 @@ mod tests {
                         }
                     }
                 }
-                if width >= 5 && height > 0 {
-                    let text: String = buf.content.iter().map(|c| c.symbol()).collect();
-                    assert!(text.contains("00:07"));
-                }
+                let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+                let large = width >= Clock::WIDTH && height >= Clock::HEIGHT;
+                assert_eq!(text.contains('█'), large);
+                assert_eq!(text.contains("00:07"), !large && width >= 5 && height > 0);
             }
         }
     }

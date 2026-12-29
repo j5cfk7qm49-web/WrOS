@@ -7,32 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// True inside a native or compositor-backed graphical session.
-pub fn graphical() -> bool {
-    std::env::var_os("WROS_SESSION").is_some_and(|kind| {
-        matches!(
-            kind.to_str(),
-            Some("drm" | "drm-native" | "wgpu" | "wayland")
-        )
-    })
-}
-
-pub fn native() -> bool {
-    std::env::var_os("WROS_SESSION")
-        .is_some_and(|kind| matches!(kind.to_str(), Some("drm" | "drm-native")))
-}
-
+/// True inside the graphical desk: the app draws in its own windows under sway.
 pub fn wayland() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
+        // An app-only update inherits the old launcher's Sway session.
         kind == "wayland"
-            || (kind == "wgpu"
-                && std::env::var_os("WROS_SWAY_SESSION").is_some_and(|value| value == "1"))
+            || (kind == "wgpu" && std::env::var_os("WROS_SWAY_SESSION").is_some_and(|s| s == "1"))
     })
-}
-
-pub fn composited() -> bool {
-    std::env::var_os("WROS_SESSION")
-        .is_some_and(|kind| matches!(kind.to_str(), Some("wgpu" | "wayland")))
 }
 
 /// The packaged sway session is available to try at the next login.

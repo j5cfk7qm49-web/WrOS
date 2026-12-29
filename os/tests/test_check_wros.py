@@ -4,7 +4,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -69,6 +72,24 @@ class DocumentationGate(unittest.TestCase):
             status, _, stderr = self.run_gate()
         self.assertEqual(status, 1)
         self.assertIn('missing INSTALLATION.md', stderr)
+
+    def test_missing_inputs_are_reported_together_and_help_needs_no_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'tools/check-wros.py'
+            script.parent.mkdir()
+            shutil.copyfile(ROOT / 'tools/check-wros.py', script)
+            command = [sys.executable, '-I', str(script)]
+            help_result = subprocess.run([*command, '--help'], capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True)
+
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn('--require-current-evidence', help_result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for path in ('docs/INSTALLATION.md', 'docs/keyboard-reference.html',
+                     'crates/grimoire-core/assets/wros/tutorial.json'):
+            self.assertIn(f'ERROR: {path}:', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertNotIn('rescue instructions unreachable', result.stderr)
 
     def test_missing_duplicate_and_noninteger_lesson_ids_are_rejected(self):
         lessons = json.loads(TUTORIAL.read_bytes())

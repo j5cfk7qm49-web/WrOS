@@ -70,7 +70,7 @@ nix build .#checks.x86_64-linux.console-lock
 nix build .#checks.x86_64-linux.update-goback
 nix build .#checks.x86_64-linux.recovery-menu
 nix build .#checks.x86_64-linux.live-session
-nix build .#checks.x86_64-linux.live-graphical
+nix build .#checks.x86_64-linux.wayland-live
 nix build .#checks.x86_64-linux.unlock-waits
 nix build -L .#checks.x86_64-linux.import-book
 nix flake check

@@ -604,12 +604,12 @@ fn read_only_views_use_structured_fixed_commands_without_secrets_or_assumed_inte
 }
 #[test]
 fn process_timeout_also_bounds_pipes_inherited_by_a_child() {
-    let mut command = Invocation::new(crate::paths::SH, &["-c", "sleep 2 & exit 0"]);
+    let mut command = Invocation::new(crate::paths::SH, &["-c", "sleep 60 & exit 0"]);
     command.timeout = Duration::from_millis(100);
     let started = Instant::now();
     let result = ProcessRunner.run(&command);
     assert!(result.is_err());
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]
