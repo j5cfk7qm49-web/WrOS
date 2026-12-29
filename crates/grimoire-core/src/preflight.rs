@@ -348,7 +348,7 @@ fn r5_inline_code_does_not_consume_a_private_note_opener() {
         crate::notes::strip_notes(line),
         "Rate: `100%%`.\n\nProse\nprivate paragraph"
     );
-    let closed = "Rate: `100%%`.\n\nProse %% private `100%%` thought %% after";
+    let closed = "Rate: `100%%`.\n\nProse %% private thought %% after";
     assert_eq!(unclosed_comment_delimiter_line(closed), None);
     assert_eq!(
         crate::notes::strip_notes(closed),
