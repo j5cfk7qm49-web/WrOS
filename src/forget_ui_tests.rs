@@ -44,6 +44,25 @@ fn rare(root: &Path) -> usize {
     n
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_forget_confirmation_takes_a_question_mark() {
+    if !shelf_home_exact("ui_tests::forget_ui_tests::r5_forget_confirmation_takes_a_question_mark")
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = scaffold_book(dir.path().join("Where is the lantern?"), true);
+    crate::book_file::give(&root).unwrap();
+    let mut d = Desk::open(root.clone(), 120, 40);
+    d.menu(&["Project", "This project", "Forget history…"]);
+    d.typed(&crate::books::title_of_folder(&root));
+    d.key(KeyCode::Enter);
+    assert!(d.app.forgetting.is_some(), "{}", d.screen());
+    until(&mut d, "forgetting", |app| app.forgetting.is_none());
+    assert_eq!(forget::count(&root), 1);
+}
+
 #[test]
 fn history_is_forgotten_only_after_the_name_is_typed() {
     let mut d = talkative("forget");

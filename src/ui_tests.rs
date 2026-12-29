@@ -4732,6 +4732,69 @@ fn deleting_a_scene_takes_its_copies_to_the_trash_and_undo_brings_all_back() {
 }
 
 #[test]
+fn r5_retrying_the_last_merge_choice_after_a_save_failure() {
+    if !shelf_home("r5_retrying_the_last_merge_choice_after_a_save_failure") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = scaffold_book(dir.path().join("Ferry"), true);
+    let scene = first_scene(&root);
+    let base = "At dawn.\n\nThe rain passed.\n\nThe bell rang.\n";
+    let mine = "At dusk.\n\nThe rain passed.\n\nThe bell cracked.\n";
+    let theirs = "At noon.\n\nThe rain passed.\n\nThe bell chimed.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_file = dir.path().join("Shared.txt");
+    fs::write(&base_file, base).unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: scene
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: copy
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(base_file.to_string_lossy().into_owned()),
+        });
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    d.key(KeyCode::Char('1'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+
+    let away = dir.path().join("Unplugged");
+    fs::rename(&root, &away).unwrap();
+    d.key(KeyCode::Char('1'));
+    assert!(d.app.msg.contains("isn't there"), "{}", d.app.msg);
+    fs::rename(&away, &root).unwrap();
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
+
+    d.key(KeyCode::Char('2'));
+    assert!(!copy.exists(), "{}", d.screen());
+    let merged = fs::read_to_string(&scene).unwrap();
+    assert!(
+        merged.contains("At dusk.") && merged.contains("The bell chimed."),
+        "{merged}"
+    );
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
+}
+
+#[test]
 fn merge_preserves_both_inputs_through_undo() {
     let root = book("merge-undo", true);
     let scene = first_scene(&root);
@@ -6887,6 +6950,41 @@ fn drive_import_without_a_marker_and_keep_both_leave_sync_off() {
 }
 
 #[test]
+fn r5_keep_both_ignores_an_oversized_drive_marker() {
+    if !shelf_home("r5_keep_both_ignores_an_oversized_drive_marker") {
+        return;
+    }
+    let first = import_fixture("Documents/Open", "Local words.\n");
+    let name = "Clip says Hello World.";
+    let local = import_fixture("Documents/Clip says Hello World.", "Keep these words.\n");
+    let source = import_fixture("Remote/Clip says Hello World.", "New words from Drive.\n");
+    let mut marker =
+        r#"{"version":1,"project_id":"12345678-1234-4234-8234-123456789abc","book_file":true}"#
+            .to_owned();
+    marker.push_str(&" ".repeat(2 * 1024 * 1024));
+    fs::write(source.join(".wros-sync.json"), marker).unwrap();
+    let mut d = Desk::open(first, 170, 48);
+    let _stub = drive_import_stub(&mut d, &source, true);
+    drive_import(&mut d);
+    wait_drive_listing(&mut d);
+    d.choose(name);
+    d.choose("Keep both");
+    wait_import(&mut d);
+    let imported = &d.app.project.root;
+    assert_ne!(imported, &local);
+    assert_eq!(
+        fs::read_to_string(local.join("manuscript/01-Scene.md")).unwrap(),
+        "Keep these words.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(imported.join("manuscript/01-Scene.md")).unwrap(),
+        "New words from Drive.\n"
+    );
+    assert!(!grimoire_book::store::is_there(imported));
+    assert!(!d.app.sync_enabled());
+}
+
+#[test]
 fn merging_a_drive_book_skips_the_first_sync() {
     if !shelf_home("merging_a_drive_book_skips_the_first_sync") {
         return;
@@ -8181,6 +8279,39 @@ fn read_aloud_highlights_each_sentence_and_the_keys_skip_pause_and_stop() {
     d.key(KeyCode::Esc);
     assert!(d.app.reading.is_none());
     assert!(d.status().contains("stopped reading"));
+}
+
+#[test]
+fn r5_read_through_passes_a_scene_with_no_spoken_words() {
+    if !shelf_home("r5_read_through_passes_a_scene_with_no_spoken_words") {
+        return;
+    }
+    for chapter in [true, false] {
+        let root = book("read-past-silent-scene", true);
+        let first = first_scene(&root);
+        let silent = first.with_file_name("02-Scene-Two.md");
+        let last = first.with_file_name("03-Scene-Three.md");
+        fs::write(&first, "A slow ferry.\n").unwrap();
+        fs::write(&silent, "[[notes/!!!]]\n").unwrap();
+        fs::write(&last, "A bright lantern.\n").unwrap();
+        let mut d = Desk::open(root, 120, 35);
+        if chapter {
+            d.app.start_chapter_reading();
+        } else {
+            d.app.start_manuscript_reading();
+        }
+        assert_eq!(d.app.overlay, Overlay::Reading);
+        d.key(KeyCode::Char('n'));
+        let reading = d
+            .app
+            .reading
+            .as_ref()
+            .expect("reading continues after the silent scene");
+        assert_eq!(reading.source_path, last);
+        assert_eq!(reading.sentences[0].text, "A bright lantern.");
+        d.key(KeyCode::Char('p'));
+        assert_eq!(d.app.reading.as_ref().unwrap().source_path, first);
+    }
 }
 
 #[test]
