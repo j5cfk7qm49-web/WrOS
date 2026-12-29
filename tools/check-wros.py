@@ -87,10 +87,29 @@ def check_reader_guidance():
     music = topic('17-music').partition('Settings › Music')[2]
     check('F7' in music[:250] and 'Plex' in music[:250], 'missing server player shortcut')
     check('LibreOffice' in topic('18-compile').split('## PDF')[-1], 'PDF fallback missing')
-    check('PDF is set in Libertinus Serif' not in topic('19-paperback-and-epub'), 'fixed fallback font')
+    paperback = topic('19-paperback-and-epub')
+    check('PDF is set in Libertinus Serif' not in paperback, 'fixed fallback font')
+    check('LibreOffice' in paperback and 'Typst is missing' in paperback,
+          'paperback help omits the LibreOffice fallback')
+    pdf_access = text('docs/API_AND_NETWORK_USE.md')
+    check('LibreOffice can make manuscript and paperback PDFs' in pdf_access,
+          'network-use docs omit the paperback fallback')
+    for path in ('docs/feature-status.json', 'docs/FEATURE_MATRIX.md'):
+        check('LibreOffice can make manuscript and paperback PDFs' in text(path),
+              f'{path} omits the paperback fallback')
+    for path in ('docs/NATIVE_BACKUP.md', 'assets/help/20-sync-and-conflicts.md'):
+        sync = text(path).lower()
+        check(all(detail in sync for detail in ('shared version', 'different paragraphs',
+                                                'automatically', 'unsaved')),
+              f'{path} omits when Drive changes merge or wait')
     sessions = topic('21-writing-sessions').split('`b` brings')[-1]
     check('created' in sessions[:190], 'missing session restore limit')
     check('Super+1 to Super+4 or **Open a view**' not in topic('41-the-graphical-desk'), 'unavailable desk menu')
+    for path in ('assets/help/41-the-graphical-desk.md',
+                 'docs/superpowers/specs/2026-12-24-rc37-sway-desk-design.md'):
+        layout = text(path).partition('If RC36 saves')[2].split('.')[0]
+        check(all(detail in layout for detail in ('tabs', 'extra desks', 'which view was on which screen')),
+              f'{path} omits what an RC36 layout save can drop')
     keys = text('docs/INPUT_OWNERSHIP.md').split('## Super')[-1]
     check('Super+Ctrl' in keys and 'Super+1' in keys, 'missing desk chords')
     check('Modifier(LeftSuper)' not in keys, 'Wayland cannot deliver a Super tap')
@@ -103,6 +122,11 @@ def check_reader_guidance():
     boxes = text('docs/superpowers/specs/2026-12-25-rc37-boxes-design.md')
     check('inline comment' in boxes.lower(), 'missing comment removal exception')
     check('WROS_SESSION=wayland' in text('README.md'), 'source build lacks page prerequisite')
+
+    release = text('docs/RELEASE_CHECKLIST.md').partition('## Check Brain Go back')[2].split('##')[0]
+    check('each newly activated format' in release and 'each operation' in release
+          and 'RC36 fixture' in release and 'journal-only' in release and 'checkpoint' in release,
+          'release checklist omits rollback coverage for newly activated formats')
 
 def main():
     check_reader_guidance()
