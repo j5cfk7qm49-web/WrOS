@@ -481,11 +481,11 @@
     },
     {
       "area": "Publishing",
-      "capability": "PDF through optional headless LibreOffice",
+      "capability": "PDF through Typst, with a manuscript fallback",
       "status": "Existing",
       "verification": "Existing conversion plus mandatory real manuscript-note page fixtures in Debian CI",
       "hardware_verified": false,
-      "detail": "LibreOffice remains optional at runtime and is not in the minimal image; build/CI dependencies do not refresh it"
+      "detail": "WrOS includes Typst. Headless LibreOffice can make manuscript PDFs if Typst is missing. Paperback PDFs need Typst, and MLA PDFs need Typst and Liberation Serif."
     },
     {
       "area": "Publishing",
@@ -666,9 +666,9 @@
       "area": "OS",
       "capability": "Grimoire live-session startup and immutable installed authentication",
       "status": "Implemented",
-      "verification": "NixOS live-session and live-graphical VM checks",
+      "verification": "NixOS live-session and wayland-live VM checks",
       "hardware_verified": false,
-      "detail": "The NixOS wros-live-session service creates a temporary live greetd entry; installed greetd remains authenticated. Native DRM is the live default; public live sessions have no personal lock. Installation coverage is listed separately."
+      "detail": "The NixOS wros-live-session service creates a temporary live greetd entry; installed greetd remains authenticated. The Wayland session is the live default; public live sessions have no personal lock. Installation coverage is listed separately."
     },
     {
       "area": "Publishing",
@@ -739,7 +739,7 @@
       "capability": "Debian-era read-only system-view checkpoint",
       "status": "Tested",
       "verification": "Source 815ecb26 / 439 files: Debian CI 1008 Rust/config, 170 Python/zero skips, both Clippys and 20 gates; actual four-size availability PTY",
-      "detail": "Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see [feature review](archive/FEATURE_REVIEW.md)",
+      "detail": "Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see `docs/archive/FEATURE_REVIEW.md` in the source tree",
       "hardware_verified": false
     }
   ]
