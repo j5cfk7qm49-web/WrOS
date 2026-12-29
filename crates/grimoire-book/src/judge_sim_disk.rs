@@ -679,3 +679,22 @@ fn a_carried_paragraph_is_known_in_every_script() {
 fn shared_words_survive_a_join_and_deletion() {
     check_replay(play_on(None, &script(6469824)), 6469824);
 }
+
+#[test]
+fn r5_a_required_full_disk_test_reports_mount_unavailability() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "judge::sim::disk::a_disk_that_gets_full_in_the_middle_of_a_save_loses_nothing",
+            "--exact",
+            "--nocapture",
+        ])
+        .env_remove(SMALL_DISK)
+        .env("WROS_NEED_SMALL_DISK", "1")
+        .env("PATH", dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("unshare"), "{why}");
+}
