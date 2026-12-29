@@ -845,6 +845,21 @@ mod tests {
         piece.letters.iter().map(|l| l.c).collect()
     }
 
+    #[test]
+    fn numbered_lists_show_the_same_words_and_numbers_on_the_page() {
+        let text = "24. December\n1. First\nPlain words\n24. January\n2. Second\n# Stop\n3. March";
+        let (root, p) = book("numbered-lists", &[text]);
+        let c = laid(&p, 0, text, 0);
+        std::fs::remove_dir_all(root).unwrap();
+        let words_at = |y| c.pieces.iter().filter(|p| p.line == y).map(words).collect::<String>();
+        assert_eq!(words_at(0), "24. December");
+        assert_eq!(words_at(3), "24. January");
+        assert_eq!(words_at(4), "Second");
+        assert_eq!(words_at(6), "3. March");
+        assert!(c.typst.contains("item(\"2.\")["));
+        assert!(!c.typst.contains("item(\"24.\")["));
+    }
+
     /// Every piece is a string of the source, at the place it says.
     fn holds(c: &Chapter) {
         for piece in &c.pieces {

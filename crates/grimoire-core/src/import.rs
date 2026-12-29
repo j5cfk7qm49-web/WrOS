@@ -2796,6 +2796,43 @@ mod tests {
     }
 
     #[test]
+    fn numbered_lists_import_every_word_and_number_from_word() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='7'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        let item = |words| wps("<w:numPr><w:numId w:val='3'/></w:numPr>", words);
+        let d = word_with(
+            "numbered-lists",
+            &(item("Seven") + &wp("A pause") + &item("Eight")),
+            &[("word/numbering.xml", lists)],
+        );
+        let chapters = chapters_of(&d);
+        assert_eq!(chapters[0].1, ["7. Seven\n\nA pause\n\n8. Eight"]);
+    }
+
+    #[test]
+    fn numbered_lists_import_keep_markdown_prose_escaped() {
+        use crate::{clean::Block, editor::Editor};
+
+        let d = read_bytes(
+            "numbered-lists-markdown",
+            "pages.md",
+            b"7. Seven\n8. Eight\n\n1. First\n\n2\\. February\n\n2. Second",
+        );
+        let chapters = chapters_of(&d);
+        let mut editor = Editor::from_text(chapters[0].1[0]);
+        editor.clean = true;
+        for (text, block) in [
+            ("Seven", Block::Text),
+            ("Eight", Block::Text),
+            ("February", Block::Text),
+            ("Second", Block::Number(2)),
+        ] {
+            let y = editor.lines.iter().position(|l| l.contains(text)).unwrap();
+            assert_eq!(editor.face(y).block, block, "{text}");
+        }
+    }
+
+    #[test]
     fn words_that_only_begin_like_a_note_bring_none_in() {
         let body = [
             "<w:p><w:r><w:t>It was dark.</w:t><w:footnoteReference w:id='7'/></w:r></w:p>".into(),

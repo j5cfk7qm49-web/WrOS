@@ -4379,6 +4379,46 @@ mod tests {
                          Low \\\ntide.\n1984. That was the year.\nA stray one.\\";
 
     #[test]
+    fn numbered_lists_in_exports_keep_dates_as_prose() {
+        use pulldown_cmark::{Event, Parser, Tag};
+
+        for noted in [false, true] {
+            let source = format!(
+                "24. December\n\n1. First\n\nA pause\n\n3. Oktober 1990\n\n2. Second\n\n1984. That was the year{}",
+                if noted { "[^a]\n\n[^a]: A note." } else { "." },
+            );
+            let d = flat_book(&format!("numbered-lists-{noted}"), &[("First", &source)]);
+            let p = Project::load(&d).unwrap();
+            let b = book(&p, None, Scope::Whole).unwrap();
+            let md = markdown(&b);
+            let lists: Vec<_> = Parser::new(&md)
+                .filter_map(|event| match event {
+                    Event::Start(Tag::List(Some(n))) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            let (word, ..) = docx_of(&d, &all_options());
+            let (pages, _) = paperback_files(&p, None);
+            let printed = docx_paragraphs(text_of(&pages, "word/document.xml"));
+            let epub = unzip_bytes(&epub(&b).unwrap());
+            let chapter = epub.iter().filter_map(|(_, b)| std::str::from_utf8(b).ok())
+                .find(|s| s.contains("December")).unwrap();
+            fs::remove_dir_all(d).unwrap();
+
+            assert_eq!(lists, [1, 2], "{md}");
+            for paragraphs in [&word, &printed] {
+                for date in ["24. December", "3. Oktober 1990"] {
+                    assert!(paragraphs.iter().any(|(style, s)| style != "ListItem" && s == date), "{paragraphs:?}");
+                }
+                assert!(paragraphs.iter().any(|(style, s)| style == "ListItem" && s == "2.\tSecond"), "{paragraphs:?}");
+            }
+            assert!(chapter.contains(">24. December</p>"), "{chapter}");
+            assert!(chapter.contains(">3. Oktober 1990</p>"), "{chapter}");
+            assert!(chapter.contains("<p class=\"item\">2. Second</p>"), "{chapter}");
+        }
+    }
+
+    #[test]
     fn lists_sides_and_lines_are_read_from_a_scene() {
         assert_eq!(
             blocks(SIGNS),

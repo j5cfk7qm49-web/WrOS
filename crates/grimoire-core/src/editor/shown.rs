@@ -1109,6 +1109,80 @@ mod tests {
     }
 
     #[test]
+    fn numbered_lists_resume_only_in_order() {
+        let e = page("24. December was cold\n3. Oktober 1990\n1. First\n24. December was cold\n1984. That was the year\n2. Second\nA pause\n> Wait\n![A map](map.png)\n3. Third\n# Stop\n4. Fourth\n1. Again\n***\n2. The next day");
+        for y in [0, 1, 3, 4, 11, 14] {
+            let face = e.face(y);
+            assert_eq!(face.block, Block::Text, "line {y}");
+            assert_eq!(face.letters().iter().collect::<String>(), e.lines[y]);
+        }
+        assert_eq!(e.face(9).block, Block::Number(3));
+    }
+
+    #[test]
+    fn numbered_lists_keep_four_digit_items_editable() {
+        let text = (1..=999).map(|n| format!("{n}. Item\n")).collect::<String>();
+        let mut e = page(text.trim_end());
+        e.scene_end();
+        e.newline();
+        write(&mut e, "Last");
+        assert_eq!(e.face(999).block, Block::Number(1000));
+        assert_eq!(e.face(999).letters(), ['L', 'a', 's', 't']);
+        assert!(e.text().ends_with("999. Item\n1000. Last"));
+    }
+
+    #[test]
+    fn numbered_lists_survive_cut_and_undo_across_a_paragraph() {
+        let text = "1. First\nA pause\n2. Second\nAnother pause\n3. Third";
+        let mut e = page(text);
+        e.select((0, 0), (1, 0));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "A pause\n1. Second\nAnother pause\n2. Third");
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
+        assert!(e.redo());
+        assert_eq!(e.face(3).block, Block::Number(2));
+    }
+
+    #[test]
+    fn numbered_lists_preserve_prose_when_paste_moves_items_down() {
+        let text = "1. First\nA pause\n3. Oktober 1990\n2. Second\nAnother pause\n3. Third";
+        let mut e = page(text);
+        e.place(0, e.lines[0].len());
+        e.insert_str("\n2. Inserted");
+        assert_eq!(e.face(1).block, Block::Number(2));
+        assert_eq!(e.face(2).block, Block::Text);
+        assert_eq!(e.face(3).letters().iter().collect::<String>(), "3. Oktober 1990");
+        assert_eq!(e.face(5).block, Block::Text);
+        assert_eq!(e.face(6).block, Block::Number(4));
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
+    fn numbered_list_format_continues_the_paragraph_right_above() {
+        let mut e = page("1. First\nSecond\nA pause\nAnother list");
+        e.place(1, 0);
+        assert!(e.set_paragraph(None, Some(Block::Number(1))));
+        assert_eq!(e.lines[1], "2. Second");
+        e.place(3, 0);
+        assert!(e.set_paragraph(None, Some(Block::Number(1))));
+        assert_eq!(e.lines[3], "1. Another list");
+    }
+
+    #[test]
+    fn numbered_lists_leave_typing_quick_in_a_long_scene() {
+        crate::dice::ends_within(15, || {
+            let middle = "An ordinary paragraph.\n".repeat(100_000);
+            let mut e = page(&format!("1. First\n{middle}24. December"));
+            e.scene_end();
+            write(&mut e, &"x".repeat(3_000));
+            assert_eq!(e.face(e.cy).block, Block::Text);
+            assert_eq!(e.lines[e.cy].len(), "24. December".len() + 3_000);
+        });
+    }
+
+    #[test]
     fn a_line_can_break_inside_a_paragraph() {
         for clean in [true, false] {
             let mut e = page("one two");

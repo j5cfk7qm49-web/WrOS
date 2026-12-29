@@ -579,3 +579,23 @@ fn r4_replaced_notes_folder_cannot_supply_words() {
     });
     assert!(Reader::default().read(&root).is_err());
 }
+#[test]
+fn numbered_lists_round_trip_through_a_saved_project() {
+    use crate::working::{Folder, Page, Working};
+
+    let words = "7. An older list\n8. Another item\n1. First\nA pause\n24. December\n2. Second\n1984. That was the year";
+    let mut book = crate::Book::new();
+    let now = Working {
+        folders: vec![Folder {
+            place: "manuscript/01-Rain".into(),
+            scenes: vec![Page::of("01-Scene.md", words)],
+        }],
+        ..Working::default()
+    };
+    book.take_in(&now, false).unwrap();
+    let opened = crate::Book::read(&book.bytes().unwrap()).unwrap().working();
+    let page = &opened.folders[0].scenes[0];
+    assert_eq!(page.raw(), words);
+    assert!(!page.typst.lines().any(|l| l.starts_with("24. ") || l.starts_with("7. ")));
+    assert!(page.typst.lines().any(|l| l == "2. Second"));
+}
