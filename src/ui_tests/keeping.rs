@@ -118,13 +118,15 @@ fn looks(d: &mut Desk) {
 
 #[test]
 fn r4_app_rename_waits_for_its_own_project() {
-    if !shelf_home("ui_tests::keeping::r4_app_rename_waits_for_its_own_project") {
+    if !shelf_home("keeping::r4_app_rename_waits_for_its_own_project") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Draft");
-    project::scaffold(&root).unwrap();
-    let path = first_scene(&root);
+    let path = root.join("manuscript/01-Tide.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(root.join("novel.toml"), "title = 'Draft'").unwrap();
+    fs::write(&path, "The tide turned.\n").unwrap();
     let old = dir.path().join("Unplugged");
     let mut d = Desk::open(root.clone(), 120, 35);
     d.app.focus = Focus::Tree;
@@ -135,6 +137,7 @@ fn r4_app_rename_waits_for_its_own_project() {
         .position(|&i| d.app.project.nodes[i].path == path)
         .unwrap();
     d.app.start_rename();
+    assert!(matches!(d.app.overlay, app::Overlay::Rename { .. }));
     d.typed("Towpath");
     fs::rename(&root, &old).unwrap();
     looks(&mut d);

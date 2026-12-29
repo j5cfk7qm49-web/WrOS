@@ -16130,6 +16130,34 @@ fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn r4_app_desk_navigation_keeps_reader_save_notice() {
+    use crate::app::{outline::DeskView, pair};
+
+    if !shelf_home("r4_app_desk_navigation_keeps_reader_save_notice") {
+        return;
+    }
+    let (data, mut desk) = open_epub_for_desk_round6("desk-reader-notice");
+    desk.app.pair.saved = Some(pair::Layout::pair(DeskView::Read, DeskView::Write));
+    assert_eq!(
+        desk.app.pair.take_to_desk(1, DeskView::Write).unwrap(),
+        Some(DeskView::Write)
+    );
+    assert_eq!(
+        desk.app.pair.go_to_desk(0, DeskView::Write).unwrap(),
+        Some(DeskView::Read)
+    );
+    let profile = data.path().join("profile");
+    if profile.exists() {
+        fs::remove_dir_all(&profile).unwrap();
+    }
+    fs::write(&profile, "Unavailable profile folder").unwrap();
+    desk.app.switch_desk_view(DeskView::Write);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert!(desk.app.msg.contains("Could not save reading places"), "{}", desk.app.msg);
+}
+
+#[cfg(target_os = "linux")]
 fn open_epub_for_desk_round6(project: &str) -> (tempfile::TempDir, Desk) {
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book(project, true), 100, 30);

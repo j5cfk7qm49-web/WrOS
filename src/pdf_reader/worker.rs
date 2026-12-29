@@ -2169,6 +2169,51 @@ mod tests {
     }
 
     #[test]
+    fn r4_app_pdf_names_and_tokens_do_not_end_a_metadata_object() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        for value in ["/endobject", "endobject", "/endobj"] {
+            let pdf = format!(
+                "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n\
+                 2 0 obj\n<< /Note {value} >>\nstream\n{packet}\nendstream\nendobj"
+            );
+            assert_eq!(
+                document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+                Some(packet),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn r4_app_pdf_comments_and_strings_are_not_metadata() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        let other = "<rdf:RDF>Hail</rdf:RDF>";
+        for extra in [
+            format!("% {other}\n"),
+            format!("3 0 obj\n<< /Note (({other})) >>\nendobj"),
+        ] {
+            let pdf = format!("2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n{extra}");
+            assert_eq!(
+                document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+                Some(packet)
+            );
+        }
+    }
+
+    #[test]
+    fn r4_app_pdf_remembers_the_work_done_between_packets() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        let pdf = format!("<x:xmpmeta>{packet}\n").repeat(300);
+        let len = pdf.len();
+        XMP_SCAN.set(0);
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+        assert!(XMP_SCAN.get() < len * 16, "{}", XMP_SCAN.get());
+    }
+
+    #[test]
     fn r2_app_long_dictionary() {
         let packet = "<x:xmpmeta><rdf:RDF></rdf:RDF></x:xmpmeta>";
         let pdf = format!(

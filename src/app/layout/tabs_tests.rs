@@ -49,6 +49,35 @@ fn tile(view: DeskView, split: Node) -> Node {
 }
 
 #[test]
+fn r4_app_pair_with_keeps_tabs_and_can_be_loaded_again() {
+    for (current, other, count) in [(Write, Read, 3), (Outline, Study, 4)] {
+        let layout = Layout {
+            root: Node::container(
+                Orientation::Horizontal,
+                vec![tile(Write, row(&[Write, Read])), Node::leaf(Outline)],
+            ),
+            focus: current,
+            book: None,
+            screens: Default::default(),
+        };
+        assert!(layout.valid());
+        let mut desk = state(layout);
+        assert_eq!(desk.command(Command::PairWith(other), current), None);
+        let after = desk.saved.as_ref().unwrap();
+        assert!(after.valid(), "{after:?}");
+        assert_eq!(after.all_views().len(), count);
+        assert!(after.tabs(Read).is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        super::super::save_record(&path, "default", Some(after)).unwrap();
+        assert_eq!(
+            super::super::load_record(&path, "default").as_ref(),
+            Some(after)
+        );
+    }
+}
+
+#[test]
 fn a_split_becomes_tabs_then_a_stack_and_comes_back_as_it_was() {
     let mut before = nested();
     if let Node::Container { shares, .. } = &mut before.root {

@@ -5453,6 +5453,31 @@ fn wait_copies(desk: &mut Desk) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn r4_app_stop_copies_stays_selected_after_completion() {
+    if !shelf_home("shell_ui_tests::r4_app_stop_copies_stays_selected_after_completion") {
+        return;
+    }
+    let mut desk = Desk::open(book("copy-stop-row", true), 120, 60);
+    copy_stub(&mut desk);
+    desk.app.agree_to_copies(true);
+    assert!(desk.app.deck.shell.backup.copies.is_running());
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::Backups);
+    desk.draw();
+    for _ in 0..30 {
+        if desk.shows("▸ Stop keeping a complete copy") {
+            break;
+        }
+        desk.key(KeyCode::Down);
+    }
+    assert!(desk.shows("▸ Stop keeping a complete copy"));
+    wait_copies(&mut desk);
+    desk.key(KeyCode::Enter);
+    assert!(!desk.app.deck.shell.backup.copies.agreed());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
     // The other projects come from the Documents folder.
     if !shelf_home("shell_ui_tests::a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped") {
