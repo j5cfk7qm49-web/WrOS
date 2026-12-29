@@ -85,8 +85,10 @@ fn r6_a_waiting_save_names_the_old_project_after_a_move() {
         .position(|n| n.path == scene)
         .unwrap();
     let words = "These words belong to the earlier window.";
-    d.app.project.nodes[i].body = words.into();
-    d.app.project.nodes[i].dirty = true;
+    d.key(KeyCode::Tab);
+    d.typed(words);
+    d.app.flush();
+    assert!(d.app.project.nodes[i].dirty);
     let new = grimoire_book::convert::convert(
         &root,
         &std::sync::atomic::AtomicBool::new(false),
