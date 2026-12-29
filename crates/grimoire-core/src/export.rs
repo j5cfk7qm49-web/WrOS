@@ -3439,10 +3439,13 @@ mod tests {
             small_caps: true,
         };
         let pages = crate::export_print::typeset(&b, &pr, &face).unwrap();
-        let pdf = d.path().join("water.pdf");
+        let exports = d.path().join("exports");
+        fs::create_dir(&exports).unwrap();
+        let pdf = exports.join("water.pdf");
         if crate::pdf::has_typst() {
             crate::pdf::print(&pages, &b.pictures, &pdf).unwrap();
             assert!(pdf.is_file());
+            assert!(d.path().join(".grimoire/made.txt").is_file());
         }
         assert!(pages.contains("lang: \"zh\", region: \"TW\""), "{pages}");
         let (_, fodt) = crate::export_print::paperback(&b, &pr).unwrap();
