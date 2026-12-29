@@ -15,7 +15,9 @@ impl App {
         let done = self.deck.shell.backup.copies.agree(yes);
         self.deck.shell.backup.notice = match (done, yes) {
             (Err(why), _) => why,
-            (Ok(()), true) => "The first copy starts now. You can go on writing.".into(),
+            (Ok(()), true) => {
+                "The first copy will start when it can. You can go on writing.".into()
+            }
             (Ok(()), false) => {
                 "No more copies are made. Those on Google Drive stay, in WrOS-Copy.".into()
             }
@@ -72,11 +74,17 @@ impl App {
         };
         let copies = &self.deck.shell.backup.copies;
         let mut asks = Vec::new();
+        let root = &self.project.root;
         if let Some(book) = &self.book_file {
-            let root = &self.project.root;
             let root = root.canonicalize().unwrap_or_else(|_| root.clone());
             let packed = book.pack(copies.stamp(&root));
             asks.push(Ask::Open(root, packed));
+        } else if !self.folder_is_away()
+            && (grimoire_book::store::is_there(root) || grimoire_book::store::had_one(root))
+        {
+            asks.push(Ask::OnDisk(
+                root.canonicalize().unwrap_or_else(|_| root.clone()),
+            ));
         }
         let library = self.commonplace.commonplace_path();
         if library.join("store").is_dir() {

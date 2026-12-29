@@ -119,6 +119,7 @@ as your files take here. The page says how much that is before you say yes.
 - When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.
+- The first copy also waits if sync is running.
 - The Backups page says when the last copy was made, and names files that can't be copied. If a copy
   has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
   until WrOS can check again.

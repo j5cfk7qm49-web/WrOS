@@ -18,7 +18,6 @@ struct Spot {
     at: At,
     to: usize,
     c: char,
-    locked: bool,
     x: f32,
     width: f32,
 }
@@ -116,7 +115,6 @@ impl Places {
                     },
                     to: l.to,
                     c: l.c,
-                    locked: piece.locked,
                     x: letter.x + width * n as f32,
                     width: if whole { letter.width } else { width },
                 });
@@ -230,13 +228,6 @@ impl Places {
         // Far off any paper, and still near enough to tell two letters apart.
         const FAR: f32 = 1.0e5;
         Some((self.in_row(row, -FAR)?, self.row_from(at, 0, FAR)?))
-    }
-
-    /// Is the cursor in something the page can't change?
-    pub fn locked(&self, scene: usize, line: usize) -> bool {
-        self.spots
-            .iter()
-            .any(|s| s.locked && (s.at.scene, s.at.line) == (scene, line))
     }
 
     /// The rows from one place to another in the same scene, each as far as

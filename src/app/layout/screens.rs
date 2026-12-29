@@ -221,6 +221,7 @@ impl State {
                     super::Mode::Solo
                 };
                 self.saved = Some(layout);
+                self.clear_confirmed_rects();
                 self.pending = true;
                 None
             }

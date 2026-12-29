@@ -1309,7 +1309,15 @@ impl State {
         if let Err(why) = self.check_other_desk(command) {
             return Some(why);
         }
-        let alone_with_tabs = self.alone_with_tabs(current);
+        let alone_with_tabs = if command == Command::Close {
+            self.mode == Mode::Solo
+                && self
+                    .saved
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_multi() && layout.tabs(current).is_some())
+        } else {
+            self.alone_with_tabs(current)
+        };
         if command == Command::Close && self.mode == Mode::Solo && !alone_with_tabs {
             return Some(CANNOT_CLOSE_LAST);
         }
@@ -1420,8 +1428,12 @@ impl State {
                 }
             }
             Command::Close => {
-                let target = layout.focus;
-                if layout.remove(target).is_some() {
+                let focused = layout.focus;
+                if layout.holds(current) && layout.remove(current).is_some() {
+                    self.confirmed_rects = None;
+                    if focused != current {
+                        layout.go_to(focused);
+                    }
                     if !layout.holds(DeskView::Read) {
                         layout.book = None;
                     }

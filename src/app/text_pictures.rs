@@ -63,6 +63,7 @@ pub(crate) struct TextPictures {
     /// The helper, while there is something for it to do.
     press: Option<Press>,
     helper: Option<bool>,
+    retry_at: Option<Instant>,
     turn: u64,
     asked: Option<Sized>,
     failed: HashSet<String>,
@@ -103,10 +104,15 @@ impl TextPictures {
     }
 
     fn hear(&mut self) {
-        let Some(press) = &self.press else {
-            return;
-        };
-        for told in press.told.try_iter().collect::<Vec<_>>() {
+        while let Some(press) = &self.press {
+            let told = match press.told.try_recv() {
+                Ok(told) => told,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.try_again_later();
+                    return;
+                }
+            };
             let Some((name, width, height)) = self.asked.clone() else {
                 continue;
             };
@@ -121,8 +127,8 @@ impl TextPictures {
                         height,
                     };
                     let cuts = vec![cut];
-                    if let Some(press) = &self.press {
-                        press.ask(Ask::Draw { turn, cuts });
+                    if !press.ask(Ask::Draw { turn, cuts }) {
+                        self.try_again_later();
                     }
                 }
                 Told::Drawn(turn, drawn) if turn == self.turn => {
@@ -137,13 +143,20 @@ impl TextPictures {
                         None => _ = self.failed.insert(name),
                     }
                 }
-                Told::Unreadable(..) | Told::Gone(_) => {
+                Told::Unreadable(turn, _) if turn == self.turn => {
                     self.asked = None;
                     self.failed.insert(name);
                 }
+                Told::Gone(_) => self.try_again_later(),
                 _ => {}
             }
         }
+    }
+
+    fn try_again_later(&mut self) {
+        self.asked = None;
+        self.press = None;
+        self.retry_at = Some(Instant::now() + LOOK);
     }
 
     /// The picture a line names, if it can be shown.
@@ -160,7 +173,7 @@ impl TextPictures {
     }
 
     fn ask_for(&mut self, what: Sized, at: PathBuf) {
-        if self.asked.is_some() {
+        if self.asked.is_some() || self.retry_at.is_some_and(|at| at > Instant::now()) {
             return;
         }
         if self.press.is_none() {
@@ -168,20 +181,23 @@ impl TextPictures {
             self.press = Press::start(([255; 3], [0; 3])).ok();
         }
         let Some(press) = &self.press else {
-            self.failed.insert(what.0);
+            self.try_again_later();
             return;
         };
         self.turn += 1;
         let (name, w, h) = &what;
-        press.ask(Ask::LayOut {
+        if press.ask(Ask::LayOut {
             turn: self.turn,
             typst: format!(
                 "#set page(width: {w}pt, height: {h}pt, margin: 0pt)\n\
                  #image(\"/{name}\", width: {w}pt, height: {h}pt)\n"
             ),
             pictures: vec![(name.clone(), at)],
-        });
-        self.asked = Some(what);
+        }) {
+            self.asked = Some(what);
+        } else {
+            self.try_again_later();
+        }
     }
 }
 
@@ -194,6 +210,9 @@ impl App {
             if all.looked.is_none_or(|at| at.elapsed() >= LOOK) {
                 all.looked = Some(Instant::now());
                 all.found.clear();
+                if all.helper == Some(false) {
+                    all.helper = None;
+                }
             }
             let files = (self.editor.lines.iter())
                 .filter(|l| l.contains("!["))

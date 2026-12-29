@@ -83,6 +83,8 @@ pub(crate) struct Kept {
 pub(crate) enum Ask {
     /// The thread that has its book file gets it ready.
     Open(PathBuf, Receiver<Pack>),
+    /// There is no book worker, so use the same packing path as closed projects.
+    OnDisk(PathBuf),
     Brain(PathBuf, Vec<(&'static str, PathBuf)>),
 }
 
@@ -490,13 +492,13 @@ impl Run {
         let open: Vec<PathBuf> = asks
             .iter()
             .filter_map(|ask| match ask {
-                Ask::Open(root, _) => Some(root.clone()),
+                Ask::Open(root, _) | Ask::OnDisk(root) => Some(root.clone()),
                 Ask::Brain(..) => None,
             })
             .collect();
         for ask in asks {
             let root = match &ask {
-                Ask::Open(root, _) | Ask::Brain(root, _) => root.clone(),
+                Ask::Open(root, _) | Ask::OnDisk(root) | Ask::Brain(root, _) => root.clone(),
             };
             self.one(&root, Some(ask), &mut kept, &mut down, say)?;
         }
@@ -628,11 +630,15 @@ impl Run {
                     Err(_) => return Err(Trouble::Here("its book file is behind".into()).into()),
                 }
             },
-            None if !is_there(root) && !had_one(root) => return Err(Refused::Old),
-            None => match book_file::pack_closed(root, last) {
-                None => return Err(Refused::Busy),
-                Some(packed) => packed?,
-            },
+            Some(Ask::OnDisk(_)) | None => {
+                if !is_there(root) && !had_one(root) {
+                    return Err(Refused::Old);
+                }
+                match book_file::pack_closed(root, last) {
+                    None => return Err(Refused::Busy),
+                    Some(packed) => packed?,
+                }
+            }
         };
         Ok(packed.map(|packed: Packed| Ready {
             kind: Kind::Project,

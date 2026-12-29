@@ -1688,18 +1688,14 @@ impl App {
                 self.msg = "Screens changed. Try closing the view again.".into();
                 return;
             }
-            if self.pair.mode == super::pair::Mode::Solo && !self.pair.alone_with_tabs(view) {
-                return;
-            }
-            let Some(layout) = self
+            if !self
                 .pair
                 .saved
-                .as_mut()
-                .filter(|layout| layout.contains(view))
-            else {
+                .as_ref()
+                .is_some_and(|layout| layout.holds(view))
+            {
                 return;
-            };
-            layout.go_to(view);
+            }
         } else {
             if setup_changed
                 && self
@@ -1721,7 +1717,7 @@ impl App {
                 self.activate_paired_view(view);
             }
         }
-        self.apply_pair_command(command);
+        self.apply_pair_command_from(command, view);
     }
 
     #[cfg(target_os = "linux")]
@@ -1736,6 +1732,10 @@ impl App {
     }
 
     fn apply_pair_command(&mut self, command: super::pair::Command) {
+        self.apply_pair_command_from(command, self.desk_view);
+    }
+
+    fn apply_pair_command_from(&mut self, command: super::pair::Command, view: DeskView) {
         use super::pair::Command;
         if self.pair_modal() && command != Command::Focus {
             return;
@@ -1745,7 +1745,8 @@ impl App {
             return;
         }
         #[cfg(target_os = "linux")]
-        let read_was_visible = self.desk_view_visible(DeskView::Read);
+        let read_was_held =
+            self.desk_view_visible(DeskView::Read) || self.pair.holds(DeskView::Read);
         if let Command::PairWith(other)
         | Command::OpenBeside(other)
         | Command::OpenBelow(other)
@@ -1805,7 +1806,7 @@ impl App {
         }
         let alone_with_tabs = self.pair.alone_with_tabs(self.desk_view);
         let second = self.second_apart();
-        if let Some(message) = self.pair.command(command, self.desk_view) {
+        if let Some(message) = self.pair.command(command, view) {
             self.msg = message.into();
             return;
         }
@@ -1833,7 +1834,7 @@ impl App {
         }
         self.forget_closed_box_views();
         #[cfg(target_os = "linux")]
-        if read_was_visible
+        if read_was_held
             && !self.desk_view_visible(DeskView::Read)
             && !self.pair.holds(DeskView::Read)
             && let Some(notice) = self.suspend_read_epub()

@@ -169,6 +169,9 @@ impl App {
             self.msg = "open a scene and put the cursor in a paragraph first".into();
             return;
         }
+        if self.page_keeps(None) {
+            return;
+        }
         let (side, block) = match to {
             Format::NewLine => {
                 self.editor.delete_selection();
@@ -210,7 +213,7 @@ impl App {
     pub(crate) fn toggle_page_beside(&mut self) {
         self.toggle_page();
     }
-    pub(crate) fn page_keeps(&mut self, _: Key) -> bool {
+    pub(crate) fn page_keeps(&mut self, _: Option<Key>) -> bool {
         false
     }
     pub(crate) fn page_move(&mut self, _: Key) -> bool {

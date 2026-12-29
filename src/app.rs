@@ -2474,9 +2474,9 @@ impl App {
     }
 
     fn save_before_leaving(&mut self) -> bool {
-        // Its words are safe on this computer, and nothing else can be written.
+        // Outline is independent of the missing project.
         if self.folder_is_away() {
-            return self.words_are_safe();
+            return self.words_are_safe() && self.save_outline_panes();
         }
         if !self.commit_saves() || self.project.dirty_count() != 0 || !self.save_outline_panes() {
             return false;
@@ -2584,6 +2584,9 @@ impl App {
 
     pub fn cut(&mut self) {
         if !self.focus.is_editor() || self.open.is_none() {
+            return;
+        }
+        if self.editor.has_selection() && self.page_keeps(None) {
             return;
         }
         match self.editor.selected_text() {
@@ -2733,6 +2736,9 @@ impl App {
 
     /// Ctrl-Backspace / Ctrl-Delete: a word at a time.
     pub fn delete_word(&mut self, back: bool) {
+        if self.page_keeps(Some(if back { Key::Backspace } else { Key::Delete })) {
+            return;
+        }
         if !self.editor.delete_selection() {
             if back {
                 self.editor.delete_word_back();
@@ -2945,8 +2951,10 @@ impl App {
         if !self.focus.is_editor() || self.open.is_none() {
             return;
         }
-        self.editor.replace_selection_with(text);
-        self.flush();
+        if !self.page_keeps(None) {
+            self.editor.replace_selection_with(text);
+            self.flush();
+        }
     }
 
     // ---- the command palette -------------------------------------------
@@ -3016,6 +3024,9 @@ impl App {
         }
         if self.editor.has_selection() {
             self.msg = "Clear the selection and place the caret for the footnote reference.".into();
+            return;
+        }
+        if self.page_keeps(None) {
             return;
         }
         let ready = (|| -> Result<()> {
@@ -6383,7 +6394,7 @@ impl App {
         if key == Key::Char('@') && self.maybe_open_citation_picker() {
             return;
         }
-        if self.page_keeps(key) {
+        if self.page_keeps(Some(key)) {
             return;
         }
         // With undo, a selection behaves the way it does everywhere else:

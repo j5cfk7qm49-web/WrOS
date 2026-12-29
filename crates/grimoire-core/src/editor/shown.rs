@@ -18,6 +18,11 @@ struct Row {
 }
 
 impl Editor {
+    /// Does this range of lines touch a fenced source block?
+    pub fn has_source_in(&self, lines: std::ops::RangeInclusive<usize>) -> bool {
+        lines.into_iter().any(|y| self.at(y).source)
+    }
+
     /// Line `y` the way the page shows it.
     pub fn face(&self, y: usize) -> Line {
         let Some(text) = self.lines.get(y) else {

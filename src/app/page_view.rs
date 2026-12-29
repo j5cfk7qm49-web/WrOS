@@ -790,24 +790,38 @@ impl App {
 
     /// Keys that mean something else on what the page can't change. True: it
     /// is dealt with.
-    pub(crate) fn page_keeps(&mut self, key: Key) -> bool {
-        let changes = matches!(
-            key,
-            Key::Char(_) | Key::Enter | Key::Backspace | Key::Delete
-        );
-        if !changes || !self.on_page() || self.editor.has_selection() {
+    pub(crate) fn page_keeps(&mut self, key: Option<Key>) -> bool {
+        if key.is_some_and(|key| {
+            !matches!(
+                key,
+                Key::Char(_) | Key::Enter | Key::Backspace | Key::Delete
+            )
+        }) || !self.on_page()
+        {
             return false;
         }
         let line = self.editor.cy;
-        let sheets = self.page_view.shown.as_ref();
-        let locked = if self.page_is_new() {
-            (self.on_sheet().zip(sheets))
-                .is_some_and(|(scene, sheets)| sheets.places.locked(scene, line))
+        let selection = self.editor.selection();
+        let (first, last) = if let Some(((first, _), (last, _))) = selection {
+            (first, last)
         } else {
-            // Layout coordinates may have shifted. Check the current source.
-            grimoire_core::clean::fence_end(&self.editor.lines, line).is_some()
+            let face = self.editor.face(line);
+            match key {
+                Some(Key::Backspace) if face.slot(self.editor.cx) == 0 => {
+                    (line.saturating_sub(1), line)
+                }
+                Some(Key::Delete)
+                    if face.slot(self.editor.cx) == face.cells.len()
+                        && line + 1 < self.editor.lines.len() =>
+                {
+                    (line, line + 1)
+                }
+                _ => (line, line),
+            }
         };
-        if locked && key == Key::Enter {
+        // Use the current text even if the drawn page is behind it.
+        let locked = self.editor.has_source_in(first..=last);
+        if locked && key == Some(Key::Enter) && selection.is_none() {
             self.open_source();
         } else if locked {
             self.msg = LOCKED.into();
