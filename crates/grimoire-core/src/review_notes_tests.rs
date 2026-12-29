@@ -93,6 +93,28 @@ fn r5_restoring_from_trash_reports_the_completed_move() {
     assert_eq!(fs::read_to_string(back).unwrap(), "First scene");
 }
 
+#[cfg(unix)]
+#[test]
+fn r5_linked_trash_does_not_receive_or_list_scene_files() {
+    use crate::{project, sync};
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let trash = outside.path().join("trash");
+    fs::create_dir(&trash).unwrap();
+    fs::write(trash.join("1234567890-paper.md"), "Someone else's words.").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join(".grimoire")).unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    fs::write(&scene, "First scene").unwrap();
+    let p = project::Project::load(root).unwrap();
+    assert!(!p.nodes.iter().any(|n| n.area == project::Area::Trash));
+    assert!(project::trash(root, &scene).is_err());
+    assert!(sync::park_in_trash(root, &scene, "Words to keep").is_err());
+    assert_eq!(fs::read_to_string(scene).unwrap(), "First scene");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 1);
+}
+
 #[test]
 fn r5_a_completed_conflict_trash_move_can_be_undone() {
     use crate::{project, sync};
