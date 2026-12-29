@@ -13,10 +13,11 @@ function desk(previous) {
   const parked = previous?.parked ?? new Map();
   const ui = id => {
     if (!nodes.has(id)) nodes.set(id, {
-      focus() {}, setSelectionRange(a,b) { this.selectionStart=a; this.selectionEnd=b; },
+      focus() {}, scrollIntoView() {}, setSelectionRange(a,b) { this.selectionStart=a; this.selectionEnd=b; },
       dataset: {}, children: [], hidden: true,
       set value(text) { this.textValue = id === 'scene-text' ? text.replace(/\r\n?/g, '\n') : text; },
       get value() { return this.textValue; },
+      set innerHTML(_) { this.children = []; },
       addEventListener(event, fn) { this[event] = fn; },
       append(node) { this.children.push(node); },
     });
@@ -27,7 +28,12 @@ function desk(previous) {
     if (name === 'mark_place') native.place=args;
     if (name === 'resuming') return native.resume;
     if (name === 'books') return [{path:'book', title:'Novel', words:2, scenes:2}];
-    if (name === 'shelf_now') return { root:'/books', private:true };
+    if (name === 'shelf_now') {
+      await native.beforeShelfInfo?.();
+      return native.shelfInfo ?? { root:'/books', private:true };
+    }
+    if (name === 'folders') return native.folders(args.dir);
+    if (name === 'choose_shelf') return native.chooseShelf(args);
     if (name === 'outline') {
       await native.beforeOutline?.();
       return {title:'Novel', words:2, scenes:[]};
@@ -85,6 +91,78 @@ function gate() {
   const wait = new Promise(resolve => { release = resolve; });
   return { entered, release, stop() { arrive(); return wait; } };
 }
+
+for (const lateFailure of [false, true]) {
+  test(`folder picking ignores a late ${lateFailure ? 'failure' : 'listing'} for an older place`, async () => {
+    const d = desk(), old = gate();
+    d.native.shelfInfo = {root:'/shelf', private:false, shared_storage:true, places:[
+      {path:'/novels', name:'Novels'}, {path:'/poems', name:'Poems'},
+    ]};
+    d.native.folders = async dir => {
+      if (dir === '/novels') {
+        await old.stop();
+        if (lateFailure) throw Error('permission denied');
+      }
+      return [{path:dir + '/drafts', name:'Drafts'}];
+    };
+    const chosen = gate();
+    d.native.chooseShelf = async args => {
+      assert.equal(args.dir, '/poems');
+      await chosen.stop();
+    };
+    await d.ui('change-place').click();
+    const [novels, poems] = d.ui('place-list').children.map(row => row.children[0]);
+    const previous = novels.click();
+    await old.entered;
+    await poems.click();
+    old.release();
+    await previous;
+    assert.equal(d.ui('crumb').textContent, '/poems');
+    assert.equal(d.ui('use-folder').textContent, 'Keep my books in poems');
+    assert.equal(d.ui('folder-list').children.length, 1);
+    const move = d.ui('use-folder').click();
+    await chosen.entered;
+    chosen.release();
+    await move;
+  });
+}
+
+test('the previous folder cannot be confirmed while another folder is loading', async () => {
+  const d = desk(), next = gate();
+  d.native.shelfInfo = {root:'/shelf', books:1, private:false, shared_storage:true, places:[
+    {path:'/novels', name:'Novels'}, {path:'/poems', name:'Poems'},
+  ]};
+  d.native.folders = async dir => { if (dir === '/poems') await next.stop(); return []; };
+  await d.ui('change-place').click();
+  const [novels, poems] = d.ui('place-list').children.map(row => row.children[0]);
+  await novels.click();
+  await d.ui('use-folder').click();
+  assert.equal(d.ui('bring').hidden, false);
+  const later = poems.click();
+  await next.entered;
+  assert.ok(d.ui('browse').hidden || d.ui('use-folder').disabled);
+  assert.ok(d.ui('browse').hidden || d.ui('bring').hidden);
+  next.release();
+  await later;
+  assert.equal(d.ui('bring').hidden, true);
+  assert.equal(d.ui('use-folder').textContent, 'Keep my books in poems');
+});
+
+test('leaving the folder picker dismisses a pending storage check', async () => {
+  const d = desk(), check = gate();
+  d.native.shelfInfo = {root:'/shelf', private:false, shared_storage:false, places:[]};
+  await d.shelf();
+  await d.ui('change-place').click();
+  d.native.beforeShelfInfo = () => check.stop();
+  const late = d.ui('check-again').click();
+  await check.entered;
+  d.native.beforeShelfInfo = undefined;
+  await d.ui('back').onclick();
+  check.release();
+  await late;
+  assert.equal(d.ui('shelf-view').hidden, false);
+  assert.equal(d.ui('where-view').hidden, true);
+});
 
 test('C02 switching scenes flushes the draft to its own scene',async()=>{
   const d=desk(); await d.open('a'); d.type('my edit'); await d.open('b'); await d.save();
