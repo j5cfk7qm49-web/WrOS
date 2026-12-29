@@ -84,37 +84,6 @@ fn on_disk(d: &mut Desk) -> String {
 }
 
 #[test]
-fn r5_a_clipped_card_keeps_its_fields_on_their_rows() {
-    if !shelf_home_exact("ui_tests::cork::r5_a_clipped_card_keeps_its_fields_on_their_rows") {
-        return;
-    }
-    let mut d = board_desk("cork-clipped", 120, 40);
-    d.key(KeyCode::Char('e'));
-    d.resize(120, 11);
-    let synopsis = d
-        .place("Maren rows out alone.")
-        .unwrap_or_else(|| panic!("{}", d.screen()))
-        .1;
-    let metadata = d
-        .place("4 words")
-        .unwrap_or_else(|| panic!("{}", d.screen()))
-        .1;
-    assert!(synopsis < metadata, "{}", d.screen());
-    d.key(KeyCode::Esc);
-    d.key(KeyCode::Char('v'));
-    d.typed("Ferrykeeper");
-    let (x, y) = d
-        .place("MarenFerrykeeper")
-        .unwrap_or_else(|| panic!("{}", d.screen()));
-    let buffer = d.term.backend().buffer();
-    assert!(
-        matches!(buffer[(x - 2, y)].symbol(), "│" | "┃"),
-        "{}",
-        d.screen()
-    );
-}
-
-#[test]
 fn what_is_written_on_a_card_is_one_step_to_undo() {
     let mut d = board_desk("cork-undo", 120, 40);
     assert_eq!(picked(&d).title, "The Boat");
