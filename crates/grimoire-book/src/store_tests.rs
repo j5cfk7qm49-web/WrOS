@@ -1223,3 +1223,124 @@ fn r4_prose_intake_cannot_authorize_overwriting_settings() {
     let _ = store.save().and_then(|()| store.write_out(guarded));
     assert_eq!(fs::read_to_string(path).unwrap(), new);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_parking_a_copy_leaves_an_occupied_name_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+    let edit = store.edited_copies().unwrap().remove(0);
+    let occupied = root.join("typst/manuscript/01-Part/01-Harbour.changed-1.typ");
+    let next = occupied.with_file_name("01-Harbour.changed-2.typ");
+    std::os::unix::fs::symlink("not here", &occupied).unwrap();
+
+    store.leave_copy(&edit).unwrap();
+
+    assert_eq!(fs::read_link(occupied).unwrap(), Path::new("not here"));
+    assert_eq!(fs::read_to_string(next).unwrap(), edit.typst);
+}
+
+#[test]
+fn r5_edited_copies_follow_their_text_across_a_rename_and_reopen() {
+    for (before, after, old_copy, old_word) in [
+        ("notes/ideas/Later.md", "notes/ideas/Soon.md", "typst/notes/ideas/Later.typ", "ship"),
+        ("manuscript/01-Part/01-Harbour", "manuscript/01-Part/01-Cove", HARBOUR, "Nobody"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let prior = fs::read_to_string(root.join(old_copy)).unwrap();
+        let edited_words = prior.replace(old_word, "Something new");
+        assert_ne!(edited_words, prior);
+        fs::write(root.join(old_copy), &edited_words).unwrap();
+        let original = store.edited_copies().unwrap().remove(0);
+
+        fs::rename(root.join(before), root.join(after)).unwrap();
+        store.take_in(true).unwrap();
+        drop(store);
+        let mut store = Store::open(&root).unwrap();
+        assert_eq!(store.edited_copies().unwrap(), [original.clone()]);
+
+        store.take_copy(&original, guarded).unwrap();
+        assert!(store.edited_copies().unwrap().is_empty());
+        assert!(own(&root).iter().any(|(at, text)| {
+            at.starts_with(after) && String::from_utf8_lossy(text).contains("Something new")
+        }));
+    }
+}
+
+#[test]
+fn r5_inserting_a_scene_cannot_change_its_position_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let typst = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    let second = typst.match_indices("#scene(").nth(1).unwrap().0;
+    let edited = format!("{}#scene(\"NewScene01\")\n\nAnother light.\n\n{}", &typst[..second], &typst[second..]);
+    fs::write(root.join(HARBOUR), edited).unwrap();
+    let edit = store.edited_copies().unwrap().remove(0);
+    let before = store.book.state();
+    if store.take_copy(&edit, guarded).is_err() {
+        assert_eq!(store.book.state(), before);
+        assert_eq!(store.edited_copies().unwrap(), [edit]);
+    } else {
+        let disk = Reader::default().read(&root).unwrap();
+        let scene = &disk.folders.iter().find(|f| f.place.ends_with("01-Harbour")).unwrap().scenes[1];
+        assert!(scene.raw().contains("Another light."));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_open_and_create_do_not_put_a_lock_behind_a_link() {
+    for folder in [".grimoire", DIR] {
+        for entry in [Store::create, Store::open] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let away = tempfile::tempdir().unwrap();
+            let linked = root.join(folder);
+            if linked.is_dir() {
+                fs::rename(&linked, dir.path().join("kept")).unwrap();
+            }
+            std::os::unix::fs::symlink(away.path(), &linked).unwrap();
+            assert!(entry(&root).is_err());
+            assert_eq!(fs::read_dir(away.path()).unwrap().count(), 0, "{folder}");
+        }
+    }
+}
+
+thread_local! {
+    pub(super) static BEFORE_SETTLE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_recovery_refuses_a_parent_swapped_for_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    drop(Store::create(&root).unwrap());
+    let file = root.join(WREN);
+    let chapter = file.parent().unwrap().to_path_buf();
+    let original = fs::read(&file).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let alternate = outside.path().join(file.file_name().unwrap());
+    let stopped = b"Stopped before the next save.";
+    fs::write(&alternate, stopped).unwrap();
+    let writing = book_file(&root, WRITING);
+    let note = Writing::from([(WREN.into(), [Some(mark_of(&original)), Some(mark_of(stopped))])]);
+    fs::write(&writing, serde_json::to_vec(&note).unwrap()).unwrap();
+
+    let parked = dir.path().join("original");
+    let target = outside.path().to_path_buf();
+    BEFORE_SETTLE.with(|change| change.set(Some(Box::new(move || {
+        fs::rename(&chapter, parked).unwrap();
+        std::os::unix::fs::symlink(target, chapter).unwrap();
+    }))));
+
+    assert!(Store::open(&root).is_err());
+    assert!(writing.is_file());
+    assert_eq!(fs::read(alternate).unwrap(), stopped);
+}

@@ -879,3 +879,32 @@ fn r3_a_renamed_project_shows_the_latest_copy_first() {
     send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
     assert_eq!(look(&shelf).unwrap().found[0].manifest.number, 2);
 }
+
+#[test]
+fn r5_a_damaged_device_record_is_never_replaced() {
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("copy-device.json");
+    for contents in ["unfinished", r#"{"id":"","name":"Desk"}"#] {
+        fs::write(&file, contents).unwrap();
+        assert!(Device::here(data.path(), "Desk").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), contents);
+        assert!(Device::existing(data.path()).is_err());
+    }
+}
+
+#[test]
+fn r5_concurrent_first_copies_use_the_one_retained_device() {
+    let data = tempfile::tempdir().unwrap();
+    let gate = std::sync::Barrier::new(16);
+    let ids = std::thread::scope(|scope| {
+        let work: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| {
+                gate.wait();
+                Device::here(data.path(), "Desk").unwrap()
+            }))
+            .collect();
+        work.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+    });
+    let saved = Device::existing(data.path()).unwrap();
+    assert!(ids.iter().all(|id| id == &saved));
+}

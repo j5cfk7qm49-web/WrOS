@@ -604,3 +604,22 @@ fn numbered_lists_round_trip_through_a_saved_project() {
     );
     assert!(page.typst.lines().any(|l| l == "2. Second"));
 }
+
+#[test]
+fn r5_one_reader_can_read_two_projects_with_equal_file_stats() {
+    let mut reader = Reader::default();
+    for words in ["Waves.", "Cloud."] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let at = "notes/ideas/Later.md";
+        let path = root.join(at);
+        fs::write(&path, words).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(reader.read(&root).unwrap().pages[at].raw(), words);
+    }
+}

@@ -366,6 +366,12 @@ impl Store {
         let (folders, want) = (every_folder(&want), every_file(&want));
         let ours = |at: &String| may_write(&self.root, at).is_ok();
         for (at, marks) in note.iter().filter(|(at, _)| !at.ends_with('/') && ours(at)) {
+            #[cfg(test)]
+            tests::BEFORE_SETTLE.with(|change| {
+                if let Some(change) = change.take() {
+                    change();
+                }
+            });
             let file = self.root.join(at);
             let now = bytes_at(&file).with_context(|| format!("reading {at}"))?;
             let want = want.get(at);

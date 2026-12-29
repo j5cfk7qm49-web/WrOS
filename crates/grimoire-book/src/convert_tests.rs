@@ -446,3 +446,89 @@ fn r4_retry_clears_a_copy_interrupted_before_building() {
 thread_local! {
     pub(super) static AFTER_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+#[test]
+fn r5_conversion_refuses_to_go_past_unsettled_recovery() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let at = old.join(".grimoire/recovery/manuscript/01-Part/01-Harbour/01-Wren.md");
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(&at, "Not saved yet.").unwrap();
+    assert!(!unsettled(&Project::load(&old).unwrap()).unwrap().is_empty());
+    assert!(go(&old).is_err());
+    assert!(!has_moved(&old));
+    assert!(!place_for(&old).unwrap().exists());
+    assert_eq!(fs::read_to_string(&at).unwrap(), "Not saved yet.");
+}
+
+#[test]
+fn r5_an_unsynced_conversion_does_not_claim_a_replacement_at_its_old_path() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    assert!(projects_shelf::project_id_of(&old).is_none());
+    let first = go(&old).unwrap();
+    fs::remove_file(old.join(NOTE)).unwrap();
+    assert_eq!(moved_to(&old), Some(first.clone()));
+    let renamed = dir.path().join("Renamed");
+    fs::rename(old, &renamed).unwrap();
+    let next = project(dir.path());
+    assert_eq!(moved_to(&next), None);
+    assert_ne!(go(&next).unwrap(), first);
+    assert_eq!(moved_to(&renamed), Some(first));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_a_failed_cleanup_keeps_the_record_and_blocks_retry() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let probe = tempfile::tempdir().unwrap();
+    fs::set_permissions(probe.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let can_write = File::create(probe.path().join("probe")).is_ok();
+    fs::set_permissions(probe.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    if can_write {
+        return;
+    }
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let stop = AtomicBool::new(false);
+    let mut staging = None;
+    let result = convert(&old, &stop, &mut |step| {
+        if step == Step::Building {
+            let tmp = list().unwrap().1[0].hidden.clone().unwrap();
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o500)).unwrap();
+            staging = Some(tmp);
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(result.is_err());
+    let staging = staging.unwrap();
+    let pending = list().unwrap().1;
+    let blocked = go(&old);
+
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].hidden.as_ref(), Some(&staging));
+    assert!(blocked.is_err());
+    go(&old).unwrap();
+    assert!(!staging.exists());
+}
+
+#[test]
+fn r5_a_missing_book_file_is_not_a_legacy_conversion() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    drop(Store::create(&old).unwrap());
+    fs::remove_dir_all(old.join(crate::store::DIR)).unwrap();
+    assert!(had_one(&old));
+    assert!(!is_old(&old));
+
+    let result = go(&old).unwrap_err().to_string();
+    assert!(result.contains("book file"), "{result}");
+    assert!(!has_moved(&old));
+    assert_eq!(beside(&old), ["The Lamp"]);
+}

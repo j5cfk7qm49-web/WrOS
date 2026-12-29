@@ -352,6 +352,46 @@ mod tests {
     use super::*;
     use crate::working::tests::project;
 
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r5_reopening_forget_clears_the_outside_timeline_even_with_a_new_git_folder() {
+        const CHILD: &str = "WROS_TEST_FORGET_CHANGED_GIT";
+        let dir = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "forget::tests::r5_reopening_forget_clears_the_outside_timeline_even_with_a_new_git_folder"])
+                .env(CHILD, dir.path())
+                .env("HOME", dir.path())
+                .env("XDG_DATA_HOME", dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        let root = project(dir.path());
+        let store = Store::create(&root).unwrap();
+        put(&root, ".grimoire/book-id", "testforget");
+        let timeline = sessions::outside_dir(&root).unwrap();
+        assert!(timeline.starts_with(std::env::var_os(CHILD).unwrap()));
+        let damaged = timeline.with_file_name("testforget.git.damaged-previous");
+        for repo in [&timeline, &damaged] {
+            fs::create_dir_all(repo).unwrap();
+            fs::write(repo.join("grimoire-book"), root.canonicalize().unwrap().as_os_str().as_encoded_bytes()).unwrap();
+            fs::write(repo.join("old-words"), "Summer thunder.").unwrap();
+        }
+        let note = Note { number: store.book.number().0, keep_drafts: false, drive: false };
+        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
+        drop(store);
+        put(&root, ".git/keep", "Independent history.");
+        finish(&root).unwrap();
+        assert!(!timeline.exists());
+        assert!(!damaged.exists());
+        assert_eq!(fs::read_to_string(root.join(".git/keep")).unwrap(), "Independent history.");
+        assert!(!is_under_way(&root));
+    }
+
     const WREN: &str = "manuscript/01-Part/01-Harbour/01-Wren.md";
     const RARE: &str = "zanzibar";
 
