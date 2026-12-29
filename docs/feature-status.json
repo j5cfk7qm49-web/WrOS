@@ -481,11 +481,11 @@
     },
     {
       "area": "Publishing",
-      "capability": "PDF through optional headless LibreOffice",
+      "capability": "PDF through Typst, with a manuscript fallback",
       "status": "Existing",
       "verification": "Existing conversion plus mandatory real manuscript-note page fixtures in Debian CI",
       "hardware_verified": false,
-      "detail": "From RC37 WrOS makes its PDFs with the Typst it brings; LibreOffice is only used where there is no Typst, and is not in the image"
+      "detail": "WrOS includes Typst. Headless LibreOffice can make manuscript PDFs if Typst is missing. Paperback PDFs need Typst, and MLA PDFs need Typst and Liberation Serif."
     },
     {
       "area": "Publishing",

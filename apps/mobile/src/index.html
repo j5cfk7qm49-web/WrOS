@@ -612,7 +612,7 @@
       </button>
       <button class="choice" id="keep-theirs">
         <strong>Keep theirs</strong>
-        <span>Discard what this phone wrote</span>
+        <span>Discard this phone draft. Check the outline for any earlier copies.</span>
       </button>
     </div>
   </div>
@@ -657,12 +657,37 @@
   let timer = null;
   let writing = null;
   let compared = null;
+  let changingScene = false;
+  let checkingConflict = false;
+  let makingChoice = false;
+  let parked = new Set();
+  let latestCopy = null;
+  let submitting = false;
+  let unconfirmedCopy = false;
   const draftKey = path => "grimoire-draft:" + path;
+
+  function checkEditing() {
+    el("scene-text").readOnly = changingScene || checkingConflict || !!compared;
+  }
+
+  function countEditor(text) {
+    el("bar-count").textContent = `${words(text).toLocaleString()} w`;
+  }
+
+  function readIntoEditor(text) {
+    const field = el("scene-text");
+    field.value = text;
+    countEditor(field.value);
+    return field.value;
+  }
 
   function keepDraft() {
     const text = el("scene-text").value;
     try {
-      localStorage.setItem(draftKey(open.path), JSON.stringify({text, seen:seen_, front:open.front}));
+      localStorage.setItem(draftKey(open.path), JSON.stringify({
+        text, seen:seen_, front:open.front, copies:[...parked],
+        unconfirmedCopy: submitting || unconfirmedCopy,
+      }));
       return true;
     } catch { return false; }
   }
@@ -727,8 +752,8 @@
   const name_of = p => (String(p).replace(/\/+$/, "").split("/").pop() || p);
 
   async function showOutline(book) {
-    book_ = book.path;
     const outline = await call("outline", { book: book.path });
+    book_ = book.path;
     const list = el("scene-list");
     list.innerHTML = "";
     let lastPlace = null;
@@ -757,31 +782,56 @@
     el("back").onclick = showShelf;
   }
 
-  async function showEditor(row) {
+  async function changeScene(move) {
+    if (changingScene || compared) return;
+    changingScene = true;
+    checkEditing();
+    try {
+      if (open) {
+        if (!await save()) return;
+        await markPlace(el("scene-text").value);
+      }
+      await move();
+    } catch (error) {
+      state("conflict", "Could not open the destination. " + error);
+    } finally {
+      changingScene = false;
+      checkEditing();
+    }
+  }
+
+  function showEditor(row) {
+    return changeScene(() => readEditor(row));
+  }
+
+  async function readEditor(row) {
     // Android's web view restores what a textarea held last time it was alive.
     // For a writing app that is the worst possible helpfulness: reopening a
     // scene would show yesterday's words and then save them over whatever the
     // desktop wrote since. The file is the truth, always.
-    if (open) {
-      if (!await save()) return;
-      await markPlace(el("scene-text").value);
-    }
     const scene = await call("read_scene", { book:row.book ?? book_, path: row.path });
     if (row.book) book_ = row.book;   // arriving straight from the resume card
     open = { ...row, ...scene };
     seen_ = scene.seen;
-    open.text = scene.text;   // the last text known to match the file
-    el("scene-text").value = scene.text;
-    state("idle", scene.text.trim() ? "Opened" : "Empty scene — start writing");
-    show("editor", { title: scene.title, place: row.place, count: `${words(scene.text).toLocaleString()} w` });
+    parked = new Set();
+    latestCopy = null;
+    unconfirmedCopy = false;
+    show("editor", { title: scene.title, place: row.place });
+    open.text = readIntoEditor(scene.text);   // the browser's clean text
+    state("idle", open.text.trim() ? "Opened" : "Empty scene. Start writing.");
     let draft;
     try { draft = JSON.parse(localStorage.getItem(draftKey(open.path)) || "null"); } catch { /* no stored draft */ }
-    if (draft && draft.text !== scene.text) {
-      el("scene-text").value = draft.text;
-      seen_ = draft.seen;
-      open.front = draft.front;
-      state("conflict", "Recovered draft. Tap Retry save to keep it.");
-      el("retry-save").hidden = false;
+    if (typeof draft?.text === "string") {
+      parked = new Set(Array.isArray(draft.copies) ? draft.copies.filter(p => typeof p === "string") : []);
+      unconfirmedCopy = !!draft.unconfirmedCopy;
+      if (readIntoEditor(draft.text) !== open.text) {
+        seen_ = draft.seen;
+        open.front = draft.front;
+        state("conflict", "Recovered draft. Tap Retry save to keep it.");
+        el("retry-save").hidden = false;
+      } else {
+        finishDraft("Opened");
+      }
     }
     if (Number.isInteger(row.line)) {
       const field = el("scene-text");
@@ -798,12 +848,11 @@
       field.setSelectionRange(offset,offset);
       field.scrollTop = Math.max(0, scroll);
     }
-    el("back").onclick = async () => {
-      if (!await save()) return;
-      await markPlace(el("scene-text").value);
+    el("back").onclick = () => changeScene(async () => {
+      if (book_) await showOutline({ path: book_ });
+      else await showShelf();
       open = null;
-      return book_ ? showOutline({ path: book_ }) : showShelf();
-    };
+    });
   }
 
   function state(kind, text) {
@@ -818,7 +867,7 @@
      back in, check: if nothing is unsaved here, quietly take what is on disk;
      if there are unsaved words, say so rather than racing. */
   document.addEventListener("visibilitychange", async () => {
-    if (!open || views.editor.hidden) return;
+    if (!open || views.editor.hidden || changingScene) return;
     if (document.visibilityState !== "visible") {
       const current = open;
       if (await save() && open === current) await markPlace(el("scene-text").value);
@@ -826,15 +875,16 @@
     }
     const current = open;
     const observed = seen_;
-    const fresh = await call("read_scene", { path: open.path });
-    if (current !== open || observed !== seen_ || writing || compared) return;
-    if (fresh.seen.hash === seen_.hash && fresh.seen.len === seen_.len) return;   // unchanged
+    let fresh;
+    try { fresh = await call("read_scene", { path: open.path }); }
+    catch { return; }
+    if (current !== open || observed !== seen_ || writing || compared || changingScene) return;
+    if (sameStamp(fresh.seen, seen_)) return;
     const unsaved = el("scene-text").value !== open.text;
     if (!unsaved) {
       open = { ...open, ...fresh };
       seen_ = fresh.seen;
-      el("scene-text").value = fresh.text;
-      el("bar-count").textContent = `${words(fresh.text).toLocaleString()} w`;
+      open.text = readIntoEditor(fresh.text);
       state("saved", "Updated from another device");
     } else {
       state("conflict", "Changed elsewhere — saving will ask you");
@@ -844,18 +894,21 @@
   /* autosave: a writer should never think about saving, and never lose a
      sentence to a phone deciding to sleep */
   el("scene-text").addEventListener("input", () => {
-    el("bar-count").textContent = `${words(el("scene-text").value).toLocaleString()} w`;
+    if (!open || el("scene-text").readOnly) return;
+    countEditor(el("scene-text").value);
     const stored = keepDraft();
     state("saving", stored ? "Saving…" : "Keep this scene open until it saves.");
     clearTimeout(timer);
     timer = setTimeout(save, 700);
   });
 
-  async function showConflict(fresh) {
+  const sameStamp = (a, b) => a.hash === b.hash && a.len === b.len && a.existed === b.existed;
+
+  function showConflict(fresh) {
     compared = fresh;
     el("theirs-text").textContent = fresh.text.trim() || "(empty)";
     el("mine-text").textContent = el("scene-text").value.trim() || "(empty)";
-    el("scene-text").readOnly = true;
+    checkEditing();
     el("conflict").hidden = false;
     state("conflict", "Changed elsewhere. Compare the two versions.");
   }
@@ -866,26 +919,69 @@
     return false;
   }
 
+  async function compareConflict() {
+    checkingConflict = true;
+    checkEditing();
+    try {
+      showConflict(await call("read_scene", {path:open.path}));
+    } finally {
+      checkingConflict = false;
+      checkEditing();
+    }
+  }
+
+  async function submitDraft(args) {
+    submitting = true;
+    keepDraft();
+    try {
+      const out = await call("save_scene", {path:open.path, ...args});
+      if (out.result === "conflict") {
+        latestCopy = out.kept;
+        parked.add(latestCopy);
+      }
+      return out;
+    } catch (error) {
+      unconfirmedCopy = true;
+      throw error;
+    } finally {
+      submitting = false;
+      keepDraft();
+    }
+  }
+
+  function finishDraft(note) {
+    clearDraft(open.path);
+    if (parked.size) {
+      const copies = [...parked].map(name_of).join(", ");
+      const count = parked.size === 1 ? "1 phone copy remains" : `${parked.size} phone copies remain`;
+      note += `. ${count} in the outline: ${copies}`;
+    }
+    if (unconfirmedCopy) note += ". Another phone copy may remain. Check the outline.";
+    state("saved", note);
+    parked.clear();
+    latestCopy = null;
+    unconfirmedCopy = false;
+  }
+
   async function writeDraft() {
     while (open && el("scene-text").value !== open.text) {
       const text = el("scene-text").value;
-      const out = await call("save_scene", { path:open.path, text, front:open.front ?? null, seen:seen_ });
+      const out = await submitDraft({ text, front:open.front ?? null, seen:seen_ });
       if (out.result === "conflict") {
-        kept_ = out.kept;
         if (el("scene-text").value !== text) continue;
-        await showConflict(await call("read_scene", {path:open.path}));
+        await compareConflict();
         return false;
       }
       seen_ = out.seen;
       open.text = text;
       await markPlace(text);
       if (el("scene-text").value === text) {
-        clearDraft(open.path);
-        state("saved", `Saved · ${out.words.toLocaleString()} words`);
+        finishDraft(`Saved · ${out.words.toLocaleString()} words`);
       } else {
         keepDraft();
       }
     }
+    if (el("saved-state").dataset.state === "saving") finishDraft("Saved");
     return true;
   }
 
@@ -897,18 +993,12 @@
   }
   el("retry-save").addEventListener("click", save);
 
-  /* The three ways out of a conflict. Each one re-reads the scene first, so
-     whatever it does is measured against the file as it is now, not as it was
-     when the save was refused — and each works the same whether the answer
-     came from Rust or from the demo book. */
-  /* Where this device's words were parked when the save was refused. "Keep
-     both" leaves it; the other two choices mean the writer has no use for it. */
-  let kept_ = null;
-
-  async function drop(path) {
-    if (!path) return;
-    try { await call("drop_copy", { path }); } catch (e) { /* a leftover copy is not worth an error */ }
-    kept_ = null;
+  async function discardLatestCopy() {
+    if (!latestCopy) return;
+    try {
+      await call("drop_copy", { path:latestCopy });
+      parked.delete(latestCopy);
+    } catch { /* finishDraft reports copies that still need attention. */ }
   }
 
   /* ---------------------------------------------------------------------
@@ -1043,52 +1133,63 @@
     return pendingPlace;
   }
 
-  async function afterConflict(text, seen, note) {
-    el("scene-text").value = text;
+  function afterConflict(text, seen, note) {
+    open.text = readIntoEditor(text);
     compared = null;
-    el("scene-text").readOnly = false;
-    clearDraft(open.path);
+    checkEditing();
     open.seen = seen;
-    open.text = text;   // settled: this is what the file holds now
     seen_ = seen;
     el("conflict").hidden = true;
-    el("bar-count").textContent = `${words(text).toLocaleString()} w`;
-    state("saved", note);
+    finishDraft(note);
   }
 
-  el("keep-both").addEventListener("click", async () => {
-    // the guarded save already parked this phone's version beside the scene
+  function chooseConflict(id, choose) {
+    el(id).addEventListener("click", async () => {
+      if (!compared || makingChoice) return;
+      const choice = compared;
+      makingChoice = true;
+      try {
+        await choose(choice);
+      } catch (error) {
+        state("conflict", "Could not settle the conflict. " + error);
+      } finally {
+        makingChoice = false;
+      }
+    });
+  }
+
+  chooseConflict("keep-both", async () => {
     const fresh = await call("read_scene", { path: open.path });
     open.front = fresh.front ?? null;
-    afterConflict(fresh.text, fresh.seen, "Kept both — yours saved beside it");
+    afterConflict(fresh.text, fresh.seen, "Kept both");
   });
 
-  el("keep-mine").addEventListener("click", async () => {
-    try {
+  chooseConflict("keep-mine", async choice => {
     const mine = el("scene-text").value;
     const fresh = await call("read_scene", { path: open.path });
-    if (!compared || fresh.seen.hash !== compared.seen.hash || fresh.seen.len !== compared.seen.len) {
-      await showConflict(fresh);
+    if (!sameStamp(fresh.seen, choice.seen)) {
+      showConflict(fresh);
       return;
     }
-    open.front = compared.front ?? null;
-    const out = await call("save_scene", { path: open.path, text: mine, front: open.front, seen: compared.seen, compared:true });
+    const front = choice.front ?? null;
+    const out = await submitDraft({ text:mine, front, seen:choice.seen, compared:true });
     if (out.result === "ok") {
-      // these words are in the scene now, so the copy beside it is a duplicate
-      // wearing the clothes of a lost draft. Clear it out of the outline.
-      await drop(kept_);
+      await discardLatestCopy();
+      open.front = front;
       afterConflict(mine, out.seen, `Kept yours · ${out.words.toLocaleString()} words`);
     } else {
-      kept_ = out.kept;
-      await showConflict(await call("read_scene", {path:open.path}));
+      await compareConflict();
     }
-    } catch (error) { failed(error); }
   });
 
-  el("keep-theirs").addEventListener("click", async () => {
+  chooseConflict("keep-theirs", async choice => {
     const fresh = await call("read_scene", { path: open.path });
+    if (!sameStamp(fresh.seen, choice.seen)) {
+      showConflict(fresh);
+      return;
+    }
     open.front = fresh.front ?? null;
-    await drop(kept_);   // the writer said discard, so discard for real
+    await discardLatestCopy();
     afterConflict(fresh.text, fresh.seen, "Kept theirs");
   });
 

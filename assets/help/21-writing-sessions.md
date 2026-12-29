@@ -21,8 +21,8 @@ The mouse does all of it too: click a row to pick it, and again to open it.
 
 Open a session, open a scene in it, and look at what changed.
 
-- `Enter` brings the scene back the way it was at the end of that session.
-- `b` brings it back the way it was before the session. If you created the scene in that session, there is no earlier version and `b` does nothing.
+- `Enter` brings the scene back the way it was at the end of that session. If you deleted it during the session, `Enter` brings back the version from before the session.
+- `b` brings it back the way it was before the session. If you created or deleted the scene during the session, `b` does nothing.
 
 Both replace the scene details too. The words you have now aren't lost. They go into the scene's history first, and `Ctrl-Z` takes the whole thing back.
 

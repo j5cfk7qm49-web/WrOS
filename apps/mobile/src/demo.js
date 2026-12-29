@@ -96,11 +96,13 @@
       if (!same(stamp(s.text), seen)) {
         // the real backend parks this device's words beside the scene before
         // it refuses; the demo does the same so the outline tells the truth
-        const kept = path.replace(/\.md$/, " (from this phone).md");
-        if (!scenes.some(x => x.path === kept)) {
-          scenes.push({ ...s, path: kept, title: `${s.title} (from this phone)`, text, conflict_copy: true });
-          persist();
+        const stem = path.replace(/\.md$/, "");
+        let kept = `${stem} (from this phone).md`;
+        for (let number = 2; scenes.some(x => x.path === kept); number++) {
+          kept = `${stem} (from this phone ${number}).md`;
         }
+        scenes.push({ ...s, path: kept, title: `${s.title} (from this phone)`, text, front, conflict_copy: true });
+        persist();
         return { result: "conflict", theirs: s.text, kept };
       }
       s.text = text;

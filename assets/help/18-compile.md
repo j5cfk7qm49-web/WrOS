@@ -100,7 +100,7 @@ The files go in the project's `exports/` folder, named the way agents ask: `Surn
 
 Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
 
-A sample, or a choice of parts, gets a file name of its own in every format, so it never takes the place of the whole project's file. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
+A manuscript sample or choice of parts gets a file name of its own. An MLA sample can use the same file name as the whole project. Export it to a different folder to keep both. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
 
 ## Manuscript look…
 
