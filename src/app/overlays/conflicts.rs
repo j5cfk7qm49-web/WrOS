@@ -280,6 +280,9 @@ impl App {
         if !self.save_before_project_change() {
             if automatic {
                 self.overlay = before;
+            } else if let Overlay::Merge { choices, .. } = &mut self.overlay {
+                // Leave the earlier choices in place so the last one can be tried again.
+                choices.pop();
             }
             return;
         }

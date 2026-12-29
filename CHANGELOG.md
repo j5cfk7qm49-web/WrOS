@@ -132,6 +132,7 @@
   - Reading aloud no longer runs a whole page of Chinese or Japanese together as one sentence, or
     stops at the initials in *J. R. Finch*.
   - When WrOS can't read the latest details in a PDF, it leaves them blank instead of showing old ones.
+  - If a save fails while you merge a conflict, you can try the last choice again.
   - `grimoire export --pdf` fails when no PDF was made.
 
   If you go back to rc36, it doesn't know about words kept while a project was away. They wait on

@@ -208,6 +208,7 @@ impl App {
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }
+            | Overlay::Forget(super::forget::Forget::Ask { .. })
             | Overlay::Help { .. } => false,
             Overlay::Spelling { inline, .. } => !*inline,
             Overlay::Look { sel, .. } => *sel != super::pages::KEYWORD,

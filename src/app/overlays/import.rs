@@ -181,11 +181,15 @@ pub(crate) enum How {
     KeepBoth,
 }
 
-/// Does Drive's marker say that this project had a book file?
-fn had_book_file(marker: &Path) -> bool {
-    let value = fs::read(marker).ok();
-    let value = value.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    value.is_some_and(|v| v["book_file"] == true)
+fn read_drive_marker(source: &Path) -> anyhow::Result<Option<serde_json::Value>> {
+    grimoire_core::statefile::read_with_limit(
+        source,
+        Path::new(".wros-sync.json"),
+        2 * 1024 * 1024,
+    )?
+    .map(|bytes| serde_json::from_slice(&bytes))
+    .transpose()
+    .map_err(Into::into)
 }
 
 fn entries(dir: &Path, drafts: bool, epubs: bool) -> Result<Vec<Entry>, String> {
@@ -889,16 +893,20 @@ impl App {
                 let copy = || -> anyhow::Result<ImportDone> {
                     // The checked copy's marker is current, including books beyond the
                     // listing's 50-marker cap. Never enable from an old listing alone.
-                    let marker = source.join(".wros-sync.json");
-                    let project_id = if drive
-                        && !matches!(&how, How::KeepBoth | How::Merge(_))
-                        && marker.exists()
+                    let marker = if drive && !matches!(&how, How::Merge(_)) {
+                        let marker = read_drive_marker(source);
+                        if matches!(&how, How::KeepBoth) {
+                            // No Drive identity is needed for an independent project.
+                            marker.unwrap_or(None)
+                        } else {
+                            marker?
+                        }
+                    } else {
+                        None
+                    };
+                    let project_id = if let Some(value) =
+                        marker.as_ref().filter(|_| !matches!(&how, How::KeepBoth))
                     {
-                        anyhow::ensure!(
-                            fs::metadata(&marker)?.len() <= 2 * 1024 * 1024,
-                            "Drive's sync marker is too large."
-                        );
-                        let value: serde_json::Value = serde_json::from_slice(&fs::read(&marker)?)?;
                         let id = value.get("project_id").and_then(serde_json::Value::as_str);
                         let id = id.filter(|id| {
                             id.len() == 36
@@ -956,8 +964,7 @@ impl App {
                         }
                         // Drive has the words of a project in the new format, and not its book
                         // file. Without one it opens as an older project, and can move later.
-                        if !matches!(how, How::Merge(_))
-                            && had_book_file(&marker)
+                        if marker.is_some_and(|value| value["book_file"] == true)
                             && !grimoire_book::store::is_there(source)
                         {
                             without_book = crate::book_file::give(source).err();

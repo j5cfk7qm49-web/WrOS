@@ -67,11 +67,11 @@ impl App {
                             && n.compile
                             && n.kind == Kind::Scene
                             && !self.project.in_trash(*idx)
-                            && !voice::sentences(
-                                &n.body.lines().map(String::from).collect::<Vec<_>>(),
-                                str::to_string,
-                            )
-                            .is_empty()
+                            && !self
+                                .reading_sentences(
+                                    &n.body.lines().map(String::from).collect::<Vec<_>>(),
+                                )
+                                .is_empty()
                     })
                     .map(|idx| {
                         (
@@ -84,9 +84,7 @@ impl App {
                     .collect()
             }
         };
-        let sentences = voice::sentences(&self.editor.lines, |link| {
-            grimoire_core::codex::link_name(&self.project, link)
-        });
+        let sentences = self.reading_sentences(&self.editor.lines);
         if sentences.is_empty() {
             self.msg = "there's nothing in this scene to read yet".into();
             return;
@@ -133,6 +131,12 @@ impl App {
         self.msg = format!("reading aloud · {name}");
     }
 
+    fn reading_sentences(&self, lines: &[String]) -> Vec<voice::Sentence> {
+        voice::sentences(lines, |link| {
+            grimoire_core::codex::link_name(&self.project, link)
+        })
+    }
+
     fn verify_and_open_reading_scene(
         &mut self,
         path: PathBuf,
@@ -163,9 +167,7 @@ impl App {
         {
             return false;
         }
-        let sentences = voice::sentences(&self.editor.lines, |link| {
-            grimoire_core::codex::link_name(&self.project, link)
-        });
+        let sentences = self.reading_sentences(&self.editor.lines);
         if sentences.is_empty() {
             return false;
         }
