@@ -2,7 +2,7 @@
 
 As of 2026-11-16 — WrOS 0.1.0~rc16 on NixOS 26.05. **No hardware-verified claims.**
 
-Existing means audited baseline; Tested identifies recorded automated/VM evidence, not production qualification. Retained Debian run totals, durations and audit-environment statements are historical (rc13 and earlier), not NixOS results. Nix CI evaluates outputs, runs the Rust, driven, Python and app suites and builds packages/system; VM checks and ISO qualification run locally. See the [Debian-era STATUS](archive/STATUS.md) and [Debian-era ROADMAP](archive/ROADMAP.md).
+Existing means audited baseline; Tested identifies recorded automated/VM evidence, not production qualification. Retained Debian run totals, durations and audit-environment statements are historical (rc13 and earlier), not NixOS results. Nix CI evaluates outputs, runs the Rust, driven, Python and app suites and builds packages/system; VM checks and ISO qualification run locally. The Debian-era status and roadmap are in the source tree at `docs/archive/STATUS.md` and `docs/archive/ROADMAP.md`.
 
 | Area | Capability | Status | Verification | Detail |
 |---|---|---|---|---|
@@ -106,4 +106,4 @@ Historical Debian installation results (rc13 and earlier): Native ISO normal ins
 | Area | Capability | Status | Verification | Detail |
 |---|---|---|---|---|
 | OS | Corrected offline encrypted-media composition checkpoint | Tested | Source 1bdd9a39 / 431 files: seven matching runtime/archive packages, compressed CD provider, verified 401-archive capsule, automatic diskless live boot 94.99 seconds; Debian CI 973 Rust/config, 169 Python/zero skips, 20 gates | This checkpoint does not qualify the current NixOS installer; this checkpoint predates the separate new feature review |
-| System | Debian-era read-only system-view checkpoint | Tested | Source 815ecb26 / 439 files: Debian CI 1008 Rust/config, 170 Python/zero skips, both Clippys and 20 gates; actual four-size availability PTY | Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see [feature review](archive/FEATURE_REVIEW.md) |
+| System | Debian-era read-only system-view checkpoint | Tested | Source 815ecb26 / 439 files: Debian CI 1008 Rust/config, 170 Python/zero skips, both Clippys and 20 gates; actual four-size availability PTY | Shared Grimoire menu; no credential enrollment, account changes, provider access, backup, update application or recovery grant; see `docs/archive/FEATURE_REVIEW.md` in the source tree |

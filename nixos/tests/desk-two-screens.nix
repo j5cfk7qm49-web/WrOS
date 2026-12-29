@@ -18,6 +18,7 @@ pkgs.testers.runNixOSTest {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
       virtualisation.restrictNetwork = true;
+      environment.systemPackages = [ pkgs.grim ];
       boot.kernelParams = [ "video=Virtual-2:1024x768e" ];
       virtualisation.qemu.options = [
         "-vga none"
@@ -28,6 +29,9 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
+    import base64
+    import re
+    import subprocess
 
     PASSWORD = "writer-secret-password"
     DISK_PASSWORD = "two-screens-passphrase"
@@ -65,6 +69,28 @@ pkgs.testers.runNixOSTest {
             time.sleep(0.2)
         print(desk.execute("journalctl -b -o cat | grep -F wros-desk: | tail -30")[1])
         raise AssertionError(f"wanted {windows} with the keyboard on {keyboard}: {screens()}")
+
+    def wait_outline_on_second_screen():
+        pid = desk.succeed("pgrep -u writer -o -x grimoire").strip()
+        display = desk.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | sed -n 's/^WAYLAND_DISPLAY=//p'").strip()
+        assert display, "the writing app has no Wayland display"
+        capture = f"XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={shlex.quote(display)} grim -o {SECOND} -"
+        command = "su -s /bin/sh writer -c " + shlex.quote(capture + " | base64 -w0")
+        deadline = time.monotonic() + 30
+        reading = ""
+        while time.monotonic() < deadline:
+            frame = base64.b64decode(desk.succeed(command))
+            if frame:
+                pixels = subprocess.check_output(
+                    ["magick", "png:-", "-scale", "200%", "ppm:-"], input=frame,
+                )
+                reading = subprocess.check_output(
+                    ["tesseract", "stdin", "stdout", "--psm", "11"], input=pixels,
+                ).decode()
+                if re.search(r"Outline\W+Today", reading, re.I):
+                    return
+            time.sleep(0.2)
+        raise AssertionError(f"Outline did not return to {SECOND}: {reading!r}")
 
     def find_action(text):
         desk.send_key("ctrl-k")
@@ -127,6 +153,7 @@ pkgs.testers.runNixOSTest {
     with subtest("Plugged in again, the views are where they were"):
         sway(shlex.quote(f"output {SECOND} enable"))
         wait_screens({FIRST: 1, SECOND: 1}, FIRST)
+        wait_outline_on_second_screen()
 
     with subtest("Unplugging the screen with the keyboard leaves a view to write in"):
         desk.send_key("ctrl-alt-tab")

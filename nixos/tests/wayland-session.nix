@@ -108,13 +108,21 @@ pkgs.testers.runNixOSTest {
 
     with subtest("The helpers' own lines are in the journal, and the writing app's aren't"):
         wayland.wait_until_succeeds("journalctl -b -t wros-night-light -o cat | grep -q .", timeout=30)
-        for name, tag in (("swayidle", "wros-swayidle"), ("sunsetr", "wros-night-light")):
-            helper = wayland.succeed(f"pgrep -u writer -o -x {name}").strip()
-            output = wayland.succeed(f"readlink /proc/{helper}/fd/1").strip()
-            assert output.startswith("socket:"), f"{name} writes to {output}, not to {tag} in the journal"
+        helper = wayland.succeed("pgrep -u writer -o -x swayidle").strip()
+        output = wayland.succeed(f"readlink /proc/{helper}/fd/1").strip()
+        assert output.startswith("socket:"), f"swayidle writes to {output}, not the journal"
+        # QEMU may reject the gamma table before we can read sunsetr's fd.
+        code, output = wayland.execute(
+            'helper=$(pgrep -u writer -o -x sunsetr) && readlink "/proc/$helper/fd/1"'
+        )
+        if code == 0:
+            assert output.startswith("socket:"), f"sunsetr writes to {output}, not the journal"
+        else:
+            assert not gamma_owner(wayland), "sunsetr is present but its stdout could not be read"
         # What the app prints can quote the writing, and the journal outlives a deleted page.
         output = wayland.succeed(f"readlink /proc/{pid}/fd/1 /proc/{pid}/fd/2").split()
-        assert not any(name.startswith("socket:") for name in output), output
+        assert len(output) == 2 and all(name in ("/dev/tty1", "/dev/tty", "/dev/null")
+                                        for name in output), output
 
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)

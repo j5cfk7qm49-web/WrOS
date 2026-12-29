@@ -1,5 +1,12 @@
 { config, lib, pkgs, wrosPkgs, wrosRoot, ... }:
 let
+  nightLightLaunch = pkgs.writeShellScript "wros-start-night-light" ''
+    # Retry only if journal setup fails before it dispatches the helper.
+    ${pkgs.systemd}/bin/systemd-cat -t wros-night-light ${pkgs.runtimeShell} -c '
+      "$@"
+      exit 0
+    ' wros-night-light "$@" || exec "$@"
+  '';
   cfg = config.wros.wayland;
   swayBaseConf = ''
     # WrOS kiosk sway base config: zero default bindings, no bar, no Xwayland.
@@ -66,7 +73,7 @@ let
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.grimoire"] fullscreen enable
     exec "${pkgs.systemd}/bin/systemd-cat -t wros-swayidle ${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf || ${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf"
-    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} WROS_GAMMA_RESET=${wrosPkgs.grimoire}/bin/grimoire ${pkgs.systemd}/bin/systemd-cat -t wros-night-light ${wrosPkgs.paths.helperPaths.nightLight}"
+    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} WROS_GAMMA_RESET=${wrosPkgs.grimoire}/bin/grimoire ${nightLightLaunch} ${wrosPkgs.paths.helperPaths.nightLight}"
     exec ${writingClient}
   '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''

@@ -65,8 +65,9 @@ writing page and uses arrow keys, Enter and Esc. System contains Wi-Fi and
 networking, Display, Battery and power, Sound and volume, Date and time, and
 Storage. Backups, Google Drive, updates and recovery have working controls.
 Unsupported services report unavailable. In Display, Night light offers
-separate day and night temperatures in the Wayland writing session. Other
-sessions offer Warm screen. Both use a 15-second Keep/Cancel preview. Experimental
+separate day and night temperatures in the Wayland writing session. It also
+starts if the system journal is unavailable. Other sessions offer Warm screen.
+Both use a 15-second Keep/Cancel preview. Experimental
 automatic brightness and its separate webcam switch start off. See *Settings*.
 Battery and power offers Lock and suspend when available.
 
