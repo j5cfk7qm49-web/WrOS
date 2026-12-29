@@ -816,10 +816,21 @@ impl CopyOf {
     /// What this copy, now called `now`, is called when its scene is `stem`.
     /// As much of a long name as there's room for, like [`publish_parked`].
     pub(crate) fn name_beside(&self, now: &Path, stem: &str) -> String {
-        let tail = format!("{}.md", self.suffix);
+        let mut tail = format!("{}.md", self.suffix);
         let len = now.file_name().map_or(0, |n| n.len());
         let cut = len < self.original.len() + tail.len();
         let room = ROOMS[usize::from(cut && len <= ROOMS[1])];
+        if tail.len() + 17 > room
+            && let Some((Source::Grimoire, outer_base)) = strip_once(&self.suffix, &|_| false, None)
+        {
+            // A chain of shortened names can have more suffixes than a name
+            // can hold. Keep the outer label and distinguish it from siblings.
+            let label = self.suffix[outer_base.len()..]
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .trim_end();
+            let tag = Fingerprint::of_bytes(self.suffix.as_bytes()).hash;
+            tail = format!("{label} {tag}.md");
+        }
         let stem = parked_stem(stem, room.saturating_sub(tail.len()));
         format!("{stem}{tail}")
     }
@@ -874,33 +885,37 @@ pub fn copy_of(
         Probe::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
         _ => String::new(),
     };
-    let mut base = stem;
+    let mut at = stem;
     let mut outer = None;
-    let mut inner = None;
+    let mut suffixes = Vec::new();
+    let mut visited = HashSet::new();
     loop {
-        // "Letter 2 (conflicted copy)" is a copy of "Letter 2", whatever it
-        // says. Whether that is one of "Letter" is told by its own words.
-        let own = if stems.contains(base) { base } else { stem };
-        let version_of = |first: &str| {
-            stems.contains(first)
-                && (crate::titles::order_number(first).is_some()
-                    || crate::alike::same_scene(&text(own), &text(first)))
-        };
-        let Some((source, shorter)) = strip_once(base, &version_of, hint) else {
+        let mut base = at;
+        let mut inner = None;
+        loop {
+            // "Letter 2 (conflicted copy)" is a copy of "Letter 2", whatever it
+            // says. Whether that is one of "Letter" is told by its own words.
+            let own = if stems.contains(base) { base } else { at };
+            let version_of = |first: &str| {
+                stems.contains(first)
+                    && (crate::titles::order_number(first).is_some()
+                        || crate::alike::same_scene(&text(own), &text(first)))
+            };
+            let Some((source, shorter)) = strip_once(base, &version_of, hint) else {
+                break;
+            };
+            outer.get_or_insert(source);
+            inner = Some((source, base.len()));
+            base = shorter;
+        }
+        suffixes.push(&at[base.len()..]);
+        let Some((Source::Grimoire, end)) = inner.filter(|_| !stems.contains(base)) else {
+            at = base;
             break;
         };
-        outer.get_or_insert(source);
-        inner = Some((source, base.len()));
-        base = shorter;
-    }
-    let source = outer?;
-    let mut original = base;
-    if let Some((Source::Grimoire, end)) = inner
-        && !stems.contains(base)
-    {
         // What was added when the name was cut: by the copy's maker, or by all
         // that made copies of it since, if it was renamed with its scene.
-        let tails = [end, stem.len()].map(|end| end - base.len() + ".md".len());
+        let tails = [end, at.len()].map(|end| end - base.len() + ".md".len());
         let cut_to_this = |long: &str| {
             let fits = |room: usize, tail: usize| names::cut(long, room.saturating_sub(tail));
             tails
@@ -915,19 +930,25 @@ pub fn copy_of(
                 })
             })
         };
-        let words = text(stem);
+        let mut words = None;
         let mut scenes = stems.iter().filter(|long| {
-            (tagged(long) || cut_to_this(long) && crate::alike::same_scene(&words, &text(long)))
-                && strip_once(long, &|_| false, hint).is_none()
+            tagged(long)
+                || (strip_once(long, &|_| false, hint).is_none()
+                    && cut_to_this(long)
+                    && crate::alike::same_scene(words.get_or_insert_with(|| text(at)), &text(long)))
         });
-        if let (Some(only), None) = (scenes.next(), scenes.next()) {
-            original = only;
+        match (scenes.next(), scenes.next()) {
+            (Some(only), None) if visited.insert(only.as_str()) => at = only,
+            _ => {
+                at = base;
+                break;
+            }
         }
     }
     Some(CopyOf {
-        source,
-        original: original.to_string(),
-        suffix: stem[base.len()..].to_string(),
+        source: outer?,
+        original: at.to_owned(),
+        suffix: suffixes.into_iter().rev().collect(),
     })
 }
 

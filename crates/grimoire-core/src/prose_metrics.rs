@@ -277,6 +277,21 @@ struct Word {
     letters: usize,
 }
 pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
+    analyze_with(snapshot, options, Snapshot::project)
+}
+
+pub(crate) fn analyze_voice_v1(snapshot: Snapshot, options: Options) -> Result<Report> {
+    analyze_with(snapshot, options, Snapshot::project_voice_v1)
+}
+
+fn analyze_with(
+    snapshot: Snapshot,
+    options: Options,
+    project: impl FnOnce(
+        &Snapshot,
+        &crate::diagnostics::AnalysisOptions,
+    ) -> crate::diagnostics::Projection,
+) -> Result<Report> {
     options.analysis.validate()?;
     let start = Instant::now();
     let mut report = Report {
@@ -294,7 +309,7 @@ pub fn analyze(snapshot: Snapshot, options: Options) -> Result<Report> {
         report.status = Status::TooLarge;
         return Ok(report);
     }
-    let projection = report.snapshot.project(&report.options.analysis);
+    let projection = project(&report.snapshot, &report.options.analysis);
     let chars: Vec<char> = projection.prose.chars().collect();
     let words = words(&chars);
     if words.is_empty() {

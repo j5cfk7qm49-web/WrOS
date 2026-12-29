@@ -31,6 +31,7 @@ pub struct Moved {
     pub renames: Vec<(PathBuf, PathBuf)>,
     pub target: PathBuf,
     pub links: usize,
+    pub warnings: Vec<String>,
 }
 
 impl Moved {
@@ -382,6 +383,7 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
             renames: Vec::new(),
             target: path.to_path_buf(),
             links: 0,
+            warnings: Vec::new(),
         });
     }
     place(root, path, name_of(path), dir, at, &turn)
@@ -572,18 +574,31 @@ fn place(
     if let Some(other) = BEFORE_MOVING.take() {
         other(root);
     }
+    let mut warnings = Vec::new();
     if let Some((was, is)) = &around {
         for (from, _) in &mut renames {
             *from = is.join(from.strip_prefix(was)?);
         }
-        apply_moves_in_turn(root, &room, false, turn)?;
+        warnings.extend(apply_moves_in_turn(root, &room, false, turn)?);
     }
-    if let Err(e) = apply_moves_in_turn(root, &renames, false, turn) {
-        let back: Vec<_> = room.into_iter().map(|(from, to)| (to, from)).collect();
-        if let Err(back_error) = apply_moves_in_turn(root, &back, false, turn) {
-            return Err(e.context(format!("Could not undo the first moves: {back_error:#}")));
+    match apply_moves_in_turn(root, &renames, false, turn) {
+        Ok(warning) => warnings.extend(warning),
+        Err(e) => {
+            let back: Vec<_> = room.into_iter().map(|(from, to)| (to, from)).collect();
+            match apply_moves_in_turn(root, &back, false, turn) {
+                Ok(warning) => warnings.extend(warning),
+                Err(back_error) => {
+                    return Err(
+                        e.context(format!("Could not undo the first moves: {back_error:#}"))
+                    );
+                }
+            }
+            return Err(if warnings.is_empty() {
+                e
+            } else {
+                e.context(warnings.join(" "))
+            });
         }
-        return Err(e);
     }
     let links = rewrite_links(root, &all);
     Ok(Moved {
@@ -591,6 +606,7 @@ fn place(
         renames,
         target,
         links,
+        warnings,
     })
 }
 

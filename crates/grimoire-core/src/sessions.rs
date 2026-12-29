@@ -163,6 +163,7 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if !fresh && outside_dir(root).is_some() {
         return Ok(());
     }
+    let previous = id_of(root);
     let seed = format!(
         "{:?}{}{}",
         std::time::SystemTime::now(),
@@ -179,7 +180,7 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     }
     fs::write(&path, format!("{h:016x}\n"))
         .with_context(|| format!("writing {}", path.display()))?;
-    crate::recovery::away::note_id(root);
+    crate::recovery::away::note_assignment(root, previous.as_deref());
     Ok(())
 }
 
@@ -647,35 +648,34 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> Result<Option<String>>
     )
     .text()
     .context("Reading the session history")?;
-    // Pick the first parent of each commit that still leads back to the
-    // selected session. A merge appears exactly once, against that parent.
-    let mut parents = HashMap::new();
+    // Walk each edge that leads back to the selected session. At a merge a
+    // deletion on one branch must not hide a surviving name on another.
+    let mut names = HashMap::from([(commit, BTreeSet::from([was]))]);
+    let mut edges = Vec::new();
+    let mut input = Vec::new();
     let mut head = commit;
     for line in since.lines() {
         let mut ids = line.split_whitespace();
         let child = ids.next().context("Missing session commit")?;
-        if let Some(parent) = ids.find(|&id| id == commit || parents.contains_key(id)) {
-            parents.insert(child, parent);
+        let start = edges.len();
+        for parent in ids.filter(|id| names.contains_key(id)) {
+            edges.push((child, parent));
+            writeln!(input, "{child} {parent}")?;
+        }
+        if edges.len() != start {
+            names.insert(child, BTreeSet::new());
         }
         head = child;
     }
-    let mut through = Vec::new();
-    while let Some(&parent) = parents.get(head) {
-        through.push((head, parent));
-        head = parent;
-    }
-    if through.is_empty() {
+    if edges.is_empty() {
         return Ok(Some(was.to_owned()));
-    }
-    let mut input = Vec::new();
-    for (child, parent) in through.into_iter().rev() {
-        writeln!(input, "{child} {parent}")?;
     }
     let raw = git(
         root,
         [
             "diff-tree",
             "--stdin",
+            "--always",
             "-r",
             "-M",
             "-B",
@@ -689,7 +689,31 @@ fn renamed_since(root: &Path, commit: &str, was: &str) -> Result<Option<String>>
     .input(input)
     .stdout()
     .context("Reading the changes between sessions")?;
-    follow_changes(&raw, was)
+    let mut edges = edges.into_iter();
+    change_batches(&raw, |header, batch| {
+        let (child, parent) = edges
+            .next()
+            .context("Unexpected change in session history")?;
+        anyhow::ensure!(
+            Some(child) == header,
+            "Unexpected commit in session history"
+        );
+        let landed: Vec<_> = names[parent]
+            .iter()
+            .filter_map(|at| path_after(batch, at))
+            .collect();
+        names
+            .get_mut(child)
+            .context("Missing child in session history")?
+            .extend(landed);
+        Ok(())
+    })?;
+    anyhow::ensure!(edges.next().is_none(), "Missing change in session history");
+    let mut at = names.get(head).into_iter().flatten();
+    Ok(match (at.next(), at.next()) {
+        (Some(&one), None) => Some(one.to_owned()),
+        _ => None,
+    })
 }
 
 struct PathChange<'a> {
@@ -732,12 +756,32 @@ fn exchanged<'a>(batch: &[PathChange<'a>], first: &PathChange<'a>) -> Option<&'a
 }
 
 fn follow_changes(raw: &[u8], was: &str) -> Result<Option<String>> {
-    let mut at = was;
+    let mut at = Some(was);
+    change_batches(raw, |_, batch| {
+        at = at.and_then(|path| path_after(batch, path));
+        Ok(())
+    })?;
+    Ok(at.map(str::to_owned))
+}
+
+fn path_after<'a>(batch: &[PathChange<'a>], at: &'a str) -> Option<&'a str> {
+    match batch.iter().find(|e| e.from == at) {
+        Some(e) if e.status == b'D' => None,
+        Some(e) if e.status == b'R' => Some(e.to),
+        Some(e) if e.status == b'M' && e.old != e.new => Some(exchanged(batch, e).unwrap_or(at)),
+        _ => Some(at),
+    }
+}
+
+fn change_batches<'a>(
+    raw: &'a [u8],
+    mut visit: impl FnMut(Option<&'a str>, &[PathChange<'a>]) -> Result<()>,
+) -> Result<()> {
     let mut batch: Vec<PathChange<'_>> = Vec::new();
+    let mut header = None;
     let mut fields = std::str::from_utf8(raw)
         .context("A filename in session history is not UTF-8")?
-        .split_terminator('\0')
-        .chain(std::iter::once(""));
+        .split_terminator('\0');
     let missing = || anyhow!("A change in session history was incomplete");
     while let Some(field) = fields.next() {
         if field.starts_with(':') {
@@ -766,20 +810,16 @@ fn follow_changes(raw: &[u8], was: &str) -> Result<Option<String>> {
             });
             continue;
         }
-        // A commit header, or the empty field at the end.
-        if let Some(e) = batch.iter().find(|e| e.from == at) {
-            match e.status {
-                b'D' => return Ok(None),
-                b'R' => at = e.to,
-                b'M' if e.old != e.new => {
-                    at = exchanged(&batch, e).unwrap_or(at);
-                }
-                _ => {}
-            }
+        if header.is_some() || !batch.is_empty() {
+            visit(header, &batch)?;
         }
         batch.clear();
+        header = Some(field);
     }
-    Ok(Some(at.to_string()))
+    if header.is_some() || !batch.is_empty() {
+        visit(header, &batch)?;
+    }
+    Ok(())
 }
 
 /// Where the file called `was` in `commit` is in `index`, if it's a scene or

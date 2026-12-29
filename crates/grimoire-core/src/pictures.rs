@@ -158,7 +158,7 @@ fn whole(bytes: &[u8], kind: Kind) -> bool {
     whole == Some(true)
 }
 
-fn png_scan_bytes(bytes: &[u8]) -> Option<u64> {
+fn png_scan_passes(bytes: &[u8]) -> Option<[(u64, u64); 7]> {
     let number = |at| {
         Some(u64::from(u32::from_be_bytes(
             bytes.get(at..at + 4)?.try_into().ok()?,
@@ -186,21 +186,39 @@ fn png_scan_bytes(bytes: &[u8]) -> Option<u64> {
         ],
         _ => return None,
     };
-    let mut total = 0;
-    for &(x, y, dx, dy) in passes {
+    let mut scans = [(0, 0); 7];
+    for (&(x, y, dx, dy), scan) in passes.iter().zip(&mut scans) {
         let w = width.saturating_sub(x).div_ceil(dx);
         let h = height.saturating_sub(y).div_ceil(dy);
         if w > 0 && h > 0 {
-            total += h * (1 + (w * channels * depth).div_ceil(8));
+            *scan = (1 + (w * channels * depth).div_ceil(8), h);
         }
     }
-    Some(total)
+    Some(scans)
+}
+
+/// Every row starts with a filter byte, including the rows of each Adam7 pass.
+fn valid_filters(scans: &[(u64, u64); 7], start: u64, block: &[u8]) -> bool {
+    let end = start + block.len() as u64;
+    let mut pass = 0;
+    for &(stride, rows) in scans.iter().filter(|&&(_, rows)| rows != 0) {
+        let next = pass + stride * rows;
+        let first = pass + start.saturating_sub(pass).div_ceil(stride) * stride;
+        for at in (first..end.min(next)).step_by(stride as usize) {
+            if block[(at - start) as usize] > 4 {
+                return false;
+            }
+        }
+        pass = next;
+    }
+    true
 }
 
 /// A PNG is a row of parts too, and the last one is called IEND.
 fn whole_png(bytes: &[u8]) -> Option<bool> {
     let mut at = 8;
-    let expected = png_scan_bytes(bytes)?;
+    let scans = png_scan_passes(bytes)?;
+    let expected: u64 = scans.iter().map(|(stride, rows)| stride * rows).sum();
     use flate2::{Decompress, FlushDecompress, Status};
     let mut stream = Decompress::new(true);
     let mut block = [0; 8192];
@@ -228,11 +246,13 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
                 let status = stream
                     .decompress(input, &mut block, FlushDecompress::None)
                     .ok()?;
-                if stream.total_out() > expected {
+                let produced = (stream.total_out() - out) as usize;
+                if stream.total_out() > expected || !valid_filters(&scans, out, &block[..produced])
+                {
                     return None;
                 }
                 let used = (stream.total_in() - before) as usize;
-                full = stream.total_out() - out == block.len() as u64;
+                full = produced == block.len();
                 if used == 0 && stream.total_out() == out {
                     if input.is_empty() {
                         break;
@@ -363,7 +383,7 @@ pub fn place(root: &Path, file: &str) -> Option<PathBuf> {
         || file.contains('\\')
         || !inside
             .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
     {
         return None;
     }

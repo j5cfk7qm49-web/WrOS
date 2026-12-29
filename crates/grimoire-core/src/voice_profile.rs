@@ -191,7 +191,7 @@ pub fn prepare(
             source.stamp.role == SourceRole::Manuscript,
             "exclude research, notes and third-party references from author baseline"
         );
-        let report = prose_metrics::analyze(source.clone(), options.clone())?;
+        let report = prose_metrics::analyze_voice_v1(source.clone(), options.clone())?;
         ensure!(
             report.status == Status::Complete,
             "reference is empty/too large; no partial baseline is created"
@@ -271,6 +271,13 @@ pub struct Deviation {
 }
 pub fn compare(profile: &VoiceProfile, current: &prose_metrics::Report) -> Result<Vec<Deviation>> {
     profile.validate()?;
+    // A profile keeps the note rules it was measured with. Ordinary prose
+    // can use the report already made for the dashboard.
+    let source = current.snapshot.text();
+    let prior = (source.contains("%%") && source.contains('`'))
+        .then(|| prose_metrics::analyze_voice_v1(current.snapshot.clone(), current.options.clone()))
+        .transpose()?;
+    let current = prior.as_ref().unwrap_or(current);
     ensure!(
         current.status == Status::Complete,
         "current analysis is unavailable/incomplete"

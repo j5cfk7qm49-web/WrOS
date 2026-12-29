@@ -860,6 +860,9 @@ impl Project {
         // simply disappears, but it counts for nothing and compiles into nothing.
         for area in Area::ordered(&p.meta) {
             let path = area.path(root);
+            if area == Area::Trash && checked_trash(root).is_err() {
+                continue;
+            }
             if area == Area::Format {
                 if path.is_file() {
                     let idx = p.load_file(&path, 0, area, None);
@@ -1866,6 +1869,13 @@ pub fn trash_dir(root: &Path) -> PathBuf {
     root.join(".grimoire/trash")
 }
 
+/// A Trash that WrOS can inspect or change without following a linked folder.
+pub fn checked_trash(root: &Path) -> Result<PathBuf> {
+    let trash = trash_dir(root);
+    reject_linked_ancestors(root, &trash, "trash")?;
+    Ok(trash)
+}
+
 /// What a book may call its largest division. A new one says the first
 /// unless its writer picks another.
 pub const PART_WORDS: [&str; 3] = ["Part", "Act", "Book"];
@@ -2379,6 +2389,9 @@ fn add_sections(root: &Path, fresh: bool) -> Result<Vec<String>> {
     let mut added = Vec::new();
     for area in Area::ALL {
         let path = area.path(root);
+        if area == Area::Trash && checked_trash(root).is_err() {
+            continue;
+        }
         if area == Area::Format {
             if !path.exists() {
                 write_new(&path, starter::NOVEL_FORMAT)?;
@@ -2772,10 +2785,11 @@ pub(crate) fn own_dir(root: &Path, name: &str) -> Result<PathBuf> {
     if !is_here(root) {
         bail!(AWAY);
     }
-    let mut dir = root.join(".grimoire");
-    if !name.is_empty() {
-        dir.push(name);
-    }
+    let dir = if name == "trash" {
+        checked_trash(root)?
+    } else {
+        root.join(".grimoire").join(name)
+    };
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }
@@ -2821,12 +2835,13 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
     // Words another window is setting aside for it right now have to go along.
     let _turn = crate::recovery::take_turn(root)?;
     let waiting = crate::recovery::set_aside_folders(root)?;
-    let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
-        .with_context(|| format!("moving {} to the trash", path.display()))?;
-    // Never over something that took the name meanwhile.
-    atomic::publish_new(path, &target)
-        .with_context(|| format!("moving {} to the trash", path.display()))?;
-    crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);
+    let renames = [(path.into(), target.clone())];
+    let guard = crate::review_notes::MoveGuard::moving(&renames, || {
+        // Never over something that took the name meanwhile.
+        Ok(atomic::publish_new(path, &target)?)
+    })
+    .with_context(|| format!("moving {} to the trash", path.display()))?;
+    crate::recovery::follow_from(root, &renames, &waiting);
     // Where it came from, so Restore can put it back there. A hidden file,
     // so the Trash section never shows it.
     note_trash_origin(root, &target, path);
@@ -2843,6 +2858,20 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
 #[derive(Debug)]
 pub struct TrashedTo {
     pub target: PathBuf,
+}
+
+/// A late revision-note failure changes the message, but the path did move.
+pub fn trash_with_note(root: &Path, path: &Path) -> Result<(PathBuf, Option<String>)> {
+    match trash(root, path) {
+        Ok(to) => Ok((to, None)),
+        Err(e) => match e.downcast_ref::<TrashedTo>() {
+            Some(moved) => Ok((
+                moved.target.clone(),
+                Some("Reconnect the revision notes.".into()),
+            )),
+            None => Err(e),
+        },
+    }
 }
 
 impl std::fmt::Display for TrashedTo {
@@ -3250,8 +3279,11 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .filter(|l| l.split_once('\t').is_some_and(|(went, _)| went == name))
         .map(str::to_string)
         .collect();
-    crate::review_notes::tracked_rename(trashed, &target)
+    let warning = crate::review_notes::tracked_rename(trashed, &target)
         .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
+    if let Some(warning) = warning {
+        note = Some(note.map_or_else(|| warning.clone(), |note| format!("{note}. {warning}")));
+    }
     // The record belongs to what was deleted; a scene out of a deleted
     // chapter leaves the chapter's record for the rest of it.
     if !top {
@@ -3782,8 +3814,9 @@ pub fn settle_compared(
     let mut out = Settled::default();
     match how {
         Settle::KeepOriginal => {
-            let to = trash(root, copy)?;
+            let (to, warning) = trash_with_note(root, copy)?;
             out.moves.push((copy.to_path_buf(), to));
+            out.warning = warning;
         }
         // The scene is gone: the copy takes its place, and its name.
         Settle::TakeCopy if seen.is_none() => {
@@ -3818,8 +3851,13 @@ pub fn settle_compared(
                 ),
             }
             out.texts.push((original.clone(), ours, theirs));
-            match trash(root, copy) {
-                Ok(to) => out.moves.push((copy.to_path_buf(), to)),
+            match trash_with_note(root, copy) {
+                Ok((to, warning)) => {
+                    out.moves.push((copy.to_path_buf(), to));
+                    if let Some(warning) = warning {
+                        out.warning = Some(format!("The copy is in the Trash. {warning}"));
+                    }
+                }
                 Err(e) => {
                     out.warning = Some(format!(
                         "Scene replaced. Its earlier text is in history. The conflict copy remains beside it. Undo restores the scene. Trash: {e}"
@@ -3840,12 +3878,15 @@ pub fn settle_compared(
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest);
                     let name = format!("{}-{stem}.md", short(rest));
                     let moved = moving::place_after(root, copy, &original, name, turn)?;
+                    if !moved.warnings.is_empty() {
+                        out.warning = Some(moved.warnings.join(" "));
+                    }
                     (moved.renames, moved.target)
                 }
                 None => {
                     let to = dir.join(format!("{}-{stem}.md", short(&of.original)));
                     let renames = with_copies(&[(copy.to_path_buf(), to.clone())]);
-                    apply_moves_in_turn(root, &renames, true, turn)?;
+                    out.warning = apply_moves_in_turn(root, &renames, true, turn)?;
                     (renames, to)
                 }
             };
@@ -3875,9 +3916,13 @@ pub(crate) fn front_title(raw: &str) -> Option<String> {
 /// reversed). Refuses before touching anything if a source has gone or a
 /// destination is taken. `links` rewrites `[[links]]` to follow, as a move or
 /// rename did the first time; a trip to or from the trash leaves them alone.
-pub fn apply_moves(root: &Path, renames: &[(PathBuf, PathBuf)], links: bool) -> Result<()> {
+pub fn apply_moves(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    links: bool,
+) -> Result<Option<String>> {
     if renames.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let turn = outline_lock(root)?;
     apply_moves_in_turn(root, renames, links, &turn)
@@ -3888,7 +3933,7 @@ pub(crate) fn apply_moves_in_turn(
     renames: &[(PathBuf, PathBuf)],
     links: bool,
     turn: &OutlineTurn,
-) -> Result<()> {
+) -> Result<Option<String>> {
     for (from, to) in renames {
         if !from.exists() {
             anyhow::bail!(
@@ -3914,11 +3959,11 @@ pub(crate) fn apply_moves_in_turn(
             anyhow::bail!("{}", clash_message(&name.to_string_lossy(), &other));
         }
     }
-    rename_in_turn(renames, turn)?;
+    let warning = rename_in_turn(renames, turn)?;
     if links {
         rewrite_links(root, renames);
     }
-    Ok(())
+    Ok(warning)
 }
 
 /// What a thing is called while a move is under way. The original name rides
@@ -3934,6 +3979,7 @@ pub(crate) fn outline_lock(root: &Path) -> Result<OutlineTurn> {
     // A project whose only scene is in the trash has nothing but hidden folders in it, and the
     // scene can still come back.
     let own = root.join(".grimoire");
+    reject_linked_ancestors(root, &own, "outline")?;
     let own = if own.is_dir() {
         own
     } else {
@@ -3976,10 +4022,13 @@ fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
         return Ok(());
     };
     let turn = outline_lock(&book_root(parent).unwrap_or_else(|| parent.to_owned()))?;
-    rename_in_turn(renames, &turn)
+    rename_in_turn(renames, &turn).map(|_| ())
 }
 
-pub(crate) fn rename_in_turn(renames: &[(PathBuf, PathBuf)], _turn: &OutlineTurn) -> Result<()> {
+pub(crate) fn rename_in_turn(
+    renames: &[(PathBuf, PathBuf)],
+    _turn: &OutlineTurn,
+) -> Result<Option<String>> {
     let renames = &with_copies(renames);
     let mut seen_from = std::collections::HashSet::new();
     let mut seen_to = std::collections::HashSet::new();
@@ -3992,11 +4041,9 @@ pub(crate) fn rename_in_turn(renames: &[(PathBuf, PathBuf)], _turn: &OutlineTurn
         }
     }
     let note_move = crate::recovery::while_moving(renames, || {
-        let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
-        rename_files(renames)?;
-        Ok(note_move)
+        crate::review_notes::MoveGuard::moving(renames, || rename_files(renames))
     })?;
-    crate::review_notes::MoveGuard::finish(note_move)
+    Ok(crate::review_notes::MoveGuard::warning(note_move))
 }
 
 /// The two passes of [`rename_in_turn`]. Nothing lands on a file that's in the way.
@@ -4175,7 +4222,10 @@ fn moving_host() -> String {
 fn find_stranded(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let trash = trash_dir(root);
-    let mut to_do = vec![trash.clone(), root.to_path_buf()];
+    let mut to_do = vec![root.to_path_buf()];
+    if let Ok(dir) = checked_trash(root) {
+        to_do.push(dir);
+    }
     while let Some(dir) = to_do.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {

@@ -2,6 +2,9 @@
 
 ## Next release
 
+- Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
+- Percent signs in inline code stay as written. They can't hide a private note's warning.
+- Fixing a name keeps its possessive ending.
 - If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
   where to find them.
 - Two windows rearranging the same project each wait their turn. Each move keeps the right scene.

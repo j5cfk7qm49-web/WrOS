@@ -27,6 +27,8 @@ Put the cursor on a name and press `Ctrl-O` (*Open the note for the name under t
 
 *Tools › Revision › Check names…* (or *Check names for near-miss spellings* in `Ctrl-K`) finds spellings one or two letters away from a name in your notebook ("Kaelan" where the note says "Kaelen"), with where each one is.
 
+Fixing a name keeps its possessive ending, as in “Kaelan’s coat”.
+
 - `Enter` goes to the first place it's used.
 - `f` fixes it everywhere in the manuscript at once. If something stops the fix, like a scene's history folder WrOS can't write to, nothing changes. The name stays on the list and the message says why, so you can try again.
 

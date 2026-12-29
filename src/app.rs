@@ -3980,7 +3980,7 @@ impl App {
         texts: &[(PathBuf, String, String)],
         links: bool,
         back: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let root = self.project.root.clone();
         let batch: Vec<(PathBuf, PathBuf)> = if back {
             moves
@@ -4108,6 +4108,7 @@ impl App {
                 Ok(written)
             };
 
+        let mut warning = None;
         if back {
             let written = match put_texts(true) {
                 Ok(written) => written,
@@ -4123,23 +4124,26 @@ impl App {
                 }
             };
             if !batch.is_empty() {
-                if let Err(e) = project::apply_moves(&root, &batch, links) {
-                    let unrestored = rollback_texts(&written);
-                    if !unrestored.is_empty() {
-                        let _ = self.reload_tree();
-                        anyhow::bail!(
-                            "{e}; rollback incomplete, couldn't restore: {}",
-                            unrestored.join(", ")
-                        );
+                match project::apply_moves(&root, &batch, links) {
+                    Ok(note) => warning = note,
+                    Err(e) => {
+                        let unrestored = rollback_texts(&written);
+                        if !unrestored.is_empty() {
+                            let _ = self.reload_tree();
+                            anyhow::bail!(
+                                "{e}; rollback incomplete, couldn't restore: {}",
+                                unrestored.join(", ")
+                            );
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
                 }
                 self.close_if_trashed(&batch);
                 self.follow_many(&batch);
             }
         } else {
             if !batch.is_empty() {
-                project::apply_moves(&root, &batch, links)?;
+                warning = project::apply_moves(&root, &batch, links)?;
             }
             if let Err((e, mut unrestored)) = put_texts(false) {
                 if !batch.is_empty() {
@@ -4173,7 +4177,7 @@ impl App {
                 self.follow_many(&batch);
             }
         }
-        Ok(())
+        Ok(warning)
     }
 
     fn swap_replaced(
@@ -5243,6 +5247,7 @@ impl App {
         };
         let (to, pending) = (done.to.clone(), done.pending.clone());
         let left_behind = done.left_behind.clone();
+        let warnings = done.warnings.clone();
         self.record(TreeStep::Renamed {
             done,
             new: name.trim().to_string(),
@@ -5267,6 +5272,9 @@ impl App {
                 self.msg
                     .push_str(&format!(" · its copy {name} couldn't follow"));
             }
+        }
+        for warning in warnings {
+            self.msg.push_str(&format!(" {warning}"));
         }
     }
 
@@ -5377,6 +5385,13 @@ impl App {
             self.msg = "it changed while you were being asked · nothing was deleted".into();
             return;
         }
+        if permanent
+            && path.starts_with(project::trash_dir(&root))
+            && let Err(e) = project::checked_trash(&root)
+        {
+            self.msg = format!("Couldn't open the Trash. {e}");
+            return;
+        }
         self.close_document_views_under(&path);
         let emptying = trash_entries.is_some();
         let done = if let Some(entries) = trash_entries {
@@ -5436,13 +5451,15 @@ impl App {
             } else {
                 Vec::new()
             };
-            project::trash(&root, &path).map(|to| {
+            project::trash_with_note(&root, &path).map(|(to, warning)| {
                 // Undo and history follow it into the trash, so nothing made
                 // later at the same path inherits them.
                 self.follow_paths(&path, &to);
                 let mut batch = vec![(path.clone(), to)];
+                let mut warnings: Vec<_> = warning.into_iter().collect();
                 for copy in copies {
-                    if let Ok(went) = project::trash(&root, &copy) {
+                    if let Ok((went, warning)) = project::trash_with_note(&root, &copy) {
+                        warnings.extend(warning);
                         self.follow_paths(&copy, &went);
                         batch.push((copy, went));
                     }
@@ -5457,7 +5474,11 @@ impl App {
                     batches: vec![batch],
                     links: false,
                 });
-                format!("{with} · {m}Z puts it back")
+                let mut message = format!("{with} · {m}Z puts it back");
+                for warning in warnings {
+                    message.push_str(&format!(" {warning}"));
+                }
+                message
             })
         };
         match done {
@@ -5802,6 +5823,7 @@ impl App {
             return;
         }
         let root = self.project.root.clone();
+        let mut warnings = Vec::new();
         let (result, step, show, what) = match step {
             TreeStep::Moved {
                 what,
@@ -5816,16 +5838,20 @@ impl App {
                 let mut result = Ok(());
                 let mut show = None;
                 for (n, batch) in order.iter().enumerate() {
-                    if let Err(e) = project::apply_moves(&root, batch, links) {
-                        // All of the step or nothing of it.
-                        for batch in order[..n].iter().rev() {
-                            let back = turned(batch);
-                            if project::apply_moves(&root, &back, links).is_ok() {
-                                self.follow_many(&back);
+                    match project::apply_moves(&root, batch, links) {
+                        Ok(warning) => warnings.extend(warning),
+                        Err(e) => {
+                            // All of the step or nothing of it.
+                            for batch in order[..n].iter().rev() {
+                                let back = turned(batch);
+                                if let Ok(warning) = project::apply_moves(&root, &back, links) {
+                                    warnings.extend(warning);
+                                    self.follow_many(&back);
+                                }
                             }
+                            result = Err(e);
+                            break;
                         }
-                        result = Err(e);
-                        break;
                     }
                     self.close_if_trashed(batch);
                     self.follow_many(batch);
@@ -5847,6 +5873,7 @@ impl App {
                 // the names they had.
                 let result = project::rename_back(&done, &|w| self.is_ordinary(w)).map(|now| {
                     self.follow_paths(&now.from, &now.to);
+                    warnings.extend(now.warnings.iter().cloned());
                     done = now;
                 });
                 let show = Some(done.to.clone());
@@ -5877,12 +5904,12 @@ impl App {
                 trashed,
             } => {
                 let (result, trashed, show) = if back {
-                    let pair = project::trash(&root, &path).map(|t| vec![(path.clone(), t)]);
-                    match pair {
-                        Ok(batch) => {
+                    match project::trash_with_note(&root, &path) {
+                        Ok((t, warning)) => {
+                            warnings.extend(warning);
+                            let batch = [(path.clone(), t.clone())];
                             self.close_if_trashed(&batch);
                             self.follow_many(&batch);
-                            let t = batch[0].1.clone();
                             (Ok(()), Some(t), None)
                         }
                         Err(e) => (Err(e), trashed, None),
@@ -5891,10 +5918,11 @@ impl App {
                     match &trashed {
                         Some(t) => {
                             let batch = vec![(t.clone(), path.clone())];
-                            let result = project::apply_moves(&root, &batch, false);
-                            if result.is_ok() {
-                                self.follow_many(&batch);
-                            }
+                            let result =
+                                project::apply_moves(&root, &batch, false).map(|warning| {
+                                    warnings.extend(warning);
+                                    self.follow_many(&batch);
+                                });
                             (result, None, Some(path.clone()))
                         }
                         None => (Ok(()), None, Some(path.clone())),
@@ -5986,7 +6014,9 @@ impl App {
                 texts,
                 links,
             } => {
-                let result = self.replay_settled(&moves, &texts, links, back);
+                let result = self
+                    .replay_settled(&moves, &texts, links, back)
+                    .map(|warning| warnings.extend(warning));
                 if result.is_ok() {
                     self.replace_undoable = !back;
                     self.replace_redoable = back;
@@ -6043,6 +6073,9 @@ impl App {
                     if back { "undo" } else { "redo" }
                 );
             }
+        }
+        for warning in warnings {
+            self.msg.push_str(&format!(" {warning}"));
         }
     }
 
@@ -6121,6 +6154,9 @@ impl App {
             "moved {noun} {name} {}{links}",
             if up { "up" } else { "down" }
         );
+        for warning in moved.warnings {
+            self.msg.push_str(&format!(" {warning}"));
+        }
     }
 
     /// Move a whole section one place up or down among the others. The order

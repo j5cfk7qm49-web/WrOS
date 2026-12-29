@@ -664,10 +664,11 @@ fn close(name: &[char], word: &[char]) -> bool {
 /// is left off ("Kaelan's" and "Kaelan'd" → "Kaelan").
 fn capitalised_words(line: &str) -> Vec<(usize, usize, String)> {
     let chars: Vec<char> = line.chars().collect();
+    let apostrophe = |c| matches!(c, '\'' | '’' | '‘' | 'ʼ');
     let letter = |i: usize| {
         chars
             .get(i)
-            .is_some_and(|c| c.is_alphabetic() || is_combining_mark(*c))
+            .is_some_and(|&c| !apostrophe(c) && (c.is_alphabetic() || is_combining_mark(c)))
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -682,7 +683,7 @@ fn capitalised_words(line: &str) -> Vec<(usize, usize, String)> {
             while letter(i) {
                 i += 1;
             }
-            if !(matches!(chars.get(i), Some('\'' | '’' | '‘' | 'ʼ')) && letter(i + 1)) {
+            if !(chars.get(i).copied().is_some_and(apostrophe) && letter(i + 1)) {
                 break;
             }
             let piece = (i + 1..).take_while(|k| letter(*k)).map(|k| chars[k]);

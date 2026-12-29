@@ -28,14 +28,42 @@ pub enum MarkKind {
 /// lines; one left open ends with its line. In a block of source the signs are
 /// the source's own, as they are on the page.
 pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
+    note_ranges_with(text, false)
+}
+
+fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
+    if !text.contains("%%") {
+        return Vec::new();
+    }
+    let code = (!voice_v1 && text.contains('`'))
+        .then(|| {
+            use pulldown_cmark::{Event, Options, Parser};
+            Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
+                .into_offset_iter()
+                .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
+        })
+        .into_iter()
+        .flatten();
+    let mut code = code.peekable();
     let mut out = Vec::new();
     let mut from = 0;
     let mut endless = Vec::new();
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
-        if let Some(end) = source_end(text, from, a, &mut endless) {
+        if !voice_v1 && let Some(end) = source_end(text, from, a, &mut endless) {
             from = end;
             continue;
         }
+        while code
+            .peek()
+            .is_some_and(|range| range.end <= a || range.start < from)
+        {
+            code.next();
+        }
+        if let Some(span) = code.peek().filter(|span| span.contains(&a)) {
+            from = span.end;
+            continue;
+        }
+        // Backticks within a private note do not change where the note ends.
         match text[a + 2..].find("%%").map(|i| a + 2 + i) {
             Some(b) => {
                 out.push((a, b + 2));
@@ -101,7 +129,10 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
     if !text.contains("TK") {
         return Vec::new();
     }
-    let notes = note_ranges(text);
+    tk_ranges_outside(text, &note_ranges(text))
+}
+
+fn tk_ranges_outside(text: &str, notes: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let in_note = |i: usize| notes.iter().any(|&(a, b)| i >= a && i < b);
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -129,14 +160,21 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
 
 /// Every note and TK in `text`, in order, as byte ranges.
 pub fn ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
-    let mut out: Vec<(usize, usize, MarkKind)> = note_ranges(text)
+    ranges_with(text, false)
+}
+
+/// Keep the original projection for profiles saved as writingdeck-native-1.
+pub(crate) fn voice_v1_ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
+    ranges_with(text, true)
+}
+
+fn ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize, MarkKind)> {
+    let notes = note_ranges_with(text, voice_v1);
+    let tks = tk_ranges_outside(text, &notes);
+    let mut out: Vec<(usize, usize, MarkKind)> = notes
         .into_iter()
         .map(|(a, b)| (a, b, MarkKind::Note))
-        .chain(
-            tk_ranges(text)
-                .into_iter()
-                .map(|(a, b)| (a, b, MarkKind::Tk)),
-        )
+        .chain(tks.into_iter().map(|(a, b)| (a, b, MarkKind::Tk)))
         .collect();
     out.sort_by_key(|r| r.0);
     out

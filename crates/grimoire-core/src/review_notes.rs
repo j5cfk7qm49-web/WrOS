@@ -387,7 +387,8 @@ fn dependency<T: serde::de::DeserializeOwned + Validate>(
 
 /// An owned tree move prepares durable invalidation BEFORE touching files.
 /// Success publishes all path mappings at once, so swaps do not merge IDs.
-/// A crash/failure leaves affected IDs unavailable until explicit reconnection.
+/// An interrupted move with uncertain paths leaves IDs unavailable until
+/// explicit reconnection.
 /// This is a recoverable intent, not an atomic transaction across files.
 pub(crate) struct MoveGuard {
     store: Store<ReviewNotes>,
@@ -400,6 +401,43 @@ thread_local! {
 }
 
 impl MoveGuard {
+    pub(crate) fn moving(
+        renames: &[(std::path::PathBuf, std::path::PathBuf)],
+        move_files: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<Self>> {
+        use crate::recovery::which;
+        let before: Vec<_> = renames.iter().map(|(from, _)| which(from)).collect();
+        let guard = Self::prepare(renames)?;
+        if let Err(e) = move_files() {
+            if let Some(mut guard) = guard
+                && renames
+                    .iter()
+                    .zip(before)
+                    .all(|((from, _), was)| was.is_some() && which(from) == was)
+            {
+                guard
+                    .store
+                    .update(|s| {
+                        for doc in &mut s.documents {
+                            if guard.changes.iter().any(|(id, _)| *id == doc.id) {
+                                doc.needs_reconnect = false;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .with_context(|| format!("{e:#}. Reconnect the revision notes."))?;
+            }
+            return Err(e);
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn warning(guard: Option<Self>) -> Option<String> {
+        Self::finish(guard)
+            .err()
+            .map(|_| "Reconnect the revision notes.".to_owned())
+    }
+
     pub(crate) fn prepare(
         renames: &[(std::path::PathBuf, std::path::PathBuf)],
     ) -> Result<Option<Self>> {
@@ -498,19 +536,20 @@ impl MoveGuard {
         Ok(())
     }
 }
-pub(crate) fn tracked_rename(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn tracked_rename(from: &Path, to: &Path) -> Result<Option<String>> {
     let renames = [(from.into(), to.into())];
     let guard = crate::recovery::while_moving(&renames, || {
-        let guard = MoveGuard::prepare(&renames)?;
-        // Only a change of capitals can find the name taken: by itself.
-        if crate::names::same_file(from, to) {
-            std::fs::rename(from, to)?;
-        } else {
-            crate::atomic::publish_new(from, to)?;
-        }
-        Ok(guard)
+        MoveGuard::moving(&renames, || {
+            // Only a change of capitals can find the name taken: by itself.
+            if crate::names::same_file(from, to) {
+                std::fs::rename(from, to)?;
+            } else {
+                crate::atomic::publish_new(from, to)?;
+            }
+            Ok(())
+        })
     })?;
-    MoveGuard::finish(guard)
+    Ok(MoveGuard::warning(guard))
 }
 
 #[cfg(test)]

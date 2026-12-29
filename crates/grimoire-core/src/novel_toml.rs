@@ -159,13 +159,23 @@ pub(crate) fn put(
         Some(v) => group.insert(key.to_string(), v.clone()),
         None => group.remove(key),
     };
+    let empty_group = value.is_none() && !table.is_empty() && group.is_empty();
+    let without_group = empty_group.then(|| {
+        let mut expected = want.clone();
+        expected.remove(table);
+        expected
+    });
     // Each way it could be written, the plainest first. The first one that
     // reads back as exactly what's wanted is it.
     ways(text, table, key, value)
         .into_iter()
         .find(|way| {
-            way.parse::<Table>()
-                .is_ok_and(|t| crate::project::toml_tables_equal_with_nan(&t, &want))
+            way.parse::<Table>().is_ok_and(|t| {
+                crate::project::toml_tables_equal_with_nan(&t, &want)
+                    || without_group.as_ref().is_some_and(|expected| {
+                        crate::project::toml_tables_equal_with_nan(&t, expected)
+                    })
+            })
         })
         .ok_or_else(refuse)
 }

@@ -80,7 +80,7 @@ fn opened() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
 
 /// Identity captured by the open project, independent of a later open at
 /// the same path.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Identity {
     id: Option<String>,
     directory: Option<String>,
@@ -95,10 +95,12 @@ impl Identity {
     }
 
     fn id(&self) -> Option<String> {
-        self.id.clone().or_else(|| {
-            let dir = self.directory.as_ref()?;
-            assigned().get(dir).cloned()
-        })
+        self.directory
+            .as_ref()
+            .and_then(|dir| assigned().get(dir).cloned())
+            .filter(|change| change.assigned_here || self.id.is_none())
+            .map(|change| change.id)
+            .or_else(|| self.id.clone())
     }
 
     pub(crate) fn is_at(&self, root: &Path) -> Option<bool> {
@@ -111,10 +113,16 @@ impl Identity {
     }
 }
 
+#[derive(Clone)]
+struct IdChange {
+    id: String,
+    assigned_here: bool,
+}
+
 /// An ID can be assigned after opening. Remember it by the directory that
 /// acquired it so an older window can still recover its words if moved away.
-fn assigned() -> MutexGuard<'static, BTreeMap<String, String>> {
-    static ASSIGNED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+fn assigned() -> MutexGuard<'static, BTreeMap<String, IdChange>> {
+    static ASSIGNED: Mutex<BTreeMap<String, IdChange>> = Mutex::new(BTreeMap::new());
     ASSIGNED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -147,8 +155,17 @@ fn this_run() -> &'static str {
 }
 
 /// The copies this run has made there, so a save knows which are out of date.
-fn mine() -> MutexGuard<'static, BTreeSet<PathBuf>> {
-    static MINE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+struct Checkpoint {
+    root: PathBuf,
+    base: PathBuf,
+    rel: PathBuf,
+    identity: Identity,
+    seen: Option<Fingerprint>,
+    kept: Fingerprint,
+}
+
+fn mine() -> MutexGuard<'static, BTreeMap<PathBuf, Checkpoint>> {
+    static MINE: Mutex<BTreeMap<PathBuf, Checkpoint>> = Mutex::new(BTreeMap::new());
     MINE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -166,6 +183,7 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
         "{} isn't inside this project",
         n.path.display()
     );
+    let mut mine = mine();
     #[cfg(target_os = "linux")]
     let turn = reservation()?;
     let first = folder(&p.root);
@@ -201,7 +219,17 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     drop(turn);
-    mine().insert(file.clone());
+    mine.insert(
+        file.clone(),
+        Checkpoint {
+            root: p.root.clone(),
+            base: base.clone(),
+            rel: rel.to_owned(),
+            identity: p.recovery_identity.clone(),
+            seen: n.seen,
+            kept: Fingerprint::of(&text),
+        },
+    );
     // The new folders' names have to be on disk too.
     make_sure(&crate::paths::data_dir(), file.parent().unwrap_or(&base))
         .with_context(|| format!("making sure of {}", file.display()))
@@ -217,22 +245,61 @@ pub(super) fn clear(root: &Path, scene: &Path) {
     let Ok(rel) = scene.strip_prefix(root) else {
         return;
     };
-    let file = folder(root).join(this_run()).join(rel);
-    if mine.remove(&file) {
-        let _ = fs::remove_file(&file);
-        tidy(&file);
+    let current = folder(root).join(this_run()).join(rel);
+    let Some(latest) = mine.get(&current) else {
+        return;
+    };
+    let seen = latest.seen;
+    let here = directory(root);
+    let id = crate::sessions::id_of(root);
+    let superseded: Vec<_> = mine
+        .iter()
+        .filter(|(file, copy)| {
+            copy.root == root
+                && copy.rel == rel
+                && copy.identity.directory == here
+                && copy.identity.id() == id
+                && (here.is_some() || id.is_some() || **file == current)
+                && (**file == current || seen.is_some() && copy.seen == seen)
+        })
+        .map(|(file, copy)| (file.clone(), copy.kept))
+        .collect();
+    for (file, kept) in superseded {
+        if Fingerprint::read(&file) == Some(kept) && fs::remove_file(&file).is_ok()
+            || matches!(file.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            mine.remove(&file);
+            tidy(&file);
+        }
     }
 }
 
 /// The project is there, and can have been given an id since it opened. While
 /// copies of this run are kept, they stay under the one they were kept with.
 pub(crate) fn note_id(root: &Path) {
+    note_id_change(root, None, false);
+}
+
+pub(crate) fn note_assignment(root: &Path, previous: Option<&str>) {
+    note_id_change(root, previous, true);
+}
+
+fn note_id_change(root: &Path, previous: Option<&str>, assigned_here: bool) {
     let Some(id) = crate::sessions::id_of(root) else {
         return;
     };
     let dir = directory(root);
     if let Some(dir) = &dir {
-        assigned().insert(dir.clone(), id.clone());
+        let mut changes = assigned();
+        if assigned_here || !changes.get(dir).is_some_and(|change| change.assigned_here) {
+            changes.insert(
+                dir.clone(),
+                IdChange {
+                    id: id.clone(),
+                    assigned_here,
+                },
+            );
+        }
     }
     if ids().get(root) == Some(&id) {
         return;
@@ -245,22 +312,24 @@ pub(crate) fn note_id(root: &Path) {
     {
         return;
     }
-    let base = folder(root);
-    if mine().iter().any(|f| f.starts_with(&base)) {
+    let bases: BTreeSet<_> = mine()
+        .values()
+        .filter(|copy| copy.root == root && copy.identity.directory == dir)
+        .map(|copy| copy.base.clone())
+        .collect();
+    if !bases.is_empty() && dir.is_some() {
         #[cfg(target_os = "linux")]
         let Ok(_turn) = reservation() else { return };
-        let Some(mut r) = Record::read(&base) else {
-            return;
-        };
-        if r.id.is_some() || r.directory.is_none() || r.directory != dir {
-            return;
-        }
-        r.id = Some(id.clone());
-        let Ok(text) = toml::to_string(&r) else {
-            return;
-        };
-        if crate::atomic::write_private(&base.join(Record::FILE), text.as_bytes()).is_err() {
-            return;
+        for base in bases {
+            let Some(mut r) = Record::read(&base) else {
+                continue;
+            };
+            if r.directory == dir && (r.id.is_none() || r.id.as_deref() == previous) {
+                r.id = Some(id.clone());
+                if let Ok(text) = toml::to_string(&r) {
+                    let _ = crate::atomic::write_private(&base.join(Record::FILE), text.as_bytes());
+                }
+            }
         }
     }
     ids().insert(root.to_path_buf(), id);

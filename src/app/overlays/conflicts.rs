@@ -444,15 +444,8 @@ impl App {
                     },
                 }
             };
-            match project::trash(&root, &copy) {
-                Ok(to) => settle_moved(to, None),
-                // The copy reached Trash before a later step failed. Settle
-                // the exact item that was moved, never a guess by name.
-                Err(err) => match err.downcast_ref::<project::TrashedTo>() {
-                    Some(moved) => settle_moved(moved.target.clone(), Some(format!("{err:#}"))),
-                    None => Err(err),
-                },
-            }
+            let (to, warning) = project::trash_with_note(&root, &copy)?;
+            settle_moved(to, warning)
         })();
 
         let (trashed, retire_warning) = match retire_result {

@@ -60,6 +60,8 @@ You can also close the project, or shut down, before it's back. WrOS offers the 
 
 If another project opens at the same place while words are still being kept, those words stay with the project they came from.
 
+When the scene saves, WrOS clears the copies this window made from the same saved version.
+
 ## The Trash
 
 Deleting moves things to the **Trash** section at the bottom of the outline, and `Ctrl-Z` brings them back to where they were. Only deleting something that is already in the Trash removes it for good, and WrOS asks first. If the item changes while it's asking, say because a backup is being restored, WrOS keeps it and says so. Look at it again, then delete it if you still want to.

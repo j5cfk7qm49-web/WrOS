@@ -846,19 +846,19 @@ pub(crate) fn while_moving<T>(
 
 /// Which file or folder is at a path, whatever it is called.
 #[cfg(unix)]
-type Which = (u64, u64);
+pub(crate) type Which = (u64, u64);
 #[cfg(not(unix))]
-type Which = SystemTime;
+pub(crate) type Which = SystemTime;
 
 #[cfg(unix)]
-fn which(path: &Path) -> Option<Which> {
+pub(crate) fn which(path: &Path) -> Option<Which> {
     use std::os::unix::fs::MetadataExt;
     let info = path.symlink_metadata().ok()?;
     Some((info.dev(), info.ino()))
 }
 
 #[cfg(not(unix))]
-fn which(path: &Path) -> Option<Which> {
+pub(crate) fn which(path: &Path) -> Option<Which> {
     path.symlink_metadata().ok()?.created().ok()
 }
 

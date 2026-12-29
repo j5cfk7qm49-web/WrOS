@@ -24,6 +24,7 @@ pub struct Renamed {
     pub pending: Vec<PathBuf>,
     /// Its conflict copies that kept their names, as another file has the new one.
     pub left_behind: Vec<PathBuf>,
+    pub warnings: Vec<String>,
     /// The title as it was written: a scene's entry in the front matter. A folder's is its name.
     title: Option<String>,
     /// Every file with links, as it is now and as it was.
@@ -77,6 +78,7 @@ fn change(
         to: target.to_path_buf(),
         pending: Vec::new(),
         left_behind: Vec::new(),
+        warnings: Vec::new(),
         title: written_title(path, folder),
         links: Vec::new(),
     };
@@ -85,7 +87,7 @@ fn change(
         Some(root) if !folder => links_by_name(root, path, target, &title, ordinary)?,
         _ => LinkNames::new(),
     };
-    let (mut moved, left_behind) = put_there(path, target, folder, &turn)?;
+    let (mut moved, left_behind) = put_there(path, target, folder, &turn, &mut done.warnings)?;
     done.left_behind = left_behind;
     let own = as_they_were
         .iter()
@@ -96,8 +98,9 @@ fn change(
             // All or nothing: a full disk leaves the old name and title.
             let mut stuck = Vec::new();
             while let Some((from, to)) = moved.pop() {
-                if let Err(why) = review_notes::tracked_rename(&to, &from) {
-                    stuck.push(format!("{} ({why})", to.display()));
+                match review_notes::tracked_rename(&to, &from) {
+                    Ok(warning) => done.warnings.extend(warning),
+                    Err(why) => stuck.push(format!("{} ({why})", to.display())),
                 }
             }
             if !stuck.is_empty() {
@@ -106,7 +109,11 @@ fn change(
                     stuck.join(", ")
                 )));
             }
-            return Err(e);
+            return Err(if done.warnings.is_empty() {
+                e
+            } else {
+                e.context(done.warnings.join(" "))
+            });
         }
     }
     if let Some(root) = &root
@@ -187,6 +194,7 @@ fn put_there(
     target: &Path,
     folder: bool,
     turn: &project::OutlineTurn,
+    warnings: &mut Vec<String>,
 ) -> Result<Moves> {
     if target == path {
         return Ok(Moves::default());
@@ -206,19 +214,27 @@ fn put_there(
     } else {
         sync::copies_of(path)
     };
-    review_notes::tracked_rename(path, target)
-        .with_context(|| format!("renaming {}", path.display()))?;
+    warnings.extend(
+        review_notes::tracked_rename(path, target)
+            .with_context(|| format!("renaming {}", path.display()))?,
+    );
     // A USB stick on Linux says yes to a change of capitals alone and keeps
     // the old ones: it takes them by way of another name.
     if names::listed(path) && !names::listed(target) {
-        project::rename_in_turn(&[(path.to_path_buf(), target.to_path_buf())], turn)?;
+        warnings.extend(project::rename_in_turn(
+            &[(path.to_path_buf(), target.to_path_buf())],
+            turn,
+        )?);
     }
     let mut moved = vec![(path.to_path_buf(), target.to_path_buf())];
     let mut left_behind = Vec::new();
     let stem = stem_of(target);
     for (copy, c) in copies {
         let to = parent.join(c.name_beside(&copy, &stem));
-        if !to.exists() && review_notes::tracked_rename(&copy, &to).is_ok() {
+        if !to.exists()
+            && let Ok(warning) = review_notes::tracked_rename(&copy, &to)
+        {
+            warnings.extend(warning);
             moved.push((copy, to));
         } else if copy.exists() && !names::same_file(&copy, &to) {
             left_behind.push(copy);

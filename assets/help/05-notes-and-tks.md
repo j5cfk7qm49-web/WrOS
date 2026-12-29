@@ -4,7 +4,7 @@ Each TK preview shows up to 256 characters around the mark. Jump to the mark to 
 
 Leave yourself notes in the middle of the prose. They stay in the scene's file but **stay out of exports**.
 
-- Anything between `%%` marks is a note: `%% check the date of the siege %%`. A note can run across several lines. In a block of source, between two lines of three backticks, `%%` is part of the source and hides nothing.
+- Anything between `%%` marks is a note: `%% check the date of the siege %%`. A note can run across several lines. In inline code or a block of source, `%%` is part of the code and hides nothing.
 - `TK`, on its own and in capitals, is the editor's mark for "to come": *she took the TK train north*.
 
 Notes are shown dimmed in italics and TKs in bold. Neither is counted in any word count, and notes are never compiled or exported. Obsidian treats `%% … %%` as a hidden comment too.
