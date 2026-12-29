@@ -897,10 +897,11 @@ pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
                     return Ok(name);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if crate::pictures::put_new(&to, &bytes)? {
-                    return Ok(name);
-                }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && crate::pictures::put_new(&to, &bytes)? =>
+            {
+                return Ok(name);
             }
             // Taken, by another picture or by something that can't be read.
             _ => {}
