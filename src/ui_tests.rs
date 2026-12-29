@@ -6985,6 +6985,48 @@ fn r5_keep_both_ignores_an_oversized_drive_marker() {
 }
 
 #[test]
+fn r5_keep_both_respects_a_valid_drive_book_file_marker() {
+    if !shelf_home("r5_keep_both_respects_a_valid_drive_book_file_marker") {
+        return;
+    }
+    let first = import_fixture("Documents/Open", "Local words.\n");
+    let local = import_fixture("Documents/Clip says Hello World.", "Keep these words.\n");
+    let source = import_fixture("Remote/Clip says Hello World.", "New words from Drive.\n");
+    fs::write(
+        source.join(".wros-sync.json"),
+        r#"{"version":1,"project_id":"12345678-1234-4234-8234-123456789abc","book_file":true}"#,
+    )
+    .unwrap();
+    let mut d = Desk::open(first, 170, 48);
+    let stub = drive_import_stub(&mut d, &source, true);
+    drive_import(&mut d);
+    wait_drive_listing(&mut d);
+    d.choose("Clip says Hello World.");
+    d.choose("Keep both");
+    wait_import(&mut d);
+    let imported = &d.app.project.root;
+    assert_eq!(
+        *imported,
+        fs::canonicalize(local.with_file_name("Clip says Hello World. 2")).unwrap()
+    );
+    assert!(grimoire_book::store::is_there(imported));
+    assert_eq!(
+        fs::read_to_string(imported.join("manuscript/01-Scene.md")).unwrap(),
+        "New words from Drive.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(local.join("manuscript/01-Scene.md")).unwrap(),
+        "Keep these words.\n"
+    );
+    assert!(!d.app.sync_enabled());
+    assert!(
+        !drive_import_log(&stub)
+            .iter()
+            .any(|r| matches!(r["operation"].as_str(), Some("enable" | "sync")))
+    );
+}
+
+#[test]
 fn merging_a_drive_book_skips_the_first_sync() {
     if !shelf_home("merging_a_drive_book_skips_the_first_sync") {
         return;
